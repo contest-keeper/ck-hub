@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::inbox::Inbox;
-use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES};
+use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, streamed};
 use crate::source::{CLIENT_ADDRESS, INGRESS_SECRET, PUBLIC_HOST, source_of};
 use crate::status::{Outcome, Status};
 
@@ -35,7 +35,8 @@ const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
 const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
 /// The largest body the Hub takes is a profile with its wallpaper, under 8 MiB.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024;
+/// How long an answer may take to arrive once it has started: a zip of all a stick's recordings.
+const ANSWER_WAIT: Duration = Duration::from_secs(3600);
 /// How long a request may wait for room for its body, and then take to send it. A client that sends
 /// slowly holds that room, so neither is endless. A report's are inside the stick's 5 seconds.
 const REPORT_BODY_WAIT: Duration = Duration::from_secs(2);
@@ -134,6 +135,8 @@ impl Ingress {
         *count <= MAX_QUEUED_PER_ADDRESS
     }
 
+    /// `whole` bounds everything, as for a report. Otherwise `wait` bounds each step up to the start
+    /// of the answer, which may then take long.
     fn send_on(
         &self,
         method: &Method,
@@ -141,6 +144,7 @@ impl Ingress {
         headers: &HeaderMap,
         body: &[u8],
         wait: Duration,
+        whole: bool,
     ) -> Result<Response, ureq::Error> {
         let mut request = ureq::http::Request::builder()
             .method(method.clone())
@@ -150,27 +154,36 @@ impl Ingress {
         }
         // A request without a body must not announce one.
         let answer = if body.is_empty() && matches!(*method, Method::GET | Method::HEAD) {
-            let request = request.body(())?;
-            let request = self.agent.configure_request(request);
-            self.agent.run(request.timeout_global(Some(wait)).build())?
+            self.run(request.body(())?, wait, whole)?
         } else {
-            let request = request.body(body)?;
-            let request = self.agent.configure_request(request);
-            self.agent.run(
-                request
-                    .timeout_global(Some(wait))
-                    .allow_non_standard_methods(true)
-                    .build(),
-            )?
+            self.run(request.body(body)?, wait, whole)?
         };
-        let (mut parts, mut answer) = answer.into_parts();
-        let answer = answer.with_config().limit(MAX_ANSWER_BYTES).read_to_vec()?;
+        let (mut parts, answer) = answer.into_parts();
         strip(&mut parts.headers);
-        // A HEAD answer has the length of the body it does not carry.
-        if *method != Method::HEAD {
-            parts.headers.remove(header::CONTENT_LENGTH);
-        }
-        Ok(Response::from_parts(parts, Body::from(answer)))
+        // Handed on as it arrives, so a large recording never sits in memory.
+        let mut answer = answer.into_reader();
+        let body = streamed(move |out| std::io::copy(&mut answer, out).map(|_| ()));
+        Ok(Response::from_parts(parts, body))
+    }
+
+    fn run(
+        &self,
+        request: ureq::http::Request<impl ureq::AsSendBody>,
+        wait: Duration,
+        whole: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let request = self.agent.configure_request(request);
+        let request = if whole {
+            request.timeout_global(Some(wait))
+        } else {
+            request
+                .timeout_connect(Some(wait))
+                .timeout_send_body(Some(wait))
+                .timeout_recv_response(Some(wait))
+                .timeout_recv_body(Some(ANSWER_WAIT))
+        };
+        self.agent
+            .run(request.allow_non_standard_methods(true).build())
     }
 
     /// Passes one request on, and queues it when it is a report the Hub cannot take now.
@@ -192,7 +205,7 @@ impl Ingress {
             HUB_WAIT
         };
         let received_at = OffsetDateTime::now_utc();
-        let answer = self.send_on(method, target, headers, body, wait);
+        let answer = self.send_on(method, target, headers, body, wait, report);
         let down = answer
             .as_ref()
             .map_or(true, |answer| !hub_answered(answer.status()));

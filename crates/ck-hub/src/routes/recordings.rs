@@ -179,7 +179,9 @@ const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// A body filled by `fill` on a blocking thread, a piece at a time, so a big recording never sits
 /// in memory. When the person closes the page the next write fails and `fill` stops.
-fn streamed(fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send + 'static) -> Body {
+pub(crate) fn streamed(
+    fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send + 'static,
+) -> Body {
     let (sender, receiver) = tokio::sync::mpsc::channel(STREAM_BUFFER_CHUNKS);
     tokio::task::spawn_blocking(move || {
         let mut writer = ChannelWriter {
@@ -196,7 +198,7 @@ fn streamed(fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send 
     Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver))
 }
 
-struct ChannelWriter {
+pub(crate) struct ChannelWriter {
     sender: tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
     buffer: Vec<u8>,
 }

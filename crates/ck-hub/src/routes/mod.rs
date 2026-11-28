@@ -71,6 +71,8 @@ use sticks::{
     register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
 
+pub(crate) use recordings::streamed;
+
 /// The page organizers watch. It is one file with no outside resources, so it works on a network
 /// with no internet.
 const PAGE: &str = include_str!("../page/index.html");
