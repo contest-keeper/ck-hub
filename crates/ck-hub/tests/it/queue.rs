@@ -225,9 +225,9 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
     let body = event(1);
-    // The queue returns a text property in quotes.
+    // The queue returns a text property as a JSON string, with its slashes escaped.
     let received = format!(
-        "201 Created\r\nLocation: {base}/hub/messages/1/lock\r\nck-path: \"/api/v1/events\"\r\n\
+        "201 Created\r\nLocation: {base}/hub/messages/1/lock\r\nck-path: \"\\/api\\/v1\\/events\"\r\n\
          ck-received-at: \"{SENT}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n",
         signature(&body)
     );
