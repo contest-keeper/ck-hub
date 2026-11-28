@@ -51,7 +51,6 @@
 
   function build(slot) {
     var wrap = make("span", "set-wrap");
-    var up = !!slot.closest(".side");
     var button = make("button", "btn sm set-btn");
     var icon = document.createElementNS(SVG_NS, "svg");
     icon.setAttribute("width", "16"); icon.setAttribute("height", "16"); icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("fill", "none");
@@ -64,23 +63,23 @@
     button.type = "button";
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", "false");
-    var panel = null;
+    var panel = null, scrim = null;
 
     function close(refocus) {
       if (!panel) return;
-      panel.remove();
-      panel = null;
+      scrim.remove();
+      panel = scrim = null;
       button.setAttribute("aria-expanded", "false");
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("click", onOutside, true);
       if (refocus) button.focus();
     }
     function onKey(event) { if (event.key === "Escape") close(true); }
-    function onOutside(event) { if (!wrap.contains(event.target)) close(false); }
+    function onOutside(event) { if (!panel.contains(event.target) && !button.contains(event.target)) close(false); }
 
     function draw() {
       var again = panel;
-      panel = make("div", "set-panel " + (up ? "up" : "down"));
+      panel = make("div", "set-panel");
       panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-label", "Appearance settings");
       var head = make("div", "set-head");
@@ -110,7 +109,7 @@
         panel.appendChild(box);
       });
       panel.appendChild(make("p", "hint", "Saved on this computer."));
-      if (again) again.replaceWith(panel); else wrap.appendChild(panel);
+      if (again) again.replaceWith(panel); else { scrim = make("div", "set-scrim"); scrim.appendChild(panel); document.body.appendChild(scrim); } // body, not the sidebar: its backdrop-filter would trap a fixed overlay
     }
     function change() {
       var focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.opt;
