@@ -1,6 +1,7 @@
 //! Recordings: the upload protocol sticks use and the links organizers watch them from.
 
 use std::io::Write as _;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Query;
@@ -18,7 +19,7 @@ use super::{
 pub(super) static CHUNKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// How long one chunk's body may take to arrive once its slot is held.
-pub(super) const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const BODY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Header that carries the SHA-256 of a chunk.
 pub(super) const CHUNK_SHA_HEADER: &str = "x-ck-chunk-sha256";
@@ -176,9 +177,13 @@ pub(super) async fn show_recordings(hub: Arc<Hub>, access: Access, id: String) -
 /// waits for it to catch up.
 const STREAM_BUFFER_CHUNKS: usize = 4;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// How long a person may take nothing before the download is given up. Each stalled one holds a
+/// blocking thread, which other requests need.
+const STALLED_AFTER: Duration = Duration::from_secs(120);
 
 /// A body filled by `fill` on a blocking thread, a piece at a time, so a big recording never sits
-/// in memory. When the person closes the page the next write fails and `fill` stops.
+/// in memory. When the person closes the page, or takes nothing for [`STALLED_AFTER`], the next
+/// write fails and `fill` stops.
 pub(crate) fn streamed(
     fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send + 'static,
 ) -> Body {
@@ -187,12 +192,13 @@ pub(crate) fn streamed(
         let mut writer = ChannelWriter {
             sender,
             buffer: Vec::with_capacity(STREAM_CHUNK_BYTES),
+            patience: STALLED_AFTER,
         };
         let done = fill(&mut writer).and_then(|()| writer.flush());
         if let Err(error) = done {
             // The body ends in an error, which makes the browser drop the file instead of
             // keeping half of it as if it were whole.
-            let _ = writer.sender.blocking_send(Err(error));
+            let _ = writer.send(Err(error));
         }
     });
     Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver))
@@ -201,6 +207,16 @@ pub(crate) fn streamed(
 pub(crate) struct ChannelWriter {
     sender: tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
     buffer: Vec<u8>,
+    patience: Duration,
+}
+
+impl ChannelWriter {
+    /// Hands one piece on, waiting at most `patience` for room. Only for a blocking thread.
+    fn send(&self, piece: std::io::Result<Bytes>) -> std::io::Result<()> {
+        tokio::runtime::Handle::current()
+            .block_on(self.sender.send_timeout(piece, self.patience))
+            .map_err(|_| std::io::Error::other("the person left or stopped reading"))
+    }
 }
 
 impl std::io::Write for ChannelWriter {
@@ -217,9 +233,7 @@ impl std::io::Write for ChannelWriter {
             return Ok(());
         }
         let chunk = Bytes::from(std::mem::take(&mut self.buffer));
-        self.sender
-            .blocking_send(Ok(chunk))
-            .map_err(|_| std::io::Error::other("the person left"))
+        self.send(Ok(chunk))
     }
 }
 
@@ -321,5 +335,31 @@ pub(super) async fn download_recordings(
             unavailable()
         }
         Err(_) => unavailable(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reader_that_stops_does_not_hold_the_writer() {
+        let (sender, _unread) = tokio::sync::mpsc::channel(1);
+        let written = tokio::task::spawn_blocking(move || {
+            let mut writer = ChannelWriter {
+                sender,
+                buffer: Vec::new(),
+                patience: Duration::from_millis(20),
+            };
+            // The first piece fits the channel, the second finds no room.
+            [writer.write_all(b"a"), writer.flush()]
+                .into_iter()
+                .collect::<std::io::Result<()>>()?;
+            writer.write_all(b"b")?;
+            writer.flush()
+        })
+        .await
+        .expect("the writer returns");
+        assert!(written.is_err());
     }
 }

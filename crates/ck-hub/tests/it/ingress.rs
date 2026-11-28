@@ -74,12 +74,22 @@ async fn hub(seen: Shared) -> String {
                         }
                         "/big" => vec![7_u8; BIG].into_response(),
                         // Says it accepted, and the connection ends before the answer does.
-                        "/api/v1/events" if cut_off => Response::builder()
-                            .header(header::CONTENT_LENGTH, "100")
-                            .body(Body::from_stream(tokio_stream::once(Err::<Bytes, _>(
-                                std::io::Error::other("cut"),
-                            ))))
-                            .expect("answer"),
+                        "/api/v1/events" if cut_off => {
+                            // The headers and a part reach the proxy before the connection ends.
+                            let (pieces, rest) = tokio::sync::mpsc::channel(1);
+                            tokio::spawn(async move {
+                                let part = Bytes::from_static(b"part");
+                                let _ = pieces.send(Ok(part)).await;
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                let _ = pieces.send(Err(std::io::Error::other("cut"))).await;
+                            });
+                            Response::builder()
+                                .header(header::CONTENT_LENGTH, "100")
+                                .body(Body::from_stream(
+                                    tokio_stream::wrappers::ReceiverStream::new(rest),
+                                ))
+                                .expect("answer")
+                        }
                         "/limited" => StatusCode::TOO_MANY_REQUESTS.into_response(),
                         "/cookies" => Response::builder()
                             .status(StatusCode::FOUND)
