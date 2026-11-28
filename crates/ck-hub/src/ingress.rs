@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -35,6 +35,8 @@ const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
 const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
 /// The largest body the Hub takes is a profile with its wallpaper, under 8 MiB.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// The most the Hub answers to a stick's report: the commands waiting for it.
+const MAX_REPORT_ANSWER_BYTES: u64 = 1024 * 1024;
 /// How long an answer may take to arrive once it has started: a zip of all a stick's recordings.
 const ANSWER_WAIT: Duration = Duration::from_secs(3600);
 /// How long a request may wait for room for its body, and then take to send it. A client that sends
@@ -158,11 +160,22 @@ impl Ingress {
         } else {
             self.run(request.body(body)?, wait, whole)?
         };
-        let (mut parts, answer) = answer.into_parts();
+        let (mut parts, mut answer) = answer.into_parts();
         strip(&mut parts.headers);
-        // Handed on as it arrives, so a large recording never sits in memory.
-        let mut answer = answer.into_reader();
-        let body = streamed(move |out| std::io::copy(&mut answer, out).map(|_| ()));
+        let body = if whole {
+            // A report's answer is read before it is trusted: one that never finishes means the Hub
+            // did not take the report, which is then queued.
+            Body::from(
+                answer
+                    .with_config()
+                    .limit(MAX_REPORT_ANSWER_BYTES)
+                    .read_to_vec()?,
+            )
+        } else {
+            // Handed on as it arrives, so a large recording never sits in memory.
+            let mut answer = answer.into_reader();
+            streamed(move |out| std::io::copy(&mut answer, out).map(|_| ()))
+        };
         Ok(Response::from_parts(parts, body))
     }
 
@@ -177,7 +190,9 @@ impl Ingress {
             request.timeout_global(Some(wait))
         } else {
             request
+                .timeout_resolve(Some(wait))
                 .timeout_connect(Some(wait))
+                .timeout_send_request(Some(wait))
                 .timeout_send_body(Some(wait))
                 .timeout_recv_response(Some(wait))
                 .timeout_recv_body(Some(ANSWER_WAIT))

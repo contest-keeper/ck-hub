@@ -45,6 +45,14 @@ async fn hub(seen: Shared) -> String {
                         .expect("seen")
                         .hub
                         .push((path.clone(), headers, body.len()));
+                    let cut_off =
+                        seen.lock()
+                            .expect("seen")
+                            .hub
+                            .last()
+                            .is_some_and(|(_, sent, _)| {
+                                sent.get("x-ck-stick").is_some_and(|id| id == "stick-cut")
+                            });
                     // What Azure answers for a Hub that is stopped.
                     let stopped =
                         seen.lock()
@@ -65,6 +73,13 @@ async fn hub(seen: Shared) -> String {
                             "late".into_response()
                         }
                         "/big" => vec![7_u8; BIG].into_response(),
+                        // Says it accepted, and the connection ends before the answer does.
+                        "/api/v1/events" if cut_off => Response::builder()
+                            .header(header::CONTENT_LENGTH, "100")
+                            .body(Body::from_stream(tokio_stream::once(Err::<Bytes, _>(
+                                std::io::Error::other("cut"),
+                            ))))
+                            .expect("answer"),
                         "/limited" => StatusCode::TOO_MANY_REQUESTS.into_response(),
                         "/cookies" => Response::builder()
                             .status(StatusCode::FOUND)
@@ -228,6 +243,12 @@ async fn everything_else_passes_through_as_it_is() {
         .body(Body::from("{}"))
         .expect("request");
     assert_eq!(send(&up, stopped).await.0, StatusCode::ACCEPTED);
+    let cut = Request::post("/api/v1/events")
+        .header("x-ck-stick", "stick-cut")
+        .header("x-ck-signature", "ab12")
+        .body(Body::from("{}"))
+        .expect("request");
+    assert_eq!(send(&up, cut).await.0, StatusCode::ACCEPTED);
     seen.lock().expect("seen").queue.clear();
 
     // The Hub takes longer than a stick waits: the report is queued.
