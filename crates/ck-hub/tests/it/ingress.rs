@@ -42,6 +42,20 @@ async fn hub(seen: Shared) -> String {
                         .expect("seen")
                         .hub
                         .push((path.clone(), headers, body.len()));
+                    // What Azure answers for a Hub that is stopped.
+                    let stopped =
+                        seen.lock()
+                            .expect("seen")
+                            .hub
+                            .last()
+                            .is_some_and(|(_, headers, _)| {
+                                headers
+                                    .get("x-ck-stick")
+                                    .is_some_and(|id| id == "stick-stopped")
+                            });
+                    if stopped {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
                     match path.as_str() {
                         "/slow" | "/api/v1/heartbeat" => {
                             tokio::time::sleep(Duration::from_secs(4)).await;
@@ -199,6 +213,14 @@ async fn everything_else_passes_through_as_it_is() {
     let limited = send(&up, report("/limited")).await;
     assert_eq!(limited.0, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(seen.lock().expect("seen").queue.len(), 0);
+
+    let stopped = Request::post("/api/v1/events")
+        .header("x-ck-stick", "stick-stopped")
+        .header("x-ck-signature", "ab12")
+        .body(Body::from("{}"))
+        .expect("request");
+    assert_eq!(send(&up, stopped).await.0, StatusCode::ACCEPTED);
+    seen.lock().expect("seen").queue.clear();
 
     // The Hub takes longer than a stick waits: the report is queued.
     assert_eq!(

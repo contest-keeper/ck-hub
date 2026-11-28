@@ -195,7 +195,7 @@ impl Ingress {
         let answer = self.send_on(method, target, headers, body, wait);
         let down = answer
             .as_ref()
-            .map_or(true, |answer| matches!(answer.status().as_u16(), 502..=504));
+            .map_or(true, |answer| !hub_answered(answer.status()));
         let unreachable = || (StatusCode::BAD_GATEWAY, "the Hub cannot be reached").into_response();
         if !report {
             return answer.unwrap_or_else(|_| unreachable());
@@ -240,6 +240,12 @@ impl Ingress {
             }
         }
     }
+}
+
+/// Whether this is something the Hub says to a report. Anything else means it did not take it: Azure
+/// answers 404 for a Hub that is stopped, and 502 to 504 for one that cannot be reached.
+fn hub_answered(status: StatusCode) -> bool {
+    status.is_success() || matches!(status.as_u16(), 400 | 401 | 409 | 413 | 429)
 }
 
 /// Drops the headers about the connection, the ones the sender names included.

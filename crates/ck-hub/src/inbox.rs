@@ -249,12 +249,11 @@ impl Inbox {
     }
 }
 
-/// A header of the answer. The queue returns a text property in double quotes.
+/// A header of the answer. The queue returns a text property as a JSON string, in which a `/` comes
+/// back as `\/`; anything that is not one is taken as it is.
 fn property(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.trim_matches('"').to_owned())
+    let value = headers.get(name)?.to_str().ok()?;
+    Some(serde_json::from_str(value).unwrap_or_else(|_| value.to_owned()))
 }
 
 /// Gives one message to the Hub. `Ok` means it is finished with: kept, already there, or never
@@ -274,7 +273,10 @@ fn deliver(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<(), String> {
         HEARTBEAT_PATH => hub.replay_heartbeat(stick, signature, body, received_at),
         EVENTS_PATH => hub.replay_event(stick, signature, body, received_at),
         _ => {
-            tracing::warn!("a queued message for an address the queue does not serve is dropped");
+            tracing::warn!(
+                path,
+                "a queued message for an address the queue does not serve is dropped"
+            );
             return Ok(());
         }
     };
