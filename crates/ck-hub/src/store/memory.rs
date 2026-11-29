@@ -1,7 +1,7 @@
 //! The in-memory [`Store`]: for the tests and for a Hub started without a database.
 
 use super::{
-    AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, EnrolledStick, Event,
+    AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest, EnrolledStick, Event,
     FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission, Member, Membership,
     Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering, Organization, Profile,
     ProfileSummary, Recording, Redemption, Removal, Role, SeenHeartbeat, Stick, StickHardware,
@@ -37,6 +37,7 @@ pub struct MemoryStore {
     hardware: Mutex<Vec<(String, StickHardware)>>,
     expected_configs: Mutex<HashMap<(String, StickId), String>>,
     profiles: Mutex<HashMap<(String, String), KeptProfile>>,
+    contests: Mutex<HashMap<(String, String), Contest>>,
     commands: Mutex<Vec<(String, StoredCommand)>>,
     /// Per code hash: the organization, what it was minted for and whether it is used.
     enrolment_codes: Mutex<HashMap<String, KeptCode>>,
@@ -1131,6 +1132,36 @@ impl Store for MemoryStore {
             .lock()
             .expect("profiles lock")
             .remove(&(organization.to_owned(), id.to_owned()))
+            .is_some())
+    }
+
+    fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {
+        self.contests.lock().expect("contests lock").insert(
+            (organization.to_owned(), contest.name.clone()),
+            contest.clone(),
+        );
+        Ok(())
+    }
+
+    fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
+        let mut all: Vec<Contest> = self
+            .contests
+            .lock()
+            .expect("contests lock")
+            .iter()
+            .filter(|((owner, _), _)| owner == organization)
+            .map(|(_, contest)| contest.clone())
+            .collect();
+        all.sort_by_key(|c| (c.name.to_lowercase(), c.name.clone()));
+        Ok(all)
+    }
+
+    fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .contests
+            .lock()
+            .expect("contests lock")
+            .remove(&(organization.to_owned(), name.to_owned()))
             .is_some())
     }
 

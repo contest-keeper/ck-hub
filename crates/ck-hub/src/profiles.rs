@@ -155,6 +155,64 @@ impl Hub {
             .map_err(|e| unavailable(&e))
     }
 
+    /// A profile as the Hub page shows it: as kept, so the Wi-Fi password is neither decrypted nor
+    /// sent, not even in its encrypted form.
+    pub fn profile_view(
+        &self,
+        organization: &str,
+        id: &str,
+    ) -> Result<Option<Profile>, StoreError> {
+        let mut profile = self.store.profile(organization, id)?;
+        if let Some(profile) = &mut profile
+            && let Some(wifi) = wifi_of(&mut profile.settings)
+        {
+            wifi.remove(SEALED);
+            wifi.remove("password");
+        }
+        Ok(profile)
+    }
+
+    /// Changes the name and settings of a profile that exists, and keeps its wallpaper, which the
+    /// page neither shows nor sends. The Wi-Fi password stays while the network stays the same.
+    pub fn edit_profile(
+        &self,
+        organization: &str,
+        id: &str,
+        name: &str,
+        settings: serde_json::Value,
+    ) -> Result<(), ProfileError> {
+        let wallpaper = self
+            .store
+            .profile_wallpaper(organization, id)
+            .map_err(|e| unavailable(&e))?
+            .map(|w| WallpaperInput {
+                name: w.name,
+                data_base64: STANDARD.encode(w.data),
+            });
+        if self
+            .store
+            .profile(organization, id)
+            .map_err(|e| unavailable(&e))?
+            .is_none()
+        {
+            return Err(ProfileError::Invalid("there is no such profile".to_owned()));
+        }
+        if !settings.is_object() {
+            return Err(ProfileError::Invalid(
+                "the settings are not an object".to_owned(),
+            ));
+        }
+        self.put_profile(
+            organization,
+            id,
+            ProfileInput {
+                name: name.to_owned(),
+                settings,
+                wallpaper,
+            },
+        )
+    }
+
     pub fn profiles(&self, organization: &str) -> Result<Vec<ProfileSummary>, StoreError> {
         self.store.profiles(organization)
     }

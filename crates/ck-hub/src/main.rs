@@ -11,8 +11,8 @@ use ck_crypto::ConfigSigningKey;
 use ck_hub::{
     AcsMailer, AzureBlobs, CodeforcesClient, ConsoleMailer, CreateUserError, DEFAULT_POOL_SIZE,
     DEFAULT_RETENTION_DAYS, Delegation, Download, Hub, JudgeKind, MIN_PASSWORD_LENGTH, Mailer,
-    MemoryStore, NewStick, OrganizationError, Pages, PasswordCost, PostgresStore, RegisterError,
-    Registry, Role, StorageImages, Store, StoreError, VjudgeClient, add_member,
+    MemoryStore, NewStick, OrganizationError, PasswordCost, PostgresStore, RegisterError, Registry,
+    Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
     create_organization, create_user, register_sticks, router,
 };
 use ck_hub::{Inbox, Ingress, ingress_router};
@@ -543,6 +543,7 @@ fn mailer_from(args: &ServeArgs) -> Result<Option<MailSetup>, String> {
     Ok(Some((mailer, url.clone())))
 }
 
+#[allow(clippy::too_many_lines)] // the start-up steps in order read best in one place
 async fn run(args: ServeArgs) -> Result<(), String> {
     // Checked first, so wrong mail settings stop the program before it connects to anything.
     let mailer = mailer_from(&args)?;
@@ -590,8 +591,10 @@ async fn run(args: ServeArgs) -> Result<(), String> {
             "no database and no --registry: the Hub knows no stick and refuses every heartbeat"
         );
     }
-    start_contest_watchers(&store, &args.codeforces, &args.vjudge).await?;
-    let mut hub = Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc));
+    let watchers = round_watchers(&store, &args.codeforces);
+    start_contest_watchers(&watchers, &store, &args.codeforces, &args.vjudge).await?;
+    let mut hub =
+        Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc)).with_watchers(watchers);
     if let Some(account) = &args.download.download_account {
         let (download, recordings) = storage_containers(&args.download, account)?;
         hub = hub
@@ -793,75 +796,65 @@ fn start_archive_purge(hub: &Arc<Hub>) {
     }
 }
 
-/// Follows the Codeforces and `VJudge` contests the Hub was told about.
+/// The watchers of the contests' rounds. Public contests need no key; a configured key and secret
+/// are used for gyms and group contests.
+fn round_watchers(store: &Arc<dyn Store>, codeforces: &CodeforcesArgs) -> Arc<Watchers> {
+    let credentials = codeforces
+        .codeforces_key
+        .clone()
+        .zip(codeforces.codeforces_secret.clone());
+    Arc::new(Watchers::new(
+        Arc::clone(store),
+        Box::new(move |kind| match kind {
+            JudgeKind::Codeforces => Box::new(CodeforcesClient::new(
+                "https://codeforces.com",
+                credentials.clone(),
+            )),
+            JudgeKind::Vjudge => Box::new(VjudgeClient::new("https://vjudge.net")),
+        }),
+    ))
+}
+
+/// Follows the Codeforces and `VJudge` rounds the Hub was told about by flag, and those of the
+/// stored contests. A round both name gets one poller.
 async fn start_contest_watchers(
+    watchers: &Arc<Watchers>,
     store: &Arc<dyn Store>,
     codeforces: &CodeforcesArgs,
     vjudge: &VjudgeArgs,
 ) -> Result<(), String> {
-    if let (Some(contest), Some(slug)) = (
-        codeforces.codeforces_contest,
-        &codeforces.codeforces_organization,
-    ) {
-        let credentials = codeforces
-            .codeforces_key
-            .clone()
-            .zip(codeforces.codeforces_secret.clone());
-        let client = CodeforcesClient::new("https://codeforces.com", credentials);
-        start_watcher(
-            store,
-            slug,
-            JudgeKind::Codeforces,
-            contest,
-            Box::new(client),
-        )
-        .await?;
-    }
-    if let (Some(contest), Some(slug)) = (vjudge.vjudge_contest, &vjudge.vjudge_organization) {
-        let client = VjudgeClient::new("https://vjudge.net");
-        start_watcher(store, slug, JudgeKind::Vjudge, contest, Box::new(client)).await?;
-    }
-    Ok(())
-}
-
-/// Follows a contest of a judge on a thread of its own, because the store and the HTTP client
-/// block. A Codeforces key and secret are never logged.
-async fn start_watcher(
-    store: &Arc<dyn Store>,
-    slug: &str,
-    kind: JudgeKind,
-    contest: u64,
-    client: Box<dyn Pages + Send>,
-) -> Result<(), String> {
-    let lookup = Arc::clone(store);
-    let wanted = slug.to_owned();
-    let organization = tokio::task::spawn_blocking(move || lookup.organization_by_slug(&wanted))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no organization {slug} for the {} contest", kind.label()))?;
     let store = Arc::clone(store);
-    std::thread::Builder::new()
-        .name(kind.key().into())
-        .spawn(move || {
-            ck_hub::watch(
-                &*client,
-                &*store,
-                &organization.id,
-                kind,
-                contest,
-                Duration::from_secs(30),
-                Duration::from_secs(600),
-            );
-        })
-        .map_err(|e| e.to_string())?;
-    tracing::info!(
-        contest,
-        organization = slug,
-        "following the {} contest",
-        kind.label()
-    );
-    Ok(())
+    let watchers = Arc::clone(watchers);
+    let flags = [
+        (
+            JudgeKind::Codeforces,
+            codeforces.codeforces_contest,
+            &codeforces.codeforces_organization,
+        ),
+        (
+            JudgeKind::Vjudge,
+            vjudge.vjudge_contest,
+            &vjudge.vjudge_organization,
+        ),
+    ]
+    .map(|(kind, round, slug)| (kind, round, slug.clone()));
+    tokio::task::spawn_blocking(move || {
+        for (kind, round, slug) in flags {
+            let (Some(round), Some(slug)) = (round, slug) else {
+                continue;
+            };
+            let organization = store
+                .organization_by_slug(&slug)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| {
+                    format!("no organization {slug} for the {} contest", kind.label())
+                })?;
+            watchers.follow(&organization.id, kind, round, true);
+        }
+        watchers.sync_all().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM, which is what `docker stop` sends.

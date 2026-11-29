@@ -962,8 +962,288 @@ function keepFocus(draw, goto) {
 }
 
 function render(goto) {
-  keepFocus(drawSticks, goto);
+  keepFocus(() => { drawSticks(); drawContests(); drawProfiles(); }, goto);
 }
+
+// Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
+let contests = [];
+let contestsLoaded = false;
+const isAdmin = () => myRole === "owner" || myRole === "admin";
+const contestUrl = (name) => "/api/v1/orgs/" + encodeURIComponent(org) + "/contests" + (name === undefined ? "" : "/" + encodeURIComponent(name));
+
+// Both loaders say whether they got an answer for the organization that is still selected.
+async function loadContests() {
+  const asked = org;
+  try {
+    const response = await fetch(contestUrl(), { cache: "no-store" });
+    if (!response.ok) return false;
+    const list = await response.json();
+    if (asked === org) contests = list;
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+// Saves go one after the other, and each builds its body from the contest as it is when its turn
+// comes, so two quick edits cannot put an older default profile or round list back.
+let contestSaves = Promise.resolve();
+function saveContest(name, change) {
+  const asked = org;
+  contestSaves = contestSaves.then(async () => {
+    // An edit queued in one organization must never be sent to another one selected meanwhile.
+    const message = document.getElementById("contest-msg");
+    if (asked !== org) {
+      message.textContent = "An edit was not saved because another organization was selected.";
+      return false;
+    }
+    const next = change(contests.find((c) => c.name === name));
+    if (!next) return false;
+    const response = await fetch(contestUrl(name), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      message.textContent = body.error || "The contest could not be saved (HTTP " + response.status + ").";
+      return false;
+    }
+    message.textContent = "";
+    // Kept at once, so a queued edit builds on this one even when the reload below fails.
+    // Only while the organization it was saved in is still the one shown.
+    if (asked === org) contests = [...contests.filter((c) => c.name !== name), next];
+    await loadContests();
+    render();
+    return true;
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub cannot be reached."; return false; });
+  return contestSaves;
+}
+
+// Profiles: seen and edited here; made in Keeper Forge. Only admins can read them.
+let profiles = [];
+let editingProfile = null;
+const profileUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/profiles" + (id ? "/" + encodeURIComponent(id) : "");
+
+async function loadProfiles() {
+  if (!isAdmin()) { profiles = []; return true; }
+  const asked = org;
+  try {
+    const response = await fetch(profileUrl(), { cache: "no-store" });
+    if (!response.ok) return false;
+    const list = await response.json();
+    if (asked === org) profiles = list;
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+const PLATFORM_CHOICES = ["kilonova", "codeforces", "vjudge", "other"];
+const RECORDING_CHOICES = ["off", "snapshots", "low", "standard"];
+
+function profileField(label, input) {
+  const wrap = el("div", "field");
+  const text = el("label", "", label);
+  input.id = input.id || "pf-" + label.replace(/\W+/g, "-").toLowerCase();
+  text.htmlFor = input.id;
+  wrap.append(text, input);
+  return wrap;
+}
+
+function choice(values, current) {
+  const select = el("select", "input");
+  for (const value of values) select.appendChild(new Option(value, value, false, value === current));
+  return select;
+}
+
+// Only the main fields are shown; whatever else the settings hold is sent back as it was.
+function profileForm(profile) {
+  const settings = profile.settings;
+  // An older profile may keep the contest as plain text: then only its name is edited, as text.
+  const plainContest = typeof settings.contest === "string";
+  const contest = plainContest ? { name: settings.contest } : settings.contest || (settings.contest = {});
+  const recording = settings.recording || (settings.recording = {});
+  const name = el("input", "input"); name.value = profile.name;
+  const contestName = el("input", "input"); contestName.value = contest.name || "";
+  const platform = choice(PLATFORM_CHOICES, contest.platform || "kilonova");
+  const round = el("input", "input"); round.value = contest.contest_id || "";
+  const team = el("input", "input"); team.value = settings.team || "";
+  const site = el("input", "input"); site.value = settings.site || "";
+  const domains = el("input", "input"); domains.value = (settings.allowed_domains || []).join(", ");
+  const mode = choice(RECORDING_CHOICES, recording.mode || "off");
+  const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
+  const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
+  const form = el("form", "grid2");
+  form.append(
+    profileField("Profile name", name), profileField("Contest name", contestName),
+    ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
+    profileField("Team", team), profileField("Site", site),
+    profileField("Allowed sites, comma separated", domains), profileField("Recording", mode),
+    profileField("Wi-Fi network name", ssid), profileField("Block Bluetooth", bluetooth),
+  );
+  const save = el("button", "btn pri", "Save profile");
+  const cancel = el("button", "btn", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { editRequest += 1; editingProfile = null; render(); });
+  form.append(save, cancel);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (plainContest) {
+      settings.contest = contestName.value.trim();
+    } else {
+      contest.name = contestName.value.trim();
+      contest.platform = platform.value;
+      contest.contest_id = round.value.trim();
+    }
+    settings.team = team.value.trim();
+    settings.site = site.value.trim();
+    settings.allowed_domains = domains.value.split(",").map((d) => d.trim()).filter(Boolean);
+    recording.mode = mode.value;
+    settings.block_bluetooth = bluetooth.checked;
+    if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
+    const response = await fetch(profileUrl(profile.id) + "/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.value.trim(), settings }),
+    });
+    const message = document.getElementById("profile-msg");
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      message.textContent = body.error || "The profile could not be saved (HTTP " + response.status + ").";
+      return;
+    }
+    message.textContent = "";
+    editingProfile = null;
+    await loadProfiles();
+    render();
+  });
+  return form;
+}
+
+let editRequest = 0;
+async function editProfile(id) {
+  const mine = ++editRequest;
+  const response = await fetch(profileUrl(id), { cache: "no-store" });
+  // An answer to an earlier Edit click must not replace the form opened since.
+  if (mine !== editRequest) return;
+  if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded."; return; }
+  const loaded = await response.json();
+  if (mine !== editRequest) return;
+  editingProfile = loaded;
+  document.getElementById("profiles").replaceChildren();
+  render();
+}
+
+function drawProfiles() {
+  const box = document.getElementById("profiles");
+  const card = document.getElementById("profiles-card");
+  card.hidden = !isAdmin() || !profiles.length;
+  // A redraw every few seconds must not throw away what the admin typed, even after the focus left a field.
+  if (editingProfile && box.querySelector("form")) return;
+  box.replaceChildren(...profiles.map((profile) => {
+    if (editingProfile && editingProfile.id === profile.id) return profileForm(editingProfile);
+    const row = el("div", "row");
+    const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
+    row.append(el("b", "", profile.name), el("span", "muted", users.length ? "default of " + users.join(", ") : "not a default"), el("span", "grow"));
+    const edit = el("button", "btn sm", "Edit");
+    edit.type = "button";
+    edit.addEventListener("click", () => editProfile(profile.id));
+    row.appendChild(edit);
+    return row;
+  }));
+}
+
+function contestCard(contest) {
+  const card = el("div", "card well stack");
+  const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
+  const head = el("div", "row");
+  head.appendChild(el("h3", "", contest.name));
+  head.appendChild(el("span", "muted", members.length + " sticks, " + members.filter((s) => s.online).length + " online"));
+  head.appendChild(el("span", "grow"));
+  if (isAdmin()) {
+    const del = el("button", "btn sm", "Delete contest");
+    del.type = "button";
+    del.addEventListener("click", async () => {
+      await fetch(contestUrl(contest.name), { method: "DELETE" });
+      await loadContests();
+      render();
+    });
+    head.appendChild(del);
+  }
+  card.appendChild(head);
+  const known = profiles.find((p) => p.id === contest.default_profile_id);
+  if (isAdmin()) {
+    const pick = el("select", "input");
+    pick.setAttribute("aria-label", "Default profile");
+    pick.appendChild(new Option("No default profile", ""));
+    for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
+    pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
+    card.appendChild(pick);
+  } else if (contest.default_profile_id) {
+    card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
+  }
+  const list = el("p", "");
+  list.textContent = members.length ? members.map((s) => (s.team || s.stick_id) + (s.online ? "" : " (offline)")).join(", ") : "No sticks yet. Set this name as the contest when you write a stick.";
+  card.appendChild(list);
+  for (const round of contest.rounds) {
+    const row = el("div", "stack");
+    const top = el("div", "row");
+    top.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
+    if (isAdmin()) {
+      const drop = el("button", "btn sm", "Remove round");
+      drop.type = "button";
+      drop.addEventListener("click", () => saveContest(contest.name, (c) => c && ({ ...c, rounds: c.rounds.filter((r) => !(r.judge === round.judge && r.round_id === round.round_id)) })));
+      top.appendChild(drop);
+    }
+    row.appendChild(top);
+    row.appendChild(contestPanel(round.round_id, round.judge));
+    card.appendChild(row);
+  }
+  if (isAdmin()) {
+    const form = el("form", "row");
+    const judge = el("select", "input");
+    for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
+    const id = el("input", "input");
+    id.type = "number";
+    id.min = "1";
+    id.required = true;
+    id.placeholder = "Round number";
+    id.setAttribute("aria-label", "Round number");
+    const add = el("button", "btn sm", "Add round");
+    form.append(judge, id, add);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const added = { judge: judge.value, round_id: Number(id.value) };
+      saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
+    });
+    card.appendChild(form);
+  }
+  return card;
+}
+
+function drawContests() {
+  const box = document.getElementById("contests");
+  // A redraw every few seconds must not throw away what the admin is typing.
+  const active = document.activeElement;
+  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
+  box.replaceChildren(...contests.map(contestCard));
+  document.getElementById("contest-form").hidden = !isAdmin();
+  document.getElementById("contests-card").hidden = !contests.length && !isAdmin();
+}
+
+document.getElementById("contest-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("contest-name");
+  const name = input.value.trim();
+  // The same PUT replaces a contest, so a name already used must not send an empty one over it.
+  if (contests.some((c) => c.name === name)) {
+    document.getElementById("contest-msg").textContent = "There is already a contest with this name.";
+    return;
+  }
+  // The name stays in the box when the contest was not saved.
+  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] }) && input.value.trim() === name) input.value = "";
+});
 
 // Escape closes an open confirmation in the stick details or people list and restores focus.
 document.addEventListener("keydown", (event) => {
@@ -1552,6 +1832,13 @@ async function refresh() {
     if (!response.ok) throw new Error("HTTP " + response.status);
     sticks = await response.json();
     if (myGen !== navGen) return;
+    // Marked loaded only when both answered, so a failure is tried again by the next refresh.
+    if (!contestsLoaded) {
+      const asked = org;
+      const loaded = (await loadProfiles()) && (await loadContests());
+      // An organization switched meanwhile has its own load to make.
+      if (asked === org) contestsLoaded = loaded;
+    }
     refreshFailed = false;
     render();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
@@ -1566,6 +1853,10 @@ async function refresh() {
 
 document.getElementById("org").addEventListener("change", (event) => {
   org = event.target.value;
+  contests = [];
+  profiles = [];
+  editingProfile = null;
+  contestsLoaded = false;
   confirmingMember = null;
   peopleData = null;
   navGen += 1;

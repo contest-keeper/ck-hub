@@ -35,6 +35,7 @@ use crate::store::{Membership, Role};
 
 mod accounts;
 mod commands;
+mod contests;
 mod downloads;
 mod enrolment;
 mod organizations;
@@ -49,6 +50,7 @@ use accounts::{
     password_reset_confirm, sign_up, verify_email,
 };
 use commands::{commands_of, one_command, send_command_in};
+use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
 };
@@ -60,7 +62,10 @@ use organizations::{
     accept_invitation, invitations_of, invite, members_of, remove_member, revoke_invitation,
     staff_create_organization, staff_organizations,
 };
-use profiles::{list_profiles, profile_wallpaper, read_profile, remove_profile, save_profile};
+use profiles::{
+    edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
+    remove_profile, save_profile,
+};
 use recordings::{
     complete_upload, download_recordings, put_chunk, recordings_of, start_upload, upload_status,
     view_recording,
@@ -183,6 +188,14 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/contests/{contest}/submissions",
             get(contest_submissions_of),
         )
+        // `{contest}` above is a judge's round number; here it is the contest's name.
+        .route("/api/v1/orgs/{slug}/contests", get(contests_of))
+        .route(
+            "/api/v1/orgs/{slug}/contests/{name}",
+            axum::routing::put(save_contest)
+                .layer(DefaultBodyLimit::max(MAX_CONTEST_BODY_BYTES))
+                .delete(remove_contest),
+        )
         .route("/api/v1/orgs/{slug}/sticks/{id}/network", get(network_of))
         .route("/api/v1/orgs/{slug}/members", get(members_of))
         .route(
@@ -202,6 +215,13 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/forge/pairings", post(pairing_start))
         .route("/api/v1/forge/pairings/poll", post(pairing_poll))
         .route("/api/v1/forge/pairings/answer", post(pairing_answer))
+        .route("/api/v1/orgs/{slug}/profiles", get(profiles_in))
+        .route("/api/v1/orgs/{slug}/profiles/{id}", get(profile_in))
+        .route(
+            "/api/v1/orgs/{slug}/profiles/{id}/settings",
+            axum::routing::put(edit_profile_in)
+                .layer(DefaultBodyLimit::max(MAX_SETTINGS_BYTES + 4096)),
+        )
         .route("/api/v1/profiles", get(list_profiles))
         .route(
             "/api/v1/profiles/{id}",

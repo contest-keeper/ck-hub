@@ -1,7 +1,8 @@
 //! Follows a contest on the judge and keeps what it reports.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
@@ -60,12 +61,17 @@ struct Scan<'a> {
     pause: Duration,
     /// Read to the oldest page even when a page has nothing new.
     full: bool,
+    /// When set, the pass ends between pages: a removed round must not keep reading for minutes.
+    stop: Option<&'a AtomicBool>,
 }
 
 fn scan(job: &Scan) -> Result<usize, WatchError> {
     let mut total = 0;
     let mut from = 1;
     loop {
+        if job.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Ok(total);
+        }
         let page = job.client.page(job.contest_id, from, job.page_size)?;
         let added = job.store.add_judge_submissions(
             job.organization,
@@ -82,7 +88,10 @@ fn scan(job: &Scan) -> Result<usize, WatchError> {
             return Ok(total);
         }
         from += job.page_size;
-        sleep(job.pause);
+        match job.stop {
+            Some(stop) => sleep_unless_stopped(job.pause, stop),
+            None => sleep(job.pause),
+        }
     }
 }
 
@@ -114,6 +123,7 @@ pub fn poll_once(
         page_size,
         pause,
         full: false,
+        stop: None,
     })
 }
 
@@ -140,10 +150,19 @@ pub fn backfill(
         page_size,
         pause,
         full: true,
+        stop: None,
     })
 }
 
-/// Polls forever: every `interval`, and after a failure the wait doubles up to `max_wait`, then
+/// Sleeps `wait`, but wakes within a second of `stop` being set.
+fn sleep_unless_stopped(wait: Duration, stop: &AtomicBool) {
+    let end = Instant::now() + wait;
+    while !stop.load(Ordering::Relaxed) && Instant::now() < end {
+        sleep(Duration::from_secs(1).min(end - Instant::now()));
+    }
+}
+
+/// Polls until `stop` is set: every `interval`, and after a failure the wait doubles up to `max_wait`, then
 /// goes back to `interval` after a success. A failure is logged without the request, which
 /// carries the API key.
 pub fn run(
@@ -152,23 +171,25 @@ pub fn run(
     organization: &str,
     judge: JudgeKind,
     contest_id: u64,
-    interval: Duration,
-    max_wait: Duration,
+    (interval, max_wait): (Duration, Duration),
+    stop: &AtomicBool,
 ) {
     let mut wait = interval;
     // The first poll, and the one after a failure, read every page.
     let mut caught_up = false;
-    loop {
-        let poll = if caught_up { poll_once } else { backfill };
-        match poll(
+    while !stop.load(Ordering::Relaxed) {
+        let result = scan(&Scan {
             client,
             store,
             organization,
             judge,
             contest_id,
-            100,
-            Duration::from_secs(2),
-        ) {
+            page_size: 100,
+            pause: Duration::from_secs(2),
+            full: !caught_up,
+            stop: Some(stop),
+        });
+        match result {
             Ok(new) => {
                 tracing::info!(contest_id, new, judge = judge.key(), "polled the judge");
                 wait = interval;
@@ -180,6 +201,6 @@ pub fn run(
                 caught_up = false;
             }
         }
-        sleep(wait);
+        sleep_unless_stopped(wait, stop);
     }
 }

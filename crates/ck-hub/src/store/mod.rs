@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::commands::{CommandState, StoredCommand, settled};
@@ -552,6 +552,15 @@ pub trait Store: Send + Sync {
     /// Returns whether there was such a profile.
     fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError>;
 
+    /// Keeps a contest of the organization, replacing the one with the same name.
+    fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError>;
+
+    /// The organization's contests, by name.
+    fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError>;
+
+    /// Returns whether there was such a contest.
+    fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError>;
+
     /// Keeps a signed command of the organization for its stick to pick up.
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError>;
 
@@ -676,6 +685,21 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Recording>, StoreError>;
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
+}
+
+/// One round of a judge a contest follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Round {
+    pub judge: crate::JudgeKind,
+    pub round_id: u64,
+}
+
+/// A contest of an organization. Its sticks are those whose `contest` text is its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contest {
+    pub name: String,
+    pub default_profile_id: Option<String>,
+    pub rounds: Vec<Round>,
 }
 
 /// A picture kept with a profile.

@@ -18,7 +18,7 @@ pub struct JudgeSubmission {
 
 /// A judge the Hub follows. Contest numbers repeat between judges, so everything that is kept or
 /// compared is told apart by this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JudgeKind {
     Codeforces,

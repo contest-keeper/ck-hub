@@ -16,8 +16,8 @@ use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
 
 use crate::recordings::{Kind, Recording};
 use crate::store::{
-    BootSpan, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization, Profile,
-    ProfileSummary, Removal, Role, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
+    BootSpan, Contest, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization,
+    Profile, ProfileSummary, Removal, Role, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
     StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
