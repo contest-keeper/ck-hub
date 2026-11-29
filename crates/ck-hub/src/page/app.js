@@ -992,10 +992,13 @@ function saveContest(name, change) {
   const asked = org;
   contestSaves = contestSaves.then(async () => {
     // An edit queued in one organization must never be sent to another one selected meanwhile.
-    if (asked !== org) return;
     const message = document.getElementById("contest-msg");
+    if (asked !== org) {
+      message.textContent = "An edit was not saved because another organization was selected.";
+      return false;
+    }
     const next = change(contests.find((c) => c.name === name));
-    if (!next) return;
+    if (!next) return false;
     const response = await fetch(contestUrl(name), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1004,12 +1007,13 @@ function saveContest(name, change) {
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       message.textContent = body.error || "The contest could not be saved (HTTP " + response.status + ").";
-      return;
+      return false;
     }
     message.textContent = "";
     await loadContests();
     render();
-  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub cannot be reached."; });
+    return true;
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub cannot be reached."; return false; });
   return contestSaves;
 }
 
@@ -1228,8 +1232,8 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
     document.getElementById("contest-msg").textContent = "There is already a contest with this name.";
     return;
   }
-  await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] });
-  input.value = "";
+  // The name stays in the box when the contest was not saved.
+  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] })) input.value = "";
 });
 
 // Escape closes an open confirmation in the stick details or people list and restores focus.
