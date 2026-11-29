@@ -1,11 +1,15 @@
 //! Recordings: the upload protocol sticks use and the links organizers watch them from.
 
 use std::io::Write as _;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Query;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use serde::Deserialize;
+use tokio_stream::Stream;
 
 use super::{
     Access, Arc, Bytes, CACHE_CONTROL, CHUNK_BYTES, HeaderMap, Hub, IntoResponse, Json, Path,
@@ -18,7 +22,7 @@ use super::{
 pub(super) static CHUNKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// How long one chunk's body may take to arrive once its slot is held.
-pub(super) const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const BODY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Header that carries the SHA-256 of a chunk.
 pub(super) const CHUNK_SHA_HEADER: &str = "x-ck-chunk-sha256";
@@ -176,29 +180,79 @@ pub(super) async fn show_recordings(hub: Arc<Hub>, access: Access, id: String) -
 /// waits for it to catch up.
 const STREAM_BUFFER_CHUNKS: usize = 4;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// How long a person may take nothing before the download is given up. Each stalled one holds a
+/// blocking thread, which other requests need.
+const STALLED_AFTER: Duration = Duration::from_secs(120);
 
 /// A body filled by `fill` on a blocking thread, a piece at a time, so a big recording never sits
-/// in memory. When the person closes the page the next write fails and `fill` stops.
-fn streamed(fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send + 'static) -> Body {
-    let (sender, receiver) = tokio::sync::mpsc::channel(STREAM_BUFFER_CHUNKS);
+/// in memory. When the person closes the page, or takes nothing for [`STALLED_AFTER`], the next
+/// write fails and `fill` stops.
+pub(crate) fn streamed(
+    fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send + 'static,
+) -> Body {
+    streamed_within(STALLED_AFTER, fill)
+}
+
+fn streamed_within(
+    patience: Duration,
+    fill: impl FnOnce(&mut ChannelWriter) -> std::io::Result<()> + Send + 'static,
+) -> Body {
+    let (sender, pieces) = tokio::sync::mpsc::channel(STREAM_BUFFER_CHUNKS);
+    // Apart from the pieces: there may be no room among them when it has to be said.
+    let (failed, failure) = tokio::sync::oneshot::channel();
     tokio::task::spawn_blocking(move || {
         let mut writer = ChannelWriter {
             sender,
             buffer: Vec::with_capacity(STREAM_CHUNK_BYTES),
+            patience,
         };
-        let done = fill(&mut writer).and_then(|()| writer.flush());
-        if let Err(error) = done {
-            // The body ends in an error, which makes the browser drop the file instead of
-            // keeping half of it as if it were whole.
-            let _ = writer.sender.blocking_send(Err(error));
+        if let Err(error) = fill(&mut writer).and_then(|()| writer.flush()) {
+            // Said while the pieces are still open, so the body cannot end before it knows.
+            let _ = failed.send(error);
         }
     });
-    Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver))
+    Body::from_stream(Pieces {
+        pieces,
+        failure: Some(failure),
+    })
 }
 
-struct ChannelWriter {
-    sender: tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+/// The pieces of a body, then the failure if there was one: the body ends in an error, which makes
+/// the browser drop the file instead of keeping half of it as if it were whole.
+struct Pieces {
+    pieces: tokio::sync::mpsc::Receiver<Bytes>,
+    failure: Option<tokio::sync::oneshot::Receiver<std::io::Error>>,
+}
+
+impl Stream for Pieces {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(piece) = ready!(self.pieces.poll_recv(context)) {
+            return Poll::Ready(Some(Ok(piece)));
+        }
+        let Some(failure) = self.failure.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let failure = ready!(Pin::new(failure).poll(context));
+        self.failure = None;
+        Poll::Ready(failure.ok().map(Err))
+    }
+}
+
+pub(crate) struct ChannelWriter {
+    sender: tokio::sync::mpsc::Sender<Bytes>,
     buffer: Vec<u8>,
+    patience: Duration,
+}
+
+impl ChannelWriter {
+    /// Hands one piece on, waiting at most `patience` for room. Only for a blocking thread.
+    fn send(&self, piece: Bytes) -> std::io::Result<()> {
+        tokio::runtime::Handle::current()
+            .block_on(self.sender.send_timeout(piece, self.patience))
+            .map_err(|_| std::io::Error::other("the person left or stopped reading"))
+    }
 }
 
 impl std::io::Write for ChannelWriter {
@@ -215,9 +269,7 @@ impl std::io::Write for ChannelWriter {
             return Ok(());
         }
         let chunk = Bytes::from(std::mem::take(&mut self.buffer));
-        self.sender
-            .blocking_send(Ok(chunk))
-            .map_err(|_| std::io::Error::other("the person left"))
+        self.send(chunk)
     }
 }
 
@@ -319,5 +371,28 @@ pub(super) async fn download_recordings(
             unavailable()
         }
         Err(_) => unavailable(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reader_that_stalls_gets_an_error_and_never_a_short_file() {
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let body = streamed_within(Duration::from_millis(20), move |out| {
+            // More than there is room for while nobody reads.
+            let written = out
+                .write_all(&vec![1; 20 * STREAM_CHUNK_BYTES])
+                .and_then(|()| {
+                    (0..20).try_for_each(|_| out.write_all(&vec![1; STREAM_CHUNK_BYTES]))
+                });
+            let _ = done.send(written.is_err());
+            written
+        });
+        assert!(finished.await.expect("the writer gave up"));
+        // Read only now: what was queued arrives, then the failure.
+        assert!(axum::body::to_bytes(body, usize::MAX).await.is_err());
     }
 }

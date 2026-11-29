@@ -12,6 +12,9 @@ use ck_hub::{Hub, Inbox, Ingress, MemoryStore, Registry, ingress_router, router}
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
+/// More than the proxy could once pass on.
+const BIG: usize = 65 * 1024 * 1024;
+
 #[derive(Default)]
 struct Seen {
     /// What reached the stand-in Hub: path, headers and body size.
@@ -42,6 +45,14 @@ async fn hub(seen: Shared) -> String {
                         .expect("seen")
                         .hub
                         .push((path.clone(), headers, body.len()));
+                    let cut_off =
+                        seen.lock()
+                            .expect("seen")
+                            .hub
+                            .last()
+                            .is_some_and(|(_, sent, _)| {
+                                sent.get("x-ck-stick").is_some_and(|id| id == "stick-cut")
+                            });
                     // What Azure answers for a Hub that is stopped.
                     let stopped =
                         seen.lock()
@@ -60,6 +71,24 @@ async fn hub(seen: Shared) -> String {
                         "/slow" | "/api/v1/heartbeat" => {
                             tokio::time::sleep(Duration::from_secs(4)).await;
                             "late".into_response()
+                        }
+                        "/big" => vec![7_u8; BIG].into_response(),
+                        // Says it accepted, and the connection ends before the answer does.
+                        "/api/v1/events" if cut_off => {
+                            // The headers and a part reach the proxy before the connection ends.
+                            let (pieces, rest) = tokio::sync::mpsc::channel(1);
+                            tokio::spawn(async move {
+                                let part = Bytes::from_static(b"part");
+                                let _ = pieces.send(Ok(part)).await;
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                let _ = pieces.send(Err(std::io::Error::other("cut"))).await;
+                            });
+                            Response::builder()
+                                .header(header::CONTENT_LENGTH, "100")
+                                .body(Body::from_stream(
+                                    tokio_stream::wrappers::ReceiverStream::new(rest),
+                                ))
+                                .expect("answer")
                         }
                         "/limited" => StatusCode::TOO_MANY_REQUESTS.into_response(),
                         "/cookies" => Response::builder()
@@ -210,6 +239,10 @@ async fn everything_else_passes_through_as_it_is() {
     assert_eq!(seen.lock().expect("seen").hub[1].2, 4 * 1024 * 1024);
     let slow = Request::post("/slow").body(Body::empty()).expect("request");
     assert_eq!(&send(&up, slow).await.2[..], b"late");
+    let big = Request::get("/big").body(Body::empty()).expect("request");
+    let (status, headers, body) = send(&up, big).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, BIG));
+    assert_eq!(headers[header::CONTENT_LENGTH], BIG.to_string());
     let limited = send(&up, report("/limited")).await;
     assert_eq!(limited.0, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(seen.lock().expect("seen").queue.len(), 0);
@@ -220,6 +253,12 @@ async fn everything_else_passes_through_as_it_is() {
         .body(Body::from("{}"))
         .expect("request");
     assert_eq!(send(&up, stopped).await.0, StatusCode::ACCEPTED);
+    let cut = Request::post("/api/v1/events")
+        .header("x-ck-stick", "stick-cut")
+        .header("x-ck-signature", "ab12")
+        .body(Body::from("{}"))
+        .expect("request");
+    assert_eq!(send(&up, cut).await.0, StatusCode::ACCEPTED);
     seen.lock().expect("seen").queue.clear();
 
     // The Hub takes longer than a stick waits: the report is queued.
