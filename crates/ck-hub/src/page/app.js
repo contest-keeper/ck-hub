@@ -1011,7 +1011,8 @@ function saveContest(name, change) {
     }
     message.textContent = "";
     // Kept at once, so a queued edit builds on this one even when the reload below fails.
-    contests = [...contests.filter((c) => c.name !== name), next];
+    // Only while the organization it was saved in is still the one shown.
+    if (asked === org) contests = [...contests.filter((c) => c.name !== name), next];
     await loadContests();
     render();
     return true;
