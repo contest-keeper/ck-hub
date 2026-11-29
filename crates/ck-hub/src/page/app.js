@@ -989,7 +989,10 @@ async function loadContests() {
 // comes, so two quick edits cannot put an older default profile or round list back.
 let contestSaves = Promise.resolve();
 function saveContest(name, change) {
+  const asked = org;
   contestSaves = contestSaves.then(async () => {
+    // An edit queued in one organization must never be sent to another one selected meanwhile.
+    if (asked !== org) return;
     const message = document.getElementById("contest-msg");
     const next = change(contests.find((c) => c.name === name));
     if (!next) return;
