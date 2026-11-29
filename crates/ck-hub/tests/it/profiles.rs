@@ -75,6 +75,7 @@ async fn cookie_for(app: &Router, who: &str) -> String {
 }
 
 struct Answer {
+    cache_control: Option<String>,
     status: StatusCode,
     content_type: Option<String>,
     bytes: Vec<u8>,
@@ -104,6 +105,10 @@ async fn send(
         .await
         .expect("response");
     let status = response.status();
+    let cache_control = response
+        .headers()
+        .get("cache-control")
+        .map(|v| v.to_str().expect("text").to_owned());
     let content_type = response
         .headers()
         .get("content-type")
@@ -116,6 +121,7 @@ async fn send(
         .to_bytes()
         .to_vec();
     Answer {
+        cache_control,
         status,
         content_type,
         bytes,
@@ -544,6 +550,7 @@ async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wif
     )
     .await;
     assert_eq!(shown.json()["settings"]["wifi"], json!({ "ssid": "venue" }));
+    assert_eq!(shown.cache_control.as_deref(), Some("private, no-store"));
     assert!(!String::from_utf8_lossy(&shown.bytes).contains("hunter2"));
 
     let edit = |who: &str, id: &str, org: &str| {

@@ -175,13 +175,16 @@ pub(super) async fn profiles_in(
         Err(reason) => return denied(reason),
     };
     match tokio::task::spawn_blocking(move || hub.profiles(&access.organization.id)).await {
-        Ok(Ok(profiles)) => Json(
-            profiles
-                .into_iter()
-                .map(|p| json!({ "id": p.id, "name": p.name, "updated_at": rfc3339(p.updated_at) }))
-                .collect::<Vec<_>>(),
+        Ok(Ok(profiles)) => (
+            [(CACHE_CONTROL, "private, no-store")],
+            Json(
+                profiles
+                    .into_iter()
+                    .map(|p| json!({ "id": p.id, "name": p.name, "updated_at": rfc3339(p.updated_at) }))
+                    .collect::<Vec<_>>(),
+            ),
         )
-        .into_response(),
+            .into_response(),
         _ => unavailable(),
     }
 }
@@ -197,13 +200,17 @@ pub(super) async fn profile_in(
     };
     match tokio::task::spawn_blocking(move || hub.profile_view(&access.organization.id, &id)).await
     {
-        Ok(Ok(Some(p))) => Json(json!({
-            "id": p.id,
-            "name": p.name,
-            "settings": p.settings,
-            "updated_at": rfc3339(p.updated_at),
-        }))
-        .into_response(),
+        // A profile holds the venue network and team details: never kept by a cache.
+        Ok(Ok(Some(p))) => (
+            [(CACHE_CONTROL, "private, no-store")],
+            Json(json!({
+                "id": p.id,
+                "name": p.name,
+                "settings": p.settings,
+                "updated_at": rfc3339(p.updated_at),
+            })),
+        )
+            .into_response(),
         Ok(Ok(None)) => no_such_profile(),
         _ => unavailable(),
     }

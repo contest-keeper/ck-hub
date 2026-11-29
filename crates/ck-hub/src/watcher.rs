@@ -61,12 +61,17 @@ struct Scan<'a> {
     pause: Duration,
     /// Read to the oldest page even when a page has nothing new.
     full: bool,
+    /// When set, the pass ends between pages: a removed round must not keep reading for minutes.
+    stop: Option<&'a AtomicBool>,
 }
 
 fn scan(job: &Scan) -> Result<usize, WatchError> {
     let mut total = 0;
     let mut from = 1;
     loop {
+        if job.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Ok(total);
+        }
         let page = job.client.page(job.contest_id, from, job.page_size)?;
         let added = job.store.add_judge_submissions(
             job.organization,
@@ -83,7 +88,10 @@ fn scan(job: &Scan) -> Result<usize, WatchError> {
             return Ok(total);
         }
         from += job.page_size;
-        sleep(job.pause);
+        match job.stop {
+            Some(stop) => sleep_unless_stopped(job.pause, stop),
+            None => sleep(job.pause),
+        }
     }
 }
 
@@ -115,6 +123,7 @@ pub fn poll_once(
         page_size,
         pause,
         full: false,
+        stop: None,
     })
 }
 
@@ -141,6 +150,7 @@ pub fn backfill(
         page_size,
         pause,
         full: true,
+        stop: None,
     })
 }
 
@@ -168,16 +178,18 @@ pub fn run(
     // The first poll, and the one after a failure, read every page.
     let mut caught_up = false;
     while !stop.load(Ordering::Relaxed) {
-        let poll = if caught_up { poll_once } else { backfill };
-        match poll(
+        let result = scan(&Scan {
             client,
             store,
             organization,
             judge,
             contest_id,
-            100,
-            Duration::from_secs(2),
-        ) {
+            page_size: 100,
+            pause: Duration::from_secs(2),
+            full: !caught_up,
+            stop: Some(stop),
+        });
+        match result {
             Ok(new) => {
                 tracing::info!(contest_id, new, judge = judge.key(), "polled the judge");
                 wait = interval;

@@ -27,6 +27,8 @@ pub struct Watchers {
     interval: Duration,
     max_wait: Duration,
     running: Mutex<HashMap<Key, Running>>,
+    /// One reconciliation at a time: a late one that read older contests must not undo a newer one.
+    sync_lock: Mutex<()>,
 }
 
 impl Watchers {
@@ -38,6 +40,7 @@ impl Watchers {
             interval: Duration::from_secs(30),
             max_wait: Duration::from_secs(600),
             running: Mutex::new(HashMap::new()),
+            sync_lock: Mutex::new(()),
         }
     }
 
@@ -81,6 +84,7 @@ impl Watchers {
     /// # Errors
     /// The store failing.
     pub fn sync(&self, organization: &str) -> Result<(), StoreError> {
+        let _one_at_a_time = self.sync_lock.lock().expect("sync lock");
         let wanted: HashSet<(JudgeKind, u64)> = self
             .store
             .contests(organization)?
@@ -140,6 +144,29 @@ mod tests {
                 raw: 0,
             })
         }
+    }
+
+    /// A judge with endless full pages that has its round removed during the first one.
+    struct Removed<'a>(&'a AtomicBool, std::cell::Cell<u32>);
+    impl Pages for Removed<'_> {
+        fn page(&self, _: u64, _: u64, _: u64) -> Result<Page, CodeforcesError> {
+            self.1.set(self.1.get() + 1);
+            self.0.store(true, Ordering::Relaxed);
+            Ok(Page {
+                rows: Vec::new(),
+                raw: 100,
+            })
+        }
+    }
+
+    #[test]
+    fn a_removed_round_stops_reading_pages() {
+        let stop = AtomicBool::new(false);
+        let judge = Removed(&stop, std::cell::Cell::new(0));
+        let store = MemoryStore::default();
+        let waits = (Duration::from_secs(30), Duration::from_secs(600));
+        run(&judge, &store, "o", JudgeKind::Codeforces, 1, waits, &stop);
+        assert_eq!(judge.1.get(), 1, "no page after the stop");
     }
 
     #[test]

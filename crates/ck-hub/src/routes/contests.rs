@@ -26,7 +26,9 @@ pub(super) async fn contests_of(
         Err(reason) => return denied(reason),
     };
     match tokio::task::spawn_blocking(move || hub.contests(&access.organization.id)).await {
-        Ok(Ok(contests)) => Json(contests).into_response(),
+        Ok(Ok(contests)) => {
+            ([("cache-control", "private, no-store")], Json(contests)).into_response()
+        }
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()

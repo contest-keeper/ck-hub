@@ -971,26 +971,43 @@ let contestsLoaded = false;
 const isAdmin = () => myRole === "owner" || myRole === "admin";
 const contestUrl = (name) => "/api/v1/orgs/" + encodeURIComponent(org) + "/contests" + (name === undefined ? "" : "/" + encodeURIComponent(name));
 
+// Both loaders say whether they got an answer for the organization that is still selected.
 async function loadContests() {
-  const response = await fetch(contestUrl(), { cache: "no-store" });
-  if (response.ok) contests = await response.json();
+  const asked = org;
+  try {
+    const response = await fetch(contestUrl(), { cache: "no-store" });
+    if (!response.ok) return false;
+    const list = await response.json();
+    if (asked === org) contests = list;
+    return true;
+  } catch (error) {
+    return false;
+  }
 }
 
-async function saveContest(contest) {
-  const message = document.getElementById("contest-msg");
-  const response = await fetch(contestUrl(contest.name), {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ default_profile_id: contest.default_profile_id, rounds: contest.rounds }),
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    message.textContent = body.error || "The contest could not be saved (HTTP " + response.status + ").";
-    return;
-  }
-  message.textContent = "";
-  await loadContests();
-  render();
+// Saves go one after the other, and each builds its body from the contest as it is when its turn
+// comes, so two quick edits cannot put an older default profile or round list back.
+let contestSaves = Promise.resolve();
+function saveContest(name, change) {
+  contestSaves = contestSaves.then(async () => {
+    const message = document.getElementById("contest-msg");
+    const next = change(contests.find((c) => c.name === name));
+    if (!next) return;
+    const response = await fetch(contestUrl(name), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      message.textContent = body.error || "The contest could not be saved (HTTP " + response.status + ").";
+      return;
+    }
+    message.textContent = "";
+    await loadContests();
+    render();
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub cannot be reached."; });
+  return contestSaves;
 }
 
 // Profiles: seen and edited here; made in Keeper Forge. Only admins can read them.
@@ -999,9 +1016,17 @@ let editingProfile = null;
 const profileUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/profiles" + (id ? "/" + encodeURIComponent(id) : "");
 
 async function loadProfiles() {
-  if (!isAdmin()) { profiles = []; return; }
-  const response = await fetch(profileUrl(), { cache: "no-store" });
-  if (response.ok) profiles = await response.json();
+  if (!isAdmin()) { profiles = []; return true; }
+  const asked = org;
+  try {
+    const response = await fetch(profileUrl(), { cache: "no-store" });
+    if (!response.ok) return false;
+    const list = await response.json();
+    if (asked === org) profiles = list;
+    return true;
+  } catch (error) {
+    return false;
+  }
 }
 
 const PLATFORM_CHOICES = ["kilonova", "codeforces", "vjudge", "other"];
@@ -1025,7 +1050,9 @@ function choice(values, current) {
 // Only the main fields are shown; whatever else the settings hold is sent back as it was.
 function profileForm(profile) {
   const settings = profile.settings;
-  const contest = settings.contest || (settings.contest = {});
+  // An older profile may keep the contest as plain text: then only its name is edited, as text.
+  const plainContest = typeof settings.contest === "string";
+  const contest = plainContest ? { name: settings.contest } : settings.contest || (settings.contest = {});
   const recording = settings.recording || (settings.recording = {});
   const name = el("input", "input"); name.value = profile.name;
   const contestName = el("input", "input"); contestName.value = contest.name || "";
@@ -1039,8 +1066,9 @@ function profileForm(profile) {
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
   const form = el("form", "grid2");
   form.append(
-    profileField("Profile name", name), profileField("Contest name", contestName), profileField("Platform", platform),
-    profileField("Round or contest number", round), profileField("Team", team), profileField("Site", site),
+    profileField("Profile name", name), profileField("Contest name", contestName),
+    ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
+    profileField("Team", team), profileField("Site", site),
     profileField("Allowed sites, comma separated", domains), profileField("Recording", mode),
     profileField("Wi-Fi network name", ssid), profileField("Block Bluetooth", bluetooth),
   );
@@ -1051,9 +1079,13 @@ function profileForm(profile) {
   form.append(save, cancel);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    contest.name = contestName.value.trim();
-    contest.platform = platform.value;
-    contest.contest_id = round.value.trim();
+    if (plainContest) {
+      settings.contest = contestName.value.trim();
+    } else {
+      contest.name = contestName.value.trim();
+      contest.platform = platform.value;
+      contest.contest_id = round.value.trim();
+    }
     settings.team = team.value.trim();
     settings.site = site.value.trim();
     settings.allowed_domains = domains.value.split(",").map((d) => d.trim()).filter(Boolean);
@@ -1083,6 +1115,7 @@ async function editProfile(id) {
   const response = await fetch(profileUrl(id), { cache: "no-store" });
   if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded."; return; }
   editingProfile = await response.json();
+  document.getElementById("profiles").replaceChildren();
   render();
 }
 
@@ -1090,9 +1123,8 @@ function drawProfiles() {
   const box = document.getElementById("profiles");
   const card = document.getElementById("profiles-card");
   card.hidden = !isAdmin() || !profiles.length;
-  // A redraw every few seconds must not throw away what the admin is typing.
-  const active = document.activeElement;
-  if (box.contains(active) && ["INPUT", "SELECT"].includes(active.tagName)) return;
+  // A redraw every few seconds must not throw away what the admin typed, even after the focus left a field.
+  if (editingProfile && box.querySelector("form")) return;
   box.replaceChildren(...profiles.map((profile) => {
     if (editingProfile && editingProfile.id === profile.id) return profileForm(editingProfile);
     const row = el("div", "row");
@@ -1130,7 +1162,7 @@ function contestCard(contest) {
     pick.setAttribute("aria-label", "Default profile");
     pick.appendChild(new Option("No default profile", ""));
     for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
-    pick.addEventListener("change", () => { pick.blur(); return saveContest({ ...contest, default_profile_id: pick.value || null }); });
+    pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
     card.appendChild(pick);
   } else if (contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
@@ -1145,7 +1177,7 @@ function contestCard(contest) {
     if (isAdmin()) {
       const drop = el("button", "btn sm", "Remove round");
       drop.type = "button";
-      drop.addEventListener("click", () => saveContest({ ...contest, rounds: contest.rounds.filter((r) => r !== round) }));
+      drop.addEventListener("click", () => saveContest(contest.name, (c) => c && ({ ...c, rounds: c.rounds.filter((r) => !(r.judge === round.judge && r.round_id === round.round_id)) })));
       top.appendChild(drop);
     }
     row.appendChild(top);
@@ -1166,7 +1198,8 @@ function contestCard(contest) {
     form.append(judge, id, add);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      saveContest({ ...contest, rounds: [...contest.rounds, { judge: judge.value, round_id: Number(id.value) }] });
+      const added = { judge: judge.value, round_id: Number(id.value) };
+      saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
     });
     card.appendChild(form);
   }
@@ -1186,7 +1219,13 @@ function drawContests() {
 document.getElementById("contest-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = document.getElementById("contest-name");
-  await saveContest({ name: input.value.trim(), default_profile_id: null, rounds: [] });
+  const name = input.value.trim();
+  // The same PUT replaces a contest, so a name already used must not send an empty one over it.
+  if (contests.some((c) => c.name === name)) {
+    document.getElementById("contest-msg").textContent = "There is already a contest with this name.";
+    return;
+  }
+  await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] });
   input.value = "";
 });
 
@@ -1777,7 +1816,13 @@ async function refresh() {
     if (!response.ok) throw new Error("HTTP " + response.status);
     sticks = await response.json();
     if (myGen !== navGen) return;
-    if (!contestsLoaded) { contestsLoaded = true; await loadProfiles(); await loadContests(); }
+    // Marked loaded only when both answered, so a failure is tried again by the next refresh.
+    if (!contestsLoaded) {
+      const asked = org;
+      const loaded = (await loadProfiles()) && (await loadContests());
+      // An organization switched meanwhile has its own load to make.
+      if (asked === org) contestsLoaded = loaded;
+    }
     refreshFailed = false;
     render();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
