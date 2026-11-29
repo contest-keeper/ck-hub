@@ -74,13 +74,23 @@
       document.removeEventListener("click", onOutside, true);
       if (refocus) button.focus();
     }
-    function onKey(event) { if (event.key === "Escape") close(true); }
+    function onKey(event) {
+      if (event.key === "Escape") { close(true); return; }
+      if (event.key !== "Tab") return;
+      // The overlay hides the page from the pointer, so keep Tab inside the dialog as well.
+      var items = panel.querySelectorAll("button");
+      var first = items[0], last = items[items.length - 1];
+      if (!panel.contains(document.activeElement)) { event.preventDefault(); first.focus(); }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
     function onOutside(event) { if (!panel.contains(event.target) && !button.contains(event.target)) close(false); }
 
     function draw() {
       var again = panel;
       panel = make("div", "set-panel");
       panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
       panel.setAttribute("aria-label", "Appearance settings");
       var head = make("div", "set-head");
       head.appendChild(make("h2", "", "Appearance"));
