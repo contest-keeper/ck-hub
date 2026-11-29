@@ -84,7 +84,7 @@
       else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
-    function onOutside(event) { if (!panel.contains(event.target) && !button.contains(event.target)) close(false); }
+    function onOutside(event) { if (!panel.contains(event.target) && !button.contains(event.target)) close(true); }
 
     function draw() {
       var again = panel;
