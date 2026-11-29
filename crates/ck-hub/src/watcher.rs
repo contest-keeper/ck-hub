@@ -1,7 +1,8 @@
 //! Follows a contest on the judge and keeps what it reports.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
@@ -143,7 +144,15 @@ pub fn backfill(
     })
 }
 
-/// Polls forever: every `interval`, and after a failure the wait doubles up to `max_wait`, then
+/// Sleeps `wait`, but wakes within a second of `stop` being set.
+fn sleep_unless_stopped(wait: Duration, stop: &AtomicBool) {
+    let end = Instant::now() + wait;
+    while !stop.load(Ordering::Relaxed) && Instant::now() < end {
+        sleep(Duration::from_secs(1).min(end - Instant::now()));
+    }
+}
+
+/// Polls until `stop` is set: every `interval`, and after a failure the wait doubles up to `max_wait`, then
 /// goes back to `interval` after a success. A failure is logged without the request, which
 /// carries the API key.
 pub fn run(
@@ -152,13 +161,13 @@ pub fn run(
     organization: &str,
     judge: JudgeKind,
     contest_id: u64,
-    interval: Duration,
-    max_wait: Duration,
+    (interval, max_wait): (Duration, Duration),
+    stop: &AtomicBool,
 ) {
     let mut wait = interval;
     // The first poll, and the one after a failure, read every page.
     let mut caught_up = false;
-    loop {
+    while !stop.load(Ordering::Relaxed) {
         let poll = if caught_up { poll_once } else { backfill };
         match poll(
             client,
@@ -180,6 +189,6 @@ pub fn run(
                 caught_up = false;
             }
         }
-        sleep(wait);
+        sleep_unless_stopped(wait, stop);
     }
 }

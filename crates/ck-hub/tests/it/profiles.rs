@@ -162,6 +162,7 @@ async fn a_profile_is_saved_listed_read_and_its_wallpaper_served() {
     assert_eq!(list[0]["id"], "p-1");
     assert_eq!(list[0]["name"], "Finals");
     assert!(list[0]["updated_at"].is_string());
+    assert_eq!(list[0]["default_for"], json!([]));
 
     let one = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
     let one = one.json();
@@ -454,4 +455,130 @@ async fn without_a_key_the_hub_keeps_no_wifi_password() {
     let wifi = read_wifi(&s, &s.ana).await;
     assert_eq!(wifi["ssid"], "venue");
     assert!(wifi.get("password").is_none() && wifi.get("password_enc").is_none());
+}
+
+#[tokio::test]
+async fn contests_are_kept_per_organization_and_only_admins_change_them() {
+    let s = setup().await;
+    let rounds =
+        json!([{ "judge": "codeforces", "round_id": 1234 }, { "judge": "vjudge", "round_id": 9 }]);
+    let url = "/api/v1/orgs/one/contests/RCPC%202026";
+    let body = json!({ "default_profile_id": "p-1", "rounds": rounds });
+
+    // A profile that does not exist is refused; so are repeats and an unknown judge.
+    let put_as = |cookie: &str, body: Value| {
+        let cookie = cookie.to_owned();
+        let app = s.app.clone();
+        async move { send(&app, "PUT", url, Some(&cookie), Some(body)).await }
+    };
+    assert_eq!(
+        put_as(&s.ana, body.clone()).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    put(&s, &s.ana, "p-1", profile("RCPC", Value::Null)).await;
+    let twice = json!({ "default_profile_id": null, "rounds": [rounds[0], rounds[0]] });
+    assert_eq!(put_as(&s.ana, twice).await.status, StatusCode::BAD_REQUEST);
+    let unknown =
+        json!({ "default_profile_id": null, "rounds": [{ "judge": "atcoder", "round_id": 1 }] });
+    assert_eq!(
+        put_as(&s.ana, unknown).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    assert_eq!(
+        put_as(&s.vera, body.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        put_as(&s.bob, body.clone()).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(put_as(&s.ana, body).await.status, StatusCode::NO_CONTENT);
+
+    // A viewer may read it; another organization does not see it.
+    let listed = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/contests",
+        Some(&s.vera),
+        None,
+    )
+    .await;
+    assert_eq!(listed.json()[0]["name"], "RCPC 2026");
+    let forge = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
+    assert_eq!(forge.json()[0]["default_for"], json!(["RCPC 2026"]));
+    assert_eq!(listed.json()[0]["rounds"], rounds);
+    let other = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/two/contests",
+        Some(&s.bob),
+        None,
+    )
+    .await;
+    assert_eq!(other.json(), json!([]));
+
+    let gone = |cookie: &str| {
+        let cookie = cookie.to_owned();
+        let app = s.app.clone();
+        async move { send(&app, "DELETE", url, Some(&cookie), None).await }
+    };
+    assert_eq!(gone(&s.vera).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(gone(&s.ana).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(gone(&s.ana).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wifi_password() {
+    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+    let mut body = profile("Finals", picture("wall.png", PNG));
+    body["settings"]["wifi"] = json!({ "ssid": "venue", "password": "hunter2hunter2" });
+    put(&s, &s.ana, "p-1", body).await;
+
+    let shown = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles/p-1",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(shown.json()["settings"]["wifi"], json!({ "ssid": "venue" }));
+    assert!(!String::from_utf8_lossy(&shown.bytes).contains("hunter2"));
+
+    let edit = |who: &str, id: &str, org: &str| {
+        let (app, cookie, id, org) = (s.app.clone(), who.to_owned(), id.to_owned(), org.to_owned());
+        async move {
+            let path = format!("/api/v1/orgs/{org}/profiles/{id}/settings");
+            let settings = json!({ "contest": "RCPC", "wifi": { "ssid": "venue" } });
+            send(
+                &app,
+                "PUT",
+                &path,
+                Some(&cookie),
+                Some(json!({ "name": "RCPC", "settings": settings })),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        edit(&s.vera, "p-1", "one").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        edit(&s.ana, "nope", "one").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        edit(&s.ana, "p-1", "one").await.status,
+        StatusCode::NO_CONTENT
+    );
+
+    // Forge's own read still gets the picture and the password the Hub kept.
+    let forge = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None)
+        .await
+        .json();
+    assert_eq!(forge["name"], "RCPC");
+    assert_eq!(forge["wallpaper"], json!({ "name": "wall.png" }));
+    assert_eq!(forge["settings"]["wifi"]["password"], "hunter2hunter2");
 }

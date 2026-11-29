@@ -1,10 +1,10 @@
 //! `impl Store for PostgresStore`: one query or transaction per method.
 
 use super::{
-    BootSpan, COMMAND_COLUMNS, CommandAck, Event, Hardware, Heartbeat, Invitation, JudgeSubmission,
-    Member, Membership, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Organization,
-    PostgresStore, Profile, ProfileSummary, RECORDING_COLUMNS, Recording, Redemption, Removal,
-    Role, SeenHeartbeat, Stick, StickHardware, StickId, Store, StoreError, StoredCommand,
+    BootSpan, COMMAND_COLUMNS, CommandAck, Contest, Event, Hardware, Heartbeat, Invitation,
+    JudgeSubmission, Member, Membership, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime,
+    Organization, PostgresStore, Profile, ProfileSummary, RECORDING_COLUMNS, Recording, Redemption,
+    Removal, Role, SeenHeartbeat, Stick, StickHardware, StickId, Store, StoreError, StoredCommand,
     StoredEvent, SubmitEvent, ToSql, Token, TokenPurpose, User, Wallpaper, action_type,
     command_from, failed, invitation_from, mark_retired, organization_from, recording_from_row,
     refusal_text, role_from, settled, stick_from, submit_event, user_from,
@@ -1078,6 +1078,55 @@ impl Store for PostgresStore {
             transaction.execute(
                 "DELETE FROM profiles WHERE organization_id = $1 AND id = $2",
                 &[&organization, &id],
+            )
+        })
+        .map(|deleted| deleted > 0)
+    }
+
+    fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {
+        let rounds = serde_json::to_value(&contest.rounds).map_err(failed)?;
+        self.in_org(organization, |transaction| {
+            transaction.execute(
+                "INSERT INTO contests (organization_id, name, default_profile_id, rounds)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (organization_id, name) DO UPDATE SET
+                     default_profile_id = EXCLUDED.default_profile_id,
+                     rounds = EXCLUDED.rounds",
+                &[
+                    &organization,
+                    &contest.name,
+                    &contest.default_profile_id,
+                    &rounds,
+                ],
+            )
+        })
+        .map(|_| ())
+    }
+
+    fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
+        let rows = self.in_org(organization, |transaction| {
+            transaction.query(
+                "SELECT name, default_profile_id, rounds FROM contests
+                 WHERE organization_id = $1 ORDER BY lower(name), name",
+                &[&organization],
+            )
+        })?;
+        rows.iter()
+            .map(|row| {
+                Ok(Contest {
+                    name: row.get(0),
+                    default_profile_id: row.get(1),
+                    rounds: serde_json::from_value(row.get(2)).map_err(failed)?,
+                })
+            })
+            .collect()
+    }
+
+    fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        self.in_org(organization, |transaction| {
+            transaction.execute(
+                "DELETE FROM contests WHERE organization_id = $1 AND name = $2",
+                &[&organization, &name],
             )
         })
         .map(|deleted| deleted > 0)

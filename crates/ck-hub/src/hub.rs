@@ -224,6 +224,8 @@ pub struct Hub {
     pub(crate) follows: Follows,
     /// What the judge answered lately, so a page that refreshes does not ask again each time.
     judged: Mutex<JudgedCache>,
+    /// Starts and stops the judge watchers of the contests' rounds, when the Hub runs them.
+    pub(crate) watchers: Option<Arc<crate::rounds::Watchers>>,
 }
 
 impl Hub {
@@ -278,6 +280,7 @@ impl Hub {
             follows: Follows::default(),
             ingress_secret: None,
             judged: Mutex::new(HashMap::new()),
+            watchers: None,
             sign_rates: Mutex::new(HashMap::new()),
             config_key: None,
             secrets: None,
@@ -302,6 +305,13 @@ impl Hub {
     #[must_use]
     pub fn with_vjudge(mut self, judge: Arc<dyn Judge>) -> Self {
         self.judges.insert(JudgeKind::Vjudge, judge);
+        self
+    }
+
+    /// Lets contests start and stop the watchers of their rounds.
+    #[must_use]
+    pub fn with_watchers(mut self, watchers: Arc<crate::rounds::Watchers>) -> Self {
+        self.watchers = Some(watchers);
         self
     }
 

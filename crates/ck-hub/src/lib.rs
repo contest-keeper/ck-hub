@@ -6,6 +6,7 @@ mod acs_mail;
 mod codeforces;
 mod commands;
 mod contest;
+mod contests;
 mod credentials;
 mod csrf;
 mod delegation;
@@ -27,6 +28,7 @@ mod profiles;
 mod recordings;
 mod register;
 mod registry;
+mod rounds;
 mod routes;
 mod secrets;
 mod signing;
@@ -53,6 +55,7 @@ pub use commands::{
     MAX_OPEN_PER_STICK, MAX_PER_MINUTE, MIN_LIFETIME_SECONDS, StoredCommand,
 };
 pub use contest::{ContestRow, ContestView, MatchedBy};
+pub use contests::ContestError;
 pub use credentials::CredentialScope;
 pub use delegation::Delegation;
 pub use download::{Download, DownloadError, LINK_LIFETIME_MINUTES};
@@ -85,6 +88,7 @@ pub use recordings::{
 };
 pub use register::{NewStick, RegisterError, Registered, register_sticks};
 pub use registry::{Registry, RegistryError};
+pub use rounds::{ClientFactory, Watchers};
 pub use routes::router;
 pub use secrets::SecretBox;
 pub use signing::{MAX_SIGNATURES_PER_MINUTE, MAX_SIGNED_SETTINGS_BYTES, SignError};
@@ -93,9 +97,9 @@ pub use signup::{
     VERIFY_LIFETIME_HOURS,
 };
 pub use store::{
-    BootSpan, Hardware, Invitation, Member, Membership, MemoryStore, NewProfile, NewUser,
-    Organization, Profile, ProfileSummary, Removal, Role, SeenHeartbeat, Stick, StickHardware,
-    Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    BootSpan, Contest, Hardware, Invitation, Member, Membership, MemoryStore, NewProfile, NewUser,
+    Organization, Profile, ProfileSummary, Removal, Role, Round, SeenHeartbeat, Stick,
+    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use vjudge::Client as VjudgeClient;

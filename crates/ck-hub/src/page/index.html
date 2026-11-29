@@ -127,6 +127,23 @@
   <section id="view-sticks" class="stack" hidden>
     <div class="head"><div><h1>Sticks</h1></div><span class="grow"></span><span class="live" id="live"><i></i><span id="live-text">Live</span></span></div>
     <section class="hero" aria-label="Summary"><div class="big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="muted" id="hero-note"></p></section>
+    <section class="card stack" id="contests-card" aria-labelledby="contests-h">
+      <div class="row"><h2 id="contests-h">Contests</h2><span class="grow"></span></div>
+      <p class="muted">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission and which ones no stick reported.</p>
+      <div id="contests" class="stack"></div>
+      <form class="row" id="contest-form" hidden>
+        <label for="contest-name" class="sr">New contest name</label>
+        <input class="input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
+        <button class="btn pri" type="submit">Add contest</button>
+      </form>
+      <p class="form-msg" id="contest-msg" role="status"></p>
+    </section>
+    <section class="card stack" id="profiles-card" aria-labelledby="profiles-h" hidden>
+      <div class="row"><h2 id="profiles-h">Profiles</h2></div>
+      <p class="muted">The settings Keeper Forge writes to a stick. Pick one as a contest's default above. The Wi-Fi password and the wallpaper are kept as they are; change them in Keeper Forge.</p>
+      <div id="profiles" class="stack"></div>
+      <p class="form-msg" id="profile-msg" role="status"></p>
+    </section>
     <section class="attn-list" id="attn-list" aria-label="Needs a look" hidden></section>
     <div class="tools">
       <label for="search" class="sr">Search sticks</label>
