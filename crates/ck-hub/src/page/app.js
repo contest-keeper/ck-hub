@@ -1010,6 +1010,8 @@ function saveContest(name, change) {
       return false;
     }
     message.textContent = "";
+    // Kept at once, so a queued edit builds on this one even when the reload below fails.
+    contests = [...contests.filter((c) => c.name !== name), next];
     await loadContests();
     render();
     return true;
@@ -1082,7 +1084,7 @@ function profileForm(profile) {
   const save = el("button", "btn pri", "Save profile");
   const cancel = el("button", "btn", "Cancel");
   cancel.type = "button";
-  cancel.addEventListener("click", () => { editingProfile = null; render(); });
+  cancel.addEventListener("click", () => { editRequest += 1; editingProfile = null; render(); });
   form.append(save, cancel);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1118,10 +1120,16 @@ function profileForm(profile) {
   return form;
 }
 
+let editRequest = 0;
 async function editProfile(id) {
+  const mine = ++editRequest;
   const response = await fetch(profileUrl(id), { cache: "no-store" });
+  // An answer to an earlier Edit click must not replace the form opened since.
+  if (mine !== editRequest) return;
   if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded."; return; }
-  editingProfile = await response.json();
+  const loaded = await response.json();
+  if (mine !== editRequest) return;
+  editingProfile = loaded;
   document.getElementById("profiles").replaceChildren();
   render();
 }
@@ -1233,7 +1241,7 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
     return;
   }
   // The name stays in the box when the contest was not saved.
-  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] })) input.value = "";
+  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] }) && input.value.trim() === name) input.value = "";
 });
 
 // Escape closes an open confirmation in the stick details or people list and restores focus.
