@@ -84,7 +84,7 @@
       else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
-    function onOutside(event) { if (!panel.contains(event.target) && !button.contains(event.target)) close(true); }
+    function onOutside(event) { if (panel && !panel.contains(event.target) && !button.contains(event.target)) close(true); }
 
     function draw() {
       var again = panel;
@@ -94,12 +94,11 @@
       panel.setAttribute("aria-label", "Appearance settings");
       var head = make("div", "set-head");
       head.appendChild(make("h2", "", "Appearance"));
-      head.appendChild(make("span", "grow"));
-      var done = make("button", "btn", "Done");
-      done.type = "button";
-      done.setAttribute("aria-label", "Close settings");
-      done.addEventListener("click", function () { close(true); });
-      head.appendChild(done);
+      var x = make("button", "set-x", "×");
+      x.type = "button";
+      x.setAttribute("aria-label", "Close settings");
+      x.addEventListener("click", function () { close(true); });
+      head.appendChild(x);
       panel.appendChild(head);
       var groups = [
         ["Look", [["Modern", "", "m", look() === "modern", function () { choose("look", "ck-theme", "modern"); change(); }],
@@ -118,7 +117,6 @@
         box.appendChild(opts);
         panel.appendChild(box);
       });
-      panel.appendChild(make("p", "hint", "Saved on this computer."));
       if (again) again.replaceWith(panel); else { scrim = make("div", "set-scrim"); scrim.appendChild(panel); document.body.appendChild(scrim); } // body, not the sidebar: its backdrop-filter would trap a fixed overlay
     }
     function change() {
