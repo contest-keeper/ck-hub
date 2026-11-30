@@ -8,8 +8,8 @@ mod commands;
 mod docs;
 mod identity;
 mod org_data;
-mod sticks;
 mod recordings;
+mod sticks;
 
 use std::future::Future;
 use std::sync::Arc;
