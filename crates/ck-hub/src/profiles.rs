@@ -205,7 +205,7 @@ impl Hub {
         // Forge checks these before it uploads; an edit made here must not get past that.
         let sites = settings.get("allowed_domains").and_then(|v| v.as_array());
         for site in sites.into_iter().flatten() {
-            if !site.as_str().is_some_and(ck_protocol::is_valid_domain) {
+            if !site.as_str().is_some_and(is_valid_domain) {
                 return Err(ProfileError::Invalid(format!(
                     "{site} is not a site name like example.org or .example.org"
                 )));
@@ -316,4 +316,20 @@ fn wallpaper_too_large() -> String {
         "the wallpaper is over {} MB",
         MAX_WALLPAPER_BYTES / (1024 * 1024)
     )
+}
+/// The same rule as Forge's check (ck-protocol `is_valid_domain`, not in the revision pinned here):
+/// at least two parts of ASCII letters, digits and `-`, 63 characters each at most, 253 in all,
+/// with an optional leading dot.
+fn is_valid_domain(domain: &str) -> bool {
+    let name = domain.strip_prefix('.').unwrap_or(domain);
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() >= 2
+        && name.len() <= 253
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
 }
