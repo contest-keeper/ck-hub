@@ -1837,7 +1837,8 @@ fn expected_config_contract(store: &dyn Store) {
 }
 
 #[allow(clippy::too_many_lines)]
-fn archive_contract(store: &dyn Store) {
+/// `with_commands` is false for a store that has not moved commands and recordings yet.
+fn archive_contract(store: &dyn Store, with_commands: bool) {
     use ck_hub::{CommandState, Kind, Recording, StoredCommand};
     use ck_protocol::{Action, Command};
 
@@ -1886,43 +1887,45 @@ fn archive_contract(store: &dyn Store) {
         .append_event(&org, event(&b, 1, "bob"), time(2), None)
         .expect("write");
     let token = Token::new("a-secret-token-of-the-stick");
-    let command = StoredCommand {
-        signed: ck_crypto::sign_command(
-            &token,
-            Command {
-                id: format!("{id}-command"),
-                stick_id: a_id.clone(),
-                issued_at: time(3).into(),
-                expires_at: time(900).into(),
-                action: Action::Message {
-                    text: "hello".to_owned(),
+    if with_commands {
+        let command = StoredCommand {
+            signed: ck_crypto::sign_command(
+                &token,
+                Command {
+                    id: format!("{id}-command"),
+                    stick_id: a_id.clone(),
+                    issued_at: time(3).into(),
+                    expires_at: time(900).into(),
+                    action: Action::Message {
+                        text: "hello".to_owned(),
+                    },
                 },
-            },
-        ),
-        sent_by_user_id: "u-1".to_owned(),
-        sent_by_email: "owner@example.org".to_owned(),
-        state: CommandState::Queued,
-        refusal: None,
-        created_at: time(3),
-        delivered_at: None,
-        finished_at: None,
-    };
-    store.queue_command(&org, command).expect("write");
-    let recording = Recording {
-        id: format!("{id}-rec"),
-        stick_id: a.clone(),
-        file: "screen.mkv".to_owned(),
-        kind: Kind::Video,
-        size: 9_000_000,
-        sha256: "a".repeat(64),
-        started_at: Some(time(3)),
-        duration_s: Some(600),
-        next_chunk: 0,
-        created_at: time(3),
-        completed_at: None,
-        expires_at: None,
-    };
-    assert!(store.add_recording(&org, &recording).expect("write"));
+            ),
+            sent_by_user_id: "u-1".to_owned(),
+            sent_by_email: "owner@example.org".to_owned(),
+            state: CommandState::Queued,
+            refusal: None,
+            created_at: time(3),
+            delivered_at: None,
+            finished_at: None,
+        };
+        store.queue_command(&org, command).expect("write");
+        let recording = Recording {
+            id: format!("{id}-rec"),
+            stick_id: a.clone(),
+            file: "screen.mkv".to_owned(),
+            kind: Kind::Video,
+            size: 9_000_000,
+            sha256: "a".repeat(64),
+            started_at: Some(time(3)),
+            duration_s: Some(600),
+            next_chunk: 0,
+            created_at: time(3),
+            completed_at: None,
+            expires_at: None,
+        };
+        assert!(store.add_recording(&org, &recording).expect("write"));
+    }
 
     // Archiving needs the stick to exist in the organization, and keeps the first time.
     let after = time(100);
@@ -2000,14 +2003,16 @@ fn archive_contract(store: &dyn Store) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
-    assert_eq!(
-        store.commands_of(&org, &a_id, 10).expect("read"),
-        Vec::new()
-    );
-    assert_eq!(
-        store.recordings_of(&org, &a_id, 10).expect("read"),
-        Vec::new()
-    );
+    if with_commands {
+        assert_eq!(
+            store.commands_of(&org, &a_id, 10).expect("read"),
+            Vec::new()
+        );
+        assert_eq!(
+            store.recordings_of(&org, &a_id, 10).expect("read"),
+            Vec::new()
+        );
+    }
     let (_, tomb) = store.stick(&a_id).expect("read").expect("tombstone");
     assert_eq!(tomb.deleted_at, Some(time(200)));
     assert!(tomb.retired_at.is_some() && tomb.token != token);
@@ -2191,7 +2196,7 @@ fn the_memory_store_keeps_its_contract() {
     the_store_contract(&MemoryStore::default());
     judge_contract(&MemoryStore::default());
     organizations_are_kept_apart(&MemoryStore::default());
-    archive_contract(&MemoryStore::default());
+    archive_contract(&MemoryStore::default(), true);
     hardware_contract(&MemoryStore::default());
     expected_config_contract(&MemoryStore::default());
 }
@@ -2237,12 +2242,19 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     let Some(store) = cosmos_store() else { return };
     let id = unique();
     // The partition is the organization id; Cosmos DB needs no organization row for it yet.
-    heartbeats_and_events_contract(
-        &store,
-        &format!("{id}-org"),
-        &format!("{id}-a"),
-        &format!("{id}-b"),
-    );
+    let org = format!("{id}-org");
+    heartbeats_and_events_contract(&store, &org, &format!("{id}-a"), &format!("{id}-b"));
+    let a_id = StickId::parse(&format!("{id}-a")).expect("id");
+    sticks_contract(&store, &org, &a_id);
+    retirement_contract(&store, &org, &a_id);
+    enrolment_contract(&store);
+    scoped_enrolment_contract(&store);
+    preregistered_enrolment_contract(&store);
+    recoverable_enrolment_contract(&store);
+    hardware_contract(&store);
+    expected_config_contract(&store);
+    // The commands and recordings part of the archive contract waits for their group.
+    archive_contract(&store, false);
     late_arrival_contract_in(&store, &format!("{id}-late"));
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
@@ -2268,7 +2280,7 @@ fn the_postgres_store_keeps_its_contract() {
     the_store_contract(&store);
     judge_contract(&store);
     organizations_are_kept_apart(&store);
-    archive_contract(&store);
+    archive_contract(&store, true);
     hardware_contract(&store);
     expected_config_contract(&store);
 }

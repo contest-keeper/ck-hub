@@ -8,6 +8,7 @@
 
 mod docs;
 mod identity;
+mod sticks;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -218,6 +219,8 @@ struct BootDoc {
 struct LatestDoc {
     id: String,
     pk: String,
+    /// So `delete_stick` finds it with the others.
+    stick: String,
     received_us: i64,
     count: u64,
     heartbeat: serde_json::Value,
@@ -362,12 +365,14 @@ impl Store for CosmosStore {
                     count: doc.count + 1,
                     id: doc.id.clone(),
                     pk: doc.pk.clone(),
+                    stick: stick.as_str().to_owned(),
                     received_us: doc.received_us,
                     heartbeat: doc.heartbeat.clone(),
                 },
                 _ => LatestDoc {
                     id: latest_key.clone(),
                     pk: organization.to_owned(),
+                    stick: stick.as_str().to_owned(),
                     received_us: latest
                         .as_ref()
                         .map_or(at, |(doc, _)| doc.received_us.max(at)),
@@ -754,7 +759,7 @@ impl Store for CosmosStore {
     }
 
     fn add_stick(&self, organization: &str, stick: Stick) -> Result<bool, StoreError> {
-        Err(not_yet("add_stick"))
+        self.x_add_stick(organization, &stick)
     }
 
     fn retire_stick(
@@ -764,7 +769,7 @@ impl Store for CosmosStore {
         file: Option<&Stick>,
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("retire_stick"))
+        self.x_retire_stick(organization, id, file, now)
     }
 
     fn record_hardware_write(
@@ -774,11 +779,11 @@ impl Store for CosmosStore {
         stick: Option<&StickId>,
         now: OffsetDateTime,
     ) -> Result<u32, StoreError> {
-        Err(not_yet("record_hardware_write"))
+        self.x_record_hardware_write(organization, hardware, stick, now)
     }
 
     fn hardware(&self, organization: &str) -> Result<Vec<StickHardware>, StoreError> {
-        Err(not_yet("hardware"))
+        self.x_hardware(organization)
     }
 
     fn record_expected_config(
@@ -788,11 +793,11 @@ impl Store for CosmosStore {
         sha256: &str,
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("record_expected_config"))
+        self.x_record_expected_config(organization, stick, sha256, now)
     }
 
     fn expected_configs(&self, organization: &str) -> Result<Vec<(StickId, String)>, StoreError> {
-        Err(not_yet("expected_configs"))
+        self.x_expected_configs(organization)
     }
 
     fn archive_stick(
@@ -803,11 +808,11 @@ impl Store for CosmosStore {
         now: OffsetDateTime,
         delete_after: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("archive_stick"))
+        self.x_archive_stick(organization, id, file, now, delete_after)
     }
 
     fn restore_stick(&self, organization: &str, id: &StickId) -> Result<bool, StoreError> {
-        Err(not_yet("restore_stick"))
+        self.x_restore_stick(organization, id)
     }
 
     fn sticks_due_for_deletion(
@@ -815,7 +820,7 @@ impl Store for CosmosStore {
         organization: &str,
         now: OffsetDateTime,
     ) -> Result<Vec<StickId>, StoreError> {
-        Err(not_yet("sticks_due_for_deletion"))
+        self.x_sticks_due_for_deletion(organization, now)
     }
 
     fn delete_stick(
@@ -824,15 +829,15 @@ impl Store for CosmosStore {
         id: &StickId,
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("delete_stick"))
+        self.x_delete_stick(organization, id, now)
     }
 
     fn stick(&self, id: &StickId) -> Result<Option<(String, Stick)>, StoreError> {
-        Err(not_yet("stick"))
+        self.x_stick(id)
     }
 
     fn sticks(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
-        Err(not_yet("sticks"))
+        self.x_sticks(organization)
     }
 
     fn put_profile(
@@ -934,7 +939,7 @@ impl Store for CosmosStore {
         organization: &str,
         code: NewEnrolmentCode,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("add_enrolment_code"))
+        self.x_add_enrolment_code(organization, &code)
     }
 
     fn redeem_enrolment_code(
@@ -944,7 +949,7 @@ impl Store for CosmosStore {
         stick: &StickId,
         token: &Token,
     ) -> Result<Redemption, StoreError> {
-        Err(not_yet("redeem_enrolment_code"))
+        self.x_redeem_enrolment_code(code_hash, now, stick, token)
     }
 
     fn claim_enrolment_code(
@@ -954,7 +959,7 @@ impl Store for CosmosStore {
         stick: &StickId,
         token: &Token,
     ) -> Result<Redemption, StoreError> {
-        Err(not_yet("claim_enrolment_code"))
+        self.x_claim_enrolment_code(code_hash, now, stick, token)
     }
 
     fn delete_enrolment_codes_before(
@@ -962,7 +967,7 @@ impl Store for CosmosStore {
         organization: &str,
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("delete_enrolment_codes_before"))
+        self.x_delete_enrolment_codes_before(organization, before)
     }
 
     fn add_recording(&self, organization: &str, recording: &Recording) -> Result<bool, StoreError> {
