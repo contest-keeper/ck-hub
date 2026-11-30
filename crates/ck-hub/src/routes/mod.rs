@@ -255,7 +255,7 @@ async fn security_headers(mut response: Response) -> Response {
         headers.insert(
             "content-security-policy",
             "default-src 'none'; script-src 'self'; style-src 'self'; \
-             connect-src 'self'; frame-ancestors 'none'"
+             connect-src 'self'; img-src 'self'; frame-ancestors 'none'"
                 .parse()
                 .expect("a valid header"),
         );

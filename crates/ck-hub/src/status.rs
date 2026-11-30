@@ -257,6 +257,8 @@ pub(crate) async fn page(State(ingress): State<Arc<Ingress>>) -> impl IntoRespon
                 axum::http::header::CONTENT_SECURITY_POLICY,
                 "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
             ),
+            (axum::http::header::X_FRAME_OPTIONS, "DENY"),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         Html(render(up, &hours)),
     )
@@ -264,7 +266,18 @@ pub(crate) async fn page(State(ingress): State<Arc<Ingress>>) -> impl IntoRespon
 
 /// The page. Everything in it is made here: no text from a request goes in.
 fn render(up: bool, hours: &[(OffsetDateTime, &'static str)]) -> String {
-    let (class, headline) = if up {
+    // The question asked just now can succeed while reports still fail, so the last two hours count too.
+    let troubled = hours
+        .iter()
+        .rev()
+        .take(2)
+        .any(|(_, state)| matches!(*state, "delayed" | "outage"));
+    let (class, headline) = if up && troubled {
+        (
+            "delayed",
+            "Keeper Hub answers now, but had problems in the last two hours",
+        )
+    } else if up {
         ("ok", "Keeper Hub is working")
     } else {
         (
@@ -335,5 +348,8 @@ mod tests {
             .collect();
         assert_eq!(latest, ["ok", "idle", "delayed"]);
         assert!(render(false, &status.shown(now)).contains("class=\"delayed\""));
+        assert!(render(true, &status.shown(now)).contains("Keeper Hub is working"));
+        status.count(now, Outcome::Refused);
+        assert!(render(true, &status.shown(now)).contains("had problems"));
     }
 }

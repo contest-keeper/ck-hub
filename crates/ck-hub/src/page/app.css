@@ -120,13 +120,13 @@ button { cursor: pointer; }
 /* fields */
 .field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .field label{font-weight:600;font-size:13.5px}
-.field .help{font-size:12.5px;color:var(--muted)}
+.field .help{font-size:13px;color:var(--muted)}
 .input,select.input,textarea.input{width:100%;min-height:46px;padding:0 14px;border:0;border-radius:var(--r);background:var(--field);box-shadow:inset 0 0 0 1px var(--ctl);color:var(--text)}
 textarea.input{padding:10px 14px;min-height:88px}
 .input:focus{box-shadow:inset 0 0 0 2px var(--acc)}
 :root[data-look="classic"] .input{box-shadow:var(--sunken)}
 .field.err .input{box-shadow:inset 0 0 0 2px var(--bad)}
-.field .msg{font-size:12.5px;color:var(--bad);font-weight:600}
+.field .msg{font-size:13px;color:var(--bad);font-weight:600}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px 20px}
 .check{display:flex;align-items:center;gap:10px;min-height:44px}
 .check input{width:20px;height:20px;accent-color:var(--acc);margin:0}
@@ -192,7 +192,7 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 :root[data-look="classic"] .pill.warn{background:#ffd84a;color:#000}
 .tag{display:inline-block;padding:3px 10px;border-radius:8px;background:var(--warn-bg);color:var(--warn);font-weight:600;font-size:13px;margin:1px 4px 1px 0}
 :root[data-look="classic"] .tag{border-radius:0;font-size:12px}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 18px;margin:0}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 18px;margin:0}
 .facts dt{font-size:12px;color:var(--muted)}
 .facts dd{margin:0;font-weight:500;overflow-wrap:anywhere}
 .list{display:flex;flex-direction:column;gap:0;margin:0;padding:0;list-style:none}
@@ -436,7 +436,7 @@ tbody tr:has(.rowbtn){cursor:pointer}
 .dl-list { display: flex; flex-direction: column; gap: 20px; }
 .dl-list > .card, details > .dl-list { margin-top: 0; }
 summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
-.help { font-size: 12.5px; color: var(--muted); }
+.help { font-size: 13px; color: var(--muted); }
 .mark { overflow: hidden; }
 fieldset { border: 0; padding: 0; margin: 0; }
 .btn.act { flex: none; }
@@ -456,7 +456,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
 #view-sticks .cols > .b { flex: 1.15 1 400px; }
 .net { display: flex; flex-direction: column; gap: 10px; }
 .net .scroll { max-height: 320px; overflow: auto; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); }
-.net table { min-width: 0; font-size: 12.5px; }
+.net table { min-width: 0; font-size: 13.5px; }
 .net th, .net td { text-align: left; padding: 6px 10px; white-space: nowrap; }
 .net th { position: sticky; top: 0; background: var(--panel); }
 .net td.where { white-space: normal; overflow-wrap: anywhere; }
@@ -600,3 +600,10 @@ td .sub { display: block; }
 .site-num { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .site > .scroll, .site > .hint { margin: 0 12px 10px; }
 @media (max-width: 640px) { .site-head { grid-template-columns: 32px 1fr; } .bar, .site-num { grid-column: 2; } }
+
+/* Compact rows in the contest and profile cards. */
+.net > .btn { align-self: flex-start; }
+#contests .row > .input { width: auto; min-width: 14ch; }
+#contests .card > select.input { max-width: 360px; }
+.form-actions, .grid2 > .check { grid-column: 1 / -1; }
+.thumb { display: block; width: 96px; height: auto; border-radius: 6px; }
