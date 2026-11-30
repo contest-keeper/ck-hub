@@ -6,7 +6,7 @@ Status: proposal. Prices are from memory and must be checked before deciding.
 ## What exists
 
 - `Store` trait in `crates/ck-hub/src/store/mod.rs`: about 80 synchronous methods, one in-memory implementation (`store/memory.rs`, 1470 lines) and one PostgreSQL implementation (`postgres_store/`, about 2400 lines, 19+ migrations).
-- The trait already hides the database, so a new backend is a new `impl Store`, chosen by `CK_DATABASE_URL`. The routes, watchers and matcher do not change.
+- The trait already hides the database, so a new backend is a new `impl Store`, chosen by `CK_COSMOS_ENDPOINT` (Cosmos DB) or `CK_DATABASE_URL` (PostgreSQL). The routes, watchers and matcher do not change.
 - About 35 places in the PostgreSQL code depend on a transaction or a uniqueness rule (`ON CONFLICT`, `FOR UPDATE`). These are the hard part: a document store has to rebuild each one.
 
 ## Options
@@ -35,7 +35,7 @@ Recommendation: Cosmos DB, partitioned by organization. Most data is already sco
 
 - Cross-organization reads (a user in several organizations, staff views) need a design: they cannot be one partition.
 - A stick owned by a second organization: PostgreSQL refuses it with a global stick row. Here that belongs to the sticks group.
-- The Hub is not wired to this store yet (`CK_DATABASE_URL` still means PostgreSQL), and `create-user`, import, `loadsim` and `dev/hub-dev.ps1` need the same switch.
+- Wiring: the Hub, `create-user`, `create-org`, `add-member`, `make-staff`, `revoke-staff` and `import-registry` choose Cosmos DB with `CK_COSMOS_ENDPOINT` (or `--cosmos-endpoint`), which needs `CK_COSMOS_REGION`; `CK_COSMOS_DATABASE` (default `ckhub`) and `CK_COSMOS_CONTAINER` (default `hub`) are optional. Sign-in is the managed identity of `AZURE_CLIENT_ID` when it is set, else the developer tools; a build with the `cosmos-emulator` feature also reads `CK_COSMOS_KEY`. Setting both `CK_DATABASE_URL` and `CK_COSMOS_ENDPOINT` is refused at start. Migrations, the row-security probe and the pool are skipped for Cosmos DB. `loadsim` talks to a running Hub over HTTP and needs no change; `dev/hub-dev.ps1` (not in git) can start the emulator image as an alternative to PostgreSQL.
 
 ## Steps, each its own PR
 
