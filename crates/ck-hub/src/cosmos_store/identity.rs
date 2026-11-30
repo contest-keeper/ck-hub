@@ -66,7 +66,7 @@ struct MemberDoc {
     role: String,
 }
 
-/// Id `guard:<organization>`. Removing a member bumps it, with an ETag check, so two owners
+/// Id `guard:<organization>`. Removing a member bumps it, with an `ETag` check, so two owners
 /// leaving at once cannot both pass the "someone must stay owner" check.
 #[derive(Serialize, Deserialize)]
 struct GuardDoc {

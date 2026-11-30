@@ -1,5 +1,7 @@
 //! The few document operations every group of the Cosmos DB store is built from.
 
+use std::fmt::Write;
+
 use azure_core::http::Etag;
 use azure_data_cosmos::options::{ItemWriteOptions, Precondition};
 use azure_data_cosmos::{FeedScope, Query};
@@ -20,7 +22,10 @@ pub(super) const GLOBAL: &str = "_g";
 pub(super) fn new_id() -> String {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).expect("the system has random bytes");
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 impl CosmosStore {
