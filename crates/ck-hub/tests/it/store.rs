@@ -673,38 +673,45 @@ fn organizations_are_kept_apart(store: &dyn Store) {
     );
     let (owner, _) = store.stick(&stick_id).expect("read").expect("a stick");
     assert_eq!(owner, one.id, "the lookup names the organization");
-    store
-        .record_heartbeat(&one.id, heartbeat(&stick, "boot-1", 1), time(1))
-        .expect("write");
-    store
-        .append_event(&one.id, event(&stick, 1, "ana"), time(2), None)
-        .expect("write");
-
     assert_eq!(store.sticks(&one.id).expect("read").len(), 1);
     assert!(store.sticks(&two.id).expect("read").is_empty());
+    heartbeats_and_events_are_kept_apart(store, &one.id, &two.id, &stick);
+}
+
+/// The part of `organizations_are_kept_apart` that needs no sticks list: what one organization
+/// records, the other does not see.
+fn heartbeats_and_events_are_kept_apart(store: &dyn Store, one: &str, two: &str, stick: &str) {
+    let stick_id = StickId::parse(stick).expect("id");
+    store
+        .record_heartbeat(one, heartbeat(stick, "boot-1", 1), time(1))
+        .expect("write");
+    store
+        .append_event(one, event(stick, 1, "ana"), time(2), None)
+        .expect("write");
+
     assert!(
         store
-            .last_heartbeat(&one.id, &stick_id)
+            .last_heartbeat(one, &stick_id)
             .expect("read")
             .is_some()
     );
     assert!(
         store
-            .last_heartbeat(&two.id, &stick_id)
+            .last_heartbeat(two, &stick_id)
             .expect("read")
             .is_none()
     );
     assert_eq!(
         store
-            .heartbeat_seq_of_boot(&two.id, &stick_id, "boot-1")
+            .heartbeat_seq_of_boot(two, &stick_id, "boot-1")
             .expect("read"),
         None
     );
-    assert_eq!(store.events(&one.id, &stick_id).expect("read").len(), 1);
-    assert!(store.events(&two.id, &stick_id).expect("read").is_empty());
+    assert_eq!(store.events(one, &stick_id).expect("read").len(), 1);
+    assert!(store.events(two, &stick_id).expect("read").is_empty());
     assert!(
         store
-            .last_event_of_boot(&two.id, &stick_id, "boot-1")
+            .last_event_of_boot(two, &stick_id, "boot-1")
             .expect("read")
             .is_none()
     );
@@ -893,6 +900,90 @@ fn profiles_contract(store: &dyn Store) {
     assert!(store.delete_profile(&one.id, "p-1").expect("write"));
     assert!(store.profile(&one.id, "p-1").expect("read").is_none());
     assert!(store.profile(&two.id, "p-1").expect("read").is_some());
+}
+
+/// Contests are kept per organization, by name; saving again replaces.
+fn contests_contract(store: &dyn Store) {
+    let id = unique();
+    let make = |tag: &str| {
+        store
+            .create_organization(&format!("{id}-{tag}"), tag)
+            .expect("write")
+            .expect("a new organization")
+            .id
+    };
+    let (one, two) = (make("one"), make("two"));
+    let contest = |name: &str, profile: Option<&str>| ck_hub::Contest {
+        name: name.to_owned(),
+        default_profile_id: profile.map(str::to_owned),
+        rounds: Vec::new(),
+    };
+
+    store
+        .put_contest(&one, &contest("beta/2", None))
+        .expect("write");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-1")))
+        .expect("write");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    let kept = store.contests(&one).expect("read");
+    assert_eq!(
+        kept,
+        vec![contest("Alpha", Some("p-2")), contest("beta/2", None)],
+        "one per name, sorted without regard to case"
+    );
+    assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    assert!(!store.delete_contest(&two, "Alpha").expect("write"));
+    assert!(store.delete_contest(&one, "Alpha").expect("write"));
+    assert!(!store.delete_contest(&one, "Alpha").expect("write"));
+    assert_eq!(
+        store.contests(&one).expect("read"),
+        vec![contest("beta/2", None)]
+    );
+}
+
+/// A picture over Cosmos DB's 2 MB document limit (the Hub allows 5 MB) comes back whole, and a
+/// smaller one replaces it.
+#[cfg(feature = "cosmos-emulator")]
+fn big_wallpaper_contract(store: &dyn Store, organization: &str) {
+    let picture = |name: &str, data: Vec<u8>| ck_hub::NewProfile {
+        id: "big".to_owned(),
+        name: "Big".to_owned(),
+        settings: serde_json::json!({}),
+        wallpaper: Some(ck_hub::Wallpaper {
+            name: name.to_owned(),
+            data,
+        }),
+    };
+    let data: Vec<u8> = (0..5 * 1024 * 1024_u32).map(|n| (n % 251) as u8).collect();
+    store
+        .put_profile(organization, picture("a.png", data.clone()), time(1))
+        .expect("write");
+    let kept = store
+        .profile_wallpaper(organization, "big")
+        .expect("read")
+        .expect("a picture");
+    assert!(
+        kept.data == data,
+        "the 5 MB picture comes back as it went in"
+    );
+    store
+        .put_profile(organization, picture("b.png", vec![7; 10]), time(2))
+        .expect("write");
+    let kept = store
+        .profile_wallpaper(organization, "big")
+        .expect("read")
+        .expect("a picture");
+    assert_eq!((kept.name.as_str(), kept.data), ("b.png", vec![7; 10]));
+    assert!(store.delete_profile(organization, "big").expect("write"));
+    assert!(
+        store
+            .profile_wallpaper(organization, "big")
+            .expect("read")
+            .is_none()
+    );
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2193,6 +2284,7 @@ fn the_memory_store_keeps_its_contract() {
     commands_contract(&MemoryStore::default());
     recordings_contract(&MemoryStore::default());
     profiles_contract(&MemoryStore::default());
+    contests_contract(&MemoryStore::default());
     the_store_contract(&MemoryStore::default());
     judge_contract(&MemoryStore::default());
     organizations_are_kept_apart(&MemoryStore::default());
@@ -2259,6 +2351,16 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
     identity_contract(&store);
+    profiles_contract(&store);
+    big_wallpaper_contract(&store, &format!("{id}-wall"));
+    contests_contract(&store);
+    judge_contract(&store);
+    heartbeats_and_events_are_kept_apart(
+        &store,
+        &format!("{id}-one"),
+        &format!("{id}-two"),
+        &format!("{id}-apart"),
+    );
     last_owner_contract(Arc::new(cosmos_store().expect("a second connection")));
 }
 
@@ -2277,6 +2379,7 @@ fn the_postgres_store_keeps_its_contract() {
     commands_contract(&store);
     recordings_contract(&store);
     profiles_contract(&store);
+    contests_contract(&store);
     the_store_contract(&store);
     judge_contract(&store);
     organizations_are_kept_apart(&store);
