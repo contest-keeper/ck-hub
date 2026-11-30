@@ -8,6 +8,7 @@
 
 mod docs;
 mod identity;
+mod org_data;
 mod sticks;
 
 use std::future::Future;
@@ -578,7 +579,7 @@ impl Store for CosmosStore {
         submissions: &[JudgeSubmission],
         received_at: OffsetDateTime,
     ) -> Result<usize, StoreError> {
-        Err(not_yet("add_judge_submissions"))
+        self.x_add_judge_submissions(organization, judge, submissions, received_at)
     }
 
     fn judge_submissions(
@@ -587,11 +588,11 @@ impl Store for CosmosStore {
         judge: &str,
         contest_id: u64,
     ) -> Result<Vec<JudgeSubmission>, StoreError> {
-        Err(not_yet("judge_submissions"))
+        self.x_judge_submissions(organization, judge, contest_id)
     }
 
     fn submission_events(&self, organization: &str) -> Result<Vec<SubmitEvent>, StoreError> {
-        Err(not_yet("submission_events"))
+        self.x_submission_events(organization)
     }
 
     fn create_user(&self, user: NewUser) -> Result<Option<User>, StoreError> {
@@ -846,15 +847,15 @@ impl Store for CosmosStore {
         profile: NewProfile,
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("put_profile"))
+        self.x_put_profile(organization, profile, now)
     }
 
     fn profiles(&self, organization: &str) -> Result<Vec<ProfileSummary>, StoreError> {
-        Err(not_yet("profiles"))
+        self.x_profiles(organization)
     }
 
     fn profile(&self, organization: &str, id: &str) -> Result<Option<Profile>, StoreError> {
-        Err(not_yet("profile"))
+        self.x_profile(organization, id)
     }
 
     fn profile_wallpaper(
@@ -862,23 +863,23 @@ impl Store for CosmosStore {
         organization: &str,
         id: &str,
     ) -> Result<Option<Wallpaper>, StoreError> {
-        Err(not_yet("profile_wallpaper"))
+        self.x_profile_wallpaper(organization, id)
     }
 
     fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
-        Err(not_yet("delete_profile"))
+        self.x_delete_profile(organization, id)
     }
 
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {
-        Err(not_yet("put_contest"))
+        self.x_put_contest(organization, contest)
     }
 
     fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
-        Err(not_yet("contests"))
+        self.x_contests(organization)
     }
 
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
-        Err(not_yet("delete_contest"))
+        self.x_delete_contest(organization, name)
     }
 
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {

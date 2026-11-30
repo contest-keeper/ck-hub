@@ -1,0 +1,348 @@
+//! Profiles, contests and judge submissions. All of it lives in the partition of its
+//! organization (the organization id is the `pk`, and every read and write below names it, since
+//! Cosmos DB has no row-level security: AGENTS rule 10).
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
+use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
+use crate::store::{Contest, NewProfile, Profile, ProfileSummary, Round, StoreError, Wallpaper};
+
+/// A document is limited to 2 MB, a wallpaper to 5 MB: the picture is kept as base64 text in
+/// chunks of this many characters, in documents of their own.
+const CHUNK: usize = 1_000_000;
+
+/// Id `prof:<profile id>`.
+#[derive(Serialize, Deserialize)]
+struct ProfileDoc {
+    id: String,
+    pk: String,
+    kind: String,
+    name: String,
+    settings: serde_json::Value,
+    wallpaper_name: Option<String>,
+    /// Which set of chunks holds the picture, and how many there are.
+    wallpaper_version: Option<String>,
+    wallpaper_chunks: usize,
+    updated_us: i64,
+}
+
+/// Id `wall:<profile id>:<version>:<n>`.
+#[derive(Serialize, Deserialize)]
+struct ChunkDoc {
+    id: String,
+    pk: String,
+    kind: String,
+    version: String,
+    text: String,
+}
+
+/// Id `contest:<hex of the name>`: a name may hold characters an id cannot.
+#[derive(Serialize, Deserialize)]
+struct ContestDoc {
+    id: String,
+    pk: String,
+    kind: String,
+    name: String,
+    default_profile_id: Option<String>,
+    rounds: Vec<Round>,
+}
+
+/// Id `js:<judge>:<contest>:<submission>`: the id is what keeps a submission once.
+#[derive(Serialize, Deserialize)]
+struct SubmissionDoc {
+    id: String,
+    pk: String,
+    kind: String,
+    judge: String,
+    contest_id: u64,
+    submission_id: u64,
+    handles: Vec<String>,
+    problem_index: String,
+    submitted_us: i64,
+    received_us: i64,
+}
+
+fn profile_doc_id(id: &str) -> String {
+    format!("prof:{id}")
+}
+
+fn contest_doc_id(name: &str) -> String {
+    use std::fmt::Write;
+    name.bytes().fold(String::from("contest:"), |mut id, byte| {
+        let _ = write!(id, "{byte:02x}");
+        id
+    })
+}
+
+impl CosmosStore {
+    pub(super) fn x_put_profile(
+        &self,
+        organization: &str,
+        profile: NewProfile,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        let version = super::docs::new_id();
+        let mut chunks = 0;
+        let mut wallpaper_name = None;
+        if let Some(wallpaper) = &profile.wallpaper {
+            wallpaper_name = Some(wallpaper.name.clone());
+            let text = STANDARD.encode(&wallpaper.data);
+            // Base64 is ASCII, so cutting at any byte is a valid cut.
+            for (n, piece) in text.as_bytes().chunks(CHUNK).enumerate() {
+                let id = format!("wall:{}:{version}:{n}", profile.id);
+                let doc = ChunkDoc {
+                    id: id.clone(),
+                    pk: organization.to_owned(),
+                    kind: "wallpaper".to_owned(),
+                    version: version.clone(),
+                    text: String::from_utf8_lossy(piece).into_owned(),
+                };
+                self.upsert_doc(organization, &id, &doc)?;
+                chunks += 1;
+            }
+        }
+        let doc = ProfileDoc {
+            id: profile_doc_id(&profile.id),
+            pk: organization.to_owned(),
+            kind: "profile".to_owned(),
+            name: profile.name,
+            settings: profile.settings,
+            wallpaper_version: wallpaper_name.is_some().then(|| version.clone()),
+            wallpaper_name,
+            wallpaper_chunks: chunks,
+            updated_us: micros(now),
+        };
+        self.upsert_doc(organization, &doc.id, &doc)?;
+        // The old picture goes once the profile no longer points at it.
+        self.delete_wallpapers(organization, &profile.id, Some(&version))
+    }
+
+    fn delete_wallpapers(
+        &self,
+        organization: &str,
+        profile: &str,
+        keep: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let ids: Vec<String> = self
+            .query_docs::<serde_json::Value>(
+                organization,
+                "SELECT c.id FROM c WHERE STARTSWITH(c.id, @prefix) AND c.version != @keep",
+                &[
+                    ("@prefix", format!("wall:{profile}:").into()),
+                    ("@keep", keep.unwrap_or_default().into()),
+                ],
+            )?
+            .iter()
+            .filter_map(|doc| doc["id"].as_str().map(str::to_owned))
+            .collect();
+        for id in ids {
+            self.delete_doc(organization, &id)?;
+        }
+        Ok(())
+    }
+
+    fn profile_doc(&self, organization: &str, id: &str) -> Result<Option<ProfileDoc>, StoreError> {
+        Ok(self
+            .read::<ProfileDoc>(organization, &profile_doc_id(id))?
+            .map(|(doc, _)| doc))
+    }
+
+    pub(super) fn x_profiles(&self, organization: &str) -> Result<Vec<ProfileSummary>, StoreError> {
+        let docs = self.query_docs::<ProfileDoc>(
+            organization,
+            "SELECT * FROM c WHERE STARTSWITH(c.id, 'prof:')",
+            &[],
+        )?;
+        let mut all = docs
+            .into_iter()
+            .map(|doc| {
+                Ok(ProfileSummary {
+                    id: doc.id.trim_start_matches("prof:").to_owned(),
+                    name: doc.name,
+                    updated_at: from_micros(doc.updated_us)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        all.sort_by_key(|p| (p.name.to_lowercase(), p.id.clone()));
+        Ok(all)
+    }
+
+    pub(super) fn x_profile(
+        &self,
+        organization: &str,
+        id: &str,
+    ) -> Result<Option<Profile>, StoreError> {
+        self.profile_doc(organization, id)?
+            .map(|doc| {
+                Ok(Profile {
+                    id: id.to_owned(),
+                    name: doc.name,
+                    settings: doc.settings,
+                    wallpaper_name: doc.wallpaper_name,
+                    updated_at: from_micros(doc.updated_us)?,
+                })
+            })
+            .transpose()
+    }
+
+    pub(super) fn x_profile_wallpaper(
+        &self,
+        organization: &str,
+        id: &str,
+    ) -> Result<Option<Wallpaper>, StoreError> {
+        // A save that lands between the two reads deletes the chunks read here: read again.
+        'again: for _ in 0..ATTEMPTS {
+            let Some(doc) = self.profile_doc(organization, id)? else {
+                return Ok(None);
+            };
+            let (Some(name), Some(version)) = (doc.wallpaper_name, doc.wallpaper_version) else {
+                return Ok(None);
+            };
+            let mut text = String::new();
+            for n in 0..doc.wallpaper_chunks {
+                let chunk_id = format!("wall:{id}:{version}:{n}");
+                match self.read::<ChunkDoc>(organization, &chunk_id)? {
+                    Some((chunk, _)) => text.push_str(&chunk.text),
+                    None => continue 'again,
+                }
+            }
+            let data = STANDARD.decode(text).map_err(failed)?;
+            return Ok(Some(Wallpaper { name, data }));
+        }
+        Err(failed(
+            "a wallpaper could not be read: too many writers at once",
+        ))
+    }
+
+    pub(super) fn x_delete_profile(
+        &self,
+        organization: &str,
+        id: &str,
+    ) -> Result<bool, StoreError> {
+        let deleted = self.delete_doc(organization, &profile_doc_id(id))?;
+        self.delete_wallpapers(organization, id, None)?;
+        Ok(deleted)
+    }
+
+    pub(super) fn x_put_contest(
+        &self,
+        organization: &str,
+        contest: &Contest,
+    ) -> Result<(), StoreError> {
+        let doc = ContestDoc {
+            id: contest_doc_id(&contest.name),
+            pk: organization.to_owned(),
+            kind: "contest".to_owned(),
+            name: contest.name.clone(),
+            default_profile_id: contest.default_profile_id.clone(),
+            rounds: contest.rounds.clone(),
+        };
+        self.upsert_doc(organization, &doc.id, &doc)
+    }
+
+    pub(super) fn x_contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
+        let mut all: Vec<Contest> = self
+            .query_docs::<ContestDoc>(
+                organization,
+                "SELECT * FROM c WHERE STARTSWITH(c.id, 'contest:')",
+                &[],
+            )?
+            .into_iter()
+            .map(|doc| Contest {
+                name: doc.name,
+                default_profile_id: doc.default_profile_id,
+                rounds: doc.rounds,
+            })
+            .collect();
+        all.sort_by_key(|c| (c.name.to_lowercase(), c.name.clone()));
+        Ok(all)
+    }
+
+    pub(super) fn x_delete_contest(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<bool, StoreError> {
+        self.delete_doc(organization, &contest_doc_id(name))
+    }
+
+    pub(super) fn x_add_judge_submissions(
+        &self,
+        organization: &str,
+        judge: &str,
+        submissions: &[JudgeSubmission],
+        received_at: OffsetDateTime,
+    ) -> Result<usize, StoreError> {
+        let mut added = 0;
+        for submission in submissions {
+            let id = format!(
+                "js:{judge}:{}:{}",
+                submission.contest_id, submission.submission_id
+            );
+            let doc = SubmissionDoc {
+                id: id.clone(),
+                pk: organization.to_owned(),
+                kind: "judge_submission".to_owned(),
+                judge: judge.to_owned(),
+                contest_id: submission.contest_id,
+                submission_id: submission.submission_id,
+                handles: submission.handles.clone(),
+                problem_index: submission.problem_index.clone(),
+                submitted_us: micros(submission.submitted_at),
+                received_us: micros(received_at),
+            };
+            if self.create_doc(organization, &id, &doc)? {
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    pub(super) fn x_judge_submissions(
+        &self,
+        organization: &str,
+        judge: &str,
+        contest_id: u64,
+    ) -> Result<Vec<JudgeSubmission>, StoreError> {
+        let mut docs = self.query_docs::<SubmissionDoc>(
+            organization,
+            "SELECT * FROM c WHERE c.kind = 'judge_submission' AND c.judge = @judge \
+             AND c.contest_id = @contest",
+            &[("@judge", judge.into()), ("@contest", contest_id.into())],
+        )?;
+        // Oldest first, ties in the order they were kept.
+        docs.sort_by_key(|d| (d.submitted_us, d.received_us, d.submission_id));
+        docs.into_iter()
+            .map(|doc| {
+                Ok(JudgeSubmission {
+                    submission_id: doc.submission_id,
+                    contest_id,
+                    handles: doc.handles,
+                    problem_index: doc.problem_index,
+                    submitted_at: from_micros(doc.submitted_us)?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn x_submission_events(
+        &self,
+        organization: &str,
+    ) -> Result<Vec<SubmitEvent>, StoreError> {
+        let docs = self.query_docs::<EventDoc>(
+            organization,
+            "SELECT * FROM c WHERE STARTSWITH(c.id, 'ev:') AND c.event.kind = 'submission' \
+             ORDER BY c.ord",
+            &[],
+        )?;
+        let mut found = Vec::new();
+        for doc in docs {
+            found.extend(submit_event(&stored_event(doc)?));
+        }
+        Ok(found)
+    }
+}
