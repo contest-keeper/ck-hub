@@ -1,4 +1,5 @@
 /* Two looks (modern, classic) x three modes (light, dark, system). theme.js sets data-look and data-mode before first paint. */
+@font-face { font-family: "CK Pixel"; src: url(data:font/woff;base64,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) format("woff"); font-display: block; }
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --head: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -22,8 +23,8 @@
   --bad: #ff9d96; --bad-bg: #3d1a1a; --bad-line: rgba(255, 157, 150, .4); color-scheme: dark; --hover: rgba(255, 255, 255, .08); --sel: rgba(111, 214, 210, .16);
 }
 :root[data-look="classic"] {
-  --font: Tahoma, "MS Sans Serif", Verdana, sans-serif; --mono: "Courier New", monospace;
-  --r: 0; --rl: 0; --fs: 13px; --hfs: 16px; --hw: 700; --deskpad: 18px; --head: var(--font); --ui: var(--font);
+  --font: "CK Pixel", "Courier New", monospace; --mono: "Courier New", monospace;
+  --r: 0; --rl: 0; --fs: 12px; --hfs: 12px; --hw: 700; --deskpad: 0px; --head: var(--font); --ui: var(--font);
   --acc: #0a6f6c; --acc-t: #fff; --live: #6fd6d2; --top-bg: linear-gradient(90deg, #0b2545, #1b8a8f); --top-text: #fff;
 }
 :root[data-look="classic"][data-mode="light"] {
@@ -227,16 +228,17 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 
 /* Classic = the contest-keeper-extension look: Tahoma, navy-to-teal title bar, group boxes, pressed tabs. */
 :root[data-look="classic"] a{color:var(--link)}
-:root[data-look="classic"] .win{padding:3px}
-:root[data-look="classic"] .brand{font:700 15px/1 var(--head)}
-:root[data-look="classic"] .mark{font:700 13px/1 var(--ui)}
-:root[data-look="classic"] .nav a{font:13px/1 var(--ui)}
+:root[data-look="classic"] .win{padding:0;box-shadow:none}
+:root[data-look="classic"] .win > .tb{display:none}
+:root[data-look="classic"] .brand{font:700 12px/1 var(--head)}
+:root[data-look="classic"] .mark{font:700 12px/1 var(--ui)}
+:root[data-look="classic"] .nav a{font:12px/1 var(--ui)}
 :root[data-look="classic"] .nav a[aria-current="page"]{background:#d4d0c8;color:#000;font-weight:700;box-shadow:var(--pressed)}
 :root[data-look="classic"][data-mode="dark"] .nav a[aria-current="page"]{background:#3c3c3c;color:var(--text)}
 :root[data-look="classic"] .seg button,:root[data-look="classic"] .chip{font:12px/1 var(--ui)}
 :root[data-look="classic"] .seg button[aria-pressed="true"],:root[data-look="classic"] .chip[aria-pressed="true"]{text-decoration:none;font-weight:700;background:#d4d0c8;color:#000}
 :root[data-look="classic"][data-mode="dark"] .seg button[aria-pressed="true"],:root[data-look="classic"][data-mode="dark"] .chip[aria-pressed="true"]{background:#3c3c3c;color:var(--text)}
-:root[data-look="classic"] .btn{font:13px/1 var(--ui);min-height:30px;padding:0 12px}
+:root[data-look="classic"] .btn{font:12px/1 var(--ui);min-height:30px;padding:0 12px}
 :root[data-look="classic"] .btn.pri{font-weight:700}
 :root[data-look="classic"] .btn.sm{min-height:26px;padding:0 10px;font-size:12px}
 :root[data-look="classic"] .field label,:root[data-look="classic"] .ctl-label{font:700 12px/1.2 var(--ui)}
@@ -247,14 +249,14 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 :root[data-look="classic"] tr.sel td{background:#0b2545;color:#fff}
 :root[data-look="classic"][data-mode="dark"] tr.sel td{background:#0a6f6c;color:#fff}
 :root[data-look="classic"] tr.sel td .muted,:root[data-look="classic"] tr.sel td .sub{color:inherit}
-:root[data-look="classic"] .pill{font:700 11px/1.2 var(--ui);padding:3px 7px}
+:root[data-look="classic"] .pill{font:700 12px/1.2 var(--ui);padding:3px 7px}
 :root[data-look="classic"] .pill.warn{background:#ffd84a;color:#7a4200}
-:root[data-look="classic"] .tile b{font:700 28px/1 var(--head)}
-:root[data-look="classic"] h1{font-size:18px}
+:root[data-look="classic"] .tile b{font:700 24px/1 var(--head)}
+:root[data-look="classic"] h1{font-size:24px}
 :root[data-look="classic"] .card{box-shadow:1px 1px #fff,inset 1px 1px #fff;border:1px solid var(--line);padding:12px}
 :root[data-look="classic"][data-mode="dark"] .card{box-shadow:1px 1px #000,inset 1px 1px #3c3c3c}
 :root[data-look="classic"] .card.well{box-shadow:var(--sunken);border:0}
-:root[data-look="classic"] .card > h2{font:700 13px/1.2 var(--head)}
+:root[data-look="classic"] .card > h2{font:700 12px/1.2 var(--head)}
 :root[data-look="classic"] .banner{background:var(--bad-bg);color:#000;border:1px solid #000;box-shadow:none}
 :root[data-look="classic"][data-mode="dark"] .banner{background:#3a3a1a;color:var(--text);border-color:var(--line)}
 :root[data-look="classic"] .banner.bad{color:#a00000;font-weight:700}
@@ -378,7 +380,7 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 .hero{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px 36px}
 .hero .big{font:600 56px/1 var(--head);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
 .hero .big small{font-size:24px;color:var(--muted);font-weight:500;letter-spacing:0}
-:root[data-look="classic"] .hero .big{font:700 32px/1 var(--head)}
+:root[data-look="classic"] .hero .big{font:700 24px/1 var(--head)}
 .attn-list{display:flex;flex-direction:column;gap:10px}
 .attn{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 18px;border-radius:var(--r);background:var(--warn-bg);color:var(--text)}
 .attn.bad{background:var(--bad-bg)}
@@ -615,3 +617,18 @@ td .sub { display: block; }
 #media-dialog .media { max-width: 100%; max-height: 75vh; }
 a.card { color: inherit; text-decoration: none; }
 a.card b { font-size: 24px; }
+
+/* Settings panel: a title with a close cross, then labelled option groups. Clicking the dim backdrop closes it. */
+.set-panel { width: 340px; padding: 0; gap: 0; }
+.set-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.set-head h2 { font-size: 16px; }
+.set-x { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--r); background: transparent; color: var(--muted); font: 400 22px/1 var(--ui); cursor: pointer; }
+.set-x:hover { background: var(--soft); color: var(--text); }
+.set-panel > [role="group"] { padding: 14px 16px 4px; display: flex; flex-direction: column; gap: 8px; }
+.set-panel > [role="group"]:last-child { padding-bottom: 16px; }
+.set-panel h3 { font: 600 12px/1 var(--ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+:root[data-look="classic"] .set-panel h3 { letter-spacing: 0; text-transform: none; color: var(--text); }
+:root[data-look="classic"] .set-x { box-shadow: var(--raised); background: var(--panel); color: var(--text); font-size: 18px; }
+:root[data-look="classic"] .set-head { padding: 6px 8px; background: var(--tb); color: #fff; border: 0; }
+:root[data-look="classic"] .set-head h2 { font-size: 12px; color: #fff; }
+:root[data-look="classic"] .set-panel { padding: 0; }
