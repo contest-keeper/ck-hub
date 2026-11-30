@@ -257,7 +257,8 @@ async fn security_headers(mut response: Response) -> Response {
     if !headers.contains_key("content-security-policy") {
         headers.insert(
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src data:; \n             img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src data:; \
+             img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'"
                 .parse()
                 .expect("a valid header"),
         );
