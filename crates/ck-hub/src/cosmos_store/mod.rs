@@ -1,14 +1,14 @@
-//! The store on Azure Cosmos DB. Work in progress: the groups that have not moved yet fail with
-//! "not moved to Cosmos DB yet" instead of answering from somewhere else, so a half-moved Hub
-//! cannot lose data by accident.
+//! The store on Azure Cosmos DB.
 //!
 //! One container, partitioned by `/pk`. Everything of one organization lives in the partition
 //! named by its organization id, so a batch inside that partition is the transaction PostgreSQL gives per
 //! organization. Uniqueness comes from the document id: creating an id that exists answers 409.
 
+mod commands;
 mod docs;
 mod identity;
 mod org_data;
+mod recordings;
 mod sticks;
 
 use std::future::Future;
@@ -59,10 +59,6 @@ pub struct CosmosStore {
 
 fn failed(error: impl std::fmt::Display) -> StoreError {
     StoreError(error.to_string())
-}
-
-fn not_yet(method: &str) -> StoreError {
-    StoreError(format!("{method}: not moved to Cosmos DB yet"))
 }
 
 fn micros(at: OffsetDateTime) -> i64 {
@@ -298,8 +294,6 @@ impl CosmosStore {
     }
 }
 
-// The parameters of the methods that have not moved yet are unused until their group moves.
-#[allow(unused_variables)]
 impl Store for CosmosStore {
     fn saw_boot(
         &self,
@@ -883,7 +877,7 @@ impl Store for CosmosStore {
     }
 
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
-        Err(not_yet("queue_command"))
+        self.x_queue_command(organization, command)
     }
 
     fn pending_commands(
@@ -892,7 +886,7 @@ impl Store for CosmosStore {
         stick: &StickId,
         now: OffsetDateTime,
     ) -> Result<Vec<StoredCommand>, StoreError> {
-        Err(not_yet("pending_commands"))
+        self.x_pending_commands(organization, stick, now)
     }
 
     fn mark_commands_delivered(
@@ -901,7 +895,7 @@ impl Store for CosmosStore {
         ids: &[String],
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("mark_commands_delivered"))
+        self.x_mark_commands_delivered(organization, ids, now)
     }
 
     fn record_command_ack(
@@ -911,7 +905,7 @@ impl Store for CosmosStore {
         ack: &CommandAck,
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("record_command_ack"))
+        self.x_record_command_ack(organization, stick, ack, now)
     }
 
     fn commands_of(
@@ -920,11 +914,11 @@ impl Store for CosmosStore {
         stick: &StickId,
         limit: u32,
     ) -> Result<Vec<StoredCommand>, StoreError> {
-        Err(not_yet("commands_of"))
+        self.x_commands_of(organization, stick, limit)
     }
 
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {
-        Err(not_yet("command"))
+        self.x_command(organization, id)
     }
 
     fn delete_commands_before(
@@ -932,7 +926,7 @@ impl Store for CosmosStore {
         organization: &str,
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("delete_commands_before"))
+        self.x_delete_commands_before(organization, before)
     }
 
     fn add_enrolment_code(
@@ -972,11 +966,11 @@ impl Store for CosmosStore {
     }
 
     fn add_recording(&self, organization: &str, recording: &Recording) -> Result<bool, StoreError> {
-        Err(not_yet("add_recording"))
+        self.x_add_recording(organization, recording)
     }
 
     fn recording(&self, organization: &str, id: &str) -> Result<Option<Recording>, StoreError> {
-        Err(not_yet("recording"))
+        self.x_recording(organization, id)
     }
 
     fn recordings_of(
@@ -985,7 +979,7 @@ impl Store for CosmosStore {
         stick: &StickId,
         limit: u32,
     ) -> Result<Vec<Recording>, StoreError> {
-        Err(not_yet("recordings_of"))
+        self.x_recordings_of(organization, stick, limit)
     }
 
     fn advance_recording(
@@ -994,7 +988,7 @@ impl Store for CosmosStore {
         id: &str,
         index: u32,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("advance_recording"))
+        self.x_advance_recording(organization, id, index)
     }
 
     fn complete_recording(
@@ -1004,7 +998,7 @@ impl Store for CosmosStore {
         now: OffsetDateTime,
         expires_at: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("complete_recording"))
+        self.x_complete_recording(organization, id, now, expires_at)
     }
 
     fn due_recordings(
@@ -1013,10 +1007,10 @@ impl Store for CosmosStore {
         now: OffsetDateTime,
         abandoned_before: OffsetDateTime,
     ) -> Result<Vec<Recording>, StoreError> {
-        Err(not_yet("due_recordings"))
+        self.x_due_recordings(organization, now, abandoned_before)
     }
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError> {
-        Err(not_yet("delete_recording"))
+        self.x_delete_recording(organization, id)
     }
 }
