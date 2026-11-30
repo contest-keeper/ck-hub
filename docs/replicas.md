@@ -1,6 +1,6 @@
 # Why the Hub stays at one replica
 
-The Hub runs as one copy (`max_replicas = 1` in ck-infra). Moving the login lockouts into PostgreSQL
+The Hub runs as one copy (`max_replicas = 1` in ck-infra). Moving the login lockouts into the store
 would not be enough to raise it, so that change was not made on its own: half of the state would
 then be shared and half not.
 
@@ -14,9 +14,9 @@ State that lives only in the memory of one Hub process:
 | The stick registry | `hub.rs` `registry`, read from `registry.json` on disk | Each copy has its own file. |
 | Judge result cache | `hub.rs` `judged` | Only a cost, not a fault. |
 
-Everything else (sticks, events, heartbeats, users, sessions, recordings metadata) is in PostgreSQL
+Everything else (sticks, events, heartbeats, users, sessions, recordings metadata) is in the store
 already and is safe to share.
 
 To go beyond one replica, one change has to move all of the rows above that matter (limits, forge
-codes, the registry) into PostgreSQL, with tests on both store backends. Until then the Container App
+codes, the registry) into the store, with tests on both store backends. Until then the Container App
 keeps `max_replicas = 1`. The 500-stick capacity run in `capacity.md` was done with one copy.

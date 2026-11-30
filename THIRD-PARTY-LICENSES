@@ -9,10 +9,10 @@ Generated with cargo-about from Cargo.lock. Do not edit by hand: run
 
 Licences used
 -------------
-Apache License 2.0  (247 crates)
-MIT License  (53 crates)
+Apache License 2.0  (215 crates)
+MIT License  (47 crates)
 ISC License  (25 crates)
-Unicode License v3  (21 crates)
+Unicode License v3  (19 crates)
 BSD 3-Clause "New" or "Revised" License  (5 crates)
 Community Data License Agreement Permissive 2.0  (2 crates)
 
@@ -448,9 +448,6 @@ Apache License 2.0
 Used by:
   - cmov 0.5.4  https://github.com/RustCrypto/utils
   - ctutils 0.4.8  https://github.com/RustCrypto/utils
-  - flagset 0.4.7  https://github.com/enarx/flagset
-  - siphasher 1.0.4  https://github.com/jedisct1/rust-siphash
-  - tinyvec 1.13.3  https://github.com/Lokathor/tinyvec
   - ureq-proto 0.7.1  https://github.com/algesten/ureq-proto
   - utf8_iter 1.1.0  https://github.com/hsivonen/utf8_iter
   - utf_types 1.0.0  https://github.com/hsivonen/utf_types
@@ -667,9 +664,6 @@ Apache License 2.0
 
 Used by:
   - wasi 0.11.1+wasi-snapshot-preview1  https://github.com/bytecodealliance/wasi
-  - wasi 0.14.7+wasi-0.2.4  https://github.com/bytecodealliance/wasi-rs
-  - wasip2 1.0.4+wasi-0.2.12  https://github.com/bytecodealliance/wasi-rs
-  - wit-bindgen 0.57.1  https://github.com/bytecodealliance/wit-bindgen
 
 
                                  Apache License
@@ -2052,12 +2046,10 @@ Used by:
   - anstyle 1.0.14  https://github.com/rust-cli/anstyle.git
   - colorchoice 1.0.5  https://github.com/rust-cli/anstyle.git
   - crc32fast 1.5.6  https://github.com/srijs/rust-crc32fast
-  - fallible-iterator 0.2.0  https://github.com/sfackler/rust-fallible-iterator
   - hex 0.4.3  https://github.com/KokaKiwi/rust-hex
   - is_terminal_polyfill 1.70.2  https://github.com/polyfill-rs/is_terminal_polyfill
   - jni-sys 0.4.1  https://github.com/jni-rs/jni-sys
   - once_cell_polyfill 1.70.2  https://github.com/polyfill-rs/once_cell_polyfill
-  - stringprep 0.1.5  https://github.com/sfackler/rust-stringprep
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3782,25 +3774,18 @@ Used by:
   - indexmap 2.14.2  https://github.com/indexmap-rs/indexmap
   - js-sys 0.3.107  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
   - lazy_static 1.5.1  https://github.com/rust-lang-nursery/lazy-static.rs
-  - lock_api 0.4.14  https://github.com/Amanieu/parking_lot
   - log 0.4.35  https://github.com/rust-lang/log
   - mime 0.3.18  https://github.com/hyperium/mime
   - object 0.40.0  https://github.com/gimli-rs/object
   - once_cell 1.21.4  https://github.com/matklad/once_cell
   - openssl-probe 0.2.2  https://github.com/rustls/openssl-probe
   - parking 2.2.1  https://github.com/smol-rs/parking
-  - parking_lot 0.12.5  https://github.com/Amanieu/parking_lot
-  - parking_lot_core 0.9.12  https://github.com/Amanieu/parking_lot
   - percent-encoding 2.3.2  https://github.com/servo/rust-url/
-  - postgres-protocol 0.6.12  https://github.com/rust-postgres/rust-postgres
-  - postgres-types 0.2.14  https://github.com/rust-postgres/rust-postgres
-  - postgres 0.19.14  https://github.com/rust-postgres/rust-postgres
   - ring 0.17.14  https://github.com/briansmith/ring
   - rustc-demangle 0.1.28  https://github.com/rust-lang/rustc-demangle
   - rustc_version 0.4.1  https://github.com/djc/rustc-version-rs
   - rustls-native-certs 0.8.5  https://github.com/rustls/rustls-native-certs
   - rustls 0.23.46  https://github.com/rustls/rustls
-  - scopeguard 1.2.0  https://github.com/bluss/scopeguard
   - security-framework-sys 2.17.0  https://github.com/kornelski/rust-security-framework
   - security-framework 3.7.0  https://github.com/kornelski/rust-security-framework
   - signal-hook-registry 1.4.8  https://github.com/vorner/signal-hook
@@ -3809,22 +3794,15 @@ Used by:
   - socket2 0.6.5  https://github.com/rust-lang/socket2
   - stable_deref_trait 1.2.1  https://github.com/storyyeller/stable_deref_trait
   - thread_local 1.1.10  https://github.com/Amanieu/thread_local-rs
-  - tokio-postgres 0.7.18  https://github.com/rust-postgres/rust-postgres
-  - unicode-bidi 0.3.18  https://github.com/servo/unicode-bidi
-  - unicode-normalization 0.1.26  https://github.com/unicode-rs/unicode-normalization
-  - unicode-properties 0.1.5  https://github.com/unicode-rs/unicode-properties
   - url 2.5.9  https://github.com/servo/rust-url
   - uuid 1.29.3  https://github.com/uuid-rs/uuid
   - wasi 0.11.1+wasi-snapshot-preview1  https://github.com/bytecodealliance/wasi
-  - wasi 0.14.7+wasi-0.2.4  https://github.com/bytecodealliance/wasi-rs
-  - wasip2 1.0.4+wasi-0.2.12  https://github.com/bytecodealliance/wasi-rs
   - wasm-bindgen-futures 0.4.80  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures
   - wasm-bindgen-macro-support 0.2.130  https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support
   - wasm-bindgen-macro 0.2.130  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
   - wasm-bindgen-shared 0.2.130  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
   - wasm-bindgen 0.2.130  https://github.com/wasm-bindgen/wasm-bindgen
   - web-sys 0.3.107  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
-  - wit-bindgen 0.57.1  https://github.com/bytecodealliance/wit-bindgen
 
                               Apache License
                         Version 2.0, January 2004
@@ -4044,15 +4022,12 @@ Used by:
   - chacha20 0.10.2  https://github.com/RustCrypto/stream-ciphers
   - cipher 0.5.2  https://github.com/RustCrypto/traits
   - const-oid 0.10.3  https://github.com/RustCrypto/formats
-  - const-oid 0.9.6  https://github.com/RustCrypto/formats/tree/master/const-oid
   - cpubits 0.1.1  https://github.com/RustCrypto/utils
   - cpufeatures 0.2.17  https://github.com/RustCrypto/utils
   - cpufeatures 0.3.1  https://github.com/RustCrypto/utils
   - crypto-common 0.1.7  https://github.com/RustCrypto/traits
   - crypto-common 0.2.2  https://github.com/RustCrypto/traits
   - ctr 0.10.1  https://github.com/RustCrypto/block-modes
-  - der 0.7.10  https://github.com/RustCrypto/formats/tree/master/der
-  - der_derive 0.7.3  https://github.com/RustCrypto/formats/tree/master/der/derive
   - digest 0.10.7  https://github.com/RustCrypto/traits
   - digest 0.11.3  https://github.com/RustCrypto/traits
   - ghash 0.6.0  https://github.com/RustCrypto/universal-hashes
@@ -4060,16 +4035,13 @@ Used by:
   - hmac 0.13.0  https://github.com/RustCrypto/MACs
   - hybrid-array 0.4.15  https://github.com/RustCrypto/hybrid-array
   - inout 0.2.6  https://github.com/RustCrypto/utils
-  - md-5 0.11.0  https://github.com/RustCrypto/hashes
   - password-hash 0.6.1  https://github.com/RustCrypto/traits
   - phc 0.6.1  https://github.com/RustCrypto/formats
   - polyval 0.7.3  https://github.com/RustCrypto/universal-hashes
   - sha2 0.10.9  https://github.com/RustCrypto/hashes
   - sha2 0.11.1  https://github.com/RustCrypto/hashes
   - signature 3.0.0  https://github.com/RustCrypto/traits
-  - spki 0.7.3  https://github.com/RustCrypto/formats/tree/master/spki
   - universal-hash 0.6.1  https://github.com/RustCrypto/traits
-  - x509-cert 0.2.5  https://github.com/RustCrypto/formats/tree/master/x509-cert
 
                               Apache License
                         Version 2.0, January 2004
@@ -5332,8 +5304,6 @@ Used by:
   - libc 0.2.191  https://github.com/rust-lang/libc
   - miniz_oxide 0.9.1  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
   - num-conv 0.2.2  https://github.com/jhpratt/num-conv
-  - objc2-core-foundation 0.3.2  https://github.com/madsmtm/objc2
-  - objc2-system-configuration 0.3.2  https://github.com/madsmtm/objc2
   - pin-project-internal 1.2.0  https://github.com/taiki-e/pin-project
   - pin-project-lite 0.2.17  https://github.com/taiki-e/pin-project-lite
   - pin-project 1.2.0  https://github.com/taiki-e/pin-project
@@ -5366,9 +5336,7 @@ Used by:
   - unicode-ident 1.0.27  https://github.com/dtolnay/unicode-ident
   - utf8-zero 0.8.1  https://github.com/algesten/utf8-zero
   - utf8parse 0.2.2  https://github.com/alacritty/vte
-  - wasite 1.0.2  https://github.com/ardaku/wasite
   - wasm-streams 0.5.0  https://github.com/MattiasBuelens/wasm-streams/
-  - whoami 2.1.3  https://github.com/ardaku/whoami
 
 Apache License
 Version 2.0, January 2004
@@ -6554,37 +6522,6 @@ MIT License
 ================================================================================
 
 Used by:
-  - redox_syscall 0.5.18  https://gitlab.redox-os.org/redox-os/syscall
-
-Copyright (c) 2017 Redox OS Developers
-
-MIT License
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-================================================================================
-MIT License
-================================================================================
-
-Used by:
   - h2 0.4.21  https://github.com/hyperium/h2
 
 Copyright (c) 2017 h2 authors
@@ -6994,36 +6931,6 @@ MIT License
 ================================================================================
 
 Used by:
-  - tokio-postgres-rustls 0.14.0  https://github.com/jbg/tokio-postgres-rustls
-
-MIT License
-
-Copyright (c) 2019 Jasper Hugo
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-================================================================================
-MIT License
-================================================================================
-
-Used by:
   - tokio-macros 2.7.2  https://github.com/tokio-rs/tokio
 
 MIT License
@@ -7095,36 +7002,6 @@ Used by:
 MIT License
 
 Copyright (c) 2022 Ibraheem Ahmed
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-================================================================================
-MIT License
-================================================================================
-
-Used by:
-  - libredox 0.1.25  https://gitlab.redox-os.org/redox-os/libredox.git
-
-MIT License
-
-Copyright (c) 2023 4lDO2
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -7310,37 +7187,6 @@ MIT License
 ================================================================================
 
 Used by:
-  - phf 0.13.1  https://github.com/rust-phf/rust-phf
-  - phf_shared 0.13.1  https://github.com/rust-phf/rust-phf
-
-The MIT License (MIT)
-
-Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-================================================================================
-MIT License
-================================================================================
-
-Used by:
-  - byteorder 1.5.0  https://github.com/BurntSushi/byteorder
   - memchr 2.8.3  https://github.com/BurntSushi/memchr
 
 The MIT License (MIT)
@@ -7525,61 +7371,12 @@ Unicode License v3
 
 Used by:
   - unicode-ident 1.0.27  https://github.com/dtolnay/unicode-ident
-  - unicode-normalization 0.1.26  https://github.com/unicode-rs/unicode-normalization
 
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
 
 Copyright © 1991-2023 Unicode, Inc.
-
-NOTICE TO USER: Carefully read the following legal agreement. BY
-DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
-SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
-TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
-DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of data files and any associated documentation (the "Data Files") or
-software and any associated documentation (the "Software") to deal in the
-Data Files or Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, and/or sell
-copies of the Data Files or Software, and to permit persons to whom the
-Data Files or Software are furnished to do so, provided that either (a)
-this copyright and permission notice appear with all copies of the Data
-Files or Software, or (b) this copyright and permission notice appear in
-associated Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
-KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
-THIRD PARTY RIGHTS.
-
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
-BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
-OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
-ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
-FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder shall
-not be used in advertising or otherwise to promote the sale, use or other
-dealings in these Data Files or Software without prior written
-authorization of the copyright holder.
-
-
-================================================================================
-Unicode License v3
-================================================================================
-
-Used by:
-  - unicode-properties 0.1.5  https://github.com/unicode-rs/unicode-properties
-
-UNICODE LICENSE V3
-
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright © 1991-2026 Unicode, Inc.
 
 NOTICE TO USER: Carefully read the following legal agreement. BY
 DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR

@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! cargo run --release --example loadsim -- registry --sticks 500 --out registry.json
-//! ck-hub --database-url ... (or --cosmos-endpoint ... --cosmos-region ...) --registry registry.json --listen 127.0.0.1:8088
+//! ck-hub --cosmos-endpoint ... --cosmos-region ... --registry registry.json --listen 127.0.0.1:8088
 //! cargo run --release --example loadsim -- run --hub http://127.0.0.1:8088 \
 //!     --registry registry.json --minutes 30
 //! ```
