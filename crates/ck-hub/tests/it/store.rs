@@ -107,6 +107,17 @@ fn the_store_contract(store: &dyn Store) {
     let b = format!("{id}-b");
     let a_id = StickId::parse(&a).expect("id");
 
+    heartbeats_and_events_contract(store, &org, &a, &b);
+    sticks_contract(store, &org, &a_id);
+    retirement_contract(store, &org, &a_id);
+    identity_contract(store);
+}
+
+/// Heartbeats and events: what the Cosmos DB store implements first, so it runs this alone.
+fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str) {
+    let org = org.to_owned();
+    let a_id = StickId::parse(a).expect("id");
+    let (a, b) = (a.to_owned(), b.to_owned());
     // Heartbeats: the latest one is kept and they are counted, for each stick on its own.
     assert!(store.last_heartbeat(&org, &a_id).expect("read").is_none());
     store
@@ -190,10 +201,6 @@ fn the_store_contract(store: &dyn Store) {
             .expect("read")
             .is_none()
     );
-
-    sticks_contract(store, &org, &a_id);
-    retirement_contract(store, &org, &a_id);
-    identity_contract(store);
 }
 
 fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
@@ -346,11 +353,16 @@ fn concurrent_heartbeats(store: &dyn Store) {
         .ensure_organization(&id, "Heartbeat race")
         .expect("organization")
         .id;
+    concurrent_heartbeats_in(store, &org);
+}
+
+fn concurrent_heartbeats_in(store: &dyn Store, org: &str) {
+    let id = unique();
     let barrier = std::sync::Barrier::new(4);
     let record = || {
         barrier.wait();
         store
-            .record_heartbeat(&org, heartbeat(&id, "boot-1", 1), time(0))
+            .record_heartbeat(org, heartbeat(&id, "boot-1", 1), time(0))
             .expect("record")
     };
     let outcomes = std::thread::scope(|thread| {
@@ -363,19 +375,19 @@ fn concurrent_heartbeats(store: &dyn Store) {
     assert!(outcomes.iter().flatten().all(|&seq| seq == 1));
     assert_eq!(
         store
-            .record_heartbeat(&org, heartbeat(&id, "boot-2", 1), time(1))
+            .record_heartbeat(org, heartbeat(&id, "boot-2", 1), time(1))
             .expect("new boot"),
         None
     );
     assert_eq!(
         store
-            .record_heartbeat(&org, heartbeat(&id, "boot-1", 1), time(2))
+            .record_heartbeat(org, heartbeat(&id, "boot-1", 1), time(2))
             .expect("safe repeat"),
         Some(1)
     );
     let stick = StickId::parse(&id).expect("id");
     let seen = store
-        .last_heartbeat(&org, &stick)
+        .last_heartbeat(org, &stick)
         .expect("read")
         .expect("heartbeat");
     assert_eq!(seen.heartbeat.boot_id, "boot-2");
@@ -661,38 +673,45 @@ fn organizations_are_kept_apart(store: &dyn Store) {
     );
     let (owner, _) = store.stick(&stick_id).expect("read").expect("a stick");
     assert_eq!(owner, one.id, "the lookup names the organization");
-    store
-        .record_heartbeat(&one.id, heartbeat(&stick, "boot-1", 1), time(1))
-        .expect("write");
-    store
-        .append_event(&one.id, event(&stick, 1, "ana"), time(2), None)
-        .expect("write");
-
     assert_eq!(store.sticks(&one.id).expect("read").len(), 1);
     assert!(store.sticks(&two.id).expect("read").is_empty());
+    heartbeats_and_events_are_kept_apart(store, &one.id, &two.id, &stick);
+}
+
+/// The part of `organizations_are_kept_apart` that needs no sticks list: what one organization
+/// records, the other does not see.
+fn heartbeats_and_events_are_kept_apart(store: &dyn Store, one: &str, two: &str, stick: &str) {
+    let stick_id = StickId::parse(stick).expect("id");
+    store
+        .record_heartbeat(one, heartbeat(stick, "boot-1", 1), time(1))
+        .expect("write");
+    store
+        .append_event(one, event(stick, 1, "ana"), time(2), None)
+        .expect("write");
+
     assert!(
         store
-            .last_heartbeat(&one.id, &stick_id)
+            .last_heartbeat(one, &stick_id)
             .expect("read")
             .is_some()
     );
     assert!(
         store
-            .last_heartbeat(&two.id, &stick_id)
+            .last_heartbeat(two, &stick_id)
             .expect("read")
             .is_none()
     );
     assert_eq!(
         store
-            .heartbeat_seq_of_boot(&two.id, &stick_id, "boot-1")
+            .heartbeat_seq_of_boot(two, &stick_id, "boot-1")
             .expect("read"),
         None
     );
-    assert_eq!(store.events(&one.id, &stick_id).expect("read").len(), 1);
-    assert!(store.events(&two.id, &stick_id).expect("read").is_empty());
+    assert_eq!(store.events(one, &stick_id).expect("read").len(), 1);
+    assert!(store.events(two, &stick_id).expect("read").is_empty());
     assert!(
         store
-            .last_event_of_boot(&two.id, &stick_id, "boot-1")
+            .last_event_of_boot(two, &stick_id, "boot-1")
             .expect("read")
             .is_none()
     );
@@ -881,6 +900,90 @@ fn profiles_contract(store: &dyn Store) {
     assert!(store.delete_profile(&one.id, "p-1").expect("write"));
     assert!(store.profile(&one.id, "p-1").expect("read").is_none());
     assert!(store.profile(&two.id, "p-1").expect("read").is_some());
+}
+
+/// Contests are kept per organization, by name; saving again replaces.
+fn contests_contract(store: &dyn Store) {
+    let id = unique();
+    let make = |tag: &str| {
+        store
+            .create_organization(&format!("{id}-{tag}"), tag)
+            .expect("write")
+            .expect("a new organization")
+            .id
+    };
+    let (one, two) = (make("one"), make("two"));
+    let contest = |name: &str, profile: Option<&str>| ck_hub::Contest {
+        name: name.to_owned(),
+        default_profile_id: profile.map(str::to_owned),
+        rounds: Vec::new(),
+    };
+
+    store
+        .put_contest(&one, &contest("beta/2", None))
+        .expect("write");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-1")))
+        .expect("write");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    let kept = store.contests(&one).expect("read");
+    assert_eq!(
+        kept,
+        vec![contest("Alpha", Some("p-2")), contest("beta/2", None)],
+        "one per name, sorted without regard to case"
+    );
+    assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    assert!(!store.delete_contest(&two, "Alpha").expect("write"));
+    assert!(store.delete_contest(&one, "Alpha").expect("write"));
+    assert!(!store.delete_contest(&one, "Alpha").expect("write"));
+    assert_eq!(
+        store.contests(&one).expect("read"),
+        vec![contest("beta/2", None)]
+    );
+}
+
+/// A picture over Cosmos DB's 2 MB document limit (the Hub allows 5 MB) comes back whole, and a
+/// smaller one replaces it.
+#[cfg(feature = "cosmos-emulator")]
+fn big_wallpaper_contract(store: &dyn Store, organization: &str) {
+    let picture = |name: &str, data: Vec<u8>| ck_hub::NewProfile {
+        id: "big".to_owned(),
+        name: "Big".to_owned(),
+        settings: serde_json::json!({}),
+        wallpaper: Some(ck_hub::Wallpaper {
+            name: name.to_owned(),
+            data,
+        }),
+    };
+    let data: Vec<u8> = (0..5 * 1024 * 1024_u32).map(|n| (n % 251) as u8).collect();
+    store
+        .put_profile(organization, picture("a.png", data.clone()), time(1))
+        .expect("write");
+    let kept = store
+        .profile_wallpaper(organization, "big")
+        .expect("read")
+        .expect("a picture");
+    assert!(
+        kept.data == data,
+        "the 5 MB picture comes back as it went in"
+    );
+    store
+        .put_profile(organization, picture("b.png", vec![7; 10]), time(2))
+        .expect("write");
+    let kept = store
+        .profile_wallpaper(organization, "big")
+        .expect("read")
+        .expect("a picture");
+    assert_eq!((kept.name.as_str(), kept.data), ("b.png", vec![7; 10]));
+    assert!(store.delete_profile(organization, "big").expect("write"));
+    assert!(
+        store
+            .profile_wallpaper(organization, "big")
+            .expect("read")
+            .is_none()
+    );
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1825,7 +1928,8 @@ fn expected_config_contract(store: &dyn Store) {
 }
 
 #[allow(clippy::too_many_lines)]
-fn archive_contract(store: &dyn Store) {
+/// `with_commands` is false for a store that has not moved commands and recordings yet.
+fn archive_contract(store: &dyn Store, with_commands: bool) {
     use ck_hub::{CommandState, Kind, Recording, StoredCommand};
     use ck_protocol::{Action, Command};
 
@@ -1874,43 +1978,45 @@ fn archive_contract(store: &dyn Store) {
         .append_event(&org, event(&b, 1, "bob"), time(2), None)
         .expect("write");
     let token = Token::new("a-secret-token-of-the-stick");
-    let command = StoredCommand {
-        signed: ck_crypto::sign_command(
-            &token,
-            Command {
-                id: format!("{id}-command"),
-                stick_id: a_id.clone(),
-                issued_at: time(3).into(),
-                expires_at: time(900).into(),
-                action: Action::Message {
-                    text: "hello".to_owned(),
+    if with_commands {
+        let command = StoredCommand {
+            signed: ck_crypto::sign_command(
+                &token,
+                Command {
+                    id: format!("{id}-command"),
+                    stick_id: a_id.clone(),
+                    issued_at: time(3).into(),
+                    expires_at: time(900).into(),
+                    action: Action::Message {
+                        text: "hello".to_owned(),
+                    },
                 },
-            },
-        ),
-        sent_by_user_id: "u-1".to_owned(),
-        sent_by_email: "owner@example.org".to_owned(),
-        state: CommandState::Queued,
-        refusal: None,
-        created_at: time(3),
-        delivered_at: None,
-        finished_at: None,
-    };
-    store.queue_command(&org, command).expect("write");
-    let recording = Recording {
-        id: format!("{id}-rec"),
-        stick_id: a.clone(),
-        file: "screen.mkv".to_owned(),
-        kind: Kind::Video,
-        size: 9_000_000,
-        sha256: "a".repeat(64),
-        started_at: Some(time(3)),
-        duration_s: Some(600),
-        next_chunk: 0,
-        created_at: time(3),
-        completed_at: None,
-        expires_at: None,
-    };
-    assert!(store.add_recording(&org, &recording).expect("write"));
+            ),
+            sent_by_user_id: "u-1".to_owned(),
+            sent_by_email: "owner@example.org".to_owned(),
+            state: CommandState::Queued,
+            refusal: None,
+            created_at: time(3),
+            delivered_at: None,
+            finished_at: None,
+        };
+        store.queue_command(&org, command).expect("write");
+        let recording = Recording {
+            id: format!("{id}-rec"),
+            stick_id: a.clone(),
+            file: "screen.mkv".to_owned(),
+            kind: Kind::Video,
+            size: 9_000_000,
+            sha256: "a".repeat(64),
+            started_at: Some(time(3)),
+            duration_s: Some(600),
+            next_chunk: 0,
+            created_at: time(3),
+            completed_at: None,
+            expires_at: None,
+        };
+        assert!(store.add_recording(&org, &recording).expect("write"));
+    }
 
     // Archiving needs the stick to exist in the organization, and keeps the first time.
     let after = time(100);
@@ -1988,14 +2094,16 @@ fn archive_contract(store: &dyn Store) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
-    assert_eq!(
-        store.commands_of(&org, &a_id, 10).expect("read"),
-        Vec::new()
-    );
-    assert_eq!(
-        store.recordings_of(&org, &a_id, 10).expect("read"),
-        Vec::new()
-    );
+    if with_commands {
+        assert_eq!(
+            store.commands_of(&org, &a_id, 10).expect("read"),
+            Vec::new()
+        );
+        assert_eq!(
+            store.recordings_of(&org, &a_id, 10).expect("read"),
+            Vec::new()
+        );
+    }
     let (_, tomb) = store.stick(&a_id).expect("read").expect("tombstone");
     assert_eq!(tomb.deleted_at, Some(time(200)));
     assert!(tomb.retired_at.is_some() && tomb.token != token);
@@ -2070,21 +2178,25 @@ fn repeat_event_contract(store: &dyn Store) {
         .ensure_organization(&unique(), "Repeat")
         .expect("organization")
         .id;
+    repeat_event_contract_in(store, &org);
+}
+
+fn repeat_event_contract_in(store: &dyn Store, org: &str) {
     let stick = StickId::parse("stick-repeat").expect("id");
     let mut first = event("stick-repeat", 1, "ana");
     first.boot_id = unique();
     assert!(
         store
-            .append_event(&org, first.clone(), time(0), None)
+            .append_event(org, first.clone(), time(0), None)
             .expect("first")
     );
     assert!(
         !store
-            .append_event(&org, first, time(1), None)
+            .append_event(org, first, time(1), None)
             .expect("repeat")
     );
-    assert_eq!(store.events(&org, &stick).expect("read").len(), 1);
-    assert_eq!(store.event_count(&org, &stick).expect("count"), 1);
+    assert_eq!(store.events(org, &stick).expect("read").len(), 1);
+    assert_eq!(store.event_count(org, &stick).expect("count"), 1);
 }
 
 /// What waited in the queue is stored after newer messages, but belongs where it was received.
@@ -2093,22 +2205,26 @@ fn late_arrival_contract(store: &dyn Store) {
         .ensure_organization(&unique(), "Late")
         .expect("organization")
         .id;
+    late_arrival_contract_in(store, &org);
+}
+
+fn late_arrival_contract_in(store: &dyn Store, org: &str) {
     let id = unique();
     let stick = StickId::parse(&id).expect("id");
     for (seq, received) in [(2, 20), (1, 10)] {
         store
-            .append_event(&org, event(&id, seq, "ana"), time(received), None)
+            .append_event(org, event(&id, seq, "ana"), time(received), None)
             .expect("kept");
     }
     let order: Vec<u64> = store
-        .events(&org, &stick)
+        .events(org, &stick)
         .expect("read")
         .iter()
         .map(|stored| stored.event.seq)
         .collect();
     assert_eq!(order, [1, 2]);
     let last = store
-        .last_event_of_boot(&org, &stick, "boot-1")
+        .last_event_of_boot(org, &stick, "boot-1")
         .expect("read")
         .expect("an event");
     assert_eq!(last.event.seq, 2);
@@ -2117,12 +2233,12 @@ fn late_arrival_contract(store: &dyn Store) {
     for (boot, received) in [("second", 20), ("first", 10)] {
         let heartbeat = heartbeat(&id, boot, 1);
         let refused = store
-            .record_heartbeat(&org, heartbeat, time(received))
+            .record_heartbeat(org, heartbeat, time(received))
             .expect("recorded");
         assert_eq!(refused, None);
     }
     let seen = store
-        .last_heartbeat(&org, &stick)
+        .last_heartbeat(org, &stick)
         .expect("read")
         .expect("a heartbeat");
     assert_eq!(seen.heartbeat.boot_id, "second");
@@ -2131,10 +2247,10 @@ fn late_arrival_contract(store: &dyn Store) {
 
     // A newer heartbeat with an earlier time widens the span and never turns it round.
     store
-        .record_heartbeat(&org, heartbeat(&id, "second", 2), time(15))
+        .record_heartbeat(org, heartbeat(&id, "second", 2), time(15))
         .expect("recorded");
     let span = store
-        .boot_spans(&org, &stick, time(0))
+        .boot_spans(org, &stick, time(0))
         .expect("spans")
         .into_iter()
         .find(|span| span.boot_id == "second")
@@ -2143,11 +2259,11 @@ fn late_arrival_contract(store: &dyn Store) {
 
     for at in [5, 30] {
         store
-            .saw_boot(&org, &stick, "second", time(at))
+            .saw_boot(org, &stick, "second", time(at))
             .expect("seen");
     }
     let span = store
-        .boot_spans(&org, &stick, time(0))
+        .boot_spans(org, &stick, time(0))
         .expect("spans")
         .into_iter()
         .find(|span| span.boot_id == "second")
@@ -2168,12 +2284,86 @@ fn the_memory_store_keeps_its_contract() {
     commands_contract(&MemoryStore::default());
     recordings_contract(&MemoryStore::default());
     profiles_contract(&MemoryStore::default());
+    contests_contract(&MemoryStore::default());
     the_store_contract(&MemoryStore::default());
     judge_contract(&MemoryStore::default());
     organizations_are_kept_apart(&MemoryStore::default());
-    archive_contract(&MemoryStore::default());
+    archive_contract(&MemoryStore::default(), true);
     hardware_contract(&MemoryStore::default());
     expected_config_contract(&MemoryStore::default());
+}
+
+/// The local Cosmos DB emulator, or `None` (with a reason on stderr) to skip. With
+/// `CK_TEST_COSMOS_REQUIRED=1` a missing endpoint fails the test instead, so CI cannot pass
+/// silently. For example `CK_TEST_COSMOS_ENDPOINT=http://127.0.0.1:8081/` with the emulator's
+/// well-known key in `CK_TEST_COSMOS_KEY`.
+#[cfg(feature = "cosmos-emulator")]
+fn cosmos_store() -> Option<ck_hub::CosmosStore> {
+    let (Ok(endpoint), Ok(key)) = (
+        std::env::var("CK_TEST_COSMOS_ENDPOINT"),
+        std::env::var("CK_TEST_COSMOS_KEY"),
+    ) else {
+        assert!(
+            std::env::var("CK_TEST_COSMOS_REQUIRED").as_deref() != Ok("1"),
+            "CK_TEST_COSMOS_REQUIRED=1 but CK_TEST_COSMOS_ENDPOINT or CK_TEST_COSMOS_KEY is not set"
+        );
+        eprintln!(
+            "skipped: set CK_TEST_COSMOS_ENDPOINT and CK_TEST_COSMOS_KEY to run against Cosmos DB"
+        );
+        return None;
+    };
+    let region = "West Europe";
+    ck_hub::CosmosStore::create_emulator_container(&endpoint, &key, region, "ckhub-test", "hub")
+        .expect("create");
+    Some(
+        ck_hub::CosmosStore::connect(
+            &endpoint,
+            region,
+            "ckhub-test",
+            "hub",
+            ck_hub::CosmosAuth::Key(key),
+        )
+        .expect("connect"),
+    )
+}
+
+/// The groups the Cosmos DB store has moved so far; each group joins this list when it moves.
+#[cfg(feature = "cosmos-emulator")]
+#[test]
+fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
+    let Some(store) = cosmos_store() else { return };
+    let id = unique();
+    // The partition is the organization id; Cosmos DB needs no organization row for it yet.
+    let org = format!("{id}-org");
+    heartbeats_and_events_contract(&store, &org, &format!("{id}-a"), &format!("{id}-b"));
+    let a_id = StickId::parse(&format!("{id}-a")).expect("id");
+    sticks_contract(&store, &org, &a_id);
+    retirement_contract(&store, &org, &a_id);
+    enrolment_contract(&store);
+    scoped_enrolment_contract(&store);
+    preregistered_enrolment_contract(&store);
+    recoverable_enrolment_contract(&store);
+    hardware_contract(&store);
+    expected_config_contract(&store);
+    // The commands and recordings part of the archive contract waits for their group.
+    archive_contract(&store, true);
+    late_arrival_contract_in(&store, &format!("{id}-late"));
+    repeat_event_contract_in(&store, &format!("{id}-repeat"));
+    concurrent_heartbeats_in(&store, &format!("{id}-race"));
+    identity_contract(&store);
+    profiles_contract(&store);
+    big_wallpaper_contract(&store, &format!("{id}-wall"));
+    contests_contract(&store);
+    judge_contract(&store);
+    heartbeats_and_events_are_kept_apart(
+        &store,
+        &format!("{id}-one"),
+        &format!("{id}-two"),
+        &format!("{id}-apart"),
+    );
+    commands_contract(&store);
+    recordings_contract(&store);
+    last_owner_contract(Arc::new(cosmos_store().expect("a second connection")));
 }
 
 #[test]
@@ -2191,10 +2381,11 @@ fn the_postgres_store_keeps_its_contract() {
     commands_contract(&store);
     recordings_contract(&store);
     profiles_contract(&store);
+    contests_contract(&store);
     the_store_contract(&store);
     judge_contract(&store);
     organizations_are_kept_apart(&store);
-    archive_contract(&store);
+    archive_contract(&store, true);
     hardware_contract(&store);
     expected_config_contract(&store);
 }

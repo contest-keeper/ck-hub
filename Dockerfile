@@ -21,7 +21,7 @@ COPY --from=build /ck-hub /ck-hub
 COPY --from=build /src/LICENSE /LICENSE
 COPY --from=build /src/THIRD-PARTY-LICENSES /THIRD-PARTY-LICENSES
 # Listen on every interface inside the container. Put HTTPS in front of it: the session cookie is
-# Secure. Give the database in CK_DATABASE_URL; without it the Hub forgets everything on restart.
+# Secure. Give the database in CK_DATABASE_URL (PostgreSQL) or CK_COSMOS_ENDPOINT and CK_COSMOS_REGION (Cosmos DB); without one the Hub forgets everything on restart.
 ENV CK_LISTEN=0.0.0.0:8088
 EXPOSE 8088
 USER nonroot

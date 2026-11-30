@@ -28,6 +28,17 @@ cargo run -p ck-hub -- --registry ck-registry.json --log hub.log
   is encrypted when the database offers TLS and always with `?sslmode=require` (the certificate is
   checked against the public web roots, which covers Azure Database for PostgreSQL). Add
   `?sslmode=disable` for a database on the same machine that has no TLS.
+- `--cosmos-endpoint` (or `CK_COSMOS_ENDPOINT`) keeps the data in Azure Cosmos DB instead of PostgreSQL,
+  for example `https://NAME.documents.azure.com:443/`. It needs `--cosmos-region` (`CK_COSMOS_REGION`,
+  the Azure region the Hub runs in, like `West Europe`); `--cosmos-database` (`CK_COSMOS_DATABASE`,
+  default `ckhub`) and `--cosmos-container` (`CK_COSMOS_CONTAINER`, default `hub`) name where the data
+  is. The Hub signs in with the managed identity whose client id is in `AZURE_CLIENT_ID`, or, when that
+  is not set, with the developer tools (`az login`). Cosmos DB has no tables to create and no row
+  security, so the Hub skips those PostgreSQL steps. Setting both `CK_DATABASE_URL` and
+  `CK_COSMOS_ENDPOINT` is an error. Every `ck-hub` command that takes `--database-url` takes the
+  Cosmos settings instead. A build with the `cosmos-emulator` feature (local tests only, never a
+  release) also reads `CK_COSMOS_KEY`, the account key of the local emulator. The move of the store to
+  Cosmos DB is not finished: see `docs/non-relational-store.md` for what already runs on it.
 - `--mail console --public-url http://127.0.0.1:8088` (or `CK_MAIL` and `CK_PUBLIC_URL`) lets the Hub
   send mail, which sign-up and password reset need. `console` prints each mail, links included, to the
   terminal: use it on a developer's machine only. Without mail the two routes answer `503`.
