@@ -1,8 +1,9 @@
 name: Release
 
+# The release PR goes into develop and the tag is made there, like in ck-protocol.
 on:
   push:
-    branches: [main]
+    branches: [develop]
 
 permissions:
   contents: write
@@ -11,6 +12,8 @@ permissions:
 jobs:
   release-please:
     uses: contest-keeper/.github/.github/workflows/release-please.yml@main
+    with:
+      target-branch: develop
     secrets:
       token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
 
