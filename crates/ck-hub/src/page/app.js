@@ -1947,12 +1947,15 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     say(done, true);
     return;
   }
-  try { say((await response.clone().json()).error, false); }
-  catch (error) {
+  const generic = "That did not work. Try again in a moment.";
+  let said = generic;
+  try {
     // The Hub answers plain text when it cannot reach its database (503): show that instead of a guess.
-    const plain = (response.headers.get("content-type") || "").startsWith("text/plain") ? (await response.text()).trim() : "";
-    say(plain || "That did not work. Try again in a moment.", false);
-  }
+    // Plain text is read as text first, because a bare word such as "Failed" is not JSON but "42" would be.
+    if ((response.headers.get("content-type") || "").startsWith("text/plain")) said = (await response.text()).trim() || generic;
+    else said = (await response.json()).error || generic;
+  } catch (error) { /* the body could not be read or is not what was expected: keep the generic message */ }
+  say(said, false);
 });
 
 document.getElementById("invite-form").addEventListener("submit", async (event) => {
