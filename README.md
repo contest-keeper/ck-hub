@@ -22,23 +22,17 @@ cargo run -p ck-hub -- --registry ck-registry.json --log hub.log
 - `--registry` is the file `ck-forge` writes. It holds every stick's secret, so keep it private. A
   stick added to it later is known without restarting the Hub.
 - `--listen` (or `CK_LISTEN`) defaults to `127.0.0.1:8088`; the container image sets `0.0.0.0:8088`. A QEMU test machine reaches the host as `10.0.2.2`.
-- `--database-url` (or the environment variable `CK_DATABASE_URL`) is a PostgreSQL address such as
-  `postgres://user:password@localhost/ckhub`. The Hub creates its tables itself on start. Without it
-  everything is kept in memory and lost when the Hub stops, and it says so in its log. The connection
-  is encrypted when the database offers TLS and always with `?sslmode=require` (the certificate is
-  checked against the public web roots, which covers Azure Database for PostgreSQL). Add
-  `?sslmode=disable` for a database on the same machine that has no TLS.
-- `--cosmos-endpoint` (or `CK_COSMOS_ENDPOINT`) keeps the data in Azure Cosmos DB instead of PostgreSQL,
-  for example `https://NAME.documents.azure.com:443/`. It needs `--cosmos-region` (`CK_COSMOS_REGION`,
-  the Azure region the Hub runs in, like `West Europe`); `--cosmos-database` (`CK_COSMOS_DATABASE`,
-  default `ckhub`) and `--cosmos-container` (`CK_COSMOS_CONTAINER`, default `hub`) name where the data
-  is. The Hub signs in with the managed identity whose client id is in `AZURE_CLIENT_ID`, or, when that
-  is not set, with the developer tools (`az login`). Cosmos DB has no tables to create and no row
-  security, so the Hub skips those PostgreSQL steps. Setting both `CK_DATABASE_URL` and
-  `CK_COSMOS_ENDPOINT` is an error. Every `ck-hub` command that takes `--database-url` takes the
-  Cosmos settings instead. A build with the `cosmos-emulator` feature (local tests only, never a
-  release) also reads `CK_COSMOS_KEY`, the account key of the local emulator. The move of the store to
-  Cosmos DB is not finished: see `docs/non-relational-store.md` for what already runs on it.
+- `--cosmos-endpoint` (or `CK_COSMOS_ENDPOINT`) keeps the data in Azure Cosmos DB, for example
+  `https://NAME.documents.azure.com:443/`. It needs `--cosmos-region` (`CK_COSMOS_REGION`, the Azure
+  region the Hub runs in, like `West Europe`); `--cosmos-database` (`CK_COSMOS_DATABASE`, default
+  `ckhub`) and `--cosmos-container` (`CK_COSMOS_CONTAINER`, default `hub`) name where the data is. The
+  Hub signs in with the managed identity whose client id is in `AZURE_CLIENT_ID`, or, when that is not
+  set, with the developer tools (`az login`). Without a Cosmos address everything is kept in memory and
+  lost when the Hub stops, and it says so in its log. Every `ck-hub` command that needs the data
+  (`create-user`, `create-org`, `add-member`, `make-staff`, `revoke-staff`, `import-registry`) takes the
+  same Cosmos settings. A build with the `cosmos-emulator` feature (local tests only, never a release)
+  also reads `CK_COSMOS_KEY`, the account key of the local emulator. See `docs/non-relational-store.md`
+  for how the data is laid out.
 - `--mail console --public-url http://127.0.0.1:8088` (or `CK_MAIL` and `CK_PUBLIC_URL`) lets the Hub
   send mail, which sign-up and password reset need. `console` prints each mail, links included, to the
   terminal: use it on a developer's machine only. Without mail the two routes answer `503`.
@@ -83,31 +77,31 @@ cargo run -p ck-hub -- --registry ck-registry.json --log hub.log
 | `GET /api/v1/profiles`, `GET`, `PUT` and `DELETE /api/v1/profiles/{id}`, `GET /api/v1/profiles/{id}/wallpaper` | Keeper Forge contest profiles of the caller's organization (a session of an admin in exactly one organization, like the route above; `401`, `403` for a viewer, `409` for several organizations). A profile of another organization is `404`. `PUT {"name", "settings": <json>, "wallpaper": {"name", "data_base64"} | null}` creates or replaces the profile with the id the client made (1 to 64 of `A-Za-z0-9_-`): `204`, `400` for a bad id, name (1 to 200 characters), wallpaper name (a plain `.png`, `.jpg` or `.jpeg` name, no `/` or `\`, not `.` or `..`) or a picture that is not what its name says, `413` for settings over 256 KiB or a picture over 5 MB. `GET` answers `{"id", "name", "settings", "wallpaper": {"name"} | null, "updated_at"}`; the list answers `[{"id", "name", "updated_at"}]`; the wallpaper route answers the bytes with `image/png` or `image/jpeg`. The wallpaper bytes are kept in the profile's row (`bytea`), so a profile is one row. |
 
 
-## Tests with PostgreSQL
+## Tests with Cosmos DB
 
-The shared store tests always run on memory. They run on PostgreSQL too when `CK_TEST_DATABASE_URL`
-is set, for example against a throwaway local container:
+The shared store tests always run on memory. They run on Cosmos DB too when the crate is built with the
+`cosmos-emulator` feature and `CK_TEST_COSMOS_ENDPOINT` and `CK_TEST_COSMOS_KEY` are set, for example
+against the local Linux emulator (its account key is public and the same for everyone):
 
 ```sh
-docker run -d --name ck-hub-test-db -e POSTGRES_PASSWORD=ck-test-only -e POSTGRES_DB=ckhub   -p 127.0.0.1:54329:5432 postgres:17-alpine
-CK_TEST_DATABASE_URL=postgres://postgres:ck-test-only@127.0.0.1:54329/ckhub cargo test
+docker run -d --name ck-cosmos-emu -p 127.0.0.1:8081:8081 -e PROTOCOL=http   mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+CK_TEST_COSMOS_ENDPOINT=http://127.0.0.1:8081/ CK_TEST_COSMOS_KEY=C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==   cargo test --features cosmos-emulator
 ```
 
-Without the variable those tests print `skipped: ...` (run `cargo test -- --nocapture` to see it) and
-pass. Set `CK_TEST_DATABASE_REQUIRED=1` to make a missing database a failure; CI does.
+Without the variables those tests print `skipped: ...` (run `cargo test -- --nocapture` to see it) and
+pass. Set `CK_TEST_COSMOS_REQUIRED=1` to make a missing emulator a failure.
 
-Events in the database are append-only: the database itself refuses to change or delete them, so
-every test uses ids no earlier run used.
+Events are append-only in the store, so every test uses ids no earlier run used.
 
 ## Accounts and organizations
 
 People belong to organizations. The page and the stick list show one organization at a time.
-Accounts need the database. Staff make them from the command line:
+Accounts need a database (Cosmos DB). Staff make them from the command line:
 
 ```sh
-ck-hub create-user ana@example.org --database-url postgres://user:password@localhost/ckhub
-ck-hub create-org rcpc --name "RCPC" --owner ana@example.org --database-url postgres://...
-ck-hub add-member rcpc bo@example.org --role viewer --database-url postgres://...
+ck-hub create-user ana@example.org --cosmos-endpoint https://NAME.documents.azure.com:443/ --cosmos-region "West Europe"
+ck-hub create-org rcpc --name "RCPC" --owner ana@example.org --cosmos-endpoint https://NAME.documents.azure.com:443/ --cosmos-region "West Europe"
+ck-hub add-member rcpc bo@example.org --role viewer --cosmos-endpoint https://NAME.documents.azure.com:443/ --cosmos-region "West Europe"
 ```
 
 The password (at least 12 characters) is asked for at a prompt without echo, twice. It is never taken
@@ -116,20 +110,16 @@ roles are `owner`, `admin` and `viewer`; an owner may do everything an admin may
 hash of the password is stored, and only a hash of each session token, so a copy of the database
 cannot be used to log in.
 
-Everything a stick reports belongs to one organization. Row-level security keeps organizations apart
-in the database, on top of the filters of every query. It does not apply to a superuser or a role
-with `BYPASSRLS`, so after it migrated the Hub switches the connection to the plain role `ck_hub_app`
-(`SET ROLE`, made by migration 0008, also after every reconnect), whoever logged in: your own server
-admin may be the account in `--database-url`. That role cannot log in, change the schema or the
-migration record, or rewrite the event log. The Hub warns at start if the switch did not leave row
-security in force. Migrations still need the account that logged in, so it keeps rights to change the
-schema; it is the Hub's own queries that run as the plain role.
+Everything a stick reports belongs to one organization. The store keeps organizations apart by the
+partition: everything of one organization lives in the partition named by its id, and every query of
+organization data is run in that partition. Cosmos DB has no row-level security to fall back on, so the
+shared store tests check this explicitly.
 
 Platform staff are accounts with a flag, set from the command line:
 
 ```sh
-ck-hub make-staff ana@example.org --database-url postgres://...
-ck-hub revoke-staff ana@example.org --database-url postgres://...
+ck-hub make-staff ana@example.org --cosmos-endpoint https://NAME.documents.azure.com:443/ --cosmos-region "West Europe"
+ck-hub revoke-staff ana@example.org --cosmos-endpoint https://NAME.documents.azure.com:443/ --cosmos-region "West Europe"
 ```
 
 A staff account sees a Platform panel on the page where it makes an organization and invites its
@@ -164,7 +154,7 @@ account (`ck-forge registry push`, or the Hub page of the window; both use `POST
 The fallback, for an admin with no connection, is to bring the registry file to the Hub:
 
 ```sh
-ck-hub import-registry ck-registry.json --org rcpc --database-url postgres://...
+ck-hub import-registry ck-registry.json --org rcpc --cosmos-endpoint https://NAME.documents.azure.com:443/ --cosmos-region "West Europe"
 ```
 
 or to send the file to the same endpoint as an admin. Both are safe to repeat.

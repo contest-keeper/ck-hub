@@ -1,4 +1,6 @@
-# Moving the Hub store off PostgreSQL (draft plan)
+# The Hub store on Cosmos DB
+
+Status: done. The Hub runs on Cosmos DB and the PostgreSQL backend has been removed. What follows is the plan it was built from; the history mentions PostgreSQL.
 
 Why: the dev Neon project hit its free compute limit because stick heartbeats keep it awake 24 hours a day. Budget: under $5 a month.
 Status: proposal. Prices are from memory and must be checked before deciding.

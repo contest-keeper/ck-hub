@@ -29,7 +29,6 @@ azure_core = "1"
 azure_data_cosmos = "=1.1.0-beta.2"
 azure_identity = "1"
 futures = "0.3"
-postgres = { version = "0.19.14", features = ["with-time-0_3", "with-serde_json-1"] }
 rpassword = "7.5.5"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -37,7 +36,6 @@ serde_json = "1.0.154"
 sha2 = "0.11.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
-tokio-postgres-rustls = "0.14.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }

@@ -26,19 +26,9 @@ fn status_of(address: &str) -> Option<String> {
     answer.lines().next().map(str::to_owned)
 }
 
+/// Started with no database setting, the program keeps its data in memory and still answers.
 #[test]
-fn the_program_starts_on_postgres_and_answers() {
-    let url = match std::env::var("CK_TEST_DATABASE_URL") {
-        Ok(url) if !url.is_empty() => url,
-        _ => {
-            assert!(
-                std::env::var("CK_TEST_DATABASE_REQUIRED").as_deref() != Ok("1"),
-                "CK_TEST_DATABASE_REQUIRED=1 but CK_TEST_DATABASE_URL is not set"
-            );
-            eprintln!("skipped: set CK_TEST_DATABASE_URL to run against PostgreSQL");
-            return;
-        }
-    };
+fn the_program_starts_without_a_database_and_answers() {
     // A free port: ask the system for one and let it go.
     let port = TcpListener::bind("127.0.0.1:0")
         .expect("a free port")
@@ -47,7 +37,7 @@ fn the_program_starts_on_postgres_and_answers() {
         .port();
     let address = format!("127.0.0.1:{port}");
     let child = Command::new(env!("CARGO_BIN_EXE_ck-hub"))
-        .args(["--listen", &address, "--database-url", &url])
+        .args(["--listen", &address])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

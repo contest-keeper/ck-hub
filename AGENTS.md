@@ -44,7 +44,7 @@ Part of Contest Keeper (github.com/contest-keeper). Read these before changing a
 
 ### Checks
 
-Run before committing: cargo fmt --all; cargo clippy --all-targets -- -D warnings; cargo test (set CK_TEST_DATABASE_URL to a throwaway PostgreSQL, see the README, or the store is only tested on memory)
+Run before committing: cargo fmt --all; cargo clippy --all-targets -- -D warnings; cargo test (add --features cosmos-emulator with CK_TEST_COSMOS_ENDPOINT and CK_TEST_COSMOS_KEY set to the local emulator, see the README, or the store is only tested on memory)
 
 ### Rules
 

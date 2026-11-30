@@ -1,3 +1,5 @@
+> Historical: these figures were measured on the PostgreSQL store, which has been removed. The Hub runs on Cosmos DB now; measure again before relying on them.
+
 # Hub capacity (C8)
 
 Measured with `crates/ck-hub/examples/loadsim.rs` (a test tool, not shipped): N simulated sticks, each with its
