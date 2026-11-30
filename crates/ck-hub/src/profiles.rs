@@ -202,6 +202,15 @@ impl Hub {
                 "the settings are not an object".to_owned(),
             ));
         }
+        // Forge checks these before it uploads; an edit made here must not get past that.
+        let sites = settings.get("allowed_domains").and_then(|v| v.as_array());
+        for site in sites.into_iter().flatten() {
+            if !site.as_str().is_some_and(ck_protocol::is_valid_domain) {
+                return Err(ProfileError::Invalid(format!(
+                    "{site} is not a site name like example.org or .example.org"
+                )));
+            }
+        }
         self.put_profile(
             organization,
             id,

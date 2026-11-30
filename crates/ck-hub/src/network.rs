@@ -139,7 +139,8 @@ fn background(host: &str, path: &str) -> bool {
 /// A page that was opened or a form that was sent: the answer is a page or a redirect. The scripts,
 /// images and polling a page makes are not.
 fn useful(entry: &EntryView) -> bool {
-    if background(&entry.host, &entry.path) {
+    // The icons of the proxy's own error page, asked from the stick itself: not a site anyone visited.
+    if entry.path.starts_with("/squid-internal-") || background(&entry.host, &entry.path) {
         return false;
     }
     if entry.blocked {

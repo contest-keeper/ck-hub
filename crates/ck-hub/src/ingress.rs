@@ -226,6 +226,18 @@ impl Ingress {
             .map_or(true, |answer| !hub_answered(answer.status()));
         let unreachable = || (StatusCode::BAD_GATEWAY, "the Hub cannot be reached").into_response();
         if !report {
+            // A person who opened a page while the Hub wakes up gets a page that tries again.
+            let page = *method == Method::GET
+                && headers
+                    .get(header::ACCEPT)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|accept| accept.contains("text/html"));
+            let gone = answer
+                .as_ref()
+                .map_or(true, |a| matches!(a.status().as_u16(), 502..=504));
+            if page && gone {
+                return waking_page();
+            }
             return answer.unwrap_or_else(|_| unreachable());
         }
         if !down {
@@ -268,6 +280,28 @@ impl Ingress {
             }
         }
     }
+}
+
+fn waking_page() -> Response {
+    (
+        StatusCode::BAD_GATEWAY,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+            ),
+        ],
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta http-equiv=\"refresh\" content=\"5\"><title>Keeper Hub is starting</title>\
+         <style>:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;text-align:center;\
+         padding:20vh 16px}</style></head><body><h1>Keeper Hub is starting</h1>\
+         <p>This can take up to a minute. The page tries again by itself.</p>\
+         <p><a href=\"\">Try now</a></p></body></html>",
+    )
+        .into_response()
 }
 
 /// Whether this is something the Hub says to a report. Anything else means it did not take it: Azure
