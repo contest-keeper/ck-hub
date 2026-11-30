@@ -6,6 +6,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Account-key sign-in and container creation, for tests against the local Cosmos DB emulator only.
+# The real account has keys switched off, so a release build must not enable this.
+cosmos-emulator = ["azure_data_cosmos/key_auth", "azure_data_cosmos/control_plane"]
+
 [lints]
 workspace = true
 
@@ -16,10 +21,14 @@ axum = "0.8.9"
 getrandom = "0.4.3"
 base64 = { version = "0.23.1", default-features = false, features = ["alloc", "std"] }
 time = { version = "0.3.47", default-features = false, features = ["std", "parsing", "formatting", "macros", "serde-well-known"] }
-ck-crypto = { git = "https://github.com/contest-keeper/ck-protocol", rev = "f4796fe7f0546076f1013fb842f85af30dbfb05d", version = "0.1.0" }
-ck-protocol = { git = "https://github.com/contest-keeper/ck-protocol", rev = "f4796fe7f0546076f1013fb842f85af30dbfb05d", version = "0.1.0" }
+ck-crypto = { git = "https://github.com/contest-keeper/ck-protocol", rev = "25c803ace756342cde38aed56f56c80f1b5d0c6a", version = "0.1.0" }
+ck-protocol = { git = "https://github.com/contest-keeper/ck-protocol", rev = "25c803ace756342cde38aed56f56c80f1b5d0c6a", version = "0.1.0" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 hmac = "0.13.0"
+azure_core = "1"
+azure_data_cosmos = "=1.1.0-beta.2"
+azure_identity = "1"
+futures = "0.3"
 postgres = { version = "0.19.14", features = ["with-time-0_3", "with-serde_json-1"] }
 rpassword = "7.5.5"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
