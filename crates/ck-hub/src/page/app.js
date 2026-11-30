@@ -1947,8 +1947,12 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     say(done, true);
     return;
   }
-  try { say((await response.json()).error, false); }
-  catch (error) { say("That did not work. Try again in a moment.", false); }
+  try { say((await response.clone().json()).error, false); }
+  catch (error) {
+    // The Hub answers plain text when it cannot reach its database (503): show that instead of a guess.
+    const plain = (response.headers.get("content-type") || "").startsWith("text/plain") ? (await response.text()).trim() : "";
+    say(plain || "That did not work. Try again in a moment.", false);
+  }
 });
 
 document.getElementById("invite-form").addEventListener("submit", async (event) => {
