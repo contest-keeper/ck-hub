@@ -2346,7 +2346,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     hardware_contract(&store);
     expected_config_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.
-    archive_contract(&store, false);
+    archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
@@ -2361,6 +2361,8 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
         &format!("{id}-two"),
         &format!("{id}-apart"),
     );
+    commands_contract(&store);
+    recordings_contract(&store);
     last_owner_contract(Arc::new(cosmos_store().expect("a second connection")));
 }
 
