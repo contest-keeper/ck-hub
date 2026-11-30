@@ -48,7 +48,10 @@ docker run -d --name ck-cosmos-emu -p 127.0.0.1:8081:8081 -e PROTOCOL=http   mcr
 CK_TEST_COSMOS_ENDPOINT=http://127.0.0.1:8081/ CK_TEST_COSMOS_KEY=C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==   cargo test --features cosmos-emulator
 ```
 
-Without the variables those tests print `skipped: ...` (run `cargo test -- --nocapture` to see it) and
+The emulator needs a short while to start accepting requests after `docker run` returns: wait until
+`curl http://127.0.0.1:8081/` answers before running the tests.
+
+Without the variables those tests print `skipped: ...` (run `cargo test --features cosmos-emulator -- --nocapture` to see it) and
 pass. Set `CK_TEST_COSMOS_REQUIRED=1` to make a missing emulator a failure.
 
 Events are append-only in the store, so every test uses ids no earlier run used.
