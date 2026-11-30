@@ -1273,7 +1273,7 @@ function drawProfiles() {
     const row = el("button", "btn profile-row");
     row.type = "button";
     row.setAttribute("aria-expanded", String(!!open));
-    row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" · ")));
+    row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" Â· ")));
     row.addEventListener("click", () => {
       if (open) { editRequest += 1; editingProfile = null; render(); } else editProfile(profile.id);
     });
