@@ -7,6 +7,7 @@ mod codeforces;
 mod commands;
 mod contest;
 mod contests;
+mod cosmos_store;
 mod credentials;
 mod csrf;
 mod delegation;
@@ -56,6 +57,7 @@ pub use commands::{
 };
 pub use contest::{ContestRow, ContestView, MatchedBy};
 pub use contests::ContestError;
+pub use cosmos_store::{CosmosAuth, CosmosStore};
 pub use credentials::CredentialScope;
 pub use delegation::Delegation;
 pub use download::{Download, DownloadError, LINK_LIFETIME_MINUTES};

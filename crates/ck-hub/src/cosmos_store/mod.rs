@@ -1,0 +1,1006 @@
+//! The store on Azure Cosmos DB. Work in progress: the groups that have not moved yet fail with
+//! "not moved to Cosmos DB yet" instead of answering from somewhere else, so a half-moved Hub
+//! cannot lose data by accident.
+//!
+//! One container, partitioned by `/pk`. Everything of one organization lives in the partition
+//! named by its organization id, so a batch inside that partition is the transaction PostgreSQL gives per
+//! organization. Uniqueness comes from the document id: creating an id that exists answers 409.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use azure_data_cosmos::clients::ContainerClient;
+use azure_data_cosmos::options::{BatchReplaceOptions, Precondition};
+use azure_data_cosmos::{
+    AccountEndpoint, AccountReference, CosmosClient, FeedScope, Query, RoutingStrategy,
+    TransactionalBatch,
+};
+use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
+use futures::TryStreamExt;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::commands::StoredCommand;
+use crate::enrol::{NewEnrolmentCode, Redemption};
+use crate::judge::{JudgeSubmission, SubmitEvent};
+use crate::recordings::Recording;
+use crate::store::{
+    BootSpan, Contest, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization,
+    Profile, ProfileSummary, Removal, Role, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
+    StoredEvent, TokenPurpose, User, Wallpaper,
+};
+
+/// How a Hub signs in to Cosmos DB.
+pub enum CosmosAuth {
+    /// The managed identity of the Container App (the user-assigned one when `client_id` is set).
+    ManagedIdentity { client_id: Option<String> },
+    /// `az login` or `azd`, for a developer's machine.
+    DeveloperTools,
+    /// An account key. Only for the local emulator: the real account has keys switched off.
+    #[cfg(feature = "cosmos-emulator")]
+    Key(String),
+}
+
+/// Cosmos DB keeps asking for more attempts than one when two writers meet; this is how many the
+/// store makes before it gives up and reports a failure.
+const ATTEMPTS: usize = 8;
+
+/// The Hub calls the store from `spawn_blocking` threads, so the store owns a small runtime and
+/// blocks on it. It must never be called from an async task.
+pub struct CosmosStore {
+    runtime: tokio::runtime::Runtime,
+    container: ContainerClient,
+}
+
+fn failed(error: impl std::fmt::Display) -> StoreError {
+    StoreError(error.to_string())
+}
+
+fn not_yet(method: &str) -> StoreError {
+    StoreError(format!("{method}: not moved to Cosmos DB yet"))
+}
+
+fn micros(at: OffsetDateTime) -> i64 {
+    i64::try_from(at.unix_timestamp_nanos() / 1000).expect("a time within the years 1700 to 2200")
+}
+
+fn from_micros(us: i64) -> Result<OffsetDateTime, StoreError> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(us) * 1000).map_err(failed)
+}
+
+impl CosmosStore {
+    /// Connects to `database`/`container` of the account at `endpoint`. `region` is the Azure
+    /// region the Hub runs in, for example `West Europe`.
+    pub fn connect(
+        endpoint: &str,
+        region: &str,
+        database: &str,
+        container: &str,
+        auth: CosmosAuth,
+    ) -> Result<Self, StoreError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(failed)?;
+        let endpoint: AccountEndpoint = endpoint.parse().map_err(failed)?;
+        let account = match auth {
+            CosmosAuth::ManagedIdentity { client_id } => {
+                let options = azure_identity::ManagedIdentityCredentialOptions {
+                    user_assigned_id: client_id.map(azure_identity::UserAssignedId::ClientId),
+                    ..Default::default()
+                };
+                let credential = azure_identity::ManagedIdentityCredential::new(Some(options))
+                    .map_err(failed)?;
+                AccountReference::with_credential(endpoint, credential)
+            }
+            CosmosAuth::DeveloperTools => {
+                let credential =
+                    azure_identity::DeveloperToolsCredential::new(None).map_err(failed)?;
+                AccountReference::with_credential(endpoint, Arc::clone(&credential) as _)
+            }
+            #[cfg(feature = "cosmos-emulator")]
+            CosmosAuth::Key(key) => AccountReference::with_authentication_key(
+                endpoint,
+                azure_core::credentials::Secret::from(key),
+            ),
+        };
+        let strategy = RoutingStrategy::ProximityTo(region.to_owned().into());
+        let container = runtime.block_on(async {
+            let client = CosmosClient::builder()
+                .build(account, strategy)
+                .await
+                .map_err(failed)?;
+            client
+                .database_client(database)
+                .container_client(container, None)
+                .await
+                .map_err(failed)
+        })?;
+        Ok(Self { runtime, container })
+    }
+
+    /// Makes the database and container of a local emulator, so a test starts from nothing.
+    #[cfg(feature = "cosmos-emulator")]
+    pub fn create_emulator_container(
+        endpoint: &str,
+        key: &str,
+        region: &str,
+        database: &str,
+        container: &str,
+    ) -> Result<(), StoreError> {
+        use azure_data_cosmos::models::ContainerProperties;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(failed)?;
+        runtime.block_on(async {
+            let endpoint: AccountEndpoint = endpoint.parse().map_err(failed)?;
+            let account = AccountReference::with_authentication_key(
+                endpoint,
+                azure_core::credentials::Secret::from(key.to_owned()),
+            );
+            let strategy = RoutingStrategy::ProximityTo(region.to_owned().into());
+            let client = CosmosClient::builder()
+                .build(account, strategy)
+                .await
+                .map_err(failed)?;
+            // Both fail with 409 when they exist already, which is fine for a test run.
+            let _ = client.create_database(database, None).await;
+            let _ = client
+                .database_client(database)
+                .create_container(
+                    ContainerProperties::new(container.to_owned(), "/pk".into()),
+                    None,
+                )
+                .await;
+            Ok(())
+        })
+    }
+
+    fn run<T>(
+        &self,
+        work: impl Future<Output = azure_data_cosmos::Result<T>>,
+    ) -> Result<T, StoreError> {
+        self.runtime.block_on(work).map_err(failed)
+    }
+
+    /// The document and its `ETag`, or `None` when there is none.
+    fn read<T: serde::de::DeserializeOwned>(
+        &self,
+        pk: &str,
+        id: &str,
+    ) -> Result<Option<(T, azure_core::http::Etag)>, StoreError> {
+        let read = self
+            .runtime
+            .block_on(self.container.read_item(pk.to_owned(), id, None));
+        match read {
+            Ok(response) => {
+                let etag = response
+                    .headers()
+                    .etag()
+                    .cloned()
+                    .ok_or_else(|| failed("Cosmos DB sent no ETag"))?;
+                Ok(Some((response.into_model().map_err(failed)?, etag)))
+            }
+            Err(error) if error.status().is_not_found() => Ok(None),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    /// Runs `batch` in the partition. `Ok(false)` means another writer got there first (a
+    /// precondition or a create that found the document), so the caller reads again.
+    fn commit(&self, batch: TransactionalBatch) -> Result<bool, StoreError> {
+        let response = self.run(self.container.execute_transactional_batch(batch, None))?;
+        // 207 (multi-status) is a batch with a failing operation: nothing of it was applied, yet
+        // `is_success` calls it a success, so only a plain 200 counts.
+        Ok(response.status().status_code() == azure_core::http::StatusCode::Ok)
+    }
+}
+
+/// What this store keeps for the boot of a stick. Id `boot:<stick>:<boot>`.
+#[derive(Serialize, Deserialize)]
+struct BootDoc {
+    id: String,
+    pk: String,
+    seq: u64,
+    first_us: i64,
+    last_us: i64,
+    stick: String,
+    boot: String,
+}
+
+/// The latest heartbeat of a stick and how many there were. Id `hb:<stick>`.
+#[derive(Serialize, Deserialize)]
+struct LatestDoc {
+    id: String,
+    pk: String,
+    received_us: i64,
+    count: u64,
+    heartbeat: serde_json::Value,
+}
+
+/// One event. Id `ev:<stick>:<boot>:<seq as 20 digits>`, so a repeat is a 409. `ord` sorts the
+/// events of a stick the way the other stores do: by when they came, then by id.
+#[derive(Serialize, Deserialize)]
+struct EventDoc {
+    id: String,
+    pk: String,
+    stick: String,
+    boot: String,
+    seq: u64,
+    received_us: i64,
+    ord: String,
+    integrity: Option<String>,
+    event: serde_json::Value,
+}
+
+fn boot_id(stick: &StickId, boot: &str) -> String {
+    format!("boot:{}:{boot}", stick.as_str())
+}
+
+fn latest_id(stick: &StickId) -> String {
+    format!("hb:{}", stick.as_str())
+}
+
+fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
+    format!("ev:{}:{boot}:{seq:020}", stick.as_str())
+}
+
+fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {
+    Ok(StoredEvent {
+        received_at: from_micros(doc.received_us)?,
+        event: serde_json::from_value(doc.event).map_err(failed)?,
+        integrity: doc.integrity,
+    })
+}
+
+impl CosmosStore {
+    fn events_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        extra: &str,
+        boot: Option<&str>,
+        top: bool,
+    ) -> Result<Vec<EventDoc>, StoreError> {
+        let text = format!(
+            "SELECT {} * FROM c WHERE c.pk = @pk AND c.stick = @stick{extra} ORDER BY c.ord {}",
+            if top { "TOP 1" } else { "" },
+            if top { "DESC" } else { "ASC" },
+        );
+        let mut query = Query::from(text)
+            .with_parameter("@pk", organization)
+            .and_then(|q| q.with_parameter("@stick", stick.as_str()))
+            .map_err(failed)?;
+        if let Some(boot) = boot {
+            query = query.with_parameter("@boot", boot).map_err(failed)?;
+        }
+        self.runtime.block_on(async {
+            let mut pages = self
+                .container
+                .query_items::<EventDoc>(query, FeedScope::partition(organization.to_owned()), None)
+                .await
+                .map_err(failed)?;
+            let mut found = Vec::new();
+            while let Some(doc) = pages.try_next().await.map_err(failed)? {
+                found.push(doc);
+            }
+            Ok(found)
+        })
+    }
+}
+
+// The parameters of the methods that have not moved yet are unused until their group moves.
+#[allow(unused_variables)]
+impl Store for CosmosStore {
+    fn saw_boot(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        boot: &str,
+        at: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        let id = boot_id(stick, boot);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<BootDoc>(organization, &id)? else {
+                return Ok(());
+            };
+            doc.first_us = doc.first_us.min(micros(at));
+            doc.last_us = doc.last_us.max(micros(at));
+            let batch = TransactionalBatch::new(organization.to_owned()).replace_item(
+                id.clone(),
+                &doc,
+                Some(
+                    BatchReplaceOptions::default().with_precondition(Precondition::if_match(etag)),
+                ),
+            );
+            if self.commit(batch.map_err(failed)?)? {
+                return Ok(());
+            }
+        }
+        Err(failed(
+            "the boot could not be updated: too many writers at once",
+        ))
+    }
+
+    fn record_heartbeat(
+        &self,
+        organization: &str,
+        heartbeat: Heartbeat,
+        received_at: OffsetDateTime,
+    ) -> Result<Option<u64>, StoreError> {
+        let stick = &heartbeat.stick_id;
+        let boot_key = boot_id(stick, &heartbeat.boot_id);
+        let latest_key = latest_id(stick);
+        let at = micros(received_at);
+        let json = serde_json::to_value(&heartbeat).map_err(failed)?;
+        for _ in 0..ATTEMPTS {
+            let boot = self.read::<BootDoc>(organization, &boot_key)?;
+            let latest = self.read::<LatestDoc>(organization, &latest_key)?;
+            if let Some((doc, _)) = &boot
+                && doc.seq >= heartbeat.seq
+            {
+                return Ok(Some(doc.seq));
+            }
+            // Queued heartbeats do not come in the order of their times.
+            let new_boot = BootDoc {
+                id: boot_key.clone(),
+                pk: organization.to_owned(),
+                seq: heartbeat.seq,
+                first_us: boot.as_ref().map_or(at, |(doc, _)| doc.first_us.min(at)),
+                last_us: boot.as_ref().map_or(at, |(doc, _)| doc.last_us.max(at)),
+                stick: stick.as_str().to_owned(),
+                boot: heartbeat.boot_id.clone(),
+            };
+            // A queued heartbeat of an earlier boot is counted but does not replace a later one.
+            let new_latest = match &latest {
+                Some((doc, _)) if doc.received_us > at => LatestDoc {
+                    count: doc.count + 1,
+                    id: doc.id.clone(),
+                    pk: doc.pk.clone(),
+                    received_us: doc.received_us,
+                    heartbeat: doc.heartbeat.clone(),
+                },
+                _ => LatestDoc {
+                    id: latest_key.clone(),
+                    pk: organization.to_owned(),
+                    received_us: latest
+                        .as_ref()
+                        .map_or(at, |(doc, _)| doc.received_us.max(at)),
+                    count: latest.as_ref().map_or(0, |(doc, _)| doc.count) + 1,
+                    heartbeat: json.clone(),
+                },
+            };
+            let mut batch = TransactionalBatch::new(organization.to_owned());
+            // Each document is created when it is new, or replaced only if nobody changed it
+            // since it was read: that is what makes two writers of one stick safe.
+            batch = match boot {
+                Some((_, etag)) => batch.replace_item(
+                    boot_key.clone(),
+                    &new_boot,
+                    Some(
+                        BatchReplaceOptions::default()
+                            .with_precondition(Precondition::if_match(etag)),
+                    ),
+                ),
+                None => batch.create_item(&new_boot),
+            }
+            .map_err(failed)?;
+            batch = match latest {
+                Some((_, etag)) => batch.replace_item(
+                    latest_key.clone(),
+                    &new_latest,
+                    Some(
+                        BatchReplaceOptions::default()
+                            .with_precondition(Precondition::if_match(etag)),
+                    ),
+                ),
+                None => batch.create_item(&new_latest),
+            }
+            .map_err(failed)?;
+            if self.commit(batch)? {
+                return Ok(None);
+            }
+        }
+        Err(failed(
+            "the heartbeat could not be recorded: too many writers at once",
+        ))
+    }
+
+    fn last_heartbeat(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Option<SeenHeartbeat>, StoreError> {
+        let Some((doc, _)) = self.read::<LatestDoc>(organization, &latest_id(stick))? else {
+            return Ok(None);
+        };
+        Ok(Some(SeenHeartbeat {
+            heartbeat: serde_json::from_value(doc.heartbeat).map_err(failed)?,
+            received_at: from_micros(doc.received_us)?,
+            count: doc.count,
+        }))
+    }
+
+    fn boot_spans(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        heard_since: OffsetDateTime,
+    ) -> Result<Vec<BootSpan>, StoreError> {
+        let query = Query::from(
+            "SELECT * FROM c WHERE c.pk = @pk AND c.stick = @stick AND STARTSWITH(c.id, 'boot:') \
+             AND c.last_us >= @since",
+        )
+        .with_parameter("@pk", organization)
+        .and_then(|q| q.with_parameter("@stick", stick.as_str()))
+        .and_then(|q| q.with_parameter("@since", micros(heard_since)))
+        .map_err(failed)?;
+        let docs: Vec<BootDoc> = self.runtime.block_on(async {
+            let mut pages = self
+                .container
+                .query_items::<BootDoc>(query, FeedScope::partition(organization.to_owned()), None)
+                .await
+                .map_err(failed)?;
+            let mut found = Vec::new();
+            while let Some(doc) = pages.try_next().await.map_err(failed)? {
+                found.push(doc);
+            }
+            Ok::<_, StoreError>(found)
+        })?;
+        docs.into_iter()
+            .map(|doc| {
+                Ok(BootSpan {
+                    boot_id: doc.boot,
+                    first_seen: from_micros(doc.first_us)?,
+                    last_seen: from_micros(doc.last_us)?,
+                })
+            })
+            .collect()
+    }
+
+    fn heartbeat_seq_of_boot(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        boot: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        Ok(self
+            .read::<BootDoc>(organization, &boot_id(stick, boot))?
+            .map(|(doc, _)| doc.seq))
+    }
+
+    fn append_event(
+        &self,
+        organization: &str,
+        event: Event,
+        received_at: OffsetDateTime,
+        integrity: Option<String>,
+    ) -> Result<bool, StoreError> {
+        let id = event_id(&event.stick_id, &event.boot_id, event.seq);
+        let at = micros(received_at);
+        let doc = EventDoc {
+            ord: format!("{at:020}:{id}"),
+            id: id.clone(),
+            pk: organization.to_owned(),
+            stick: event.stick_id.as_str().to_owned(),
+            boot: event.boot_id.clone(),
+            seq: event.seq,
+            received_us: at,
+            integrity,
+            event: serde_json::to_value(&event).map_err(failed)?,
+        };
+        let created = self.runtime.block_on(self.container.create_item(
+            organization.to_owned(),
+            &id,
+            &doc,
+            None,
+        ));
+        match created {
+            Ok(_) => Ok(true),
+            // The same stick, boot and sequence is kept once; the first copy stays.
+            Err(error) if error.status().is_conflict() => Ok(false),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    fn last_event_of_boot(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        boot: &str,
+    ) -> Result<Option<StoredEvent>, StoreError> {
+        // The highest sequence of a boot, whatever order the events came in.
+        let query = Query::from(
+            "SELECT TOP 1 * FROM c WHERE c.pk = @pk AND c.stick = @stick AND c.boot = @boot \
+             AND STARTSWITH(c.id, 'ev:') ORDER BY c.seq DESC",
+        )
+        .with_parameter("@pk", organization)
+        .and_then(|q| q.with_parameter("@stick", stick.as_str()))
+        .and_then(|q| q.with_parameter("@boot", boot))
+        .map_err(failed)?;
+        let found: Option<EventDoc> = self.runtime.block_on(async {
+            let mut pages = self
+                .container
+                .query_items::<EventDoc>(query, FeedScope::partition(organization.to_owned()), None)
+                .await
+                .map_err(failed)?;
+            pages.try_next().await.map_err(failed)
+        })?;
+        found.map(stored_event).transpose()
+    }
+
+    fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError> {
+        let query = Query::from(
+            "SELECT VALUE COUNT(1) FROM c WHERE c.pk = @pk AND c.stick = @stick \
+             AND STARTSWITH(c.id, 'ev:')",
+        )
+        .with_parameter("@pk", organization)
+        .and_then(|q| q.with_parameter("@stick", stick.as_str()))
+        .map_err(failed)?;
+        let count: Option<u64> = self.runtime.block_on(async {
+            let mut pages = self
+                .container
+                .query_items::<u64>(query, FeedScope::partition(organization.to_owned()), None)
+                .await
+                .map_err(failed)?;
+            pages.try_next().await.map_err(failed)
+        })?;
+        Ok(count.unwrap_or(0))
+    }
+
+    fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError> {
+        self.events_of(
+            organization,
+            stick,
+            " AND STARTSWITH(c.id, 'ev:')",
+            None,
+            false,
+        )?
+        .into_iter()
+        .map(stored_event)
+        .collect()
+    }
+
+    fn add_judge_submissions(
+        &self,
+        organization: &str,
+        judge: &str,
+        submissions: &[JudgeSubmission],
+        received_at: OffsetDateTime,
+    ) -> Result<usize, StoreError> {
+        Err(not_yet("add_judge_submissions"))
+    }
+
+    fn judge_submissions(
+        &self,
+        organization: &str,
+        judge: &str,
+        contest_id: u64,
+    ) -> Result<Vec<JudgeSubmission>, StoreError> {
+        Err(not_yet("judge_submissions"))
+    }
+
+    fn submission_events(&self, organization: &str) -> Result<Vec<SubmitEvent>, StoreError> {
+        Err(not_yet("submission_events"))
+    }
+
+    fn create_user(&self, user: NewUser) -> Result<Option<User>, StoreError> {
+        Err(not_yet("create_user"))
+    }
+
+    fn user_by_email(&self, email: &str) -> Result<Option<User>, StoreError> {
+        Err(not_yet("user_by_email"))
+    }
+
+    fn user(&self, id: &str) -> Result<Option<User>, StoreError> {
+        Err(not_yet("user"))
+    }
+
+    fn create_organization(
+        &self,
+        slug: &str,
+        name: &str,
+    ) -> Result<Option<Organization>, StoreError> {
+        Err(not_yet("create_organization"))
+    }
+
+    fn ensure_organization(&self, slug: &str, name: &str) -> Result<Organization, StoreError> {
+        Err(not_yet("ensure_organization"))
+    }
+
+    fn organization_by_slug(&self, slug: &str) -> Result<Option<Organization>, StoreError> {
+        Err(not_yet("organization_by_slug"))
+    }
+
+    fn add_member(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("add_member"))
+    }
+
+    fn membership(&self, organization_id: &str, user_id: &str) -> Result<Option<Role>, StoreError> {
+        Err(not_yet("membership"))
+    }
+
+    fn memberships(&self, user_id: &str) -> Result<Vec<Membership>, StoreError> {
+        Err(not_yet("memberships"))
+    }
+
+    fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: &str,
+        expires_at: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("create_session"))
+    }
+
+    fn session(&self, token_hash: &str) -> Result<Option<(String, OffsetDateTime)>, StoreError> {
+        Err(not_yet("session"))
+    }
+
+    fn delete_session(&self, token_hash: &str) -> Result<(), StoreError> {
+        Err(not_yet("delete_session"))
+    }
+
+    fn delete_expired_sessions(&self, now: OffsetDateTime) -> Result<(), StoreError> {
+        Err(not_yet("delete_expired_sessions"))
+    }
+
+    fn mark_email_verified(&self, user_id: &str, at: OffsetDateTime) -> Result<(), StoreError> {
+        Err(not_yet("mark_email_verified"))
+    }
+
+    fn set_password_hash(&self, user_id: &str, password_hash: &str) -> Result<(), StoreError> {
+        Err(not_yet("set_password_hash"))
+    }
+
+    fn delete_sessions_of(&self, user_id: &str) -> Result<(), StoreError> {
+        Err(not_yet("delete_sessions_of"))
+    }
+
+    fn put_email_token(
+        &self,
+        token_hash: &str,
+        user_id: &str,
+        purpose: TokenPurpose,
+        expires_at: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("put_email_token"))
+    }
+
+    fn take_email_token(
+        &self,
+        token_hash: &str,
+        purpose: TokenPurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<String>, StoreError> {
+        Err(not_yet("take_email_token"))
+    }
+
+    fn delete_expired_email_tokens(&self, now: OffsetDateTime) -> Result<(), StoreError> {
+        Err(not_yet("delete_expired_email_tokens"))
+    }
+
+    fn delete_unverified_users_before(&self, before: OffsetDateTime) -> Result<(), StoreError> {
+        Err(not_yet("delete_unverified_users_before"))
+    }
+
+    fn put_invitation(
+        &self,
+        organization_id: &str,
+        email: &str,
+        role: Role,
+        token_hash: &str,
+        invited_by: Option<&str>,
+        expires_at: OffsetDateTime,
+    ) -> Result<Invitation, StoreError> {
+        Err(not_yet("put_invitation"))
+    }
+
+    fn invitation_for_token(&self, token_hash: &str) -> Result<Option<Invitation>, StoreError> {
+        Err(not_yet("invitation_for_token"))
+    }
+
+    fn take_invitation(
+        &self,
+        token_hash: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<Invitation>, StoreError> {
+        Err(not_yet("take_invitation"))
+    }
+
+    fn invitations_of(&self, organization_id: &str) -> Result<Vec<Invitation>, StoreError> {
+        Err(not_yet("invitations_of"))
+    }
+
+    fn delete_invitation(&self, organization_id: &str, id: &str) -> Result<bool, StoreError> {
+        Err(not_yet("delete_invitation"))
+    }
+
+    fn delete_expired_invitations(&self, now: OffsetDateTime) -> Result<(), StoreError> {
+        Err(not_yet("delete_expired_invitations"))
+    }
+
+    fn members_of(&self, organization_id: &str) -> Result<Vec<Member>, StoreError> {
+        Err(not_yet("members_of"))
+    }
+
+    fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError> {
+        Err(not_yet("remove_member"))
+    }
+
+    fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
+        Err(not_yet("set_staff"))
+    }
+
+    fn organizations(&self) -> Result<Vec<Organization>, StoreError> {
+        Err(not_yet("organizations"))
+    }
+
+    fn add_stick(&self, organization: &str, stick: Stick) -> Result<bool, StoreError> {
+        Err(not_yet("add_stick"))
+    }
+
+    fn retire_stick(
+        &self,
+        organization: &str,
+        id: &StickId,
+        file: Option<&Stick>,
+        now: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("retire_stick"))
+    }
+
+    fn record_hardware_write(
+        &self,
+        organization: &str,
+        hardware: &Hardware,
+        stick: Option<&StickId>,
+        now: OffsetDateTime,
+    ) -> Result<u32, StoreError> {
+        Err(not_yet("record_hardware_write"))
+    }
+
+    fn hardware(&self, organization: &str) -> Result<Vec<StickHardware>, StoreError> {
+        Err(not_yet("hardware"))
+    }
+
+    fn record_expected_config(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        sha256: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("record_expected_config"))
+    }
+
+    fn expected_configs(&self, organization: &str) -> Result<Vec<(StickId, String)>, StoreError> {
+        Err(not_yet("expected_configs"))
+    }
+
+    fn archive_stick(
+        &self,
+        organization: &str,
+        id: &StickId,
+        file: Option<&Stick>,
+        now: OffsetDateTime,
+        delete_after: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("archive_stick"))
+    }
+
+    fn restore_stick(&self, organization: &str, id: &StickId) -> Result<bool, StoreError> {
+        Err(not_yet("restore_stick"))
+    }
+
+    fn sticks_due_for_deletion(
+        &self,
+        organization: &str,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StickId>, StoreError> {
+        Err(not_yet("sticks_due_for_deletion"))
+    }
+
+    fn delete_stick(
+        &self,
+        organization: &str,
+        id: &StickId,
+        now: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("delete_stick"))
+    }
+
+    fn stick(&self, id: &StickId) -> Result<Option<(String, Stick)>, StoreError> {
+        Err(not_yet("stick"))
+    }
+
+    fn sticks(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
+        Err(not_yet("sticks"))
+    }
+
+    fn put_profile(
+        &self,
+        organization: &str,
+        profile: NewProfile,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("put_profile"))
+    }
+
+    fn profiles(&self, organization: &str) -> Result<Vec<ProfileSummary>, StoreError> {
+        Err(not_yet("profiles"))
+    }
+
+    fn profile(&self, organization: &str, id: &str) -> Result<Option<Profile>, StoreError> {
+        Err(not_yet("profile"))
+    }
+
+    fn profile_wallpaper(
+        &self,
+        organization: &str,
+        id: &str,
+    ) -> Result<Option<Wallpaper>, StoreError> {
+        Err(not_yet("profile_wallpaper"))
+    }
+
+    fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
+        Err(not_yet("delete_profile"))
+    }
+
+    fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {
+        Err(not_yet("put_contest"))
+    }
+
+    fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
+        Err(not_yet("contests"))
+    }
+
+    fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        Err(not_yet("delete_contest"))
+    }
+
+    fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
+        Err(not_yet("queue_command"))
+    }
+
+    fn pending_commands(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredCommand>, StoreError> {
+        Err(not_yet("pending_commands"))
+    }
+
+    fn mark_commands_delivered(
+        &self,
+        organization: &str,
+        ids: &[String],
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("mark_commands_delivered"))
+    }
+
+    fn record_command_ack(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        ack: &CommandAck,
+        now: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("record_command_ack"))
+    }
+
+    fn commands_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError> {
+        Err(not_yet("commands_of"))
+    }
+
+    fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {
+        Err(not_yet("command"))
+    }
+
+    fn delete_commands_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("delete_commands_before"))
+    }
+
+    fn add_enrolment_code(
+        &self,
+        organization: &str,
+        code: NewEnrolmentCode,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("add_enrolment_code"))
+    }
+
+    fn redeem_enrolment_code(
+        &self,
+        code_hash: &str,
+        now: OffsetDateTime,
+        stick: &StickId,
+        token: &Token,
+    ) -> Result<Redemption, StoreError> {
+        Err(not_yet("redeem_enrolment_code"))
+    }
+
+    fn claim_enrolment_code(
+        &self,
+        code_hash: &str,
+        now: OffsetDateTime,
+        stick: &StickId,
+        token: &Token,
+    ) -> Result<Redemption, StoreError> {
+        Err(not_yet("claim_enrolment_code"))
+    }
+
+    fn delete_enrolment_codes_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        Err(not_yet("delete_enrolment_codes_before"))
+    }
+
+    fn add_recording(&self, organization: &str, recording: &Recording) -> Result<bool, StoreError> {
+        Err(not_yet("add_recording"))
+    }
+
+    fn recording(&self, organization: &str, id: &str) -> Result<Option<Recording>, StoreError> {
+        Err(not_yet("recording"))
+    }
+
+    fn recordings_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<Recording>, StoreError> {
+        Err(not_yet("recordings_of"))
+    }
+
+    fn advance_recording(
+        &self,
+        organization: &str,
+        id: &str,
+        index: u32,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("advance_recording"))
+    }
+
+    fn complete_recording(
+        &self,
+        organization: &str,
+        id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        Err(not_yet("complete_recording"))
+    }
+
+    fn due_recordings(
+        &self,
+        organization: &str,
+        now: OffsetDateTime,
+        abandoned_before: OffsetDateTime,
+    ) -> Result<Vec<Recording>, StoreError> {
+        Err(not_yet("due_recordings"))
+    }
+
+    fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError> {
+        Err(not_yet("delete_recording"))
+    }
+}

@@ -107,6 +107,17 @@ fn the_store_contract(store: &dyn Store) {
     let b = format!("{id}-b");
     let a_id = StickId::parse(&a).expect("id");
 
+    heartbeats_and_events_contract(store, &org, &a, &b);
+    sticks_contract(store, &org, &a_id);
+    retirement_contract(store, &org, &a_id);
+    identity_contract(store);
+}
+
+/// Heartbeats and events: what the Cosmos DB store implements first, so it runs this alone.
+fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str) {
+    let org = org.to_owned();
+    let a_id = StickId::parse(a).expect("id");
+    let (a, b) = (a.to_owned(), b.to_owned());
     // Heartbeats: the latest one is kept and they are counted, for each stick on its own.
     assert!(store.last_heartbeat(&org, &a_id).expect("read").is_none());
     store
@@ -190,10 +201,6 @@ fn the_store_contract(store: &dyn Store) {
             .expect("read")
             .is_none()
     );
-
-    sticks_contract(store, &org, &a_id);
-    retirement_contract(store, &org, &a_id);
-    identity_contract(store);
 }
 
 fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
@@ -346,11 +353,16 @@ fn concurrent_heartbeats(store: &dyn Store) {
         .ensure_organization(&id, "Heartbeat race")
         .expect("organization")
         .id;
+    concurrent_heartbeats_in(store, &org);
+}
+
+fn concurrent_heartbeats_in(store: &dyn Store, org: &str) {
+    let id = unique();
     let barrier = std::sync::Barrier::new(4);
     let record = || {
         barrier.wait();
         store
-            .record_heartbeat(&org, heartbeat(&id, "boot-1", 1), time(0))
+            .record_heartbeat(org, heartbeat(&id, "boot-1", 1), time(0))
             .expect("record")
     };
     let outcomes = std::thread::scope(|thread| {
@@ -363,19 +375,19 @@ fn concurrent_heartbeats(store: &dyn Store) {
     assert!(outcomes.iter().flatten().all(|&seq| seq == 1));
     assert_eq!(
         store
-            .record_heartbeat(&org, heartbeat(&id, "boot-2", 1), time(1))
+            .record_heartbeat(org, heartbeat(&id, "boot-2", 1), time(1))
             .expect("new boot"),
         None
     );
     assert_eq!(
         store
-            .record_heartbeat(&org, heartbeat(&id, "boot-1", 1), time(2))
+            .record_heartbeat(org, heartbeat(&id, "boot-1", 1), time(2))
             .expect("safe repeat"),
         Some(1)
     );
     let stick = StickId::parse(&id).expect("id");
     let seen = store
-        .last_heartbeat(&org, &stick)
+        .last_heartbeat(org, &stick)
         .expect("read")
         .expect("heartbeat");
     assert_eq!(seen.heartbeat.boot_id, "boot-2");
@@ -2070,21 +2082,25 @@ fn repeat_event_contract(store: &dyn Store) {
         .ensure_organization(&unique(), "Repeat")
         .expect("organization")
         .id;
+    repeat_event_contract_in(store, &org);
+}
+
+fn repeat_event_contract_in(store: &dyn Store, org: &str) {
     let stick = StickId::parse("stick-repeat").expect("id");
     let mut first = event("stick-repeat", 1, "ana");
     first.boot_id = unique();
     assert!(
         store
-            .append_event(&org, first.clone(), time(0), None)
+            .append_event(org, first.clone(), time(0), None)
             .expect("first")
     );
     assert!(
         !store
-            .append_event(&org, first, time(1), None)
+            .append_event(org, first, time(1), None)
             .expect("repeat")
     );
-    assert_eq!(store.events(&org, &stick).expect("read").len(), 1);
-    assert_eq!(store.event_count(&org, &stick).expect("count"), 1);
+    assert_eq!(store.events(org, &stick).expect("read").len(), 1);
+    assert_eq!(store.event_count(org, &stick).expect("count"), 1);
 }
 
 /// What waited in the queue is stored after newer messages, but belongs where it was received.
@@ -2093,22 +2109,26 @@ fn late_arrival_contract(store: &dyn Store) {
         .ensure_organization(&unique(), "Late")
         .expect("organization")
         .id;
+    late_arrival_contract_in(store, &org);
+}
+
+fn late_arrival_contract_in(store: &dyn Store, org: &str) {
     let id = unique();
     let stick = StickId::parse(&id).expect("id");
     for (seq, received) in [(2, 20), (1, 10)] {
         store
-            .append_event(&org, event(&id, seq, "ana"), time(received), None)
+            .append_event(org, event(&id, seq, "ana"), time(received), None)
             .expect("kept");
     }
     let order: Vec<u64> = store
-        .events(&org, &stick)
+        .events(org, &stick)
         .expect("read")
         .iter()
         .map(|stored| stored.event.seq)
         .collect();
     assert_eq!(order, [1, 2]);
     let last = store
-        .last_event_of_boot(&org, &stick, "boot-1")
+        .last_event_of_boot(org, &stick, "boot-1")
         .expect("read")
         .expect("an event");
     assert_eq!(last.event.seq, 2);
@@ -2117,12 +2137,12 @@ fn late_arrival_contract(store: &dyn Store) {
     for (boot, received) in [("second", 20), ("first", 10)] {
         let heartbeat = heartbeat(&id, boot, 1);
         let refused = store
-            .record_heartbeat(&org, heartbeat, time(received))
+            .record_heartbeat(org, heartbeat, time(received))
             .expect("recorded");
         assert_eq!(refused, None);
     }
     let seen = store
-        .last_heartbeat(&org, &stick)
+        .last_heartbeat(org, &stick)
         .expect("read")
         .expect("a heartbeat");
     assert_eq!(seen.heartbeat.boot_id, "second");
@@ -2131,10 +2151,10 @@ fn late_arrival_contract(store: &dyn Store) {
 
     // A newer heartbeat with an earlier time widens the span and never turns it round.
     store
-        .record_heartbeat(&org, heartbeat(&id, "second", 2), time(15))
+        .record_heartbeat(org, heartbeat(&id, "second", 2), time(15))
         .expect("recorded");
     let span = store
-        .boot_spans(&org, &stick, time(0))
+        .boot_spans(org, &stick, time(0))
         .expect("spans")
         .into_iter()
         .find(|span| span.boot_id == "second")
@@ -2143,11 +2163,11 @@ fn late_arrival_contract(store: &dyn Store) {
 
     for at in [5, 30] {
         store
-            .saw_boot(&org, &stick, "second", time(at))
+            .saw_boot(org, &stick, "second", time(at))
             .expect("seen");
     }
     let span = store
-        .boot_spans(&org, &stick, time(0))
+        .boot_spans(org, &stick, time(0))
         .expect("spans")
         .into_iter()
         .find(|span| span.boot_id == "second")
@@ -2174,6 +2194,58 @@ fn the_memory_store_keeps_its_contract() {
     archive_contract(&MemoryStore::default());
     hardware_contract(&MemoryStore::default());
     expected_config_contract(&MemoryStore::default());
+}
+
+/// The local Cosmos DB emulator, or `None` (with a reason on stderr) to skip. With
+/// `CK_TEST_COSMOS_REQUIRED=1` a missing endpoint fails the test instead, so CI cannot pass
+/// silently. For example `CK_TEST_COSMOS_ENDPOINT=http://127.0.0.1:8081/` with the emulator's
+/// well-known key in `CK_TEST_COSMOS_KEY`.
+#[cfg(feature = "cosmos-emulator")]
+fn cosmos_store() -> Option<ck_hub::CosmosStore> {
+    let (Ok(endpoint), Ok(key)) = (
+        std::env::var("CK_TEST_COSMOS_ENDPOINT"),
+        std::env::var("CK_TEST_COSMOS_KEY"),
+    ) else {
+        assert!(
+            std::env::var("CK_TEST_COSMOS_REQUIRED").as_deref() != Ok("1"),
+            "CK_TEST_COSMOS_REQUIRED=1 but CK_TEST_COSMOS_ENDPOINT or CK_TEST_COSMOS_KEY is not set"
+        );
+        eprintln!(
+            "skipped: set CK_TEST_COSMOS_ENDPOINT and CK_TEST_COSMOS_KEY to run against Cosmos DB"
+        );
+        return None;
+    };
+    let region = "West Europe";
+    ck_hub::CosmosStore::create_emulator_container(&endpoint, &key, region, "ckhub-test", "hub")
+        .expect("create");
+    Some(
+        ck_hub::CosmosStore::connect(
+            &endpoint,
+            region,
+            "ckhub-test",
+            "hub",
+            ck_hub::CosmosAuth::Key(key),
+        )
+        .expect("connect"),
+    )
+}
+
+/// The groups the Cosmos DB store has moved so far; each group joins this list when it moves.
+#[cfg(feature = "cosmos-emulator")]
+#[test]
+fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
+    let Some(store) = cosmos_store() else { return };
+    let id = unique();
+    // The partition is the organization id; Cosmos DB needs no organization row for it yet.
+    heartbeats_and_events_contract(
+        &store,
+        &format!("{id}-org"),
+        &format!("{id}-a"),
+        &format!("{id}-b"),
+    );
+    late_arrival_contract_in(&store, &format!("{id}-late"));
+    repeat_event_contract_in(&store, &format!("{id}-repeat"));
+    concurrent_heartbeats_in(&store, &format!("{id}-race"));
 }
 
 #[test]
