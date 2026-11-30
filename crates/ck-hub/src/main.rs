@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use ck_crypto::ConfigSigningKey;
 use ck_hub::{
-    AcsMailer, AzureBlobs, CodeforcesClient, ConsoleMailer, CreateUserError, DEFAULT_POOL_SIZE,
-    DEFAULT_RETENTION_DAYS, Delegation, Download, Hub, JudgeKind, MIN_PASSWORD_LENGTH, Mailer,
-    MemoryStore, NewStick, OrganizationError, PasswordCost, PostgresStore, RegisterError, Registry,
-    Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
-    create_organization, create_user, register_sticks, router,
+    AcsMailer, AzureBlobs, CodeforcesClient, ConsoleMailer, CosmosAuth, CosmosStore,
+    CreateUserError, DEFAULT_POOL_SIZE, DEFAULT_RETENTION_DAYS, Delegation, Download, Hub,
+    JudgeKind, MIN_PASSWORD_LENGTH, Mailer, MemoryStore, NewStick, OrganizationError, PasswordCost,
+    PostgresStore, RegisterError, Registry, Role, StorageImages, Store, StoreError, VjudgeClient,
+    Watchers, add_member, create_organization, create_user, register_sticks, router,
 };
 use ck_hub::{Inbox, Ingress, ingress_router};
 use clap::{Args, Parser, Subcommand};
@@ -223,6 +223,80 @@ struct DatabaseArgs {
     /// How many database connections the Hub may use at the same time
     #[arg(long, env = "CK_DATABASE_POOL", default_value_t = DEFAULT_POOL_SIZE)]
     database_pool: usize,
+    /// The address of the Cosmos DB account, like `https://ckhub.documents.azure.com:443/`. Use it
+    /// instead of the PostgreSQL address, never together with it
+    #[arg(long, env = "CK_COSMOS_ENDPOINT")]
+    cosmos_endpoint: Option<String>,
+    /// The Azure region the Hub runs in, like `West Europe`. Required with the Cosmos address
+    #[arg(long, env = "CK_COSMOS_REGION")]
+    cosmos_region: Option<String>,
+    /// The Cosmos DB database
+    #[arg(long, env = "CK_COSMOS_DATABASE", default_value = "ckhub")]
+    cosmos_database: String,
+    /// The Cosmos DB container
+    #[arg(long, env = "CK_COSMOS_CONTAINER", default_value = "hub")]
+    cosmos_container: String,
+    /// The client id of the user-assigned managed identity that signs in to Cosmos DB. Without it
+    /// the Hub signs in with the developer tools (`az login`)
+    #[arg(long, env = "AZURE_CLIENT_ID")]
+    cosmos_client_id: Option<String>,
+    /// The account key of the local Cosmos DB emulator. A release build must not enable the
+    /// `cosmos-emulator` feature: the real account has keys switched off
+    #[cfg(feature = "cosmos-emulator")]
+    #[arg(long, env = "CK_COSMOS_KEY", hide_env_values = true)]
+    cosmos_key: Option<String>,
+}
+
+/// Where the Hub keeps its data, as the settings choose it.
+enum Backend {
+    Memory,
+    Postgres { url: String, pool: usize },
+    Cosmos(CosmosSettings),
+}
+
+struct CosmosSettings {
+    endpoint: String,
+    region: String,
+    database: String,
+    container: String,
+    auth: CosmosAuth,
+}
+
+impl DatabaseArgs {
+    /// Both kinds of setting is an error: a half-moved Hub must not guess which one holds the data.
+    fn backend(self) -> Result<Backend, String> {
+        let endpoint = self.cosmos_endpoint.filter(|e| !e.trim().is_empty());
+        let region = self.cosmos_region.filter(|r| !r.trim().is_empty());
+        match (self.database_url, endpoint) {
+            (Some(_), Some(_)) => Err("both a PostgreSQL address (CK_DATABASE_URL) and a Cosmos DB                 address (CK_COSMOS_ENDPOINT) are set: choose one"
+                .to_owned()),
+            (Some(url), None) => Ok(Backend::Postgres {
+                url,
+                pool: self.database_pool,
+            }),
+            (None, Some(endpoint)) => {
+                let region = region.ok_or(
+                    "CK_COSMOS_ENDPOINT needs CK_COSMOS_REGION (the Azure region the Hub runs in)",
+                )?;
+                let auth = self.cosmos_client_id.map_or(CosmosAuth::DeveloperTools, |client_id| {
+                    CosmosAuth::ManagedIdentity {
+                        client_id: Some(client_id),
+                    }
+                });
+                // The emulator key wins; it exists only in a build made for local tests.
+                #[cfg(feature = "cosmos-emulator")]
+                let auth = self.cosmos_key.map_or(auth, CosmosAuth::Key);
+                Ok(Backend::Cosmos(CosmosSettings {
+                    endpoint,
+                    region,
+                    database: self.cosmos_database,
+                    container: self.cosmos_container,
+                    auth,
+                }))
+            }
+            (None, None) => Ok(Backend::Memory),
+        }
+    }
 }
 
 #[derive(Args)]
@@ -311,11 +385,40 @@ async fn connect(url: String, pool: usize) -> Result<PostgresStore, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Connects to Cosmos DB. Like the PostgreSQL client, the store owns a runtime, so it is made on a
+/// blocking thread, and must be dropped on one too.
+async fn connect_cosmos(settings: CosmosSettings) -> Result<CosmosStore, String> {
+    tokio::task::spawn_blocking(move || {
+        CosmosStore::connect(
+            &settings.endpoint,
+            &settings.region,
+            &settings.database,
+            &settings.container,
+            settings.auth,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// The store a one-off command works on: never memory, which would forget the work.
+async fn open_backend(backend: Backend) -> Result<Box<dyn Store>, String> {
+    match backend {
+        Backend::Postgres { url, .. } => Ok(Box::new(connect(url, 1).await?)),
+        Backend::Cosmos(settings) => Ok(Box::new(connect_cosmos(settings).await?)),
+        Backend::Memory => Err(NEEDS_DATABASE.to_owned()),
+    }
+}
+
+const NEEDS_DATABASE: &str = "this needs a database: pass --database-url or --cosmos-endpoint, or set CK_DATABASE_URL or CK_COSMOS_ENDPOINT";
+
 async fn make_user(args: CreateUserArgs) -> Result<(), String> {
-    let url = args
-        .database
-        .database_url
-        .ok_or("accounts need a database: pass --database-url or set CK_DATABASE_URL")?;
+    // Checked before the password is asked for.
+    let backend = args.database.backend()?;
+    if matches!(backend, Backend::Memory) {
+        return Err(NEEDS_DATABASE.to_owned());
+    }
 
     // Typed at a prompt without echo, twice. It is never read from an argument or the environment,
     // so it does not end up in a shell history or a process list.
@@ -329,11 +432,11 @@ async fn make_user(args: CreateUserArgs) -> Result<(), String> {
         return Err("the two passwords are not the same".to_owned());
     }
 
-    let store = connect(url, 1).await?;
+    let store = open_backend(backend).await?;
     let email = args.email.clone();
     let result = tokio::task::spawn_blocking(move || {
         let result = create_user(
-            &store,
+            store.as_ref(),
             PasswordCost::default(),
             OffsetDateTime::now_utc(),
             &email,
@@ -365,14 +468,11 @@ async fn make_user(args: CreateUserArgs) -> Result<(), String> {
 /// Runs `work` against the database on a thread where blocking is fine.
 async fn with_store<T: Send + 'static>(
     database: DatabaseArgs,
-    work: impl FnOnce(&PostgresStore) -> T + Send + 'static,
+    work: impl FnOnce(&dyn Store) -> T + Send + 'static,
 ) -> Result<T, String> {
-    let url = database
-        .database_url
-        .ok_or("this needs a database: pass --database-url or set CK_DATABASE_URL")?;
-    let store = connect(url, 1).await?;
+    let store = open_backend(database.backend()?).await?;
     tokio::task::spawn_blocking(move || {
-        let result = work(&store);
+        let result = work(store.as_ref());
         // Dropped on this blocking thread, where closing the connection is safe.
         drop(store);
         result
@@ -464,21 +564,17 @@ struct File {
 }
 
 async fn import_registry(args: ImportRegistryArgs) -> Result<(), String> {
-    let url = args
-        .database
-        .database_url
-        .ok_or("importing needs a database: pass --database-url or set CK_DATABASE_URL")?;
     let text = std::fs::read_to_string(&args.file)
         .map_err(|e| format!("cannot read {}: {e}", args.file.display()))?;
     let file: File = serde_json::from_str(&text)
         .map_err(|e| format!("{} is not a registry file: {e}", args.file.display()))?;
 
-    let store = connect(url, 1).await?;
+    let store = open_backend(args.database.backend()?).await?;
     let slug = args.org;
     let result = tokio::task::spawn_blocking(move || {
         let result = match store.organization_by_slug(&slug) {
             Ok(Some(organization)) => Ok(register_sticks(
-                &store,
+                store.as_ref(),
                 &organization.id,
                 &|_| None,
                 file.sticks,
@@ -563,28 +659,41 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         ),
         None => None,
     };
-    let has_database = args.database.database_url.is_some();
-    let store: Arc<dyn Store> = if let Some(url) = args.database.database_url {
-        let store = Arc::new(connect(url, args.database.database_pool).await?);
-        // The database client blocks, so it must not run on the threads that serve requests.
-        let probe = Arc::clone(&store);
-        let applies = tokio::task::spawn_blocking(move || probe.row_security_applies())
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        if !applies {
-            tracing::warn!(
-                "the database role is a superuser or bypasses row security: organizations are kept \
-                 apart only by the Hub's own queries. Connect as a plain role in production"
-            );
+    let backend = args.database.backend()?;
+    let has_database = !matches!(backend, Backend::Memory);
+    let store: Arc<dyn Store> = match backend {
+        Backend::Postgres { url, pool } => {
+            let store = Arc::new(connect(url, pool).await?);
+            // The database client blocks, so it must not run on the threads that serve requests.
+            let probe = Arc::clone(&store);
+            let applies = tokio::task::spawn_blocking(move || probe.row_security_applies())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            if !applies {
+                tracing::warn!(
+                    "the database role is a superuser or bypasses row security: organizations are kept                      apart only by the Hub's own queries. Connect as a plain role in production"
+                );
+            }
+            store
         }
-        store
-    } else {
-        tracing::warn!(
-            "no database: everything is kept in memory, no organizer account exists, and the data \
-             is lost when the Hub stops"
-        );
-        Arc::new(MemoryStore::default())
+        // Migrations, the row security probe and the connection pool are PostgreSQL things: Cosmos
+        // DB has no schema to migrate and no row security (organizations are kept apart by the
+        // partition key), and the store keeps its own small runtime instead of a pool.
+        Backend::Cosmos(settings) => {
+            let store = Arc::new(connect_cosmos(settings).await?);
+            // The store owns a runtime, which panics when it is dropped inside an async task, and
+            // the Hub's tasks and threads may hold the last reference at shutdown. This reference
+            // is never given back: the process is ending, and the operating system frees it.
+            std::mem::forget(Arc::clone(&store));
+            store
+        }
+        Backend::Memory => {
+            tracing::warn!(
+                "no database: everything is kept in memory, no organizer account exists, and the data                  is lost when the Hub stops"
+            );
+            Arc::new(MemoryStore::default())
+        }
     };
     if args.registry.is_none() && !has_database {
         tracing::warn!(
@@ -914,4 +1023,89 @@ fn storage_containers(args: &DownloadArgs, account: &str) -> Result<(Download, D
         }
     });
     Ok((downloads, recordings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(url: Option<&str>, endpoint: Option<&str>, region: Option<&str>) -> DatabaseArgs {
+        DatabaseArgs {
+            database_url: url.map(str::to_owned),
+            database_pool: 4,
+            cosmos_endpoint: endpoint.map(str::to_owned),
+            cosmos_region: region.map(str::to_owned),
+            cosmos_database: "ckhub".to_owned(),
+            cosmos_container: "hub".to_owned(),
+            cosmos_client_id: None,
+            #[cfg(feature = "cosmos-emulator")]
+            cosmos_key: None,
+        }
+    }
+
+    #[test]
+    fn no_settings_keep_the_memory_store() {
+        assert!(matches!(
+            settings(None, None, None).backend(),
+            Ok(Backend::Memory)
+        ));
+        // A region alone chooses nothing.
+        assert!(matches!(
+            settings(None, None, Some("West Europe")).backend(),
+            Ok(Backend::Memory)
+        ));
+    }
+
+    #[test]
+    fn a_database_url_alone_keeps_postgres() {
+        assert!(matches!(
+            settings(Some("postgres://x"), None, None).backend(),
+            Ok(Backend::Postgres { pool: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn both_kinds_of_setting_are_refused() {
+        let error = settings(Some("postgres://x"), Some("https://c"), Some("West Europe"))
+            .backend()
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("choose one"), "{error}");
+    }
+
+    #[test]
+    fn cosmos_needs_its_region() {
+        for region in [None, Some(" ")] {
+            let error = settings(None, Some("https://c"), region)
+                .backend()
+                .err()
+                .unwrap_or_default();
+            assert!(error.contains("CK_COSMOS_REGION"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_endpoint_and_region_choose_cosmos() {
+        let Ok(Backend::Cosmos(chosen)) =
+            settings(None, Some("https://c"), Some("West Europe")).backend()
+        else {
+            panic!("Cosmos DB was not chosen");
+        };
+        assert_eq!(chosen.region, "West Europe");
+        assert_eq!(
+            (chosen.database.as_str(), chosen.container.as_str()),
+            ("ckhub", "hub")
+        );
+        assert!(matches!(chosen.auth, CosmosAuth::DeveloperTools));
+
+        let mut with_identity = settings(None, Some("https://c"), Some("West Europe"));
+        with_identity.cosmos_client_id = Some("id".to_owned());
+        let Ok(Backend::Cosmos(chosen)) = with_identity.backend() else {
+            panic!("Cosmos DB was not chosen");
+        };
+        assert!(matches!(
+            chosen.auth,
+            CosmosAuth::ManagedIdentity { client_id: Some(_) }
+        ));
+    }
 }
