@@ -2,10 +2,26 @@
   <img src="docs/brand/logo.svg" width="96" height="96" alt="Keeper Hub logo">
 </p>
 
-# ck-hub
+<h1 align="center">Keeper Hub</h1>
 
 Keeper Hub is the Contest Keeper server. Sticks report to it, organizers watch their contest on it, and
 it follows the judge (Codeforces, vJudge) to flag submissions that did not come from a contest machine.
+
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-b7410e?style=flat-square&logo=rust">
+  <img alt="Linux container, Azure, Docker Compose" src="https://img.shields.io/badge/Linux%20container%20%C2%B7%20Azure%20%C2%B7%20Docker%20Compose-2f7bf5?style=flat-square">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3a3a3a?style=flat-square">
+  <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-d69e2e?style=flat-square">
+  <a href="https://github.com/contest-keeper/ck-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/contest-keeper/ck-hub?style=flat-square"></a>
+  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/contest-keeper/ck-hub?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+</p>
+
+<p align="center">
+  <a href="#run">Run it</a> &middot;
+  <a href="docs/api.md">API</a> &middot;
+  <a href="https://github.com/contest-keeper/ck-infra">Deploy</a> &middot;
+  <a href="https://github.com/contest-keeper">Contest Keeper</a>
+</p>
 
 <p align="center">
   <img src="docs/images/hub-sticks.jpg" width="100%" alt="The Keeper Hub page: five sticks with their status, the person logged in and the last time each was seen">
