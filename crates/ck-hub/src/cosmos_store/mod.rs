@@ -6,6 +6,9 @@
 //! named by its organization id, so a batch inside that partition is the transaction PostgreSQL gives per
 //! organization. Uniqueness comes from the document id: creating an id that exists answers 409.
 
+mod docs;
+mod identity;
+
 use std::future::Future;
 use std::sync::Arc;
 
@@ -587,15 +590,15 @@ impl Store for CosmosStore {
     }
 
     fn create_user(&self, user: NewUser) -> Result<Option<User>, StoreError> {
-        Err(not_yet("create_user"))
+        self.x_create_user(user)
     }
 
     fn user_by_email(&self, email: &str) -> Result<Option<User>, StoreError> {
-        Err(not_yet("user_by_email"))
+        self.x_user_by_email(email)
     }
 
     fn user(&self, id: &str) -> Result<Option<User>, StoreError> {
-        Err(not_yet("user"))
+        self.x_user(id)
     }
 
     fn create_organization(
@@ -603,15 +606,15 @@ impl Store for CosmosStore {
         slug: &str,
         name: &str,
     ) -> Result<Option<Organization>, StoreError> {
-        Err(not_yet("create_organization"))
+        self.x_create_organization(slug, name)
     }
 
     fn ensure_organization(&self, slug: &str, name: &str) -> Result<Organization, StoreError> {
-        Err(not_yet("ensure_organization"))
+        self.x_ensure_organization(slug, name)
     }
 
     fn organization_by_slug(&self, slug: &str) -> Result<Option<Organization>, StoreError> {
-        Err(not_yet("organization_by_slug"))
+        self.x_organization_by_slug(slug)
     }
 
     fn add_member(
@@ -620,15 +623,15 @@ impl Store for CosmosStore {
         user_id: &str,
         role: Role,
     ) -> Result<bool, StoreError> {
-        Err(not_yet("add_member"))
+        self.x_add_member(organization_id, user_id, role)
     }
 
     fn membership(&self, organization_id: &str, user_id: &str) -> Result<Option<Role>, StoreError> {
-        Err(not_yet("membership"))
+        self.x_membership(organization_id, user_id)
     }
 
     fn memberships(&self, user_id: &str) -> Result<Vec<Membership>, StoreError> {
-        Err(not_yet("memberships"))
+        self.x_memberships(user_id)
     }
 
     fn create_session(
@@ -637,31 +640,31 @@ impl Store for CosmosStore {
         user_id: &str,
         expires_at: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("create_session"))
+        self.x_create_session(token_hash, user_id, expires_at)
     }
 
     fn session(&self, token_hash: &str) -> Result<Option<(String, OffsetDateTime)>, StoreError> {
-        Err(not_yet("session"))
+        self.x_session(token_hash)
     }
 
     fn delete_session(&self, token_hash: &str) -> Result<(), StoreError> {
-        Err(not_yet("delete_session"))
+        self.x_delete_session(token_hash)
     }
 
     fn delete_expired_sessions(&self, now: OffsetDateTime) -> Result<(), StoreError> {
-        Err(not_yet("delete_expired_sessions"))
+        self.x_delete_expired_sessions(now)
     }
 
     fn mark_email_verified(&self, user_id: &str, at: OffsetDateTime) -> Result<(), StoreError> {
-        Err(not_yet("mark_email_verified"))
+        self.x_mark_email_verified(user_id, at)
     }
 
     fn set_password_hash(&self, user_id: &str, password_hash: &str) -> Result<(), StoreError> {
-        Err(not_yet("set_password_hash"))
+        self.x_set_password_hash(user_id, password_hash)
     }
 
     fn delete_sessions_of(&self, user_id: &str) -> Result<(), StoreError> {
-        Err(not_yet("delete_sessions_of"))
+        self.x_delete_sessions_of(user_id)
     }
 
     fn put_email_token(
@@ -671,7 +674,7 @@ impl Store for CosmosStore {
         purpose: TokenPurpose,
         expires_at: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        Err(not_yet("put_email_token"))
+        self.x_put_email_token(token_hash, user_id, purpose, expires_at)
     }
 
     fn take_email_token(
@@ -680,15 +683,15 @@ impl Store for CosmosStore {
         purpose: TokenPurpose,
         now: OffsetDateTime,
     ) -> Result<Option<String>, StoreError> {
-        Err(not_yet("take_email_token"))
+        self.x_take_email_token(token_hash, purpose, now)
     }
 
     fn delete_expired_email_tokens(&self, now: OffsetDateTime) -> Result<(), StoreError> {
-        Err(not_yet("delete_expired_email_tokens"))
+        self.x_delete_expired_email_tokens(now)
     }
 
     fn delete_unverified_users_before(&self, before: OffsetDateTime) -> Result<(), StoreError> {
-        Err(not_yet("delete_unverified_users_before"))
+        self.x_delete_unverified_users_before(before)
     }
 
     fn put_invitation(
@@ -700,11 +703,18 @@ impl Store for CosmosStore {
         invited_by: Option<&str>,
         expires_at: OffsetDateTime,
     ) -> Result<Invitation, StoreError> {
-        Err(not_yet("put_invitation"))
+        self.x_put_invitation(
+            organization_id,
+            email,
+            role,
+            token_hash,
+            invited_by,
+            expires_at,
+        )
     }
 
     fn invitation_for_token(&self, token_hash: &str) -> Result<Option<Invitation>, StoreError> {
-        Err(not_yet("invitation_for_token"))
+        self.x_invitation_for_token(token_hash)
     }
 
     fn take_invitation(
@@ -712,35 +722,35 @@ impl Store for CosmosStore {
         token_hash: &str,
         now: OffsetDateTime,
     ) -> Result<Option<Invitation>, StoreError> {
-        Err(not_yet("take_invitation"))
+        self.x_take_invitation(token_hash, now)
     }
 
     fn invitations_of(&self, organization_id: &str) -> Result<Vec<Invitation>, StoreError> {
-        Err(not_yet("invitations_of"))
+        self.x_invitations_of(organization_id)
     }
 
     fn delete_invitation(&self, organization_id: &str, id: &str) -> Result<bool, StoreError> {
-        Err(not_yet("delete_invitation"))
+        self.x_delete_invitation(organization_id, id)
     }
 
     fn delete_expired_invitations(&self, now: OffsetDateTime) -> Result<(), StoreError> {
-        Err(not_yet("delete_expired_invitations"))
+        self.x_delete_expired_invitations(now)
     }
 
     fn members_of(&self, organization_id: &str) -> Result<Vec<Member>, StoreError> {
-        Err(not_yet("members_of"))
+        self.x_members_of(organization_id)
     }
 
     fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError> {
-        Err(not_yet("remove_member"))
+        self.x_remove_member(organization_id, user_id)
     }
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
-        Err(not_yet("set_staff"))
+        self.x_set_staff(user_id, staff)
     }
 
     fn organizations(&self) -> Result<Vec<Organization>, StoreError> {
-        Err(not_yet("organizations"))
+        self.x_organizations()
     }
 
     fn add_stick(&self, organization: &str, stick: Stick) -> Result<bool, StoreError> {

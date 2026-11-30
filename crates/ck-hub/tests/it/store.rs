@@ -2246,6 +2246,8 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     late_arrival_contract_in(&store, &format!("{id}-late"));
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
+    identity_contract(&store);
+    last_owner_contract(Arc::new(cosmos_store().expect("a second connection")));
 }
 
 #[test]
