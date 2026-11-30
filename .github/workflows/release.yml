@@ -1,6 +1,8 @@
 name: Release
 
 # The release PR goes into develop and the tag is made there, like in ck-protocol.
+# Production is deployed by hand with ck-infra's deploy-azure.yml: ck-infra's main, which production must
+# use, has no config_signing_key input yet, so calling deploy.yml@main from here fails at startup.
 on:
   push:
     branches: [develop]
@@ -29,19 +31,3 @@ jobs:
     uses: contest-keeper/.github/.github/workflows/release-container.yml@main
     with:
       tag_name: ${{ needs.release-please.outputs.tag_name }}
-
-  # Production waits for the approval set on the "production" environment of this repository.
-  deploy:
-    needs: [release-please, image]
-    permissions:
-      contents: read
-      id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@main
-    secrets:
-      registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
-      cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      config_signing_key: ${{ secrets.CK_CONFIG_SIGNING_KEY }}
-    with:
-      environment: production
-      infra_ref: main
-      image_tag: ${{ needs.image.outputs.image_tag }}
