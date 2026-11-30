@@ -438,6 +438,7 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
         "/people",
         "/download/image",
         "/forge/connect",
+        "/code",
     ] {
         let (status, html) = call(
             &setup.app,

@@ -1497,7 +1497,7 @@ function drawSticks() {
 }
 
 function currentPage() {
-  if (location.pathname === "/forge/connect") return "forge";
+  if (location.pathname === "/forge/connect" || location.pathname === "/code") return "forge";
   if (location.pathname === "/download/image") return "downloads";
   if (location.pathname === "/people") return "people";
   if (location.pathname === "/sticks") return "sticks";
@@ -1509,9 +1509,9 @@ function currentPage() {
 // The pages that show the organization's sticks, contests and profiles.
 const DATA_PAGES = new Set(["overview", "sticks", "contests", "profiles"]);
 
-// Keeper Forge opens /forge/connect?code=K7QM-42XP or legacy ?port=..&state=.. .
+// The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
-  return location.pathname === "/forge/connect" ? new URLSearchParams(location.search) : null;
+  return location.pathname === "/forge/connect" || location.pathname === "/code" ? new URLSearchParams(location.search) : null;
 }
 const imageStatus = document.getElementById("image-download-status");
 const imageRetry = document.getElementById("image-download-retry");
@@ -1524,18 +1524,12 @@ let downloadsLoaded = false;
 // What organizers call each Linux; a family not listed shows its own name capitalised.
 const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
 const isDevBuild = (image) => image.version.includes("-");
-let shaCount = 0;
 
-async function copyText(input, button) {
-  try {
-    await navigator.clipboard.writeText(input.value);
-    imageStatus.textContent = "SHA-256 copied.";
-    button.textContent = "Copied";
-    setTimeout(() => { button.textContent = "Copy"; }, 2000);
-  } catch (error) {
-    input.select();
-    imageStatus.textContent = "Press Ctrl+C to copy the selected SHA-256.";
-  }
+// The version may end in a build date: keeper-os-0.3.0-dev.20261130.2 was built on 30 Nov 2026.
+function imageDate(image) {
+  const m = /(?:^|[-.])(20\d\d)(\d\d)(\d\d)(?:[-.]|$)/.exec(image.version);
+  if (!m) return "";
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
 function imageItem(image) {
@@ -1543,36 +1537,22 @@ function imageItem(image) {
   const linux = LINUX_NAMES[image.family] || image.family.charAt(0).toUpperCase() + image.family.slice(1);
   const recommended = image.latest && !isDevBuild(image);
   const head = el("div", "row");
-  head.appendChild(el("h2", "", linux + " · " + image.version));
+  head.appendChild(el("h2", "", "Keeper OS " + image.version));
   if (recommended) head.appendChild(el("span", "pill on", "Recommended"));
   if (isDevBuild(image)) head.appendChild(el("span", "pill warn", "Development build"));
   head.appendChild(el("span", "grow"));
-  head.appendChild(el("span", "muted", bytesText(image.size)));
+  head.appendChild(link("Download · " + bytesText(image.size), image.url)).className = "btn" + (recommended ? " pri" : "");
   item.appendChild(head);
-  const meta = [image.profile, image.filename].filter(Boolean).join(" · ");
-  if (meta) item.appendChild(el("p", "muted", meta));
-  const field = el("div", "field");
-  const id = "sha-" + (shaCount += 1);
-  const label = el("label", "", "SHA-256");
-  label.htmlFor = id;
-  field.appendChild(label);
-  const line = el("div", "row");
-  const input = el("input", "input mono");
-  input.id = id;
-  input.readOnly = true;
-  input.value = image.sha256;
-  line.appendChild(input);
-  const copy = el("button", "btn sm", "Copy");
-  copy.type = "button";
-  copy.setAttribute("aria-label", "Copy the SHA-256 of " + linux + " " + image.version);
-  copy.addEventListener("click", () => copyText(input, copy));
-  line.appendChild(copy);
-  field.appendChild(line);
-  item.appendChild(field);
-  const actions = el("div", "row");
-  actions.appendChild(link("Download image", image.url)).className = "btn" + (recommended ? " pri" : "");
-  if (image.source_offer_url) actions.appendChild(link("Source code offer", image.source_offer_url)).className = "btn";
-  item.appendChild(actions);
+  item.appendChild(el("p", "muted", [linux, image.profile, imageDate(image)].filter(Boolean).join(" · ")));
+  const more = el("details");
+  more.appendChild(el("summary", "", "Details"));
+  more.appendChild(el("p", "muted", "File: " + (image.filename || image.id) + " · SHA-256 " + image.sha256));
+  if (image.source_offer_url) {
+    const offer = el("p", "muted", "Keeper OS includes free software. You can ask for its source code. ");
+    offer.appendChild(link("Read the offer", image.source_offer_url));
+    more.appendChild(offer);
+  }
+  item.appendChild(more);
   return item;
 }
 
@@ -1621,7 +1601,14 @@ function showForge(email, orgs) {
       ? "None yet"
       : orgs.map((o) => o.name).join(", ");
   document.getElementById("forge-org").textContent = orgLabel;
+  const typing = location.pathname === "/code" && !forgeAsk.has("code");
   const pairing = !!forgeAsk && forgeAsk.has("code");
+  document.getElementById("forge-code-form").hidden = !typing;
+  for (const id of ["forge-who", "forge-org"]) document.getElementById(id).closest("dl").hidden = typing;
+  document.getElementById("forge-yes").hidden = typing;
+  document.getElementById("forge-no").hidden = typing;
+  if (typing) { document.getElementById("forge-result").hidden = true; return; }
+  document.getElementById("forge-no").hidden = false;
   document.getElementById("forge-code-box").hidden = !pairing;
   if (pairing) document.getElementById("forge-code").textContent = pairingCode;
   const yes = document.getElementById("forge-yes");
@@ -1641,6 +1628,13 @@ function showForge(email, orgs) {
     yes.disabled = false;
   }
 }
+
+document.getElementById("forge-code-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const typed = document.getElementById("forge-code-input").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (typed.length !== 8) { forgeMessage("bad", "The code has 8 letters and digits, like K7QM-42XP."); return; }
+  location.assign("/code?code=" + typed.slice(0, 4) + "-" + typed.slice(4));
+});
 
 function forgeMessage(kind, text) {
   const result = document.getElementById("forge-result");

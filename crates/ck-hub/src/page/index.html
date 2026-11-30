@@ -66,16 +66,16 @@
   </form>
   <section id="forge" class="card center" hidden aria-live="polite">
     <div class="stack"><h1>Connect Keeper Forge</h1><p class="muted">Allow Keeper Forge to register sticks for your organization.</p></div>
+    <form class="field" id="forge-code-form" hidden><label for="forge-code-input">Code shown in Keeper Forge</label><div class="row"><input class="input mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="btn pri" type="submit">Continue</button></div></form>
     <div class="card well pair" id="forge-code-box" hidden><span class="muted">Confirm this code matches Keeper Forge</span><b class="mono pair-code" id="forge-code"></b><span class="muted">Expires in 10 minutes.</span></div>
     <dl class="facts"><div><dt>Signed in as</dt><dd id="forge-who"></dd></div><div><dt>Organization</dt><dd id="forge-org"></dd></div></dl>
     <div id="forge-result" role="alert" hidden></div>
     <div class="row"><button class="btn pri" type="button" id="forge-yes">Connect Keeper Forge</button><button class="btn" type="button" id="forge-no">Cancel</button></div>
   </section>
   <section id="view-downloads" class="stack" hidden>
-    <div class="head"><div><h1>Downloads</h1><p>Get Keeper Forge to make sticks, or download Keeper OS for offline use.</p></div></div>
+    <div class="head"><div><h1>Downloads</h1><p>Get Keeper Forge, or a Keeper OS image for offline use.</p></div></div>
     <section class="card" aria-labelledby="forge-dl">
       <div class="row"><h2 id="forge-dl">Keeper Forge</h2><span class="grow"></span><span class="muted">Desktop app</span></div>
-      <p class="muted">Writes and configures contest sticks. Downloads Keeper OS automatically when signed in.</p>
       <div class="row">
         <a class="btn pri" href="/download/forge">Download for Windows</a>
         <a class="btn" href="/download/forge/macos">Download for macOS</a>
@@ -83,9 +83,8 @@
     </section>
     <section class="card" aria-labelledby="how"><h2 id="how">How to use a download</h2>
       <ol class="stepper" id="how-steps">
-        <li><span class="dot on">1</span><span>Sign in to Keeper Forge to fetch Keeper OS automatically</span></li>
-        <li><span class="dot">2</span><span>For an offline image, download below, then click Use a file from this PC → Choose image file…</span></li>
-        <li><span class="dot">3</span><span>Verify the SHA-256 if needed</span></li>
+        <li><span class="dot on">1</span><span>Sign in to Keeper Forge. It fetches Keeper OS for you.</span></li>
+        <li><span class="dot">2</span><span>Offline? Download an image below, then in Keeper Forge choose Use a file from this PC.</span></li>
       </ol>
     </section>
     <p id="image-download-status" class="hint" role="status"></p>

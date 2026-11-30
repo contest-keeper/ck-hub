@@ -491,3 +491,21 @@ async fn one_source_over_its_limit_does_not_block_another() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn the_code_page_is_served_without_a_session_and_asks_for_the_code() {
+    let s = setup();
+    let response = s
+        .app
+        .clone()
+        .oneshot(Request::get("/code").body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = BodyExt::collect(response.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    // The approval itself is answered by the pairing routes above, which need a session.
+    assert!(String::from_utf8_lossy(&body).contains("forge-code-input"));
+}
