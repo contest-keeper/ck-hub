@@ -101,6 +101,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
         .route("/forge/connect", get(page))
+        .route("/sticks", get(page))
+        .route("/contests", get(page))
+        .route("/profiles", get(page))
         .route("/people", get(page))
         .route("/download/forge", get(download_forge))
         .route("/download/forge/macos", get(download_forge_macos))
@@ -255,7 +258,7 @@ async fn security_headers(mut response: Response) -> Response {
         headers.insert(
             "content-security-policy",
             "default-src 'none'; script-src 'self'; style-src 'self'; font-src data:; \
-             connect-src 'self'; img-src 'self'; frame-ancestors 'none'"
+             img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'"
                 .parse()
                 .expect("a valid header"),
         );

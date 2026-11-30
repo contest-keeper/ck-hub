@@ -758,6 +758,19 @@ async function fetchRecordings(stick) {
   render();
 }
 
+const mediaDialog = document.getElementById("media-dialog");
+document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
+mediaDialog.addEventListener("click", (event) => { if (event.target === mediaDialog) mediaDialog.close(); });
+// Closing stops the video: the player is thrown away with the pop-up's content.
+mediaDialog.addEventListener("close", () => document.getElementById("media-box").replaceChildren());
+function showMedia(recording, address) {
+  const media = recording.kind === "video" ? el("video", "media") : el("img", "media");
+  media.src = address;
+  if (recording.kind === "video") { media.controls = true; media.autoplay = true; } else media.alt = recording.file;
+  document.getElementById("media-box").replaceChildren(el("b", "", recording.file), media);
+  mediaDialog.showModal();
+}
+
 function recordingPanel(stick) {
   const box = el("div", "net");
   const cached = recordingLists.get(stick.stick_id);
@@ -774,7 +787,14 @@ function recordingPanel(stick) {
   const watch = (r) => {
     if (!r.complete) return document.createTextNode("uploading " + r.chunks_received + " of " + r.chunks_total);
     const cell = el("span", "actions");
-    cell.appendChild(link("Watch", recordingUrl(r)));
+    // Opens in a pop-up on the page; the link still works in a new tab for a click with a modifier key.
+    const watchLink = link("Watch", recordingUrl(r));
+    watchLink.addEventListener("click", (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      showMedia(r, recordingUrl(r));
+    });
+    cell.appendChild(watchLink);
     // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
     const save = link("Save", recordingUrl(r) + "?download=1");
     save.removeAttribute("target");
@@ -1002,7 +1022,7 @@ function keepFocus(draw, goto) {
 }
 
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawContests(); drawProfiles(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -1080,7 +1100,7 @@ async function loadProfiles() {
 }
 
 const PLATFORM_CHOICES = ["kilonova", "codeforces", "vjudge", "other"];
-const RECORDING_CHOICES = ["off", "snapshots", "low", "standard"];
+const RECORDING_CHOICES = [["off", "Off"], ["snapshots", "Screenshots"], ["low", "Video, low quality"], ["standard", "Video, standard quality"]];
 
 function profileField(label, input) {
   const wrap = el("div", "field");
@@ -1091,9 +1111,64 @@ function profileField(label, input) {
   return wrap;
 }
 
+// A site is kept as its bare name, the way Keeper Forge writes it: no scheme, www., port or path.
+// shortcut: no check that the name is a real domain, the stick's proxy ignores one that is not.
+function siteName(text) {
+  return text.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[\/?#:]/)[0].replace(/^\.+|\.+$/g, "");
+}
+
+// The allowed sites as a list with a remove button on each and an Add button that opens a pop-up.
+// `sites` is changed in place.
+function siteList(sites) {
+  const box = el("div", "stack");
+  const list = el("ul", "chiplist");
+  const draw = () => {
+    list.replaceChildren(...sites.map((site, i) => {
+      const li = el("li", "", site);
+      const drop = el("button", "btn sm", "Remove");
+      drop.type = "button";
+      drop.setAttribute("aria-label", "Remove " + site);
+      drop.addEventListener("click", () => { sites.splice(i, 1); draw(); });
+      li.appendChild(drop);
+      return li;
+    }));
+    if (!sites.length) list.appendChild(el("li", "", "No sites: nothing is allowed."));
+  };
+  const add = el("button", "btn sm", "Add a site");
+  add.type = "button";
+  add.addEventListener("click", () => openSiteDialog((name) => { if (!sites.includes(name)) sites.push(name); draw(); }));
+  draw();
+  box.append(list, add);
+  return box;
+}
+
+const siteDialog = document.getElementById("site-dialog");
+let siteDone = null;
+function openSiteDialog(done) {
+  siteDone = done;
+  document.getElementById("site-input").value = "";
+  document.getElementById("site-msg").textContent = "";
+  siteDialog.showModal();
+  document.getElementById("site-input").focus();
+}
+document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
+document.getElementById("site-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = siteName(document.getElementById("site-input").value);
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
+    document.getElementById("site-msg").textContent = "That does not look like a site name. Try something like example.com.";
+    return;
+  }
+  siteDone(name);
+  siteDialog.close();
+});
+
 function choice(values, current) {
   const select = el("select", "input");
-  for (const value of values) select.appendChild(new Option(value, value, false, value === current));
+  for (const value of values) {
+    const [v, label] = Array.isArray(value) ? value : [value, value];
+    select.appendChild(new Option(label, v, false, v === current));
+  }
   return select;
 }
 
@@ -1110,7 +1185,8 @@ function profileForm(profile) {
   const round = el("input", "input"); round.value = contest.contest_id || "";
   const team = el("input", "input"); team.value = settings.team || "";
   const site = el("input", "input"); site.value = settings.site || "";
-  const domains = el("input", "input"); domains.value = (settings.allowed_domains || []).join(", ");
+  const sites = [...(settings.allowed_domains || [])];
+  const domains = siteList(sites);
   const mode = choice(RECORDING_CHOICES, recording.mode || "off");
   const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
@@ -1119,7 +1195,7 @@ function profileForm(profile) {
     profileField("Profile name", name), profileField("Contest name", contestName),
     ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
     profileField("Team", team), profileField("Site", site),
-    profileField("Allowed sites, comma separated", domains), profileField("Recording", mode),
+    profileField("Allowed sites", domains), profileField("Screen recording", mode),
     profileField("Wi-Fi network name", ssid),
   );
   const blocked = el("label", "check");
@@ -1143,7 +1219,7 @@ function profileForm(profile) {
     }
     settings.team = team.value.trim();
     settings.site = site.value.trim();
-    settings.allowed_domains = domains.value.split(",").map((d) => d.trim()).filter(Boolean);
+    settings.allowed_domains = sites;
     recording.mode = mode.value;
     settings.block_bluetooth = bluetooth.checked;
     if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
@@ -1183,22 +1259,28 @@ async function editProfile(id) {
 function drawProfiles() {
   const box = document.getElementById("profiles");
   const card = document.getElementById("profiles-card");
-  card.hidden = !isAdmin() || !profiles.length;
+  card.hidden = !isAdmin();
+  document.getElementById("profiles-empty").hidden = profiles.length > 0;
   // A redraw every few seconds must not throw away what the admin typed, even after the focus left a field.
   if (editingProfile && box.querySelector("form")) return;
   box.replaceChildren(...profiles.map((profile) => {
-    if (editingProfile && editingProfile.id === profile.id) return profileForm(editingProfile);
-    const row = el("div", "row");
+    const open = editingProfile && editingProfile.id === profile.id;
     const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
     const about = [users.length ? "default of " + users.join(", ") : "not a default"];
     if (profile.updated_at) about.push("changed " + new Date(profile.updated_at).toLocaleString());
     if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) about.push("same name as another profile");
-    row.append(el("b", "", profile.name), el("span", "muted", about.join(" · ")), el("span", "grow"));
-    const edit = el("button", "btn sm", "Edit");
-    edit.type = "button";
-    edit.addEventListener("click", () => editProfile(profile.id));
-    row.appendChild(edit);
-    return row;
+    // The whole row is the button: the arrow shows it opens, and opening it again closes it.
+    const row = el("button", "btn profile-row");
+    row.type = "button";
+    row.setAttribute("aria-expanded", String(!!open));
+    row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" · ")));
+    row.addEventListener("click", () => {
+      if (open) { editRequest += 1; editingProfile = null; render(); } else editProfile(profile.id);
+    });
+    if (!open) return row;
+    const wrap = el("div", "stack");
+    wrap.append(row, profileForm(editingProfile));
+    return wrap;
   }));
 }
 
@@ -1275,6 +1357,23 @@ function contestCard(contest) {
     card.appendChild(form);
   }
   return card;
+}
+
+// The overview: one card for each page, each with its numbers, each a link to the page.
+function drawOverview() {
+  const live = sticks.filter((s) => !isInactive(s));
+  const tile = (href, title, big, note) => {
+    const a = el("a", "card well stack");
+    a.href = href;
+    a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
+    return a;
+  };
+  const tiles = [
+    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline"),
+    tile("/contests", "Contests", String(contests.length), contests.reduce((n, c) => n + c.rounds.length, 0) + " judge rounds"),
+  ];
+  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
+  document.getElementById("overview-tiles").replaceChildren(...tiles);
 }
 
 function drawContests() {
@@ -1392,7 +1491,7 @@ function drawSticks() {
   empty.hidden = shown.length > 0;
   empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet.";
 
-  if (currentPage() !== "sticks") return;
+  if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
   detailPanel(current);
 }
@@ -1401,8 +1500,14 @@ function currentPage() {
   if (location.pathname === "/forge/connect") return "forge";
   if (location.pathname === "/download/image") return "downloads";
   if (location.pathname === "/people") return "people";
-  return "sticks";
+  if (location.pathname === "/sticks") return "sticks";
+  if (location.pathname === "/contests") return "contests";
+  if (location.pathname === "/profiles") return "profiles";
+  return "overview";
 }
+
+// The pages that show the organization's sticks, contests and profiles.
+const DATA_PAGES = new Set(["overview", "sticks", "contests", "profiles"]);
 
 // Keeper Forge opens /forge/connect?code=K7QM-42XP or legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -1413,7 +1518,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", sticks: "Sticks", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed shows its own name capitalised.
@@ -1609,13 +1714,13 @@ function show(next) {
   const inApp = next !== "login" && next !== "forge";
   document.getElementById("login").hidden = next !== "login";
   document.getElementById("forge").hidden = next !== "forge";
-  document.getElementById("view-sticks").hidden = next !== "sticks";
+  for (const name of ["overview", "sticks", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
   document.getElementById("main").classList.toggle("stage", !inApp);
-  for (const [name, id] of [["sticks", "nav-sticks"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -1863,6 +1968,7 @@ async function refresh() {
     document.getElementById("who-name").textContent = who;
     document.getElementById("who-name").title = who;
     document.getElementById("nav-people").hidden = !(myRole === "owner" || myRole === "admin" || account.staff === true);
+    document.getElementById("nav-profiles").hidden = !isAdmin();
     show(page);
     if (page === "forge") {
       refreshFailed = false;
@@ -1883,7 +1989,7 @@ async function refresh() {
     if (!org) {
       refreshFailed = false;
       sticks = [];
-      if (page === "sticks") render();
+      if (DATA_PAGES.has(page)) render();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
       problem.textContent = "You are not a member of any organization yet. Ask an owner to add you.";
@@ -1919,7 +2025,7 @@ async function refresh() {
     refreshFailed = true;
     const what = /^HTTP \d+$/.test(error.message) ? "The Hub answered with an error (" + error.message + ")." : "The Hub cannot be reached.";
     const list = listedAt ? "The list below was received at " + listedAt.toLocaleTimeString() + "." : "No list has been received yet.";
-    showProblem(problem, what + " " + (page === "sticks" ? list : "This page tries again by itself."));
+    showProblem(problem, what + " " + (DATA_PAGES.has(page) ? list : "This page tries again by itself."));
     if (page === "sticks" && !listedAt) document.getElementById("empty").hidden = true;
   }
 }
@@ -2117,7 +2223,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2152,5 +2258,5 @@ for (const chip of document.querySelectorAll(".chip")) {
 openedFromMail().then(refresh);
 window.addEventListener("hashchange", () => openedFromMail());
 setInterval(() => {
-  if (view === "sticks" || view === "people" || refreshFailed) refresh();
+  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) refresh();
 }, REFRESH_MS);
