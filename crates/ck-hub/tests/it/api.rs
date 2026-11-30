@@ -430,7 +430,16 @@ async fn an_oversized_body_is_refused_before_it_is_read() {
 #[tokio::test]
 async fn every_page_of_the_hub_is_served_at_its_own_address() {
     let setup = setup();
-    for path in ["/", "/people", "/download/image", "/forge/connect", "/code"] {
+    for path in [
+        "/",
+        "/sticks",
+        "/contests",
+        "/profiles",
+        "/people",
+        "/download/image",
+        "/forge/connect",
+        "/code",
+    ] {
         let (status, html) = call(
             &setup.app,
             Request::get(path).body(Body::empty()).expect("request"),

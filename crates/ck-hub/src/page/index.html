@@ -37,7 +37,10 @@
 <path fill="#0B2545" d="M14 10h3v1h-3zM14 11h2v1h-2zM17 11h1v1h-1zM14 12h1v1h-1zM16 12h2v1h-2zM15 13h3v1h-3z"/>
 </svg>Keeper Hub</span>
   <nav class="nav" aria-label="Main">
-    <a href="/" id="nav-sticks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sticks<span class="count" id="nav-count" hidden></span></a>
+    <a href="/" id="nav-overview"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
+    <a href="/sticks" id="nav-sticks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sticks<span class="count" id="nav-count" hidden></span></a>
+    <a href="/contests" id="nav-contests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v4a6 6 0 0 1-12 0zM9 20h6M12 14v6"/></svg>Contests</a>
+    <a href="/profiles" id="nav-profiles"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6"/></svg>Profiles</a>
     <a href="/people" id="nav-people"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.3 2.4 3.5 6"/></svg>People</a>
     <a href="/download/image" id="nav-downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Downloads</a>
   </nav>
@@ -123,27 +126,14 @@
       <details><summary id="orgs-summary">Existing organizations</summary><ul class="list" id="all-orgs"></ul></details>
     </section>
   </section>
+  <section id="view-overview" class="stack" hidden>
+    <div class="head"><div><h1>Overview</h1><p>Everything at a glance. Open a page for the details.</p></div><span class="grow"></span></div>
+    <section class="hero" aria-label="Summary"><div class="big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="muted" id="hero-note"></p></section>
+    <section class="attn-list" id="attn-list" aria-label="Needs a look" hidden></section>
+    <div class="cols" id="overview-tiles"></div>
+  </section>
   <section id="view-sticks" class="stack" hidden>
     <div class="head"><div><h1>Sticks</h1></div><span class="grow"></span><span class="live" id="live"><i></i><span id="live-text">Live</span></span></div>
-    <section class="hero" aria-label="Summary"><div class="big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="muted" id="hero-note"></p></section>
-    <section class="card stack" id="contests-card" aria-labelledby="contests-h">
-      <div class="row"><h2 id="contests-h">Contests</h2><span class="grow"></span></div>
-      <p class="muted">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission and which ones no stick reported.</p>
-      <div id="contests" class="stack"></div>
-      <form class="row" id="contest-form" hidden>
-        <label for="contest-name" class="sr">New contest name</label>
-        <input class="input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
-        <button class="btn pri" type="submit">Add contest</button>
-      </form>
-      <p class="form-msg" id="contest-msg" role="status"></p>
-    </section>
-    <section class="card stack" id="profiles-card" aria-labelledby="profiles-h" hidden>
-      <div class="row"><h2 id="profiles-h">Profiles</h2></div>
-      <p class="muted">The settings Keeper Forge writes to a stick. Pick one as a contest's default above. The Wi-Fi password and the wallpaper are kept as they are; change them in Keeper Forge.</p>
-      <div id="profiles" class="stack"></div>
-      <p class="form-msg" id="profile-msg" role="status"></p>
-    </section>
-    <section class="attn-list" id="attn-list" aria-label="Needs a look" hidden></section>
     <div class="tools">
       <label for="search" class="sr">Search sticks</label>
       <input class="input" id="search" type="search" placeholder="Search team, computer or user" autocomplete="off">
@@ -160,7 +150,42 @@
       <p class="sr-only" id="cmd-status" role="status"></p>
     </div>
   </section>
+  <section id="view-contests" class="stack" hidden>
+    <div class="head"><div><h1>Contests</h1></div></div>
+    <section class="card stack" id="contests-card" aria-labelledby="contests-h">
+      <div class="row"><h2 id="contests-h">Contests</h2><span class="grow"></span></div>
+      <p class="muted">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission and which ones no stick reported.</p>
+      <div id="contests" class="stack"></div>
+      <form class="row" id="contest-form" hidden>
+        <label for="contest-name" class="sr">New contest name</label>
+        <input class="input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
+        <button class="btn pri" type="submit">Add contest</button>
+      </form>
+      <p class="form-msg" id="contest-msg" role="status"></p>
+    </section>
+  </section>
+  <section id="view-profiles" class="stack" hidden>
+    <div class="head"><div><h1>Profiles</h1></div></div>
+    <section class="card stack" id="profiles-card" aria-labelledby="profiles-h" hidden>
+      <div class="row"><h2 id="profiles-h">Profiles</h2></div>
+      <p class="muted">The settings Keeper Forge writes to a stick. Pick one as a contest's default on the Contests page. The Wi-Fi password and the wallpaper are kept as they are; change them in Keeper Forge.</p>
+      <p class="muted" id="profiles-empty" hidden>No profiles yet. Make one in Keeper Forge.</p>
+      <div id="profiles" class="stack"></div>
+      <p class="form-msg" id="profile-msg" role="status"></p>
+    </section>
+  </section>
   <dialog class="dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="stack"></div><button class="btn" id="detail-close" type="button">Close</button></dialog>
+  <dialog class="dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="stack"></div><button class="btn" id="media-close" type="button">Close</button></dialog>
+  <dialog class="dialog" id="site-dialog" aria-label="Add a site">
+    <form id="site-form" class="stack" method="dialog">
+      <h2>Add a site</h2>
+      <p class="muted">Type the address as you see it in the browser, for example <b>www.example.com/page</b>. Only the site name is kept (no web prefix, no www., no path), like <b>example.com</b>. It allows the site and its subpages.</p>
+      <label for="site-input" class="sr">Site</label>
+      <input class="input" id="site-input" autocomplete="off" required>
+      <p class="form-msg" id="site-msg" role="status"></p>
+      <div class="row"><button class="btn pri" type="submit">Add</button><button class="btn" id="site-cancel" type="button">Cancel</button></div>
+    </form>
+  </dialog>
 </main>
 </div>
 </div>
