@@ -97,6 +97,8 @@ function contestPanel(contest, kind = "codeforces") {
 const SVG_NS = "http" + "://www.w3.org/2000/svg";
 const REFRESH_MS = 5000;
 let sticks = [];
+// False until the first answer: before it, "no sticks" would be a claim the Hub has not made.
+let sticksLoaded = false;
 let filter = "all";
 let query = "";
 let org = null;
@@ -1490,7 +1492,7 @@ function drawSticks() {
   }
   document.getElementById("n-online").textContent = counts.online;
   document.getElementById("n-of").textContent = "of " + counts.all + " online";
-  document.getElementById("hero-note").textContent = counts.all === 0
+  document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
     ? "No sticks yet. Make some in Keeper Forge (Downloads) and they appear here once they report."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
@@ -1569,7 +1571,7 @@ function drawSticks() {
   drawBulk(shown);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet. Make some in Keeper Forge (Downloads); they appear here once they report.";
+  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No matching sticks." : "No sticks yet. Make some in Keeper Forge (Downloads); they appear here once they report.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -1792,6 +1794,7 @@ document.getElementById("forge-yes").addEventListener("click", async () => {
 let view = null;
 function show(next) {
   view = next;
+  document.getElementById("booting").hidden = true;
   const inApp = next !== "login" && next !== "forge";
   const frame = document.getElementById("frame");
   frame.classList.toggle("ck-frame--sidebar", inApp);
@@ -2024,6 +2027,7 @@ async function refresh() {
       peopleData = null;
       confirmingMember = null;
       sticks = [];
+      sticksLoaded = false;
       contests = [];
       profiles = [];
       contestsLoaded = false;
@@ -2086,6 +2090,7 @@ async function refresh() {
     if (!org) {
       refreshFailed = false;
       sticks = [];
+      sticksLoaded = false;
       if (DATA_PAGES.has(page)) render();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
@@ -2104,6 +2109,7 @@ async function refresh() {
     if (myGen !== navGen) return;
     if (!response.ok) throw new Error("HTTP " + response.status);
     sticks = await response.json();
+    sticksLoaded = true;
     if (myGen !== navGen) return;
     listedAt = new Date();
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.

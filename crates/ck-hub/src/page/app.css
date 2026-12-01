@@ -402,7 +402,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .net h4 { margin: 4px 0 0; font-size: 13px; }
 .net p.bad { color: var(--bad); font-weight: 600; }
 .net .tools label, label.tools { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 13px; }
-.net .tools input { width: 20px; height: 20px; }
+.net .tools input[type="checkbox"] { width: 20px; height: 20px; }
 td .sub { display: block; }
 @media (max-width: 640px) {
   .hero .big { font-size: 44px; }
@@ -587,5 +587,7 @@ a.card b { font-size: 24px; }
 #detail-dialog, #media-dialog, #help-dialog, #site-dialog { background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); }
 #detail-dialog { padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); }
 #detail-dialog[open] { display: flex; }
+/* The Close bar stays at the bottom of the panel, not under a short tab. */
+#detail-dialog > .ck-dialog-foot { margin-top: auto; }
 #detail-dialog::backdrop, #media-dialog::backdrop, #help-dialog::backdrop, #site-dialog::backdrop { background: var(--k-backdrop); }
 :root[data-look="classic"] .ck-crumbs [aria-current], :root[data-look="classic"] .ck-live { color: var(--k-desk-text); }

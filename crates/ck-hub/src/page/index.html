@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en" data-look="modern" data-mode="light">
 <head>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keeper Hub</title>
@@ -48,7 +49,7 @@
 <div class="ck-sidebar" id="side" hidden>
   <header class="ck-chrome">
     <div class="ck-sidebar-top">
-      <a class="ck-brand ck-chrome-btn" href="/"><svg class="logo" aria-hidden="true" viewBox="0 0 32 32" width="22" height="22" shape-rendering="crispEdges"><path fill="#0A0A0A" d="M1 2h30v21H1z"/><path fill="#C0C0C0" d="M2 3h28v19H2z"/><path fill="#102F57" d="M5 5h22v15H5z"/><path fill="#6FD6D2" d="M13 7h6v1h-6zM11 9h2v1h-2zM19 9h2v1h-2zM9 11h2v1h-2zM21 11h2v1h-2zM11 13h2v1h-2zM19 13h2v1h-2zM13 15h6v1h-6z"/><path fill="#808080" d="M11 23h10v3H11z"/><path fill="#C0C0C0" d="M7 26h18v3H7z"/></svg><span class="ck-sidebar-brand-label">Keeper Hub</span></a>
+      <a class="ck-brand ck-chrome-btn" href="/"><img class="logo" src="/favicon.svg" alt="" width="22" height="22"><span class="ck-sidebar-brand-label">Keeper Hub</span></a>
       <span class="ck-menu-wrap"><button class="ck-sidebar-tool" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu" aria-label="Notifications"><span class="hub-anchor"><svg class="ck-ico" aria-hidden="true"><use href="#i-bell"/></svg><span class="ck-chrome-badge" id="notif-count" hidden>0</span></span></button><div class="ck-menu" id="notif-menu" role="menu" aria-label="Notifications" hidden></div></span>
       <button class="ck-sidebar-tool ck-sidebar-collapse" id="rail-toggle" type="button" aria-pressed="false" aria-controls="side" aria-expanded="true" aria-label="Collapse navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
       <button class="ck-sidebar-tool ck-sidebar-close" id="nav-close" type="button" aria-label="Close navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -117,10 +118,11 @@
   <main class="ck-stack" id="content">
   <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
   <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub cannot be reached. The list below is the last one received.</div>
+  <p id="booting" class="ck-muted" role="status">Loading&hellip;</p>
   <div class="ck-center hub-narrow" id="login-center" hidden>
   <form id="login" class="ck-panel" autocomplete="on" novalidate>
     <div class="ck-stack ck-auth-heading">
-      <span class="ck-brand ck-auth-brand"><svg class="logo" aria-hidden="true" viewBox="0 0 32 32" width="22" height="22" shape-rendering="crispEdges"><path fill="#0A0A0A" d="M1 2h30v21H1z"/><path fill="#C0C0C0" d="M2 3h28v19H2z"/><path fill="#102F57" d="M5 5h22v15H5z"/><path fill="#6FD6D2" d="M13 7h6v1h-6zM11 9h2v1h-2zM19 9h2v1h-2zM9 11h2v1h-2zM21 11h2v1h-2zM11 13h2v1h-2zM19 13h2v1h-2zM13 15h6v1h-6z"/><path fill="#808080" d="M11 23h10v3H11z"/><path fill="#C0C0C0" d="M7 26h18v3H7z"/></svg>Keeper Hub</span>
+      <span class="ck-brand ck-auth-brand"><img class="logo" src="/favicon.svg" alt="" width="22" height="22">Keeper Hub</span>
       <h1 class="ck-h1" id="login-title">Welcome back</h1>
       <p class="ck-muted" id="login-intro"></p>
     </div>
