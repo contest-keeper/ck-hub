@@ -1,8 +1,8 @@
 //! The store on Azure Cosmos DB.
 //!
 //! One container, partitioned by `/pk`. Everything of one organization lives in the partition
-//! named by its organization id, so a batch inside that partition is the transaction PostgreSQL gives per
-//! organization. Uniqueness comes from the document id: creating an id that exists answers 409.
+//! named by its organization id, so a batch inside that partition is one transaction
+//! per organization. Uniqueness comes from the document id: creating an id that exists answers 409.
 
 mod commands;
 mod docs;

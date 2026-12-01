@@ -1,7 +1,7 @@
 //! Where the Hub keeps what sticks report.
 //!
 //! The rules (what to accept, what is a warning) live in the Hub. A store only keeps and returns
-//! data, so the same rules run on memory in tests and on PostgreSQL in production.
+//! data, so the same rules run on memory in tests and on Cosmos DB in production.
 //!
 //! Events are append-only: a store never changes or deletes one.
 

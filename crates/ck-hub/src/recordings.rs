@@ -579,7 +579,7 @@ impl Hub {
         if request.size > MAX_FILE_BYTES {
             return Err(RecordingError::TooBig);
         }
-        // PostgreSQL cannot keep it; refused here, the stick is told once instead of getting a 503
+        // A store cannot keep it; refused here, the stick is told once instead of getting a 503
         // and retrying for ever.
         if request
             .duration_s
