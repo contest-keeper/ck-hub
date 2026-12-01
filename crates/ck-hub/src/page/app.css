@@ -536,3 +536,56 @@ a.card b { font-size: 24px; }
 .ck-crumbs li { display: inline-flex; align-items: center; gap: 0.25rem; }
 .ck-frame--centered #content { flex: 1; width: 100%; }
 .hub-signedout-tools { position: absolute; top: 8px; right: 12px; z-index: 5; padding: 0; }
+
+/* Classic keeps its Windows 95 look on the design's layout: the same markup, other tokens and bevels. */
+:root[data-look="classic"] {
+  --k-font: "CK Pixel", "Courier New", monospace; --k-mono: "Courier New", monospace; --k-fs: 12px;
+  --k-radius: 0; --k-radius-lg: 0; --k-radius-pill: 0; --k-radius-check: 0;
+  --k-fs-h1: 14px; --k-fs-h2: 12px; --k-fs-display: 20px; --k-ctl-h: 26px; --k-ctl-h-sm: 22px; --k-row-h: 28px;
+  --k-gap: 10px; --k-pad: 12px; --k-btn-weight: 400; --k-primary-weight: 400; --k-track-head: 0;
+}
+:root[data-look="classic"][data-mode="light"] {
+  --k-desk: #0f5f63; --k-desk-text: #fff; --k-face: #c0c0c0; --k-face-hi: #dfdfdf; --k-text: #000; --k-muted: #404040;
+  --k-line: #808080; --k-line-soft: #dfdfdf; --k-line-strong: #808080; --k-field-bg: #fff; --k-rail-bg: #c0c0c0;
+  --k-accent: #0a6f6c; --k-accent-hover: #0a6f6c; --k-accent-text: #fff; --k-link: #0b2545;
+  --k-sel-bg: #0b2545; --k-sel-text: #fff; --k-row-hover: #dfdfdf; --k-neutral-bg: #dfdfdf;
+  --k-ok: #064643; --k-ok-bg: #fff; --k-warn: #7a4200; --k-warn-bg: #ffd84a; --k-danger: #a00000; --k-danger-bg: #ffffe1;
+  --k-shadow-card: none; --k-shadow-raised: none; --k-backdrop: rgb(0 0 0 / 0.45);
+}
+:root[data-look="classic"][data-mode="dark"] {
+  --k-desk: #000; --k-desk-text: #e6e6e6; --k-face: #2b2b2b; --k-face-hi: #3c3c3c; --k-text: #e6e6e6; --k-muted: #b4b4b4;
+  --k-line: #5a5a5a; --k-line-soft: #3c3c3c; --k-line-strong: #5a5a5a; --k-field-bg: #0d0d0d; --k-rail-bg: #2b2b2b;
+  --k-accent: #0a6f6c; --k-accent-hover: #0a6f6c; --k-accent-text: #fff; --k-link: #6fd6d2;
+  --k-sel-bg: #0f5f63; --k-sel-text: #fff; --k-row-hover: #3c3c3c; --k-neutral-bg: #3c3c3c;
+  --k-ok: #6fe3a0; --k-ok-bg: #0d0d0d; --k-warn: #f2c56b; --k-warn-bg: #3a2d10; --k-danger: #ff8c84; --k-danger-bg: #3a1414;
+  --k-shadow-card: none; --k-shadow-raised: none; --k-backdrop: rgb(0 0 0 / 0.6);
+}
+:root[data-look="classic"] body { background: var(--k-desk); color: var(--k-text); font-family: var(--k-font); }
+:root[data-look="classic"] .ck-frame-main { color: var(--k-desk-text); }
+:root[data-look="classic"] .ck-sidebar, :root[data-look="classic"] .ck-panel, :root[data-look="classic"] .ck-dialog, :root[data-look="classic"] .ck-menu, :root[data-look="classic"] .ck-tile, :root[data-look="classic"] .ck-board-col {
+  background: var(--k-face); color: var(--k-text); border: 0; box-shadow: var(--winsh);
+}
+:root[data-look="classic"] .ck-btn, :root[data-look="classic"] .ck-tile, :root[data-look="classic"] .ck-seg button, :root[data-look="classic"] .ck-sidebar-tool {
+  background: var(--k-face); color: var(--k-text); border: 0; box-shadow: var(--raised); border-radius: 0;
+}
+:root[data-look="classic"] .ck-btn:active, :root[data-look="classic"] .ck-tile[aria-pressed="true"], :root[data-look="classic"] .ck-seg button[aria-checked="true"] { box-shadow: var(--pressed); background: var(--k-face-hi); }
+:root[data-look="classic"] .ck-btn--primary { background: var(--k-accent); color: var(--k-accent-text); }
+:root[data-look="classic"] .ck-btn--danger { background: var(--k-danger); color: #fff; }
+:root[data-look="classic"] .ck-btn--ghost { background: transparent; box-shadow: none; color: var(--k-desk-text); }
+:root[data-look="classic"] .ck-input, :root[data-look="classic"] select.ck-input, :root[data-look="classic"] .ck-chrome-select select, :root[data-look="classic"] .ck-chrome-search input {
+  background: var(--k-field-bg); color: var(--k-text); border: 0; box-shadow: var(--sunken); border-radius: 0;
+}
+:root[data-look="classic"] .ck-table th { background: var(--k-face); box-shadow: var(--raised); color: var(--k-text); }
+:root[data-look="classic"] .ck-table td { border-color: var(--k-line); }
+:root[data-look="classic"] .ck-panel--flush, :root[data-look="classic"] .ck-table-wrap { background: var(--k-field-bg); }
+:root[data-look="classic"] .ck-pill { border-radius: 0; box-shadow: var(--thin); text-transform: none; letter-spacing: 0; font-weight: 400; }
+:root[data-look="classic"] .ck-note { border-radius: 0; box-shadow: var(--thin); }
+:root[data-look="classic"] .ck-rail-link[aria-current="page"] { background: var(--k-sel-bg); color: var(--k-sel-text); }
+:root[data-look="classic"] .ck-h1, :root[data-look="classic"] .ck-h2 { font-weight: 400; }
+:root[data-look="classic"] .ck-crumbs, :root[data-look="classic"] .ck-crumbs a, :root[data-look="classic"] .ck-pagehead .ck-muted, :root[data-look="classic"] .ck-pagehead h1 { color: var(--k-desk-text); }
+:root[data-look="classic"] .ck-sidebar { box-shadow: 1px 0 #fff; }
+#detail-dialog, #media-dialog, #help-dialog, #site-dialog { background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); }
+#detail-dialog { padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); }
+#detail-dialog[open] { display: flex; }
+#detail-dialog::backdrop, #media-dialog::backdrop, #help-dialog::backdrop, #site-dialog::backdrop { background: var(--k-backdrop); }
+:root[data-look="classic"] .ck-crumbs [aria-current], :root[data-look="classic"] .ck-live { color: var(--k-desk-text); }
