@@ -2,14 +2,29 @@ name: PR
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
   pull-requests: read
 
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
-  title:
-    uses: contest-keeper/.github/.github/workflows/pr-title.yml@main
   common:
     uses: contest-keeper/.github/.github/workflows/common-ci.yml@main
+  rust:
+    uses: contest-keeper/.github/.github/workflows/rust-ci.yml@main
+  # THIRD-PARTY-LICENSES ships in the Hub image, so it must match Cargo.lock.
+  licences:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - run: cargo about generate --locked about.hbs -o THIRD-PARTY-LICENSES
+      - run: git diff --exit-code THIRD-PARTY-LICENSES

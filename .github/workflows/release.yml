@@ -1,0 +1,33 @@
+name: Release
+
+# The release PR goes into develop and the tag is made there, like in ck-protocol.
+# Production is deployed by hand with ck-infra's deploy-azure.yml: ck-infra's main, which production must
+# use, has no config_signing_key input yet, so calling deploy.yml@main from here fails at startup.
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    uses: contest-keeper/.github/.github/workflows/release-please.yml@main
+    with:
+      target-branch: develop
+    secrets:
+      token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+
+  # Publishes ghcr.io/contest-keeper/ck-hub:<version> and :latest with an SBOM and provenance.
+  image:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: contest-keeper/.github/.github/workflows/release-container.yml@main
+    with:
+      tag_name: ${{ needs.release-please.outputs.tag_name }}

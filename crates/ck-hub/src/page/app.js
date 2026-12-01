@@ -1,0 +1,2275 @@
+// Every judge submission of one contest across all sticks, opened from a stick's submissions.
+const contestViews = new Map();
+const openContests = new Set();
+// Contests where the admin asked for every submission; otherwise only the suspect ones are listed, if any.
+const showEvery = new Set();
+// How many rows of a contest are drawn: a public round has thousands, which freezes the page.
+const contestRows = new Map();
+const ROW_STEP = 200;
+const contestRequests = new Map();
+
+// A contest of one organization: the maps above must not mix organizations.
+function contestKey(contest, kind = "codeforces") {
+  return org + ":" + kind + ":" + contest;
+}
+
+async function fetchContest(contest, kind = "codeforces") {
+  const key = contestKey(contest, kind);
+  const token = (contestRequests.get(key) || 0) + 1;
+  contestRequests.set(key, token);
+  const before = contestViews.get(key);
+  contestViews.set(key, { at: Date.now(), data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(contest) + "/submissions" + (kind === "vjudge" ? "?judge=vjudge" : ""), { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  // An older request that finishes after a newer one must not overwrite it.
+  if (contestRequests.get(key) !== token) return;
+  contestViews.set(key, { at: Date.now(), data, failed });
+  render();
+}
+
+function contestPanel(contest, kind = "codeforces") {
+  const box = el("div", "net");
+  const key = contestKey(contest, kind);
+  const open = openContests.has(key);
+  const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " contest " + contest);
+  toggle.type = "button";
+  toggle.dataset.key = "contest-toggle:" + key;
+  toggle.addEventListener("click", () => {
+    if (openContests.has(key)) openContests.delete(key); else openContests.add(key);
+    render();
+  });
+  box.appendChild(toggle);
+  if (!open) return box;
+  const cached = contestViews.get(key);
+  if (!cached || Date.now() - cached.at > 30000) fetchContest(contest, kind);
+  if (!cached || !cached.data) {
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded." : "Loading…"));
+    return box;
+  }
+  const data = cached.data;
+  if (cached.failed) box.appendChild(el("p", "hint", "The last refresh failed. Showing older data."));
+  box.appendChild(el("p", "", data.submissions.length + " on " + judgeName(kind) + ", " + data.matched + " reported by a stick, " + data.suspect + " suspect."));
+  const only = data.suspect > 0 && !showEvery.has(key);
+  const label = el("label", "check", " Only suspect");
+  const check = el("input");
+  check.type = "checkbox";
+  check.checked = only;
+  check.disabled = !data.suspect;
+  check.dataset.key = "contest-only:" + key;
+  check.addEventListener("change", () => {
+    if (check.checked) showEvery.delete(key); else showEvery.add(key);
+    render();
+  });
+  label.prepend(check);
+  box.appendChild(label);
+  const listed = data.submissions.filter((s) => !only || s.suspect);
+  const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
+  const stickName = (id) => {
+    const stick = sticks.find((s) => s.stick_id === id);
+    return stick ? teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "") : id;
+  };
+  box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
+    shown.map((s) => [[
+      new Date(s.submitted_at).toLocaleTimeString(),
+      handleLink(s.handles[0], kind, data.site),
+      s.problem,
+      submissionLink(data.contest_id, s.submission_id, kind, data.site),
+      s.stick_id ? stickName(s.stick_id) : "SUSPECT: no stick reported it",
+      s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
+    ], s.suspect ? "refused" : "ok"])));
+  if (listed.length > shown.length) {
+    box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
+      contestRows.set(key, shown.length + ROW_STEP);
+      render();
+    }));
+  }
+  return box;
+}
+
+// Written in two parts: the page must hold no outside address as text; this is only a name the browser needs.
+const SVG_NS = "http" + "://www.w3.org/2000/svg";
+const REFRESH_MS = 5000;
+let sticks = [];
+let filter = "all";
+let query = "";
+let org = null;
+let selected = null;
+let detailTab = "overview";
+
+function ago(seconds) {
+  if (seconds < 5) return "just now";
+  if (seconds < 90) return seconds + " s ago";
+  if (seconds < 5400) return Math.round(seconds / 60) + " min ago";
+  return Math.round(seconds / 3600) + " h ago";
+}
+
+function span(seconds) {
+  if (seconds < 90) return seconds + " s";
+  if (seconds < 5400) return Math.round(seconds / 60) + " min";
+  return (seconds / 3600).toFixed(1) + " h";
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function cell(row, text, className) {
+  const td = el("td", className, text);
+  row.appendChild(td);
+  return td;
+}
+
+const isArchived = (stick) => !!stick.archived_at;
+// A retired key belongs to a stick that was written again: it is out of the way like an archived one.
+const isRetired = (stick) => !!stick.retired_at;
+const isInactive = (stick) => isArchived(stick) || isRetired(stick);
+// Created in Forge, not booted online yet.
+const neverSeen = (stick) => (!stick.activated || !stick.last) && !isInactive(stick);
+const isOffline = (stick) => !stick.online && !!stick.last && !isInactive(stick);
+// Only real warnings. A stick that is just offline has its own chip and pill.
+const needsLook = (stick) => !isInactive(stick) && stick.warnings.length > 0;
+
+// What each warning means in plain words and what to do about it. The Hub's warnings are free text,
+// so a warning it does not know gets a general pointer.
+function fixFor(warning) {
+  if (/different users/.test(warning)) return "Ask the team who was logged in. If it was not planned, tell the contest organizer.";
+  if (/two machines/.test(warning)) return "Check that the stick was not copied to another disk. If it was, make a new stick in Keeper Forge.";
+  if (/do not agree with the judge/.test(warning)) return "Open the details: they show which submissions are not from this stick, or are not on the judge.";
+  if (/^Settings refused/.test(warning)) return "Make this stick again in Keeper Forge if its settings are wrong.";
+  if (/^Settings changed/.test(warning)) return "Someone may have edited the stick. Make it again in Keeper Forge if it should not have changed.";
+  return "Open the details to see more.";
+}
+
+function issuesOf(stick) {
+  if (isInactive(stick)) return [];
+  const list = [];
+  if (isOffline(stick)) {
+    list.push({ text: "Offline for " + span(stick.last.seconds_ago), bad: true,
+      fix: "Check the power cable and the network at " + stick.last.hostname + ". It reconnects by itself." });
+  }
+  for (const warning of stick.warnings) list.push({ text: warning, fix: fixFor(warning), bad: /do not agree with the judge/.test(warning) });
+  return list;
+}
+
+const teamName = (stick) => stick.team || "Stick " + stick.stick_id;
+
+// Problems first, then offline sticks, then the rest by machine number.
+function rank(stick) {
+  if (needsLook(stick)) return 0;
+  if (isOffline(stick)) return 1;
+  if (neverSeen(stick)) return 2;
+  return 3;
+}
+
+function matches(stick) {
+  // Archived and retired sticks have a place of their own; everywhere else they are out of the way.
+  if (filter === "archived") return isInactive(stick) && matchesQuery(stick);
+  if (isInactive(stick)) return false;
+  return matchesFilter(stick) && matchesQuery(stick);
+}
+
+function matchesFilter(stick) {
+  if (filter === "attn" && !needsLook(stick)) return false;
+  if (filter === "offline" && !isOffline(stick)) return false;
+  if (filter === "new" && !neverSeen(stick)) return false;
+  return true;
+}
+
+function matchesQuery(stick) {
+  if (!query) return true;
+  const text = [stick.team, stick.stick_id, stick.site, stick.contest, stick.machine_number, stick.current_user,
+    stick.last ? stick.last.hostname : ""].join(" ").toLowerCase();
+  return text.includes(query);
+}
+
+function bytesText(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(1) + " MB";
+}
+
+// What each stick's proxy carried and refused, fetched when its details are open and again when
+// the stick reports more.
+const histories = new Map();
+
+async function fetchHistory(stick) {
+  const before = histories.get(stick.stick_id);
+  histories.set(stick.stick_id, { requests: stick.network_requests, data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/network", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  histories.set(stick.stick_id, { requests: stick.network_requests, data, failed });
+  render();
+}
+
+function table(head, rows) {
+  const scroll = el("div", "scroll");
+  const grid = el("table");
+  const top = el("tr");
+  for (const name of head) top.appendChild(el("th", "", name));
+  grid.appendChild(top);
+  for (const [cells, className] of rows) {
+    const row = el("tr", className);
+    cells.forEach((text, at) => cell(row, text, at === 1 && head[1] === "Address" ? "where mono" : ""));
+    grid.appendChild(row);
+  }
+  scroll.appendChild(grid);
+  return scroll;
+}
+
+// What the stick said was submitted, next to what Codeforces says the same people submitted.
+const proofs = new Map();
+
+async function fetchProof(stick) {
+  const before = proofs.get(stick.stick_id);
+  proofs.set(stick.stick_id, { at: Date.now(), version: stick.submissions + ":" + stick.network_requests, data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/submissions", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  proofs.set(stick.stick_id, { at: Date.now(), version: stick.submissions + ":" + stick.network_requests, data, failed });
+  render();
+}
+
+function link(text, address) {
+  const a = el("a", "", text);
+  a.href = address;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+const judgeName = (kind) => (kind === "vjudge" ? "VJudge" : "Codeforces");
+
+// A handle is shown as a link only when it is made of what a judge's handle is made of.
+// `site` is where the judge's pages are; the Hub sends it with the data, so no address is written here.
+function handleLink(handle, kind, site) {
+  if (!handle) return document.createTextNode("—");
+  if (!/^[A-Za-z0-9_.-]{1,24}$/.test(handle)) return document.createTextNode(handle);
+  return link(handle, site + (kind === "vjudge" ? "/user/" : "/profile/") + handle);
+}
+
+function contestLink(contest, site) {
+  if (!contest) return document.createTextNode("—");
+  return link(String(contest), site + "/contest/" + contest);
+}
+
+function submissionLink(contest, id, kind, site) {
+  return link("#" + id, site + (kind === "vjudge" ? "/solution/" + id : "/contest/" + contest + "/submission/" + id));
+}
+
+function proofTable(head, rows) {
+  const scroll = el("div", "scroll");
+  const grid = el("table");
+  const top = el("tr");
+  for (const name of head) top.appendChild(el("th", "", name));
+  grid.appendChild(top);
+  for (const [cells, className] of rows) {
+    const row = el("tr", className);
+    for (const content of cells) {
+      const td = el("td");
+      td.appendChild(typeof content === "string" ? document.createTextNode(content) : content);
+      row.appendChild(td);
+    }
+    grid.appendChild(row);
+  }
+  scroll.appendChild(grid);
+  return scroll;
+}
+
+// Codeforces' programTypeId for the usual contest languages; any other id is shown as it came.
+const CODEFORCES_LANGUAGES = { 31: "Python 3", 36: "Java 8", 43: "GNU GCC C11", 54: "GNU G++17", 70: "PyPy 3", 73: "GNU G++20", 87: "Java 21", 89: "GNU G++20", 91: "GNU G++23" };
+const languageName = (language, kind) => (kind === "codeforces" && CODEFORCES_LANGUAGES[language]) || language;
+
+function proofSection(box, data) {
+  const kind = data.kind;
+  const name = judgeName(kind);
+  const who = data.handles.length ? " by " + data.handles.join(", ") : "";
+  const problems = data.suspect + data.not_on_judge;
+  const pending = data.submissions.filter((s) => s.accepted && !s.judge_id && !s.not_on_judge).length;
+  const details = [
+    data.suspect ? data.suspect + " suspect" : "",
+    data.not_on_judge ? data.not_on_judge + " missing on " + name : "",
+    pending ? pending + " waiting for " + name : "",
+  ].filter(Boolean);
+  const summary = el("p", problems ? "bad" : "", data.submissions.length + " from stick" + who + (details.length ? " · " + details.join(", ") : " · all matched."));
+  box.appendChild(summary);
+  if (data.judge_note) box.appendChild(el("p", "hint", data.judge_note));
+
+  if (data.submissions.length) {
+    box.appendChild(el("h4", "", "Reported by the stick"));
+    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Language", "Source", "On " + name],
+      data.submissions.map((s) => [[
+        new Date(s.received_at).toLocaleTimeString(),
+        handleLink(s.handle, kind, data.site),
+        contestLink(s.contest_id, data.site),
+        s.problem || "—",
+        languageName(s.language, kind) || "—",
+        s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
+        !s.accepted ? "refused by the site" : s.judge_id ? submissionLink(s.contest_id, s.judge_id, kind, data.site) : s.not_on_judge ? "NOT on " + name : "not found yet",
+      ], !s.accepted ? "" : s.judge_id ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
+  }
+  if (data.judge.length) {
+    box.appendChild(el("h4", "", "Seen on " + name));
+    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "From this stick"],
+      data.judge.map((j) => [[
+        new Date(j.submitted_at).toLocaleTimeString(),
+        handleLink(j.handles[0], kind, data.site),
+        contestLink(j.contest_id, data.site),
+        j.problem,
+        submissionLink(j.contest_id, j.submission_id, kind, data.site),
+        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: the stick did not report it",
+      ], j.suspect ? "refused" : "ok"])));
+  }
+  for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
+}
+
+function proofPanel(stick) {
+  const box = el("div", "net");
+  const cached = proofs.get(stick.stick_id);
+  const version = stick.submissions + ":" + stick.network_requests;
+  if (!cached || cached.version !== version || Date.now() - cached.at > 30000) fetchProof(stick);
+  if (!cached || !cached.data) {
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The submissions could not be loaded." : "Loading…"));
+    return box;
+  }
+  const data = cached.data;
+  proofSection(box, data);
+  if (data.vjudge) {
+    box.appendChild(el("h3", "", "VJudge"));
+    proofSection(box, data.vjudge);
+  }
+  return box;
+}
+
+// What the admin typed and chose in a stick's Network tab, kept because the tab is drawn again at every refresh.
+const netViews = new Map();
+
+function netViewOf(stick) {
+  let view = netViews.get(stick.stick_id);
+  if (!view) {
+    view = { q: "", filter: "all", open: new Set() };
+    netViews.set(stick.stick_id, view);
+  }
+  return view;
+}
+
+// shortcut: the site of a host is its last two labels, which is wrong for names like example.co.uk (they
+// show as "co.uk"); upgrade with a public suffix list if that matters.
+function siteOf(host) {
+  const labels = (host || "").split(".");
+  return labels.length > 2 ? labels.slice(-2).join(".") : host || "—";
+}
+
+// A badge in place of the site's icon: fetching icons would tell a third party which sites the contest uses,
+// and the page may not load outside images.
+function siteBadge(site) {
+  let hash = 0;
+  for (const ch of site) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const badge = el("span", "badge", (site[0] || "?").toUpperCase());
+  badge.style.background = "hsl(" + (hash % 360) + " 50% 40%)";
+  badge.setAttribute("aria-hidden", "true");
+  return badge;
+}
+
+function plural(n, one, many) {
+  return n + " " + (n === 1 ? one : many);
+}
+
+function netTile(value, label, bad) {
+  const tile = el("div", "tile" + (bad ? " bad" : ""));
+  tile.appendChild(el("b", "", value));
+  tile.appendChild(el("span", "muted", label));
+  return tile;
+}
+
+function networkPanel(stick) {
+  const box = el("div", "net");
+  if (!stick.network_requests) {
+    box.appendChild(el("p", "muted", "Nothing reported yet."));
+    return box;
+  }
+  const cached = histories.get(stick.stick_id);
+  if (!cached || cached.requests !== stick.network_requests) fetchHistory(stick);
+  if (!cached || !cached.data) {
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The history could not be loaded." : "Loading…"));
+    return box;
+  }
+  const data = cached.data;
+  const view = netViewOf(stick);
+
+  const tiles = el("div", "tiles");
+  tiles.appendChild(netTile(String(data.requests), "requests"));
+  tiles.appendChild(netTile(String(data.blocked), "refused", data.blocked > 0));
+  tiles.appendChild(netTile(bytesText(data.bytes), "carried"));
+  box.appendChild(tiles);
+
+  // Sites: every host under the site it belongs to, with the stick's requests to it.
+  const sites = new Map();
+  for (const h of data.hosts) {
+    const name = siteOf(h.host);
+    let site = sites.get(name);
+    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [], entries: [] }; sites.set(name, site); }
+    site.requests += h.requests; site.blocked += h.blocked; site.bytes += h.bytes; site.hosts.push(h);
+  }
+  for (const e of data.entries) {
+    const site = sites.get(siteOf(e.host));
+    if (site) site.entries.push(e);
+  }
+
+  const tools = el("div", "tools");
+  const search = el("input", "input");
+  search.type = "search";
+  search.placeholder = "Search a site or an address";
+  search.value = view.q;
+  search.dataset.key = "net:q";
+  search.setAttribute("aria-label", "Search sites and addresses");
+  search.addEventListener("input", () => { view.q = search.value; render(); });
+  tools.appendChild(search);
+  for (const [id, label] of [["all", "All"], ["refused", "Refused (" + data.blocked + ")"]]) {
+    const chip = el("button", "chip", label);
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", String(view.filter === id));
+    chip.dataset.key = "net:" + id;
+    chip.addEventListener("click", () => { view.filter = id; render("net:" + id); });
+    tools.appendChild(chip);
+  }
+  box.appendChild(tools);
+
+  const q = view.q.trim().toLowerCase();
+  const refusedOnly = view.filter === "refused";
+  const shown = [...sites.values()]
+    .map((site) => {
+      const siteHit = !q || site.name.includes(q) || site.hosts.some((h) => (h.host || "").includes(q));
+      const entries = site.entries.filter((e) =>
+        (!refusedOnly || e.blocked) && (siteHit || (e.host + e.path).toLowerCase().includes(q)));
+      return { site, entries, hit: (siteHit || entries.length > 0) && (!refusedOnly || site.blocked > 0) };
+    })
+    .filter((x) => x.hit)
+    .sort((a, b) => b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
+
+  const list = el("div", "sites");
+  for (const { site, entries } of shown) {
+    const open = view.open.has(site.name) || (q !== "" && entries.length > 0);
+    const group = el("details", "site" + (site.blocked ? " refused" : ""));
+    group.open = open;
+    group.addEventListener("toggle", () => { if (group.open) view.open.add(site.name); else view.open.delete(site.name); });
+    const head = el("summary", "site-head");
+    head.appendChild(siteBadge(site.name));
+    const title = el("span", "site-name");
+    title.appendChild(el("b", "", site.name));
+    title.appendChild(el("span", "muted", site.hosts.length > 1 ? plural(site.hosts.length, "address", "addresses") : (site.hosts[0].host || "")));
+    head.appendChild(title);
+    const bar = el("span", "bar");
+    const ok = el("i", "ok");
+    ok.style.width = Math.max(2, Math.round(100 * (site.requests - site.blocked) / Math.max(1, data.requests))) + "%";
+    bar.appendChild(ok);
+    if (site.blocked) {
+      const no = el("i", "no");
+      no.style.width = Math.max(2, Math.round(100 * site.blocked / Math.max(1, data.requests))) + "%";
+      bar.appendChild(no);
+    }
+    head.appendChild(bar);
+    head.appendChild(el("span", "site-num", plural(site.requests, "request", "requests") + (site.blocked ? ", " + site.blocked + " refused" : "") + " · " + bytesText(site.bytes)));
+    group.appendChild(head);
+    if (entries.length) {
+      group.appendChild(table(["Time", "Address", "Answer", "Data"],
+        entries.map((e) => [[
+          new Date(e.t * 1000).toLocaleTimeString(),
+          e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
+          e.blocked ? "Refused" : "Allowed (" + e.status + ")",
+          bytesText(e.bytes),
+        ], e.blocked ? "refused" : ""])));
+    } else {
+      group.appendChild(el("p", "hint", refusedOnly ? "Nothing refused in the newest requests." : "No recent request is listed for this site."));
+    }
+    list.appendChild(group);
+  }
+  if (!shown.length) list.appendChild(el("p", "muted", "No site matches."));
+  box.appendChild(list);
+
+  const notes = [];
+  if (data.hidden) notes.push(plural(data.hidden, "background request", "background requests") + " (files a page loads, tunnels, browser traffic) are not listed.");
+  const listed = data.entries.reduce((sum, e) => sum + e.count, 0);
+  if (data.requests > listed) notes.push("Only the newest " + listed + " requests are listed; the totals count all of them.");
+  if (notes.length) box.appendChild(el("p", "hint", notes.join(" ")));
+  return box;
+}
+
+// Commands to a stick for admins and owners, and what became of each command sent. The text typed
+// and the step the person is at are kept here, because the list is drawn again at every refresh.
+const commandLists = new Map();
+const commandDrafts = new Map();
+const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", shutdown: "Shutdown" };
+
+function commandPath(stick) {
+  return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
+}
+
+function draftOf(stick) {
+  let draft = commandDrafts.get(stick.stick_id);
+  if (!draft) {
+    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false };
+    commandDrafts.set(stick.stick_id, draft);
+  }
+  return draft;
+}
+
+async function fetchCommands(stick) {
+  const before = commandLists.get(stick.stick_id);
+  commandLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch(commandPath(stick), { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  commandLists.set(stick.stick_id, { at: Date.now(), data, failed });
+  render();
+}
+
+async function sendCommand(stick, draft) {
+  draft.busy = true;
+  render();
+  const action = draft.action === "message" ? { type: "message", text: draft.text.trim() } : { type: draft.action };
+  const result = await call("POST", commandPath(stick), { action });
+  draft.busy = false;
+  if (result.ok) {
+    draft.action = null;
+    draft.text = "";
+    draft.note = "Sent. The stick takes it with its next heartbeat.";
+    draft.bad = false;
+    commandLists.delete(stick.stick_id);
+  } else {
+    draft.note = (result.data && result.data.error) || "The command was not sent (HTTP " + result.status + ").";
+    draft.bad = true;
+  }
+  // The panel is rebuilt on every draw, so the result is spoken from a region that stays in the page.
+  const status = document.getElementById("cmd-status");
+  status.textContent = "";
+  status.textContent = teamName(stick) + " machine " + (stick.machine_number ?? "?") + ": " + draft.note;
+  render();
+}
+
+function commandText(command) {
+  const action = command.action || {};
+  if (action.type === "message") return "Message: " + action.text;
+  return ACTION_NAMES[action.type] || String(action.type);
+}
+
+function commandState(command) {
+  if (command.action?.type === "unlock_screen" && command.state === "expired") {
+    return command.delivered_at ? "expired without acknowledgement" : "expired before delivery";
+  }
+  return command.refusal ? command.state + " (" + command.refusal.replaceAll("_", " ") + ")" : command.state;
+}
+
+// A button of the details panel. The key lets the refresh give the focus back to it.
+function act(label, key, onClick, className) {
+  const button = el("button", className || "btn sm", label);
+  button.type = "button";
+  button.dataset.key = "act:" + key;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+// Actions on one stick. Commands need the stick online; the reason is said, not only shown by a grey button.
+function commandPanel(stick) {
+  const box = el("div", "stack");
+  const name = teamName(stick) + " " + (stick.machine_number ?? "");
+  const admin = myRole === "owner" || myRole === "admin";
+  const draft = draftOf(stick);
+  if (isArchived(stick)) {
+    box.appendChild(el("p", "", "Archived. The Hub deletes this stick and everything kept about it on " +
+      new Date(stick.delete_after).toLocaleDateString() + "."));
+    if (!admin) return box;
+    const bar = el("div", "cmd-bar");
+    bar.appendChild(act("Restore", "restore", () => changeStick(stick, "POST", "/restore", null, "Stick restored.")));
+    bar.appendChild(act("Delete now…", "delete", () => {
+      confirmingDelete.add(stick.stick_id);
+      render("act:delete-no");
+    }, "btn sm danger"));
+    box.appendChild(bar);
+    if (confirmingDelete.has(stick.stick_id)) {
+      const ask = el("div", "cmd-confirm");
+      const question = el("p", "bad", "Delete " + name + " and everything kept about it? This cannot be undone.");
+      question.id = "delete-question";
+      ask.appendChild(question);
+      const buttons = el("div", "cmd-bar");
+      buttons.appendChild(act("Delete everything", "delete-yes", () => changeStick(stick, "DELETE", "", null, "Stick deleted."), "btn sm danger"));
+      buttons.appendChild(act("Cancel", "delete-no", () => { confirmingDelete.delete(stick.stick_id); render("act:delete"); }));
+      for (const button of buttons.children) button.setAttribute("aria-describedby", "delete-question");
+      ask.appendChild(buttons);
+      box.appendChild(ask);
+    }
+    return box;
+  }
+  if (!admin) {
+    box.appendChild(el("p", "muted", "Only an admin or owner can do this."));
+    return box;
+  }
+  const supportsUnlock = stick.last?.screen_unlock === true;
+  if (!supportsUnlock && draft.action === "unlock_screen") draft.action = null;
+  const bar = el("div", "cmd-bar");
+  for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["shutdown", "Shut down"]]) {
+    if (action === "unlock_screen" && !supportsUnlock) continue;
+    const button = act(label, action, () => {
+      draft.action = action;
+      draft.archiving = false;
+      draft.note = "";
+      render(action === "message" ? "msg" : "act:cancel");
+    });
+    if (action === "shutdown") button.classList.add("danger");
+    button.disabled = draft.busy || !stick.online;
+    if (!stick.online) button.setAttribute("aria-describedby", "cmd-off");
+    bar.appendChild(button);
+  }
+  bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
+  box.appendChild(bar);
+  if (!stick.online) {
+    box.appendChild(el("p", "hint", isRetired(stick) ? "Key retired. You can still archive it." : "Commands need the stick online.")).id = "cmd-off";
+  }
+
+  if (draft.action) {
+    const ask = el("div", "cmd-confirm");
+    if (draft.action === "message") {
+      const input = el("textarea");
+      input.maxLength = 500;
+      input.rows = 2;
+      input.value = draft.text;
+      input.dataset.key = "msg";
+      input.setAttribute("aria-label", "Message for " + name);
+      input.addEventListener("input", () => {
+        draft.text = input.value;
+        yes.disabled = draft.busy || !draft.text.trim();
+      });
+      ask.appendChild(input);
+    }
+    const what = {
+      message: "Show this message on ",
+      lock_screen: "Lock the screen of ",
+      unlock_screen: "Unlock the screen of ",
+      shutdown: "Shut down ",
+    }[draft.action];
+    const question = el("p", draft.action === "shutdown" ? "bad" : "", what + name + "?" +
+      (draft.action === "shutdown" ? " The contestant loses any unsaved work." : ""));
+    question.id = "cmd-question";
+    ask.appendChild(question);
+    var yes = act("Confirm", "confirm", () => sendCommand(stick, draft), "btn sm pri");
+    yes.disabled = draft.busy || (draft.action === "message" && !draft.text.trim());
+    const buttons = el("div", "cmd-bar");
+    buttons.appendChild(yes);
+    const cancel = act("Cancel", "cancel", () => { const was = draft.action; draft.action = null; render("act:" + was); });
+    // The panel is not live, so the focused button carries the question for screen readers.
+    for (const button of [yes, cancel]) button.setAttribute("aria-describedby", "cmd-question");
+    buttons.appendChild(cancel);
+    ask.appendChild(buttons);
+    box.appendChild(ask);
+  }
+  if (draft.archiving) {
+    const ask = el("div", "cmd-confirm");
+    const question = el("p", "", "Archive " + name + "? It is deleted with its data when the time is up.");
+    question.id = "archive-question";
+    ask.appendChild(question);
+    const buttons = el("div", "cmd-bar");
+    for (const days of [7, 30]) {
+      buttons.appendChild(act("Archive for " + days + " days", "archive-" + days, () => {
+        draft.archiving = false;
+        changeStick(stick, "POST", "/archive", { days }, "Stick archived.");
+      }, "btn sm danger"));
+    }
+    buttons.appendChild(act("Cancel", "archive-no", () => { draft.archiving = false; render("act:archive"); }));
+    for (const button of buttons.children) button.setAttribute("aria-describedby", "archive-question");
+    ask.appendChild(buttons);
+    box.appendChild(ask);
+  }
+  if (draft.note) {
+    box.appendChild(el("p", draft.bad ? "bad" : "hint", draft.note));
+  }
+  return box;
+}
+
+// What was sent to this stick, and what became of it.
+function commandHistory(stick) {
+  const box = el("div", "net");
+  const cached = commandLists.get(stick.stick_id);
+  const open = cached && cached.data && cached.data.some((c) => c.state === "queued" || c.state === "delivered");
+  if (!cached || Date.now() - cached.at > (open ? 4000 : 30000)) fetchCommands(stick);
+  if (!cached || !cached.data) {
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The commands could not be loaded." : "Loading…"));
+    return box;
+  }
+  if (!cached.data.length) {
+    box.appendChild(el("p", "muted", "No commands sent."));
+    return box;
+  }
+  box.appendChild(table(["Time", "Command", "By", "State"],
+    cached.data.map((c) => [[
+      new Date(c.created_at).toLocaleTimeString(),
+      commandText(c),
+      c.sent_by,
+      commandState(c),
+    ], c.state === "refused" || c.state === "failed" ? "refused" : ""])));
+  return box;
+}
+
+// Recordings a stick uploaded: a list with a Watch link for each finished file. The link goes to the
+// Hub, which sends a member of the organization on to a read-only link that works for a couple of
+// hours; the file opens in its own tab.
+const recordingLists = new Map();
+
+async function fetchRecordings(stick) {
+  const before = recordingLists.get(stick.stick_id);
+  recordingLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/recordings", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  recordingLists.set(stick.stick_id, { at: Date.now(), data, failed });
+  render();
+}
+
+const mediaDialog = document.getElementById("media-dialog");
+// A click on the backdrop closes a dialog; one on its padding, or a drag that starts inside it, does not.
+function closeOnBackdrop(dialog) {
+  const outside = (e) => { const b = dialog.getBoundingClientRect(); return e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom; };
+  let pressed = false;
+  dialog.addEventListener("mousedown", (e) => { pressed = e.target === dialog && outside(e); });
+  dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) dialog.close(); pressed = false; });
+}
+document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
+closeOnBackdrop(mediaDialog);
+// Closing stops the video: the player is thrown away with the pop-up's content.
+mediaDialog.addEventListener("close", () => document.getElementById("media-box").replaceChildren());
+function showMedia(recording, address) {
+  const media = recording.kind === "video" ? el("video", "media") : el("img", "media");
+  media.src = address;
+  if (recording.kind === "video") { media.controls = true; media.autoplay = true; } else media.alt = recording.file;
+  document.getElementById("media-box").replaceChildren(el("b", "", recording.file), media);
+  mediaDialog.showModal();
+}
+
+function recordingPanel(stick) {
+  const box = el("div", "net");
+  const cached = recordingLists.get(stick.stick_id);
+  if (!cached || Date.now() - cached.at > 30000) fetchRecordings(stick);
+  if (!cached || !cached.data) {
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The recordings could not be loaded." : "Loading…"));
+    return box;
+  }
+  if (!cached.data.length) {
+    box.appendChild(el("p", "muted", "No recordings."));
+    return box;
+  }
+  const recordingUrl = (r) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(r.id) + "/view";
+  const watch = (r) => {
+    if (!r.complete) return document.createTextNode("uploading " + r.chunks_received + " of " + r.chunks_total);
+    const cell = el("span", "actions");
+    // Opens in a pop-up on the page; the link still works in a new tab for a click with a modifier key.
+    const watchLink = link("Watch", recordingUrl(r));
+    watchLink.addEventListener("click", (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      showMedia(r, recordingUrl(r));
+    });
+    cell.appendChild(watchLink);
+    // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
+    const save = link("Save", recordingUrl(r) + "?download=1");
+    save.removeAttribute("target");
+    save.download = r.file;
+    cell.appendChild(save);
+    return cell;
+  };
+  const ready = cached.data.filter((r) => r.complete);
+  if (ready.length) {
+    const all = link("Download all (" + ready.length + " files, .zip)", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/recordings/archive");
+    all.removeAttribute("target");
+    all.className = "btn sm";
+    all.download = "recordings.zip";
+    box.appendChild(all);
+  }
+  const preview = (r) => {
+    if (r.kind === "video" || !r.complete) return r.file;
+    const picture = el("img", "thumb");
+    picture.src = recordingUrl(r);
+    picture.alt = r.file;
+    picture.title = r.file;
+    picture.loading = "lazy";
+    return picture;
+  };
+  box.appendChild(proofTable(["Time", "File", "Kind", "Length", "Size", "Kept until", ""],
+    cached.data.map((r) => [[
+      new Date(r.started_at || r.created_at).toLocaleString(),
+      preview(r),
+      r.kind === "video" ? "video" : "picture",
+      r.duration_s ? span(r.duration_s) : "—",
+      bytesText(r.size),
+      r.expires_at ? new Date(r.expires_at).toLocaleDateString() : "—",
+      watch(r),
+    ], ""])));
+  return box;
+}
+
+function facts(stick) {
+  const last = stick.last;
+  const list = el("dl", "facts");
+  const add = (name, value) => {
+    const pair = el("div");
+    pair.appendChild(el("dt", "", name));
+    pair.appendChild(el("dd", "", value));
+    list.appendChild(pair);
+  };
+  add("Contest", stick.contest);
+  add("Site", stick.site);
+  add("Logged in as", stick.current_user || "Nobody right now");
+  add("Last seen", last ? ago(last.seconds_ago) : "Never");
+  add("Computer name", last ? last.hostname : "—");
+  add("Running for", last ? span(last.uptime_s) : "—");
+  add("Screen recording", last ? last.recorder : "—");
+  add("Keeper OS version", last ? last.image_version : "—");
+  const disk = stick.hardware;
+  if (disk) {
+    add("USB stick", disk.serial_hint ? "serial ends in " + disk.serial_hint : "id " + disk.id);
+    add("Written", disk.write_count === 1 ? "once" : disk.write_count + " times (rewritten)");
+  }
+  add("Web activity", stick.network_requests + " requests, " + stick.blocked_requests + " blocked");
+  add("Submissions", String(stick.submissions));
+  const sub = stick.last_submission;
+  if (sub) {
+    const parts = [sub.problem, languageName(sub.language, sub.platform), sub.submission_id ? "#" + sub.submission_id : null].filter(Boolean);
+    add("Last submission", (parts.length ? parts.join(", ") + ", " : "") + new Date(sub.received_at).toLocaleTimeString());
+  }
+  return list;
+}
+
+// Sticks whose "Delete now…" was clicked: the next click on "Delete everything" deletes.
+const confirmingDelete = new Set();
+
+async function changeStick(stick, method, suffix, body, done) {
+  const path = "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + suffix;
+  const result = await call(method, path, body);
+  confirmingDelete.delete(stick.stick_id);
+  if (result.ok) {
+    notice(done, true);
+    await refresh();
+  } else {
+    notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);
+    render();
+  }
+}
+
+const ICON_WARN = "M12 3 2 20h20L12 3zM12 10v4M12 17.5v.5";
+
+function icon(path) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const shape = document.createElementNS(SVG_NS, "path");
+  shape.setAttribute("d", path);
+  svg.appendChild(shape);
+  return svg;
+}
+
+function statusPill(stick) {
+  if (isArchived(stick)) return el("span", "pill new", "Archived");
+  if (isRetired(stick)) return el("span", "pill new", "Key retired");
+  if (stick.online) return el("span", "pill on", "Online");
+  if (!stick.activated || !stick.last) return el("span", "pill new", "Not activated");
+  return el("span", "pill off", "Offline");
+}
+
+const detailDialog = document.getElementById("detail-dialog");
+detailDialog.addEventListener("close", () => {
+  // The result of an earlier command is not news when the details are opened again.
+  const draft = commandDrafts.get(selected);
+  if (draft) draft.note = "";
+  selected = null;
+  render();
+});
+document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
+// A click on the backdrop (the dialog itself, not its content) closes it.
+closeOnBackdrop(detailDialog);
+
+function selectStick(id) {
+  selected = id;
+  render();
+  if (!detailDialog.open) detailDialog.showModal();
+}
+
+const DETAIL_TABS = [
+  ["overview", "Overview"],
+  ["submissions", "Submissions"],
+  ["network", "Network"],
+  ["recordings", "Recordings"],
+  ["commands", "Commands"],
+];
+
+function detailPanel(stick) {
+  const box = document.getElementById("detail");
+  box.replaceChildren();
+  if (!stick) {
+    box.appendChild(el("p", "muted", "Select a stick to see details."));
+    return;
+  }
+  const head = el("div", "row");
+  const machine = [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : ""].filter(Boolean).join(" · ");
+  head.appendChild(el("h2", "", teamName(stick)));
+  if (machine) head.appendChild(el("span", "muted", machine));
+  head.appendChild(el("span", "grow"));
+  head.appendChild(statusPill(stick));
+  box.appendChild(head);
+
+  const activeTab = DETAIL_TABS.some(([id]) => id === detailTab) ? detailTab : "overview";
+  const tabs = el("div", "tabs");
+  tabs.setAttribute("role", "tablist");
+  for (const [id, label] of DETAIL_TABS) {
+    const tab = el("button", "", label);
+    tab.type = "button";
+    tab.id = "detail-tab-" + id;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(activeTab === id));
+    tab.setAttribute("aria-controls", "detail-panel");
+    tab.dataset.key = "tab:" + id;
+    tab.addEventListener("click", () => {
+      detailTab = id;
+      render("tab:" + id);
+    });
+    tabs.appendChild(tab);
+  }
+  box.appendChild(tabs);
+
+  let panel;
+  if (activeTab === "submissions") {
+    panel = proofPanel(stick);
+  } else if (activeTab === "network") {
+    panel = networkPanel(stick);
+  } else if (activeTab === "recordings") {
+    panel = recordingPanel(stick);
+  } else if (activeTab === "commands") {
+    panel = commandHistory(stick);
+  } else {
+    panel = el("div", "stack");
+    for (const issue of issuesOf(stick)) {
+      const note = el("div", "attn" + (issue.bad ? " bad" : ""));
+      const why = el("div", "why");
+      why.appendChild(el("b", "", issue.text));
+      why.appendChild(el("span", "", issue.fix));
+      note.appendChild(why);
+      panel.appendChild(note);
+    }
+    for (const text of stick.notes) panel.appendChild(el("p", "hint", text));
+    if (neverSeen(stick)) {
+      const note = el("div", "attn");
+      const why = el("div", "why");
+      why.appendChild(el("b", "", "Not activated"));
+      why.appendChild(el("span", "", "Boot this stick online once to activate it."));
+      note.appendChild(why);
+      panel.appendChild(note);
+    }
+    panel.appendChild(facts(stick));
+    panel.appendChild(commandPanel(stick));
+  }
+  panel.id = "detail-panel";
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", "detail-tab-" + activeTab);
+  box.appendChild(panel);
+}
+
+// The list is drawn again at every refresh: give the focus back to what had it, and keep the cursor
+// in a message being typed.
+function keepFocus(draw, goto) {
+  const active = document.activeElement;
+  const key = active && active.dataset ? active.dataset.key : null;
+  const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
+  draw();
+  // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
+  const want = goto || key;
+  if (!want) return;
+  const again = Array.from(document.querySelectorAll("[data-key]")).find((n) => n.dataset.key === want);
+  // If the opener went disabled (the stick dropped offline), use an enabled control in the same panel.
+  const target = again && !again.disabled ? again : goto || again ? document.querySelector("#detail button:not([disabled])") : null;
+  if (!target) return;
+  target.focus();
+  if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
+}
+
+function render(goto) {
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); }, goto);
+}
+
+// Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
+let contests = [];
+let contestsLoaded = false;
+const isAdmin = () => myRole === "owner" || myRole === "admin";
+const contestUrl = (name) => "/api/v1/orgs/" + encodeURIComponent(org) + "/contests" + (name === undefined ? "" : "/" + encodeURIComponent(name));
+
+// Both loaders say whether they got an answer for the organization that is still selected.
+async function loadContests() {
+  const asked = org;
+  try {
+    const response = await fetch(contestUrl(), { cache: "no-store" });
+    if (!response.ok) return false;
+    const list = await response.json();
+    if (asked === org) contests = list;
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+// Saves go one after the other, and each builds its body from the contest as it is when its turn
+// comes, so two quick edits cannot put an older default profile or round list back.
+let contestSaves = Promise.resolve();
+function saveContest(name, change) {
+  const asked = org;
+  contestSaves = contestSaves.then(async () => {
+    // An edit queued in one organization must never be sent to another one selected meanwhile.
+    const message = document.getElementById("contest-msg");
+    if (asked !== org) {
+      message.textContent = "An edit was not saved because another organization was selected.";
+      return false;
+    }
+    const next = change(contests.find((c) => c.name === name));
+    if (!next) return false;
+    const response = await fetch(contestUrl(name), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      message.textContent = body.error || "The contest could not be saved (HTTP " + response.status + ").";
+      return false;
+    }
+    message.textContent = "";
+    // Kept at once, so a queued edit builds on this one even when the reload below fails.
+    // Only while the organization it was saved in is still the one shown.
+    if (asked === org) contests = [...contests.filter((c) => c.name !== name), next];
+    await loadContests();
+    render();
+    return true;
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub cannot be reached."; return false; });
+  return contestSaves;
+}
+
+// Profiles: seen and edited here; made in Keeper Forge. Only admins can read them.
+let profiles = [];
+let editingProfile = null;
+const profileUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/profiles" + (id ? "/" + encodeURIComponent(id) : "");
+
+async function loadProfiles() {
+  if (!isAdmin()) { profiles = []; return true; }
+  const asked = org;
+  try {
+    const response = await fetch(profileUrl(), { cache: "no-store" });
+    if (!response.ok) return false;
+    const list = await response.json();
+    if (asked === org) profiles = list;
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+const PLATFORM_CHOICES = ["kilonova", "codeforces", "vjudge", "other"];
+const RECORDING_CHOICES = [["off", "Off"], ["snapshots", "Screenshots"], ["low", "Video, low quality"], ["standard", "Video, standard quality"]];
+
+function profileField(label, input) {
+  const wrap = el("div", "field");
+  const text = el("label", "", label);
+  input.id = input.id || "pf-" + label.replace(/\W+/g, "-").toLowerCase();
+  text.htmlFor = input.id;
+  wrap.append(text, input);
+  return wrap;
+}
+
+// A site is kept as its bare name, the way Keeper Forge writes it: no scheme, www., port or path.
+// shortcut: no check that the name is a real domain, the stick's proxy ignores one that is not.
+function siteName(text) {
+  return text.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[\/?#:]/)[0].replace(/^\.+|\.+$/g, "");
+}
+
+// The allowed sites as a list with a remove button on each and an Add button that opens a pop-up.
+// `sites` is changed in place.
+function siteList(sites) {
+  const box = el("div", "stack");
+  const list = el("ul", "chiplist");
+  const draw = () => {
+    list.replaceChildren(...sites.map((site, i) => {
+      const li = el("li", "", site);
+      const drop = el("button", "btn sm", "Remove");
+      drop.type = "button";
+      drop.setAttribute("aria-label", "Remove " + site);
+      drop.addEventListener("click", () => { sites.splice(i, 1); draw(); });
+      li.appendChild(drop);
+      return li;
+    }));
+    if (!sites.length) list.appendChild(el("li", "", "No sites: nothing is allowed."));
+  };
+  const add = el("button", "btn sm", "Add a site");
+  add.type = "button";
+  add.addEventListener("click", () => openSiteDialog((name) => { if (!sites.includes(name)) sites.push(name); draw(); }));
+  draw();
+  box.append(list, add);
+  return box;
+}
+
+const siteDialog = document.getElementById("site-dialog");
+let siteDone = null;
+let siteReturn = null;
+function openSiteDialog(done) {
+  siteDone = done;
+  siteReturn = document.activeElement;
+  document.getElementById("site-help").hidden = true;
+  document.getElementById("site-info").setAttribute("aria-expanded", "false");
+  document.getElementById("site-input").value = "";
+  document.getElementById("site-msg").textContent = "";
+  siteDialog.showModal();
+  document.getElementById("site-input").focus();
+}
+document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
+document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
+closeOnBackdrop(siteDialog);
+siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
+document.getElementById("site-info").addEventListener("click", (event) => {
+  const help = document.getElementById("site-help");
+  help.hidden = !help.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
+});
+document.getElementById("site-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = siteName(document.getElementById("site-input").value);
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
+    document.getElementById("site-msg").textContent = "That does not look like a site name. Try something like example.com.";
+    return;
+  }
+  siteDone(name);
+  siteDialog.close();
+});
+
+function choice(values, current) {
+  const select = el("select", "input");
+  for (const value of values) {
+    const [v, label] = Array.isArray(value) ? value : [value, value];
+    select.appendChild(new Option(label, v, false, v === current));
+  }
+  return select;
+}
+
+// Only the main fields are shown; whatever else the settings hold is sent back as it was.
+function profileForm(profile) {
+  const settings = profile.settings;
+  // An older profile may keep the contest as plain text: then only its name is edited, as text.
+  const plainContest = typeof settings.contest === "string";
+  const contest = plainContest ? { name: settings.contest } : settings.contest || (settings.contest = {});
+  const recording = settings.recording || (settings.recording = {});
+  const name = el("input", "input"); name.value = profile.name;
+  const contestName = el("input", "input"); contestName.value = contest.name || "";
+  const platform = choice(PLATFORM_CHOICES, contest.platform || "kilonova");
+  const round = el("input", "input"); round.value = contest.contest_id || "";
+  const team = el("input", "input"); team.value = settings.team || "";
+  const site = el("input", "input"); site.value = settings.site || "";
+  const sites = [...(settings.allowed_domains || [])];
+  const domains = siteList(sites);
+  const mode = choice(RECORDING_CHOICES, recording.mode || "off");
+  const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
+  const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
+  const form = el("form", "grid2");
+  form.append(
+    profileField("Profile name", name), profileField("Contest name", contestName),
+    ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
+    profileField("Team", team), profileField("Site", site),
+    profileField("Allowed sites", domains), profileField("Screen recording", mode),
+    profileField("Wi-Fi network name", ssid),
+  );
+  const blocked = el("label", "check");
+  blocked.append(bluetooth, "Block Bluetooth");
+  form.append(blocked);
+  const save = el("button", "btn pri", "Save profile");
+  const cancel = el("button", "btn", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { editRequest += 1; editingProfile = null; render(); });
+  const buttons = el("div", "row form-actions");
+  buttons.append(save, cancel);
+  form.append(buttons);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (plainContest) {
+      settings.contest = contestName.value.trim();
+    } else {
+      contest.name = contestName.value.trim();
+      contest.platform = platform.value;
+      contest.contest_id = round.value.trim();
+    }
+    settings.team = team.value.trim();
+    settings.site = site.value.trim();
+    settings.allowed_domains = sites;
+    recording.mode = mode.value;
+    settings.block_bluetooth = bluetooth.checked;
+    if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
+    const response = await fetch(profileUrl(profile.id) + "/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.value.trim(), settings }),
+    });
+    const message = document.getElementById("profile-msg");
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      message.textContent = body.error || "The profile could not be saved (HTTP " + response.status + ").";
+      return;
+    }
+    message.textContent = "";
+    editingProfile = null;
+    await loadProfiles();
+    render();
+  });
+  return form;
+}
+
+let editRequest = 0;
+async function editProfile(id) {
+  const mine = ++editRequest;
+  const response = await fetch(profileUrl(id), { cache: "no-store" });
+  // An answer to an earlier Edit click must not replace the form opened since.
+  if (mine !== editRequest) return;
+  if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded."; return; }
+  const loaded = await response.json();
+  if (mine !== editRequest) return;
+  editingProfile = loaded;
+  document.getElementById("profiles").replaceChildren();
+  render();
+}
+
+function drawProfiles() {
+  const box = document.getElementById("profiles");
+  const card = document.getElementById("profiles-card");
+  card.hidden = !isAdmin();
+  document.getElementById("profiles-empty").hidden = profiles.length > 0;
+  // A redraw every few seconds must not throw away what the admin typed, even after the focus left a field.
+  if (editingProfile && box.querySelector("form")) return;
+  box.replaceChildren(...profiles.map((profile) => {
+    const open = editingProfile && editingProfile.id === profile.id;
+    const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
+    const about = [users.length ? "default of " + users.join(", ") : "not a default"];
+    if (profile.updated_at) about.push("changed " + new Date(profile.updated_at).toLocaleString());
+    if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) about.push("same name as another profile");
+    // The whole row is the button: the arrow shows it opens, and opening it again closes it.
+    const row = el("button", "btn profile-row");
+    row.type = "button";
+    row.setAttribute("aria-expanded", String(!!open));
+    row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" · ")));
+    row.addEventListener("click", () => {
+      if (open) { editRequest += 1; editingProfile = null; render(); } else editProfile(profile.id);
+    });
+    if (!open) return row;
+    const wrap = el("div", "stack");
+    wrap.append(row, profileForm(editingProfile));
+    return wrap;
+  }));
+}
+
+function contestCard(contest) {
+  const card = el("div", "card well stack");
+  const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
+  const head = el("div", "row");
+  head.appendChild(el("h3", "", contest.name));
+  head.appendChild(el("span", "muted", members.length + " sticks, " + members.filter((s) => s.online).length + " online"));
+  head.appendChild(el("span", "grow"));
+  if (isAdmin()) {
+    const del = el("button", "btn sm", "Delete contest");
+    del.type = "button";
+    del.addEventListener("click", async () => {
+      await fetch(contestUrl(contest.name), { method: "DELETE" });
+      await loadContests();
+      render();
+    });
+    head.appendChild(del);
+  }
+  card.appendChild(head);
+  const known = profiles.find((p) => p.id === contest.default_profile_id);
+  if (isAdmin()) {
+    const pick = el("select", "input");
+    pick.setAttribute("aria-label", "Default profile");
+    pick.appendChild(new Option("No default profile", ""));
+    for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
+    pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
+    card.appendChild(pick);
+  } else if (contest.default_profile_id) {
+    card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
+  }
+  let list = el("p", "muted", "No sticks yet. Set this name as the contest when you write a stick.");
+  if (members.length) {
+    list = el("ul", "chiplist");
+    for (const s of members) {
+      const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
+      item.appendChild(statusPill(s));
+      list.appendChild(item);
+    }
+  }
+  card.appendChild(list);
+  for (const round of contest.rounds) {
+    const row = el("div", "stack");
+    const top = el("div", "row");
+    top.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
+    if (isAdmin()) {
+      const drop = el("button", "btn sm", "Remove round");
+      drop.type = "button";
+      drop.addEventListener("click", () => saveContest(contest.name, (c) => c && ({ ...c, rounds: c.rounds.filter((r) => !(r.judge === round.judge && r.round_id === round.round_id)) })));
+      top.appendChild(drop);
+    }
+    row.appendChild(top);
+    row.appendChild(contestPanel(round.round_id, round.judge));
+    card.appendChild(row);
+  }
+  if (isAdmin()) {
+    const form = el("form", "row");
+    const judge = el("select", "input");
+    for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
+    const id = el("input", "input");
+    id.type = "number";
+    id.min = "1";
+    id.required = true;
+    id.placeholder = "Round number";
+    id.setAttribute("aria-label", "Round number");
+    const add = el("button", "btn sm", "Add round");
+    form.append(judge, id, add);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const added = { judge: judge.value, round_id: Number(id.value) };
+      saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
+    });
+    card.appendChild(form);
+  }
+  return card;
+}
+
+// The overview: one card for each page, each with its numbers, each a link to the page.
+function drawOverview() {
+  const live = sticks.filter((s) => !isInactive(s));
+  const tile = (href, title, big, note) => {
+    const a = el("a", "card well stack");
+    a.href = href;
+    a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
+    return a;
+  };
+  const tiles = [
+    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline"),
+    tile("/contests", "Contests", String(contests.length), contests.reduce((n, c) => n + c.rounds.length, 0) + " judge rounds"),
+  ];
+  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
+  document.getElementById("overview-tiles").replaceChildren(...tiles);
+}
+
+function drawContests() {
+  const box = document.getElementById("contests");
+  // A redraw every few seconds must not throw away what the admin is typing.
+  const active = document.activeElement;
+  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
+  box.replaceChildren(...contests.map(contestCard));
+  document.getElementById("contest-form").hidden = !isAdmin();
+  document.getElementById("contests-card").hidden = !contests.length && !isAdmin();
+}
+
+document.getElementById("contest-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("contest-name");
+  // Sent as typed: the Hub refuses spaces around a name and says so.
+  const name = input.value;
+  // The same PUT replaces a contest, so a name already used must not send an empty one over it.
+  if (contests.some((c) => c.name === name)) {
+    document.getElementById("contest-msg").textContent = "There is already a contest with this name.";
+    return;
+  }
+  // The name stays in the box when the contest was not saved.
+  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] }) && input.value === name) input.value = "";
+});
+
+// Escape closes an open confirmation in the stick details or people list and restores focus.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (confirmingMember && document.getElementById("members").contains(document.activeElement)) {
+    const was = confirmingMember;
+    confirmingMember = null;
+    event.preventDefault();
+    drawPeople("people:m-" + was);
+    return;
+  }
+  if (!document.getElementById("detail").contains(document.activeElement)) return;
+  const stick = sticks.find((s) => s.stick_id === selected);
+  if (!stick) return;
+  const draft = draftOf(stick);
+  let back = null;
+  if (draft.action) { back = "act:" + draft.action; draft.action = null; }
+  else if (draft.archiving) { back = "act:archive"; draft.archiving = false; }
+  else if (confirmingDelete.has(stick.stick_id)) { back = "act:delete"; confirmingDelete.delete(stick.stick_id); }
+  if (back) { event.preventDefault(); render(back); }
+});
+
+function drawSticks() {
+  const body = document.getElementById("rows");
+  body.replaceChildren();
+  const counts = { all: 0, online: 0, offline: 0, attn: 0, new: 0, archived: 0 };
+  for (const stick of sticks) {
+    if (isInactive(stick)) { counts.archived += 1; continue; }
+    counts.all += 1;
+    if (stick.online) counts.online += 1;
+    if (isOffline(stick)) counts.offline += 1;
+    if (needsLook(stick)) counts.attn += 1;
+    if (neverSeen(stick)) counts.new += 1;
+  }
+  document.getElementById("n-online").textContent = counts.online;
+  document.getElementById("n-of").textContent = "of " + counts.all + " online";
+  document.getElementById("hero-note").textContent = counts.all === 0
+    ? "No sticks yet."
+    : [
+      counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
+      counts.offline ? counts.offline + " offline" : "",
+      counts.new ? counts.new + " not activated" : "",
+    ].filter(Boolean).join(" · ");
+  for (const name of ["all", "attn", "offline", "new", "archived"]) {
+    document.getElementById("c-" + name).textContent = counts[name];
+  }
+  const navCount = document.getElementById("nav-count");
+  navCount.hidden = counts.attn === 0;
+  navCount.textContent = counts.attn;
+  navCount.setAttribute("aria-label", counts.attn + " need a look");
+
+  const list = document.getElementById("attn-list");
+  list.replaceChildren();
+  const problems = sticks.filter(needsLook).sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  list.hidden = problems.length === 0;
+  for (const stick of problems) {
+    const issue = issuesOf(stick)[0];
+    const item = el("div", "attn" + (issue.bad ? " bad" : ""));
+    item.appendChild(icon(ICON_WARN));
+    const why = el("div", "why");
+    why.appendChild(el("b", "", teamName(stick) + ": " + issue.text));
+    why.appendChild(el("span", "", issue.fix));
+    item.appendChild(why);
+    const view = act("View", "view-" + stick.stick_id, () => selectStick(stick.stick_id));
+    view.setAttribute("aria-label", "View " + teamName(stick));
+    item.appendChild(view);
+    list.appendChild(item);
+  }
+
+  const shown = sticks.filter(matches).sort((a, b) =>
+    rank(a) - rank(b) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  for (const stick of shown) {
+    const row = el("tr", (needsLook(stick) ? "flag " : "") + (stick.stick_id === selected ? "sel" : ""));
+    const team = cell(row, "");
+    const pick = el("button", "rowbtn", teamName(stick));
+    pick.type = "button";
+    pick.dataset.key = "row:" + stick.stick_id;
+    pick.setAttribute("aria-label", "Show details for " + teamName(stick));
+    if (stick.stick_id === selected) pick.setAttribute("aria-current", "true");
+    // The whole row opens the details; the button stays for the keyboard and screen readers.
+    row.addEventListener("click", () => selectStick(stick.stick_id));
+    team.appendChild(pick);
+    team.appendChild(el("span", "sub", [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : stick.site].filter(Boolean).join(" · ")));
+    cell(row, "").appendChild(statusPill(stick));
+    cell(row, stick.current_user ?? "", stick.current_user ? "" : "muted");
+    cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "muted");
+    body.appendChild(row);
+  }
+  const empty = document.getElementById("empty");
+  empty.hidden = shown.length > 0;
+  empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet.";
+
+  if (currentPage() !== "sticks" && currentPage() !== "overview") return;
+  const current = sticks.find((s) => s.stick_id === selected);
+  detailPanel(current);
+}
+
+function currentPage() {
+  if (location.pathname === "/forge/connect" || location.pathname === "/code") return "forge";
+  if (location.pathname === "/download/image") return "downloads";
+  if (location.pathname === "/people") return "people";
+  if (location.pathname === "/sticks") return "sticks";
+  if (location.pathname === "/contests") return "contests";
+  if (location.pathname === "/profiles") return "profiles";
+  return "overview";
+}
+
+// The pages that show the organization's sticks, contests and profiles.
+const DATA_PAGES = new Set(["overview", "sticks", "contests", "profiles"]);
+
+// The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
+function currentForgeAsk() {
+  return location.pathname === "/forge/connect" || location.pathname === "/code" ? new URLSearchParams(location.search) : null;
+}
+const imageStatus = document.getElementById("image-download-status");
+const imageRetry = document.getElementById("image-download-retry");
+const imageOlder = document.getElementById("image-older");
+const imageList = document.getElementById("image-download-list");
+const imageOlderList = document.getElementById("image-older-list");
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+let downloadsLoaded = false;
+
+// What organizers call each Linux; a family not listed shows its own name capitalised.
+const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
+const isDevBuild = (image) => image.version.includes("-");
+
+// The version may end in a build date: keeper-os-0.3.0-dev.20261130.2 was built on 30 Nov 2026.
+function imageDate(image) {
+  const m = /(?:^|[-.])(20\d\d)(\d\d)(\d\d)(?:[-.]|$)/.exec(image.version);
+  if (!m) return "";
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+function imageItem(image) {
+  const item = el("section", "card");
+  const linux = LINUX_NAMES[image.family] || image.family.charAt(0).toUpperCase() + image.family.slice(1);
+  const recommended = image.latest && !isDevBuild(image);
+  const head = el("div", "row");
+  head.appendChild(el("h2", "", "Keeper OS " + image.version));
+  if (recommended) head.appendChild(el("span", "pill on", "Recommended"));
+  if (isDevBuild(image)) head.appendChild(el("span", "pill warn", "Development build"));
+  head.appendChild(el("span", "grow"));
+  head.appendChild(link("Download · " + bytesText(image.size), image.url)).className = "btn" + (recommended ? " pri" : "");
+  item.appendChild(head);
+  item.appendChild(el("p", "muted", [linux, image.profile, imageDate(image)].filter(Boolean).join(" · ")));
+  const more = el("details");
+  more.appendChild(el("summary", "", "Details"));
+  more.appendChild(el("p", "muted", "File: " + (image.filename || image.id) + " · SHA-256 " + image.sha256));
+  if (image.source_offer_url) {
+    const offer = el("p", "muted", "Keeper OS includes free software. You can ask for its source code. ");
+    offer.appendChild(link("Read the offer", image.source_offer_url));
+    more.appendChild(offer);
+  }
+  item.appendChild(more);
+  return item;
+}
+
+async function loadImageDownloads() {
+  imageRetry.hidden = true;
+  imageStatus.textContent = "Loading images…";
+  try {
+    const result = await call("GET", "/api/v1/images");
+    if (result.status === 401) { downloadsLoaded = false; location.reload(); return; }
+    const images = result.data?.images;
+    if (!result.ok || !Array.isArray(images)) throw new Error("No image list");
+    downloadsLoaded = true;
+    imageStatus.textContent = images.length ? "" : "No Keeper OS images are available yet.";
+    const newest = images.filter((image) => image.latest);
+    const older = images.filter((image) => !image.latest);
+    imageList.replaceChildren(...newest.map(imageItem));
+    imageOlderList.replaceChildren(...older.map(imageItem));
+    document.getElementById("image-older-summary").textContent = "Older versions (" + older.length + ")";
+    imageOlder.hidden = older.length === 0;
+  } catch (error) {
+    downloadsLoaded = false;
+    imageStatus.textContent = "Keeper OS images are unavailable right now.";
+    imageRetry.hidden = false;
+  }
+}
+
+imageRetry.addEventListener("click", loadImageDownloads);
+
+// Keeper Forge opens /forge/connect?code=K7QM-42XP: the code it shows on its own screen. The older
+// /forge/connect?port=..&state=.. still works for a Forge that has not been updated.
+function forgeCodeInfo(forgeAsk) {
+  const pairingCode = forgeAsk ? (forgeAsk.get("code") || "").toUpperCase() : "";
+  const validPairingCode = /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/.test(pairingCode);
+  return { pairingCode, validPairingCode };
+}
+let forgeCompleted = false;
+
+function showForge(email, orgs) {
+  if (forgeCompleted) return;
+  const forgeAsk = currentForgeAsk();
+  const { pairingCode, validPairingCode } = forgeCodeInfo(forgeAsk);
+  document.getElementById("forge-who").textContent = email;
+  const orgLabel = orgs.length === 1
+    ? orgs[0].name
+    : orgs.length === 0
+      ? "None yet"
+      : orgs.map((o) => o.name).join(", ");
+  document.getElementById("forge-org").textContent = orgLabel;
+  const typing = location.pathname === "/code" && !forgeAsk.has("code");
+  const pairing = !!forgeAsk && forgeAsk.has("code");
+  document.getElementById("forge-code-form").hidden = !typing;
+  for (const id of ["forge-who", "forge-org"]) document.getElementById(id).closest("dl").hidden = typing;
+  document.getElementById("forge-yes").hidden = typing;
+  document.getElementById("forge-no").hidden = typing;
+  if (typing) { document.getElementById("forge-result").hidden = true; return; }
+  document.getElementById("forge-no").hidden = false;
+  document.getElementById("forge-code-box").hidden = !pairing;
+  if (pairing) document.getElementById("forge-code").textContent = pairingCode;
+  const yes = document.getElementById("forge-yes");
+  yes.textContent = pairing ? "Yes, connect Forge" : "Connect Keeper Forge";
+  document.getElementById("forge-no").textContent = pairing ? "It is not my code" : "Cancel";
+  if (pairing && !validPairingCode) {
+    forgeMessage("bad", "This link has no valid code. Start the sign-in again in Keeper Forge.");
+    yes.disabled = true;
+  } else if (orgs.length === 0) {
+    forgeMessage("bad", "You are not a member of any organization yet. Ask an owner to add you before connecting Keeper Forge.");
+    yes.disabled = true;
+  } else if (orgs.length > 1) {
+    forgeMessage("bad", "Keeper Forge requires an account with one organization. This account belongs to " + orgs.length + " (" + orgs.map((o) => o.name).join(", ") + "). Sign in with an account that belongs to a single organization.");
+    yes.disabled = true;
+  } else {
+    document.getElementById("forge-result").hidden = true;
+    yes.disabled = false;
+  }
+}
+
+document.getElementById("forge-code-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const typed = document.getElementById("forge-code-input").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (typed.length !== 8) { forgeMessage("bad", "The code has 8 letters and digits, like K7QM-42XP."); return; }
+  location.assign("/code?code=" + typed.slice(0, 4) + "-" + typed.slice(4));
+});
+
+function forgeMessage(kind, text) {
+  const result = document.getElementById("forge-result");
+  result.hidden = false;
+  result.className = "banner " + kind;
+  result.textContent = text;
+}
+
+function forgeDone(text) {
+  forgeCompleted = true;
+  forgeMessage("ok", text);
+  document.getElementById("forge-yes").hidden = true;
+  document.getElementById("forge-no").hidden = true;
+}
+
+async function answerPairing(approve) {
+  const { pairingCode } = forgeCodeInfo(currentForgeAsk());
+  const response = await fetch("/api/v1/forge/pairings/answer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: pairingCode, approve }),
+  });
+  if (response.ok) return true;
+  document.getElementById("forge-yes").disabled = false;
+  forgeMessage("bad", response.status === 429 ? "Too many tries. Wait a few minutes, then start again in Keeper Forge."
+    : "That code is not waiting any more. Start the sign-in again in Keeper Forge.");
+  return false;
+}
+
+document.getElementById("forge-no").addEventListener("click", async () => {
+  const forgeAsk = currentForgeAsk();
+  if (!forgeAsk || !forgeAsk.has("code")) { location.assign("/"); return; }
+  const { validPairingCode } = forgeCodeInfo(forgeAsk);
+  document.getElementById("forge-yes").disabled = true;
+  try { if (await answerPairing(false)) forgeDone("Not connected. If you did not start this, you can close the tab."); }
+  catch (error) {
+    // An invalid code stays unanswerable; a valid one can still be approved after a network failure.
+    document.getElementById("forge-yes").disabled = !validPairingCode;
+    forgeMessage("bad", "Could not reach the Hub. Check the connection and try again.");
+  }
+});
+
+document.getElementById("forge-yes").addEventListener("click", async () => {
+  const forgeAsk = currentForgeAsk();
+  const button = document.getElementById("forge-yes");
+  const fail = (text) => { forgeMessage("bad", text); button.disabled = false; };
+  button.disabled = true;
+  if (forgeAsk && forgeAsk.has("code")) {
+    try { if (await answerPairing(true)) forgeDone("Keeper Forge is connected. You can close this tab; Keeper Forge carries on by itself within a few seconds."); }
+    catch (error) { fail("Could not reach the Hub. Check the connection and try again."); }
+    return;
+  }
+  let response;
+  try {
+    response = await fetch("/api/v1/forge/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port: Number(forgeAsk.get("port")), state: forgeAsk.get("state") || "" }),
+    });
+  } catch (error) { fail("Could not reach the Hub. Check the connection and try again."); return; }
+  if (!response.ok) { fail("That request did not come from Keeper Forge. Start the sign-in again in Keeper Forge."); return; }
+  const { redirect } = await response.json();
+  forgeDone("Connected. You can close this tab and go back to Keeper Forge.");
+  location.assign(redirect);
+});
+
+// One view at a time. Pages without the sidebar (log in, Keeper Forge) have the bar on top instead.
+let view = null;
+function show(next) {
+  view = next;
+  const inApp = next !== "login" && next !== "forge";
+  document.getElementById("login").hidden = next !== "login";
+  document.getElementById("forge").hidden = next !== "forge";
+  for (const name of ["overview", "sticks", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
+  document.getElementById("view-people").hidden = next !== "people";
+  document.getElementById("view-downloads").hidden = next !== "downloads";
+  document.getElementById("side").hidden = !inApp;
+  document.getElementById("topline").hidden = inApp;
+  document.getElementById("main").classList.toggle("stage", !inApp);
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+    const link = document.getElementById(id);
+    if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+  }
+  document.getElementById("tb-title").textContent = "Keeper Hub - " + TITLES[next];
+  document.title = TITLES[next] + " · Keeper Hub";
+}
+
+const RANK = { owner: 3, admin: 2, viewer: 1 };
+const rolesBelow = (role) => Object.keys(RANK).filter((r) => RANK[r] < RANK[role]);
+const ROLE_TEXT = { owner: "Full control, including people.", admin: "Manages sticks and invites people.", viewer: "Can look at sticks. Cannot change anything." };
+const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+let inviteToken = null;
+let myRole = null;
+let myEmail = null;
+let noticeTimer = null;
+let confirmingMember = null;
+let peopleData = null;
+
+async function call(method, path, body) {
+  const response = await fetch(path, {
+    method,
+    cache: "no-store",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await response.json(); } catch (error) { /* no body, or not JSON */ }
+  return { ok: response.ok, status: response.status, data };
+}
+
+function notice(text, good) {
+  const box = document.getElementById("notice");
+  box.textContent = text;
+  box.className = "banner " + (good ? "ok" : "bad");
+  box.style.display = "flex";
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { box.style.display = "none"; }, 20000);
+}
+
+function say2(id, text, good) {
+  const box = document.getElementById(id);
+  box.textContent = text;
+  box.className = "form-msg" + (good ? "" : " bad");
+}
+
+function actionButton(label, what, onClick, key) {
+  const button = el("button", "btn sm" + (/^(Remove|Leave|Cancel|Confirm)/.test(label) ? " danger" : ""), label);
+  button.type = "button";
+  button.dataset.key = "people:" + key;
+  button.setAttribute("aria-label", label.replace("…", "") + " " + what);
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function drawPeople(goto) {
+  if (!peopleData) return;
+  const { base, members, invitations, roles } = peopleData;
+  if (confirmingMember && !members.some((m) => m.user_id === confirmingMember)) confirmingMember = null;
+  keepFocus(() => {
+    const choices = document.getElementById("invite-roles");
+    if (choices.dataset.roles !== roles.join()) {
+      choices.dataset.roles = roles.join();
+      choices.replaceChildren(choices.firstElementChild, ...roles.map((r, at) => {
+        const card = el("label", "role");
+        const radio = el("input");
+        radio.type = "radio";
+        radio.name = "invite-role";
+        radio.value = r;
+        radio.checked = at === 0;
+        card.appendChild(radio);
+        card.appendChild(el("b", "", capital(r)));
+        card.appendChild(el("span", "", ROLE_TEXT[r]));
+        return card;
+      }));
+    }
+
+    document.getElementById("mem-count").textContent = members.length;
+    const memberRows = document.getElementById("members");
+    memberRows.replaceChildren();
+    for (const member of members) {
+      const row = el("li");
+      const text = el("div");
+      text.appendChild(el("b", "", member.email));
+      const own = member.email === myEmail;
+      if (own) { text.appendChild(document.createTextNode(" ")); text.appendChild(el("span", "pill new", "You")); }
+      row.appendChild(text);
+      row.appendChild(el("span", "muted", capital(member.role)));
+      if (own || RANK[myRole] > RANK[member.role]) {
+        if (confirmingMember === member.user_id) {
+          const ask = el("div", "cmd-confirm");
+          const qId = "member-q-" + member.user_id;
+          const question = el("p", "bad", own ? "Leave this organization?" : "Remove " + member.email + "?");
+          question.id = qId;
+          ask.appendChild(question);
+          const buttons = el("div", "cmd-bar");
+          const yes = actionButton("Confirm", member.email, async () => {
+            confirmingMember = null;
+            const result = await call("DELETE", base + "/members/" + encodeURIComponent(member.user_id));
+            if (!result.ok) say2("people-msg", (result.data && result.data.error) || "That did not work.", false);
+            await refresh();
+          }, "m-yes-" + member.user_id);
+          const no = el("button", "btn sm", "Cancel");
+          no.type = "button";
+          no.dataset.key = "people:m-no-" + member.user_id;
+          no.addEventListener("click", () => { confirmingMember = null; drawPeople("people:m-" + member.user_id); });
+          for (const b of [yes, no]) b.setAttribute("aria-describedby", qId);
+          buttons.appendChild(yes);
+          buttons.appendChild(no);
+          ask.appendChild(buttons);
+          row.appendChild(ask);
+        } else {
+          row.appendChild(actionButton(own ? "Leave…" : "Remove…", member.email, () => {
+            confirmingMember = member.user_id;
+            drawPeople("people:m-no-" + member.user_id);
+          }, "m-" + member.user_id));
+        }
+      }
+      memberRows.appendChild(row);
+    }
+
+    const inviteRows = document.getElementById("invitations");
+    inviteRows.replaceChildren();
+    for (const invitation of invitations) {
+      const row = el("li");
+      const text = el("div");
+      text.appendChild(el("b", "", invitation.email));
+      text.appendChild(el("div", "hint", capital(invitation.role) + " · expires " + new Date(invitation.expires_at).toLocaleString()));
+      row.appendChild(text);
+      if (RANK[myRole] > RANK[invitation.role]) {
+        row.appendChild(actionButton("Send again", invitation.email, async () => {
+          const result = await call("POST", base + "/invitations", { email: invitation.email, role: invitation.role });
+          say2("people-msg", result.ok ? "If that address can join, a new link is on its way to " + invitation.email + "." : (result.data && result.data.error) || "That did not work.", result.ok);
+        }, "s-" + invitation.id));
+        row.appendChild(actionButton("Cancel invitation", invitation.email, async () => {
+          const result = await call("DELETE", base + "/invitations/" + encodeURIComponent(invitation.id));
+          if (!result.ok) say2("people-msg", (result.data && result.data.error) || "That did not work.", false);
+          await loadPeople();
+        }, "c-" + invitation.id));
+      }
+      inviteRows.appendChild(row);
+    }
+    document.getElementById("no-invitations").hidden = invitations.length > 0;
+  }, goto);
+}
+
+async function loadPeople() {
+  const admin = myRole === "owner" || myRole === "admin";
+  document.getElementById("people").hidden = !admin;
+  document.getElementById("people-denied").hidden = admin;
+  if (!admin || !org) { peopleData = null; return; }
+  const requestedOrg = org;
+  const roles = rolesBelow(myRole).reverse();
+  const base = "/api/v1/orgs/" + encodeURIComponent(org);
+  const [members, invitations] = await Promise.all([call("GET", base + "/members"), call("GET", base + "/invitations")]);
+  if (org !== requestedOrg) return;
+  if (!members.ok || !invitations.ok) {
+    say2("people-msg", "The people list could not be loaded. It will try again.", false);
+    return;
+  }
+  peopleData = { base, members: members.data, invitations: invitations.data, roles };
+  drawPeople();
+}
+
+async function loadStaff(isStaff) {
+  const panel = document.getElementById("staff");
+  panel.hidden = !isStaff;
+  if (!isStaff) return;
+  const result = await call("GET", "/api/v1/staff/organizations");
+  if (!result.ok) return;
+  const rows = document.getElementById("all-orgs");
+  rows.replaceChildren();
+  for (const entry of result.data) {
+    const row = el("li");
+    row.appendChild(document.createTextNode(entry.name));
+    row.appendChild(el("span", "grow"));
+    row.appendChild(el("span", "muted mono", entry.slug));
+    rows.appendChild(row);
+  }
+  document.getElementById("orgs-summary").textContent = result.data.length + (result.data.length === 1 ? " existing organization" : " existing organizations");
+}
+
+let navGen = 0;
+let refreshFailed = false;
+// When the stick list on the page was received.
+let listedAt = null;
+
+function showProblem(problem, text) {
+  // Rebuilt only when the words change, so a screen reader is not told again every few seconds.
+  if (problem.dataset.said !== text || !problem.querySelector("button")) {
+    problem.dataset.said = text;
+    const retry = el("button", "btn sm", "Retry");
+    retry.type = "button";
+    retry.addEventListener("click", () => refresh());
+    problem.replaceChildren(el("span", "", text), retry);
+  }
+  problem.style.display = "flex";
+}
+
+async function refresh() {
+  const problem = document.getElementById("problem");
+  const myGen = navGen;
+  const page = currentPage();
+  try {
+    let me = await fetch("/api/v1/me", { cache: "no-store" });
+    if (myGen !== navGen) return;
+    if (me.status === 401) {
+      refreshFailed = false;
+      downloadsLoaded = false;
+      peopleData = null;
+      confirmingMember = null;
+      show("login");
+      problem.style.display = "none";
+      return;
+    }
+    if (me.ok && inviteToken) {
+      const token = inviteToken;
+      inviteToken = null;
+      const result = await call("POST", "/api/v1/invitations/accept", { token });
+      if (result.ok) {
+        org = result.data.organization.slug;
+        notice("You joined " + result.data.organization.name + " as " + result.data.role + ".", true);
+      } else {
+        notice((result.data && result.data.error) || "That invitation did not work.", false);
+      }
+      me = await fetch("/api/v1/me", { cache: "no-store" });
+      if (myGen !== navGen) return;
+    }
+    if (!me.ok) throw new Error("HTTP " + me.status);
+    const account = await me.json();
+    if (myGen !== navGen) return;
+    const orgs = account.organizations;
+    const select = document.getElementById("org");
+    if (!orgs.some((o) => o.slug === org)) org = orgs.length ? orgs[0].slug : null;
+    if (select.options.length !== orgs.length) {
+      select.replaceChildren(...orgs.map((o) => new Option(o.name, o.slug)));
+    }
+    select.value = org || "";
+    select.hidden = orgs.length < 2;
+    const current = orgs.find((o) => o.slug === org);
+    myRole = current ? current.role : null;
+    myEmail = account.email;
+    document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
+    document.getElementById("org-name").hidden = orgs.length > 1;
+    const who = account.email + (current ? " · " + capital(current.role) : "");
+    document.getElementById("who-name").textContent = who;
+    document.getElementById("who-name").title = who;
+    document.getElementById("nav-people").hidden = !(myRole === "owner" || myRole === "admin" || account.staff === true);
+    document.getElementById("nav-profiles").hidden = !isAdmin();
+    show(page);
+    if (page === "forge") {
+      refreshFailed = false;
+      problem.style.display = "none";
+      showForge(account.email, orgs);
+      return;
+    }
+    if (page === "downloads") {
+      refreshFailed = false;
+      problem.style.display = "none";
+      if (!downloadsLoaded) await loadImageDownloads();
+      return;
+    }
+    if (page === "people") {
+      await loadStaff(account.staff === true);
+      if (myGen !== navGen) return;
+    }
+    if (!org) {
+      refreshFailed = false;
+      sticks = [];
+      if (DATA_PAGES.has(page)) render();
+      if (page === "people") await loadPeople();
+      if (myGen !== navGen) return;
+      problem.textContent = "You are not a member of any organization yet. Ask an owner to add you.";
+      problem.style.display = "flex";
+      return;
+    }
+    if (page === "people") {
+      await loadPeople();
+      if (myGen !== navGen) return;
+      refreshFailed = false;
+      problem.style.display = "none";
+      return;
+    }
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
+    if (myGen !== navGen) return;
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    sticks = await response.json();
+    if (myGen !== navGen) return;
+    listedAt = new Date();
+    // Marked loaded only when both answered, so a failure is tried again by the next refresh.
+    if (!contestsLoaded) {
+      const asked = org;
+      const loaded = (await loadProfiles()) && (await loadContests());
+      // An organization switched meanwhile has its own load to make.
+      if (asked === org) contestsLoaded = loaded;
+    }
+    refreshFailed = false;
+    render();
+    document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
+    problem.style.display = "none";
+  } catch (error) {
+    if (myGen !== navGen) return;
+    refreshFailed = true;
+    const what = /^HTTP \d+$/.test(error.message) ? "The Hub answered with an error (" + error.message + ")." : "The Hub cannot be reached.";
+    const list = listedAt ? "The list below was received at " + listedAt.toLocaleTimeString() + "." : "No list has been received yet.";
+    showProblem(problem, what + " " + (DATA_PAGES.has(page) ? list : "This page tries again by itself."));
+    if (page === "sticks" && !listedAt) document.getElementById("empty").hidden = true;
+  }
+}
+
+document.getElementById("org").addEventListener("change", (event) => {
+  org = event.target.value;
+  contests = [];
+  profiles = [];
+  editingProfile = null;
+  contestsLoaded = false;
+  confirmingMember = null;
+  peopleData = null;
+  listedAt = null;
+  sticks = [];
+  navGen += 1;
+  refresh();
+});
+
+const MODES = {
+  login: { title: "Welcome back", intro: "Sign in to your Keeper Hub account.", email: true, pass: "Password", autocomplete: "current-password", button: "Log in", path: "/api/v1/login" },
+  register: { title: "Create an account", intro: "Confirm your email, then ask an owner to add you.", email: true, pass: "Password", help: "At least 12 characters.", autocomplete: "new-password", button: "Create account", path: "/api/v1/register", done: "Check your email for the link." },
+  forgot: { title: "Reset your password", intro: "We email a one-hour reset link.", email: true, pass: null, button: "Send reset link", path: "/api/v1/password-reset", done: "Check your email. If that address has an account, a link is on its way." },
+  reset: { title: "Choose a new password", intro: "Enter a new password for your account.", email: false, pass: "New password", help: "At least 12 characters.", autocomplete: "new-password", button: "Change password", path: "/api/v1/password-reset/confirm", done: "Password changed. Log in with it." },
+};
+let mode = "login";
+let resetToken = null;
+
+function say(text, good) {
+  const message = document.getElementById("login-error");
+  message.textContent = text;
+  message.hidden = !text;
+  message.className = "banner " + (good ? "ok" : "bad");
+}
+
+function setMode(next) {
+  mode = next;
+  const m = MODES[next];
+  document.getElementById("login-title").textContent = m.title;
+  document.getElementById("login-intro").textContent = m.intro;
+  document.getElementById("email-row").hidden = !m.email;
+  document.getElementById("user").required = m.email;
+  document.getElementById("pass-row").hidden = m.pass === null;
+  document.getElementById("pass").required = m.pass !== null;
+  if (m.pass) {
+    document.getElementById("pass-label").textContent = m.pass;
+    document.getElementById("pass").autocomplete = m.autocomplete;
+    const help = document.getElementById("pass-help");
+    help.hidden = !m.help;
+    help.textContent = m.help || "";
+  }
+  setPasswordShown(false);
+  document.getElementById("login-submit").textContent = m.button;
+  document.getElementById("to-forgot").hidden = next !== "login";
+  document.getElementById("new-here").hidden = next !== "login";
+  document.getElementById("to-login").hidden = next === "login";
+  say("", false);
+}
+
+function setPasswordShown(shown) {
+  document.getElementById("pass").type = shown ? "text" : "password";
+  const toggle = document.getElementById("pw-toggle");
+  toggle.textContent = shown ? "Hide" : "Show";
+  toggle.setAttribute("aria-pressed", String(shown));
+}
+
+document.getElementById("pw-toggle").addEventListener("click", () => setPasswordShown(document.getElementById("pass").type === "password"));
+
+for (const [id, target] of [["to-register", "register"], ["to-forgot", "forgot"], ["to-login", "login"]]) {
+  document.getElementById(id).addEventListener("click", (event) => { event.preventDefault(); setMode(target); });
+}
+
+document.getElementById("login").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const m = MODES[mode];
+  say("", false);
+  const email = document.getElementById("user").value.trim();
+  const password = document.getElementById("pass").value;
+  // Said next to the form, in words that say what to do, before anything is sent.
+  if (m.email && !/^[^@\s]+@[^@\s]+$/.test(email)) { say("Type your email address, like name@school.example.", false); document.getElementById("user").focus(); return; }
+  if (m.pass !== null && !password) { say("Type your password.", false); document.getElementById("pass").focus(); return; }
+  const body = mode === "forgot" ? { email }
+    : mode === "reset" ? { token: resetToken, password }
+    : { email, password };
+  const submit = document.getElementById("login-submit");
+  submit.disabled = true;
+  let response;
+  try {
+    response = await fetch(m.path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch (error) {
+    submit.disabled = false;
+    say("Could not reach the Hub. Check the connection and try again.", false);
+    return;
+  }
+  submit.disabled = false;
+  document.getElementById("pass").value = "";
+  if (mode === "login" && response.ok) { await refresh(); return; }
+  if (response.ok) {
+    const done = m.done;
+    if (mode === "reset") { resetToken = null; setMode("login"); }
+    say(done, true);
+    return;
+  }
+  const generic = "That did not work. Try again in a moment.";
+  let said = generic;
+  try {
+    // The Hub answers plain text when it cannot reach its database (503): show that instead of a guess.
+    // Plain text is read as text first, because a bare word such as "Failed" is not JSON but "42" would be.
+    if ((response.headers.get("content-type") || "").toLowerCase().startsWith("text/plain")) said = (await response.text()).trim() || generic;
+    else said = (await response.json()).error || generic;
+  } catch (error) { /* the body could not be read or is not what was expected: keep the generic message */ }
+  say(said, false);
+});
+
+document.getElementById("invite-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const email = document.getElementById("invite-email").value;
+  const chosen = document.querySelector("input[name='invite-role']:checked");
+  say2("invite-msg", "", true);
+  if (!chosen) { say2("invite-msg", "Choose what they can do.", false); return; }
+  try {
+    const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/invitations", { email, role: chosen.value });
+    if (result.ok) {
+      document.getElementById("invite-email").value = "";
+      say2("invite-msg", "If that address can join, a link is on its way to " + email + ".", true);
+      await loadPeople();
+    } else {
+      say2("invite-msg", (result.data && result.data.error) || "That did not work.", false);
+    }
+  } catch (error) { say2("invite-msg", "Could not reach the Hub.", false); }
+});
+
+document.getElementById("staff-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = {
+    slug: document.getElementById("staff-slug").value,
+    name: document.getElementById("staff-name").value,
+    owner_email: document.getElementById("staff-owner").value,
+  };
+  say2("staff-msg", "", true);
+  try {
+    const result = await call("POST", "/api/v1/staff/organizations", body);
+    if (result.ok) {
+      for (const id of ["staff-slug", "staff-name", "staff-owner"]) document.getElementById(id).value = "";
+      say2("staff-msg", "Made. The owner got a link by mail.", true);
+      await loadStaff(true);
+    } else {
+      say2("staff-msg", (result.data && result.data.error) || "That did not work.", false);
+    }
+  } catch (error) { say2("staff-msg", "Could not reach the Hub.", false); }
+});
+
+document.getElementById("logout").addEventListener("click", async () => {
+  try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
+  await refresh();
+});
+
+// A link from a mail carries its token after the #, so it never reaches a server log, and a mail
+// scanner that fetches the page does not use the link up.
+async function openedFromMail() {
+  const [kind, token] = location.hash.slice(1).split("=");
+  if (kind !== "verify" && kind !== "reset" && kind !== "invite") return;
+  history.replaceState(null, "", location.pathname);
+  if (kind === "invite") {
+    // Used once the browser has a session: right away if there is one, otherwise after the login.
+    inviteToken = token;
+    setMode("login");
+    say("Log in, or create an account, with the address the invitation was sent to.", true);
+    return;
+  }
+  if (kind === "reset") {
+    // The form only shows to someone who is logged out, so end this browser's session first.
+    try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
+    resetToken = token;
+    setMode("reset");
+    return;
+  }
+  try {
+    const response = await fetch("/api/v1/verify-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+    if (response.ok) say("Email confirmed. You can log in now.", true);
+    else say("That link is not valid any more.", false);
+  } catch (error) { say("Could not reach the Hub.", false); }
+}
+
+function resetRouteState(guardLogin) {
+  navGen += 1;
+  confirmingMember = null;
+  peopleData = null;
+  say2("people-msg", "", true);
+  if (!guardLogin || (view && view !== "login")) show(currentPage());
+  refresh();
+}
+
+function navigate(path) {
+  if (location.pathname !== path) history.pushState(null, "", path);
+  resetRouteState(false);
+}
+
+const SPA_ROUTES = new Set(["/", "/sticks", "/contests", "/profiles", "/people", "/download/image"]);
+for (const root of [document.getElementById("side"), document.getElementById("main")]) {
+  root.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.target.closest("a[href]");
+    if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
+    const url = new URL(anchor.href, location.href);
+    if (url.origin !== location.origin || !SPA_ROUTES.has(url.pathname)) return;
+    event.preventDefault();
+    navigate(url.pathname);
+  });
+}
+
+window.addEventListener("popstate", () => resetRouteState(true));
+
+setMode("login");
+document.getElementById("search").addEventListener("input", (event) => {
+  query = event.target.value.trim().toLowerCase();
+  render();
+});
+
+for (const chip of document.querySelectorAll(".chip")) {
+  chip.addEventListener("click", () => {
+    filter = chip.dataset.filter;
+    for (const other of document.querySelectorAll(".chip")) {
+      other.setAttribute("aria-pressed", String(other === chip));
+    }
+    render();
+  });
+}
+
+
+openedFromMail().then(refresh);
+window.addEventListener("hashchange", () => openedFromMail());
+setInterval(() => {
+  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) refresh();
+}, REFRESH_MS);

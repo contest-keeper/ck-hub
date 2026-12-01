@@ -1,7 +1,74 @@
-# ck-hub
+<p align="center">
+  <img src="docs/brand/logo.svg" width="96" height="96" alt="Keeper Hub logo">
+</p>
 
-Keeper Hub is the Contest Keeper server. It receives reports from the contest machines, follows
-the contest on the judge (Kilonova, Codeforces, vJudge) and flags submissions that did not come
-from a contest machine.
+<h1 align="center">Keeper Hub</h1>
 
-Work in progress.
+Keeper Hub is the Contest Keeper server. Sticks report to it, organizers watch their contest on it, and
+it follows the judge (Codeforces, vJudge) to flag submissions that did not come from a contest machine.
+
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-b7410e?style=flat-square&logo=rust">
+  <img alt="Linux container, Azure, Docker Compose" src="https://img.shields.io/badge/Linux%20container%20%C2%B7%20Azure%20%C2%B7%20Docker%20Compose-2f7bf5?style=flat-square">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3a3a3a?style=flat-square">
+  <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-d69e2e?style=flat-square">
+  <a href="https://github.com/contest-keeper/ck-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/contest-keeper/ck-hub?style=flat-square"></a>
+  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/contest-keeper/ck-hub?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+</p>
+
+<p align="center">
+  <a href="#run">Run it</a> &middot;
+  <a href="docs/api.md">API</a> &middot;
+  <a href="https://github.com/contest-keeper/ck-infra">Deploy</a> &middot;
+  <a href="https://github.com/contest-keeper">Contest Keeper</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/hub-sticks.jpg" width="100%" alt="The Keeper Hub page: five sticks with their status, the person logged in and the last time each was seen">
+  <br>
+  <sub>The page organizers watch. Demo data: the page served with a made-up answer, not a live Hub.</sub>
+</p>
+
+Work in progress. It works today: signed heartbeats and events from sticks, accounts and organizations with
+owner, admin and viewer roles, invitations, mail through Azure Communication Services, and matching of judge
+submissions to stick events for Codeforces and vJudge. Watching Kilonova is not built.
+
+## Run
+
+```sh
+cargo run -p ck-hub -- --registry ck-registry.json --log hub.log
+```
+
+Open `http://127.0.0.1:8088`. Without `--cosmos-endpoint` the data is kept in memory and lost when the Hub
+stops; accounts need a database. `--registry` is the file `ck-forge` writes; it holds every stick's secret, so
+keep it private. All flags are in [docs/configuration.md](docs/configuration.md).
+
+To deploy it, see [ck-infra](https://github.com/contest-keeper/ck-infra) (Azure or Docker Compose).
+
+## Test
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Store tests also run on Cosmos DB when the emulator is set up; see [docs/configuration.md](docs/configuration.md#tests-with-cosmos-db).
+
+## Documentation
+
+- [docs/configuration.md](docs/configuration.md): every flag and environment variable, and the Cosmos DB tests.
+- [docs/accounts.md](docs/accounts.md): accounts, organizations, roles, staff, invitations and registering sticks.
+- [docs/api.md](docs/api.md): every HTTP route.
+- [docs/non-relational-store.md](docs/non-relational-store.md): how the data is laid out.
+
+## Contributing
+
+Read the [contribution guide](https://github.com/contest-keeper/.github/blob/main/CONTRIBUTING.md)
+and [code conventions](https://github.com/contest-keeper/.github/tree/main/conventions)
+before submitting changes. Report vulnerabilities using the
+[security policy](https://github.com/contest-keeper/.github/blob/main/SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE).

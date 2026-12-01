@@ -1,0 +1,591 @@
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse battery";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of a picture";
+
+struct Setup {
+    app: Router,
+    ana: String,
+    bob: String,
+    vera: String,
+}
+
+async fn setup() -> Setup {
+    setup_with(None).await
+}
+
+async fn setup_with(key: Option<&str>) -> Setup {
+    let mut hub = Hub::new(
+        Registry::empty(),
+        Arc::new(MemoryStore::default()),
+        None,
+        Box::new(time::OffsetDateTime::now_utc),
+    )
+    .with_password_cost(PasswordCost {
+        memory_kib: 8,
+        passes: 1,
+    });
+    if let Some(key) = key {
+        hub = hub.with_secret_key(ck_hub::SecretBox::from_base64(key).expect("key"));
+    }
+    for who in ["ana", "bob", "vera"] {
+        hub.create_user(&format!("{who}@example.org"), PASSWORD)
+            .expect("user");
+    }
+    hub.create_organization("one", "One", "ana@example.org")
+        .expect("one");
+    hub.create_organization("two", "Two", "bob@example.org")
+        .expect("two");
+    hub.add_member("one", "vera@example.org", Role::Viewer)
+        .expect("vera");
+    let app = router(Arc::new(hub));
+    Setup {
+        ana: cookie_for(&app, "ana").await,
+        bob: cookie_for(&app, "bob").await,
+        vera: cookie_for(&app, "vera").await,
+        app,
+    }
+}
+
+async fn cookie_for(app: &Router, who: &str) -> String {
+    let request = Request::post("/api/v1/login")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "email": format!("{who}@example.org"), "password": PASSWORD }).to_string(),
+        ))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    response.headers()["set-cookie"]
+        .to_str()
+        .expect("text")
+        .split(';')
+        .next()
+        .expect("cookie")
+        .to_owned()
+}
+
+struct Answer {
+    cache_control: Option<String>,
+    status: StatusCode,
+    content_type: Option<String>,
+    bytes: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.bytes).unwrap_or(Value::Null)
+    }
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> Answer {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
+    let response = app
+        .clone()
+        .oneshot(request.body(body).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let cache_control = response
+        .headers()
+        .get("cache-control")
+        .map(|v| v.to_str().expect("text").to_owned());
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().expect("text").to_owned());
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes()
+        .to_vec();
+    Answer {
+        cache_control,
+        status,
+        content_type,
+        bytes,
+    }
+}
+
+fn picture(name: &str, bytes: &[u8]) -> Value {
+    json!({ "name": name, "data_base64": STANDARD.encode(bytes) })
+}
+
+fn profile(name: &str, wallpaper: Value) -> Value {
+    let mut body = json!({ "name": name, "settings": { "contest": name, "fps": 30 } });
+    body["wallpaper"] = wallpaper;
+    body
+}
+
+async fn put(s: &Setup, cookie: &str, id: &str, body: Value) -> Answer {
+    send(
+        &s.app,
+        "PUT",
+        &format!("/api/v1/profiles/{id}"),
+        Some(cookie),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_profile_is_saved_listed_read_and_its_wallpaper_served() {
+    let s = setup().await;
+    let saved = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("Finals", picture("wall.png", PNG)),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+
+    let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
+    assert_eq!(list.status, StatusCode::OK);
+    let list = list.json();
+    assert_eq!(list.as_array().expect("array").len(), 1);
+    assert_eq!(list[0]["id"], "p-1");
+    assert_eq!(list[0]["name"], "Finals");
+    assert!(list[0]["updated_at"].is_string());
+    assert_eq!(list[0]["default_for"], json!([]));
+
+    let one = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    let one = one.json();
+    assert_eq!(one["settings"], json!({ "contest": "Finals", "fps": 30 }));
+    assert_eq!(one["wallpaper"], json!({ "name": "wall.png" }));
+    assert!(one["updated_at"].is_string());
+
+    let wall = send(
+        &s.app,
+        "GET",
+        "/api/v1/profiles/p-1/wallpaper",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(wall.status, StatusCode::OK);
+    assert_eq!(wall.content_type.as_deref(), Some("image/png"));
+    assert_eq!(wall.bytes, PNG);
+}
+
+#[tokio::test]
+async fn saving_again_replaces_the_profile_and_keeps_one_row() {
+    let s = setup().await;
+    put(&s, &s.ana, "p-1", profile("Old", picture("wall.png", PNG))).await;
+    let jpg = b"\xff\xd8\xff\xe0jpeg bytes";
+    let again = put(&s, &s.ana, "p-1", profile("New", picture("photo.JPG", jpg))).await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT);
+
+    let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None)
+        .await
+        .json();
+    assert_eq!(list.as_array().expect("array").len(), 1);
+    assert_eq!(list[0]["name"], "New");
+    let wall = send(
+        &s.app,
+        "GET",
+        "/api/v1/profiles/p-1/wallpaper",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(wall.content_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(wall.bytes, jpg);
+
+    put(&s, &s.ana, "p-1", profile("New", Value::Null)).await;
+    let one = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None)
+        .await
+        .json();
+    assert_eq!(one["wallpaper"], Value::Null);
+    let wall = send(
+        &s.app,
+        "GET",
+        "/api/v1/profiles/p-1/wallpaper",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(wall.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn another_organization_cannot_see_change_or_delete_a_profile() {
+    let s = setup().await;
+    put(&s, &s.ana, "p-1", profile("Ours", picture("wall.png", PNG))).await;
+
+    let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.bob), None)
+        .await
+        .json();
+    assert_eq!(list, json!([]));
+    for path in ["/api/v1/profiles/p-1", "/api/v1/profiles/p-1/wallpaper"] {
+        let answer = send(&s.app, "GET", path, Some(&s.bob), None).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let deleted = send(&s.app, "DELETE", "/api/v1/profiles/p-1", Some(&s.bob), None).await;
+    assert_eq!(deleted.status, StatusCode::NOT_FOUND);
+
+    // The same id in another organization is a profile of its own and leaves ours alone.
+    put(&s, &s.bob, "p-1", profile("Theirs", Value::Null)).await;
+    let ours = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None)
+        .await
+        .json();
+    assert_eq!(ours["name"], "Ours");
+    assert_eq!(ours["wallpaper"], json!({ "name": "wall.png" }));
+}
+
+#[tokio::test]
+async fn deleting_removes_the_profile() {
+    let s = setup().await;
+    put(&s, &s.ana, "p-1", profile("Finals", Value::Null)).await;
+    let deleted = send(&s.app, "DELETE", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let gone = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    let again = send(&s.app, "DELETE", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn it_needs_a_session_and_the_admin_role() {
+    let s = setup().await;
+    put(&s, &s.ana, "p-1", profile("Finals", Value::Null)).await;
+    for (method, path) in [
+        ("GET", "/api/v1/profiles"),
+        ("GET", "/api/v1/profiles/p-1"),
+        ("GET", "/api/v1/profiles/p-1/wallpaper"),
+        ("PUT", "/api/v1/profiles/p-1"),
+        ("DELETE", "/api/v1/profiles/p-1"),
+    ] {
+        let none = send(&s.app, method, path, None, Some(profile("x", Value::Null))).await;
+        assert_eq!(none.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        let viewer = send(
+            &s.app,
+            method,
+            path,
+            Some(&s.vera),
+            Some(profile("x", Value::Null)),
+        )
+        .await;
+        assert_eq!(viewer.status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
+    let s = setup().await;
+    for name in [
+        "../wall.png",
+        "a/wall.png",
+        "a\\wall.png",
+        ".",
+        "..",
+        "",
+        "wall.gif",
+        "wall",
+        "wall.svg",
+        "wall.png\n",
+        ".png.exe",
+    ] {
+        let answer = put(&s, &s.ana, "p-1", profile("x", picture(name, PNG))).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg"] {
+        let bytes: &[u8] = if name.ends_with("png") || name.ends_with("PNG") {
+            PNG
+        } else {
+            b"\xff\xd8\xffdata"
+        };
+        let answer = put(&s, &s.ana, "p-1", profile("x", picture(name, bytes))).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{name:?}");
+    }
+    let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None)
+        .await
+        .json();
+    assert_eq!(list.as_array().expect("array").len(), 1);
+}
+
+#[tokio::test]
+async fn the_wallpaper_must_be_the_picture_its_name_says() {
+    let s = setup().await;
+    let wrong = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.png", b"<svg onload=x>")),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let broken = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", json!({ "name": "wall.png", "data_base64": "%%%" })),
+    )
+    .await;
+    assert_eq!(broken.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn sizes_are_limited() {
+    let s = setup().await;
+    let mut big = PNG.to_vec();
+    big.resize(5 * 1024 * 1024 + 1, 0);
+    let too_big = put(&s, &s.ana, "p-1", profile("x", picture("wall.png", &big))).await;
+    assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
+    big.truncate(5 * 1024 * 1024);
+    let fits = put(&s, &s.ana, "p-1", profile("x", picture("wall.png", &big))).await;
+    assert_eq!(fits.status, StatusCode::NO_CONTENT);
+
+    let settings = json!({ "text": "a".repeat(300 * 1024) });
+    let heavy = put(
+        &s,
+        &s.ana,
+        "p-2",
+        json!({ "name": "x", "settings": settings, "wallpaper": null }),
+    )
+    .await;
+    assert_eq!(heavy.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let huge = "a".repeat(20 * 1024 * 1024);
+    let flood = put(
+        &s,
+        &s.ana,
+        "p-3",
+        json!({ "name": "x", "settings": { "t": huge }, "wallpaper": null }),
+    )
+    .await;
+    assert_eq!(flood.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn ids_and_names_are_checked() {
+    let s = setup().await;
+    for id in ["a.b", "a%20b", &"x".repeat(65)] {
+        let answer = put(&s, &s.ana, id, profile("x", Value::Null)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{id}");
+    }
+    let blank = put(&s, &s.ana, "p-1", profile("  ", Value::Null)).await;
+    assert_eq!(blank.status, StatusCode::BAD_REQUEST);
+    let long = put(&s, &s.ana, "p-1", profile(&"n".repeat(201), Value::Null)).await;
+    assert_eq!(long.status, StatusCode::BAD_REQUEST);
+    let not_a_profile = send(
+        &s.app,
+        "PUT",
+        "/api/v1/profiles/p-1",
+        Some(&s.ana),
+        Some(json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(not_a_profile.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_stranger_is_refused_before_a_big_profile_is_read() {
+    let s = setup().await;
+    let huge = "a".repeat(20 * 1024 * 1024);
+    let body = json!({ "name": "x", "settings": { "t": huge }, "wallpaper": null });
+    let answer = send(&s.app, "PUT", "/api/v1/profiles/p-9", None, Some(body)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+}
+
+fn wifi_profile(ssid: &str, password: Option<&str>) -> Value {
+    let mut wifi = json!({ "ssid": ssid });
+    if let Some(password) = password {
+        wifi["password"] = json!(password);
+    }
+    json!({ "name": "W", "settings": { "wifi": wifi } })
+}
+
+async fn read_wifi(s: &Setup, cookie: &str) -> Value {
+    let one = send(&s.app, "GET", "/api/v1/profiles/w", Some(cookie), None).await;
+    one.json()["settings"]["wifi"].clone()
+}
+
+#[tokio::test]
+async fn the_wifi_password_is_kept_for_the_admins_forge_and_only_for_the_same_network() {
+    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+    put(
+        &s,
+        &s.ana,
+        "w",
+        wifi_profile("venue", Some("hunter2-hunter2")),
+    )
+    .await;
+    let wifi = read_wifi(&s, &s.ana).await;
+    assert_eq!(wifi["password"], "hunter2-hunter2");
+    assert!(wifi.get("password_enc").is_none());
+    // A save from a client that does not hold the password keeps it for the same network.
+    put(&s, &s.ana, "w", wifi_profile("venue", None)).await;
+    assert_eq!(read_wifi(&s, &s.ana).await["password"], "hunter2-hunter2");
+    // A client cannot plant an encrypted value.
+    let mut forged = wifi_profile("venue", None);
+    forged["settings"]["wifi"]["password_enc"] = json!("AAAA");
+    put(&s, &s.ana, "w", forged).await;
+    assert_eq!(read_wifi(&s, &s.ana).await["password"], "hunter2-hunter2");
+    // Another network never gets the old password.
+    put(&s, &s.ana, "w", wifi_profile("elsewhere", None)).await;
+    assert!(read_wifi(&s, &s.ana).await.get("password").is_none());
+}
+
+#[tokio::test]
+async fn without_a_key_the_hub_keeps_no_wifi_password() {
+    let s = setup().await;
+    put(
+        &s,
+        &s.ana,
+        "w",
+        wifi_profile("venue", Some("hunter2-hunter2")),
+    )
+    .await;
+    let wifi = read_wifi(&s, &s.ana).await;
+    assert_eq!(wifi["ssid"], "venue");
+    assert!(wifi.get("password").is_none() && wifi.get("password_enc").is_none());
+}
+
+#[tokio::test]
+async fn contests_are_kept_per_organization_and_only_admins_change_them() {
+    let s = setup().await;
+    let rounds =
+        json!([{ "judge": "codeforces", "round_id": 1234 }, { "judge": "vjudge", "round_id": 9 }]);
+    let url = "/api/v1/orgs/one/contests/RCPC%202026";
+    let body = json!({ "default_profile_id": "p-1", "rounds": rounds });
+
+    // A profile that does not exist is refused; so are repeats and an unknown judge.
+    let put_as = |cookie: &str, body: Value| {
+        let cookie = cookie.to_owned();
+        let app = s.app.clone();
+        async move { send(&app, "PUT", url, Some(&cookie), Some(body)).await }
+    };
+    assert_eq!(
+        put_as(&s.ana, body.clone()).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    put(&s, &s.ana, "p-1", profile("RCPC", Value::Null)).await;
+    let twice = json!({ "default_profile_id": null, "rounds": [rounds[0], rounds[0]] });
+    assert_eq!(put_as(&s.ana, twice).await.status, StatusCode::BAD_REQUEST);
+    let unknown =
+        json!({ "default_profile_id": null, "rounds": [{ "judge": "atcoder", "round_id": 1 }] });
+    assert_eq!(
+        put_as(&s.ana, unknown).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    assert_eq!(
+        put_as(&s.vera, body.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        put_as(&s.bob, body.clone()).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(put_as(&s.ana, body).await.status, StatusCode::NO_CONTENT);
+
+    // A viewer may read it; another organization does not see it.
+    let listed = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/contests",
+        Some(&s.vera),
+        None,
+    )
+    .await;
+    assert_eq!(listed.json()[0]["name"], "RCPC 2026");
+    let forge = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
+    assert_eq!(forge.json()[0]["default_for"], json!(["RCPC 2026"]));
+    assert_eq!(listed.json()[0]["rounds"], rounds);
+    let other = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/two/contests",
+        Some(&s.bob),
+        None,
+    )
+    .await;
+    assert_eq!(other.json(), json!([]));
+
+    let gone = |cookie: &str| {
+        let cookie = cookie.to_owned();
+        let app = s.app.clone();
+        async move { send(&app, "DELETE", url, Some(&cookie), None).await }
+    };
+    assert_eq!(gone(&s.vera).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(gone(&s.ana).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(gone(&s.ana).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wifi_password() {
+    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+    let mut body = profile("Finals", picture("wall.png", PNG));
+    body["settings"]["wifi"] = json!({ "ssid": "venue", "password": "hunter2hunter2" });
+    put(&s, &s.ana, "p-1", body).await;
+
+    let shown = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles/p-1",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(shown.json()["settings"]["wifi"], json!({ "ssid": "venue" }));
+    assert_eq!(shown.cache_control.as_deref(), Some("private, no-store"));
+    assert!(!String::from_utf8_lossy(&shown.bytes).contains("hunter2"));
+
+    let edit = |who: &str, id: &str, org: &str| {
+        let (app, cookie, id, org) = (s.app.clone(), who.to_owned(), id.to_owned(), org.to_owned());
+        async move {
+            let path = format!("/api/v1/orgs/{org}/profiles/{id}/settings");
+            let settings = json!({ "contest": "RCPC", "wifi": { "ssid": "venue" } });
+            send(
+                &app,
+                "PUT",
+                &path,
+                Some(&cookie),
+                Some(json!({ "name": "RCPC", "settings": settings })),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        edit(&s.vera, "p-1", "one").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        edit(&s.ana, "nope", "one").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        edit(&s.ana, "p-1", "one").await.status,
+        StatusCode::NO_CONTENT
+    );
+
+    // Forge's own read still gets the picture and the password the Hub kept.
+    let forge = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None)
+        .await
+        .json();
+    assert_eq!(forge["name"], "RCPC");
+    assert_eq!(forge["wallpaper"], json!({ "name": "wall.png" }));
+    assert_eq!(forge["settings"]["wifi"]["password"], "hunter2hunter2");
+}
