@@ -1468,6 +1468,7 @@ function drawSticks() {
   navCount.hidden = counts.attn === 0;
   navCount.textContent = counts.attn;
   navCount.setAttribute("aria-label", counts.attn + " need a look");
+  drawTools();
 
   const list = document.getElementById("attn-list");
   list.replaceChildren();
@@ -1491,6 +1492,17 @@ function drawSticks() {
     rank(a) - rank(b) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
   for (const stick of shown) {
     const row = el("tr", (needsLook(stick) ? "flag " : "") + (stick.stick_id === selected ? "sel" : ""));
+    const check = cell(row, "", "chk");
+    if (isAdmin() && filter !== "archived") {
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = bulk.has(stick.stick_id);
+      box.dataset.key = "pick:" + stick.stick_id;
+      box.setAttribute("aria-label", "Select " + teamName(stick));
+      box.addEventListener("click", (event) => event.stopPropagation());
+      box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); render(); });
+      check.appendChild(box);
+    }
     const team = cell(row, "");
     const pick = el("button", "rowbtn", teamName(stick));
     pick.type = "button";
@@ -1506,6 +1518,7 @@ function drawSticks() {
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "muted");
     body.appendChild(row);
   }
+  drawBulk(shown);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
   empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet.";
@@ -1737,6 +1750,9 @@ function show(next) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
+  document.getElementById("crumbs").hidden = !inApp;
+  document.getElementById("crumb-org").textContent = document.getElementById("org-name").textContent;
+  document.getElementById("crumb-page").textContent = TITLES[next];
   document.getElementById("tb-title").textContent = "Keeper Hub - " + TITLES[next];
   document.title = TITLES[next] + " · Keeper Hub";
 }
@@ -1944,6 +1960,13 @@ async function refresh() {
       downloadsLoaded = false;
       peopleData = null;
       confirmingMember = null;
+      sticks = [];
+      contests = [];
+      profiles = [];
+      contestsLoaded = false;
+      drawTools();
+      document.getElementById("gsearch").value = "";
+      document.getElementById("gresults").replaceChildren();
       show("login");
       problem.style.display = "none";
       return;
@@ -2273,3 +2296,264 @@ window.addEventListener("hashchange", () => openedFromMail());
 setInterval(() => {
   if (DATA_PAGES.has(view) || view === "people" || refreshFailed) refresh();
 }, REFRESH_MS);
+
+// Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
+function drawTools() {
+  const live = sticks.filter((s) => !isInactive(s));
+  const n = { all: live.length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
+  for (const [id, key] of [["t-online", "all"], ["t-attn", "attn"], ["t-offline", "offline"], ["t-new", "new"]]) document.getElementById(id).textContent = n[key];
+  const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
+  document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
+  document.getElementById("acct-label").textContent = email || "Account";
+  const items = notices();
+  const count = document.getElementById("notif-count");
+  count.hidden = items.length === 0;
+  count.textContent = items.length;
+  document.getElementById("notif-btn").setAttribute("aria-label", items.length ? "Notifications, " + items.length + " new" : "Notifications");
+  const menu = document.getElementById("notif-menu");
+  const signature = items.map((item) => item.id + item.text).join("|");
+  if (menu.dataset.signature === signature) return;
+  menu.dataset.signature = signature;
+  const hadFocus = menu.contains(document.activeElement);
+  menu.replaceChildren(el("h2", "menu-head", "Notifications"));
+  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing new."));
+  for (const item of items) {
+    const row = el("button", "menu-item", item.text);
+    row.type = "button";
+    row.setAttribute("role", "menuitem");
+    row.addEventListener("click", () => { closeMenus(); navigate("/sticks"); selectStick(item.id); });
+    menu.append(row);
+  }
+  if (hadFocus) document.getElementById("notif-btn").focus();
+}
+
+function notices() {
+  const list = [];
+  for (const stick of sticks) for (const issue of issuesOf(stick)) list.push({ id: stick.stick_id, text: teamName(stick) + ": " + issue.text });
+  return list;
+}
+
+for (const tile of document.querySelectorAll("#stick-tiles .tile")) {
+  tile.addEventListener("click", () => document.querySelector('.chip[data-filter="' + tile.dataset.tile + '"]').click());
+}
+
+const notifBtn = document.getElementById("notif-btn");
+const notifMenu = document.getElementById("notif-menu");
+function closeMenus() {
+  for (const id of ["help-menu", "acct-menu"]) {
+    const menu = document.getElementById(id);
+    if (menu) menu.hidden = true;
+  }
+  for (const id of ["help-btn", "acct-btn"]) {
+    const button = document.getElementById(id);
+    if (button) button.setAttribute("aria-expanded", "false");
+  }
+  notifMenu.hidden = true;
+  notifBtn.setAttribute("aria-expanded", "false");
+  document.getElementById("gresults").hidden = true;
+}
+notifBtn.addEventListener("click", () => {
+  const open = notifMenu.hidden;
+  closeMenus();
+  notifMenu.hidden = !open;
+  notifBtn.setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
+document.addEventListener("click", (event) => { if (!event.target.closest(".menu-wrap, .side-search")) closeMenus(); });
+
+const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
+function searchAll(text) {
+  const q = text.trim().toLowerCase();
+  if (!q) return [];
+  const has = (value) => String(value || "").toLowerCase().includes(q);
+  const found = [];
+  for (const s of sticks) if (has(teamName(s)) || has(s.stick_id) || has(s.current_user)) found.push({ group: "Sticks", text: teamName(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
+  if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
+  for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
+  for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
+  return found.slice(0, 8);
+}
+const gsearch = document.getElementById("gsearch");
+const gresults = document.getElementById("gresults");
+gsearch.addEventListener("input", () => {
+  const found = searchAll(gsearch.value);
+  gresults.replaceChildren();
+  gresults.hidden = !gsearch.value.trim();
+  if (!found.length) gresults.append(el("li", "muted menu-empty", "No matches"));
+  for (const item of found) {
+    const li = el("li");
+    const button = el("button", "menu-item", item.group + " · " + item.text);
+    button.type = "button";
+    button.addEventListener("click", () => { closeMenus(); gsearch.value = ""; item.go(); });
+    li.append(button);
+    gresults.append(li);
+  }
+  document.getElementById("gstatus").textContent = found.length === 1 ? "1 result" : found.length + " results";
+});
+gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.hidden ? null : gresults.querySelector("button"); if (first) first.click(); } });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.getElementById("side").hidden) { event.preventDefault(); gsearch.focus(); }
+});
+
+const railToggle = document.getElementById("rail-toggle");
+function setRail(collapsed) {
+  document.querySelector(".shell").dataset.rail = collapsed ? "collapsed" : "open";
+  railToggle.setAttribute("aria-pressed", String(collapsed));
+  railToggle.title = collapsed ? "Expand navigation" : "Collapse navigation";
+  try { localStorage.setItem("ck-rail", collapsed ? "collapsed" : "open"); } catch (error) { /* the choice lasts until the page closes */ }
+}
+railToggle.addEventListener("click", () => setRail(railToggle.getAttribute("aria-pressed") !== "true"));
+try { setRail(localStorage.getItem("ck-rail") === "collapsed"); } catch (error) { setRail(false); }
+
+// Table or board, and bulk archive of the ticked sticks.
+let stickView = "table";
+const bulk = new Set();
+let bulkAsking = false;
+const bulkBox = document.getElementById("bulk");
+
+function drawBulk(shown) {
+  for (const id of [...bulk]) if (!sticks.some((s) => s.stick_id === id && !isInactive(s))) bulk.delete(id);
+  const all = document.getElementById("pick-all");
+  const ids = shown.filter((s) => !isInactive(s)).map((s) => s.stick_id);
+  all.hidden = !isAdmin() || ids.length === 0;
+  all.checked = ids.length > 0 && ids.every((id) => bulk.has(id));
+  all.indeterminate = !all.checked && ids.some((id) => bulk.has(id));
+  all.onchange = () => { for (const id of ids) { if (all.checked) bulk.add(id); else bulk.delete(id); } render(); };
+  bulkBox.replaceChildren();
+  bulkBox.hidden = bulk.size === 0;
+  if (bulk.size === 0) { bulkAsking = false; } else {
+    bulkBox.appendChild(el("b", "", bulk.size + (bulk.size === 1 ? " stick selected" : " sticks selected")));
+    if (bulkAsking) {
+      const question = el("span", "", "Archive them? Each is deleted with its data when the time is up.");
+      question.id = "bulk-question";
+      bulkBox.appendChild(question);
+      for (const days of [7, 30]) bulkBox.appendChild(bulkButton("Archive for " + days + " days", "btn sm danger", () => archiveSelected(days), "archive-" + days));
+      bulkBox.appendChild(bulkButton("Cancel", "btn sm", () => { bulkAsking = false; render("bulk:ask"); }, "cancel"));
+    } else {
+      bulkBox.appendChild(bulkButton("Archive…", "btn sm danger", () => { bulkAsking = true; render("bulk:cancel"); }, "ask"));
+      bulkBox.appendChild(bulkButton("Clear selection", "btn sm", () => { bulk.clear(); render(); }, "clear"));
+    }
+  }
+  drawBoard(shown);
+}
+
+function bulkButton(label, className, onClick, key) {
+  const button = el("button", className, label);
+  button.dataset.key = "bulk:" + key;
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+async function archiveSelected(days) {
+  const ids = [...bulk];
+  const started = org; // a switch of organization must not send the rest of the batch to another one
+  let failed = 0;
+  for (const id of ids) {
+    if (org !== started) { failed += ids.length - ids.indexOf(id); break; }
+    try {
+      const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(started) + "/sticks/" + encodeURIComponent(id) + "/archive", { days });
+      if (result.ok) bulk.delete(id); else failed += 1;
+    } catch (error) {
+      failed += 1;
+    }
+  }
+  bulkAsking = false;
+  notice(failed ? failed + " of " + ids.length + " sticks could not be archived." : ids.length + (ids.length === 1 ? " stick archived." : " sticks archived."), failed === 0);
+  await refresh();
+}
+
+function drawBoard(shown) {
+  const board = document.getElementById("board");
+  // Classic has no board, and archived sticks are only reachable from the table.
+  const shownView = stickView === "board" && document.documentElement.dataset.look !== "classic" && filter !== "archived" ? "board" : "table";
+  board.hidden = shownView !== "board";
+  document.getElementById("table-view").hidden = shownView === "board";
+  for (const button of document.querySelectorAll("[data-view]")) button.setAttribute("aria-checked", String(button.dataset.view === shownView));
+  board.replaceChildren();
+  if (shownView !== "board") return;
+  const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
+  for (const [title, test] of columns) {
+    const inColumn = shown.filter((s) => !isInactive(s) && test(s));
+    const column = el("section", "board-col");
+    column.setAttribute("aria-label", title);
+    column.appendChild(el("h3", "", title + " " + inColumn.length));
+    if (!inColumn.length) column.appendChild(el("p", "muted", "None."));
+    for (const stick of inColumn) {
+      const card = el("button", "board-card" + (stick.stick_id === selected ? " sel" : ""));
+      card.type = "button";
+      card.appendChild(el("b", "", teamName(stick)));
+      card.appendChild(el("span", "sub", [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : stick.site].filter(Boolean).join(" · ")));
+      card.appendChild(statusPill(stick));
+      card.addEventListener("click", () => selectStick(stick.stick_id));
+      column.appendChild(card);
+    }
+    board.appendChild(column);
+  }
+  const total = sticks.filter((s) => !isInactive(s)).length;
+  board.appendChild(el("p", "muted board-foot", shown.filter((s) => !isInactive(s)).length + " of " + total + " sticks, grouped by status"));
+}
+
+for (const button of document.querySelectorAll("[data-view]")) {
+  button.addEventListener("click", () => { stickView = button.dataset.view; render(); });
+}
+
+// Help and account menus.
+const HELP = {
+  how: ["How Contest Keeper works", [
+    "Keeper Forge makes a contest stick: it writes Keeper OS and your profile to a USB stick.",
+    "A contestant boots a computer from the stick. The stick reports to this Hub about every 15 seconds.",
+    "Sticks tells you which sticks are online, offline or need a look. Open one for its details and commands.",
+    "Contests and Profiles group sticks and keep the settings Keeper Forge wrote. People manages who can see this organization.",
+  ]],
+  states: ["Loading, error and empty states", [
+    "Loading: the list is on its way. Wait a moment; it refreshes by itself.",
+    "The Hub cannot be reached: the list shown is the last one received. Use Retry, or check your connection.",
+    "Session expired: log in again to continue.",
+    "No sticks yet: make sticks in Keeper Forge and they appear here once they report.",
+  ]],
+};
+const helpDialog = document.getElementById("help-dialog");
+for (const item of document.querySelectorAll("[data-help]")) {
+  item.addEventListener("click", () => {
+    const [title, lines] = HELP[item.dataset.help];
+    document.getElementById("help-title").textContent = title;
+    document.getElementById("help-body").replaceChildren(...lines.map((line) => el("p", "", line)));
+    closeMenus();
+    helpDialog.showModal();
+  });
+}
+document.getElementById("help-close").addEventListener("click", () => helpDialog.close());
+closeOnBackdrop(helpDialog);
+
+function toggleMenu(button, menu) {
+  const open = menu.hidden;
+  closeMenus();
+  menu.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+}
+document.getElementById("help-btn").addEventListener("click", () => toggleMenu(document.getElementById("help-btn"), document.getElementById("help-menu")));
+document.getElementById("acct-btn").addEventListener("click", () => {
+  const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
+  document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
+  document.getElementById("acct-label").textContent = email || "Account";
+  document.getElementById("acct-name").textContent = email;
+  document.getElementById("acct-org").textContent = document.getElementById("org-name").textContent;
+  toggleMenu(document.getElementById("acct-btn"), document.getElementById("acct-menu"));
+});
+document.getElementById("acct-appearance").addEventListener("click", () => { closeMenus(); document.querySelector(".side-foot .set-btn").click(); });
+document.getElementById("acct-logout").addEventListener("click", () => { closeMenus(); document.getElementById("logout").click(); });
+
+// Narrow screens: the navigation slides over the page.
+const shell = document.querySelector(".shell");
+const navScrim = document.getElementById("nav-scrim");
+function setNavOpen(open) {
+  shell.dataset.navOpen = String(open);
+  navScrim.hidden = !open;
+  document.getElementById("nav-open").setAttribute("aria-expanded", String(open));
+}
+document.getElementById("nav-open").addEventListener("click", () => setNavOpen(true));
+document.getElementById("nav-close").addEventListener("click", () => setNavOpen(false));
+navScrim.addEventListener("click", () => setNavOpen(false));
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") setNavOpen(false); });
+document.getElementById("side").addEventListener("click", (event) => { if (event.target.closest("a[href], #rail-toggle")) setNavOpen(false); });

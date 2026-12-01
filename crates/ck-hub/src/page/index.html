@@ -36,20 +36,49 @@
 <path fill="#14A3A0" d="M15 9h2v1h-2zM13 11h1v1h-1zM18 11h1v1h-1zM13 12h1v1h-1zM18 12h1v1h-1zM15 14h2v1h-2zM26 21h2v1h-2z"/>
 <path fill="#0B2545" d="M14 10h3v1h-3zM14 11h2v1h-2zM17 11h1v1h-1zM14 12h1v1h-1zM16 12h2v1h-2zM15 13h3v1h-3z"/>
 </svg>Keeper Hub</span>
+  <div class="side-tools">
+    <span class="menu-wrap"><button class="btn sm" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu">Notifications <span class="count" id="notif-count" hidden></span></button>
+    <div class="menu" id="notif-menu" role="menu" aria-label="Notifications" hidden></div></span>
+    <button class="btn sm nav-close" id="nav-close" type="button">Close navigation</button>
+    <button class="btn sm" id="rail-toggle" type="button" aria-pressed="false" title="Collapse navigation">Collapse</button>
+  </div>
+  <div class="side-search" role="search">
+    <label class="sr" for="gsearch">Search sticks, people and contests</label>
+    <input class="input" id="gsearch" type="search" placeholder="Find a stick or person" autocomplete="off" aria-controls="gresults">
+    <ul class="menu" id="gresults" hidden></ul>
+    <span class="sr-only" id="gstatus" role="status"></span>
+  </div>
   <nav class="nav" aria-label="Main">
     <a href="/" id="nav-overview"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
+    <div class="rail-group">Operations</div>
     <a href="/sticks" id="nav-sticks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sticks<span class="count" id="nav-count" hidden></span></a>
     <a href="/contests" id="nav-contests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v4a6 6 0 0 1-12 0zM9 20h6M12 14v6"/></svg>Contests</a>
     <a href="/profiles" id="nav-profiles"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6"/></svg>Profiles</a>
+    <div class="rail-group">Organization</div>
     <a href="/people" id="nav-people"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.3 2.4 3.5 6"/></svg>People</a>
+    <div class="rail-group">Resources</div>
     <a href="/download/image" id="nav-downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Downloads</a>
   </nav>
   <div class="side-foot">
     <div class="who"><label class="sr" for="org">Organization</label><select class="input" id="org" hidden></select><b id="org-name"></b><span class="muted" id="who-name"></span></div>
+    <span class="menu-wrap acct-wrap"><button class="btn sm acct-btn" id="help-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="help-menu">Help and guides</button>
+    <div class="menu up" id="help-menu" role="menu" aria-label="Help and guides" hidden>
+      <button class="menu-item" type="button" role="menuitem" data-help="how">How Contest Keeper works</button>
+      <button class="menu-item" type="button" role="menuitem" data-help="states">Loading, error and empty states</button>
+    </div></span>
+    <span class="menu-wrap acct-wrap"><button class="btn sm acct-btn" id="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acct-menu"><span class="avatar" id="acct-avatar" aria-hidden="true"></span><span id="acct-label">Account</span></button>
+    <div class="menu up" id="acct-menu" role="menu" aria-label="Account" hidden>
+      <p class="menu-who"><b id="acct-name"></b><span class="muted" id="acct-org"></span></p>
+      <button class="menu-item" type="button" role="menuitem" id="acct-appearance">Appearance</button>
+      <button class="menu-item" type="button" role="menuitem" id="acct-logout">Log out</button>
+    </div></span>
     <div class="foot-actions"><span data-settings></span><button class="btn sm" id="logout" type="button">Log out</button></div>
   </div>
 </aside>
+<div class="scrim" id="nav-scrim" hidden></div>
 <main class="main" id="main">
+  <button class="btn sm nav-open" id="nav-open" type="button" aria-controls="side" aria-expanded="false">Open navigation</button>
+  <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"><a href="/">Keeper Hub</a><span aria-hidden="true">›</span><span id="crumb-org"></span><span aria-hidden="true">›</span><span id="crumb-page" aria-current="page"></span></nav>
   <div id="notice" class="banner" role="status"></div>
   <div id="problem" class="banner bad" role="alert">The Hub cannot be reached. The list below is the last one received.</div>
   <form id="login" class="card center" autocomplete="on" novalidate hidden>
@@ -134,6 +163,12 @@
   </section>
   <section id="view-sticks" class="stack" hidden>
     <div class="head"><div><h1>Sticks</h1></div><span class="grow"></span><span class="live" id="live"><i></i><span id="live-text">Live</span></span></div>
+    <div class="tiles" id="stick-tiles">
+      <button class="tile" type="button" data-tile="all"><b id="t-online">0</b><span>All sticks</span></button>
+      <button class="tile attn" type="button" data-tile="attn"><b id="t-attn">0</b><span>Need a look</span></button>
+      <button class="tile" type="button" data-tile="offline"><b id="t-offline">0</b><span>Offline</span></button>
+      <button class="tile" type="button" data-tile="new"><b id="t-new">0</b><span>Not activated</span></button>
+    </div>
     <div class="tools">
       <label for="search" class="sr">Search sticks</label>
       <input class="input" id="search" type="search" placeholder="Search team, computer or user" autocomplete="off">
@@ -143,9 +178,14 @@
       <button class="chip" type="button" data-filter="new" aria-pressed="false">Not activated <small id="c-new"></small></button>
       <button class="chip" type="button" data-filter="archived" aria-pressed="false">Archived <small id="c-archived"></small></button>
     </div>
-    <div class="cols">
+    <div class="tools view-tools">
+      <span class="seg" role="radiogroup" aria-label="View"><button type="button" role="radio" data-view="table" aria-checked="true">Table</button><button type="button" role="radio" data-view="board" aria-checked="false">Board</button></span>
+    </div>
+    <div class="bulk" id="bulk" role="region" aria-label="Selected sticks" hidden></div>
+    <div class="board" id="board" hidden></div>
+    <div class="cols" id="table-view">
       <div class="a">
-        <div class="wrap"><table><thead><tr><th>Team</th><th>Status</th><th>Logged in as</th><th>Last seen</th></tr></thead><tbody id="rows"></tbody></table><p class="muted empty" id="empty" hidden></p></div>
+        <div class="wrap"><table><thead><tr><th class="chk"><input type="checkbox" id="pick-all" aria-label="Select all shown sticks"></th><th>Team</th><th>Status</th><th>Logged in as</th><th>Last seen</th></tr></thead><tbody id="rows"></tbody></table><p class="muted empty" id="empty" hidden></p></div>
       </div>
       <p class="sr-only" id="cmd-status" role="status"></p>
     </div>
@@ -174,6 +214,7 @@
       <p class="form-msg" id="profile-msg" role="status"></p>
     </section>
   </section>
+  <dialog class="dialog" id="help-dialog" aria-labelledby="help-title"><h2 id="help-title"></h2><div id="help-body" class="stack"></div><button class="btn" id="help-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="stack"></div><button class="btn" id="detail-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="stack"></div><button class="btn" id="media-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="site-dialog" aria-labelledby="site-title">
