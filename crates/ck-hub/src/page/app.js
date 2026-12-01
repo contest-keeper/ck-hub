@@ -1029,7 +1029,7 @@ function keepFocus(draw, goto) {
 }
 
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawTools(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -2276,3 +2276,95 @@ window.addEventListener("hashchange", () => openedFromMail());
 setInterval(() => {
   if (DATA_PAGES.has(view) || view === "people" || refreshFailed) refresh();
 }, REFRESH_MS);
+
+// Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
+function drawTools() {
+  const live = sticks.filter((s) => !isInactive(s));
+  const n = { all: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
+  for (const [id, key] of [["t-online", "all"], ["t-attn", "attn"], ["t-offline", "offline"], ["t-new", "new"]]) document.getElementById(id).textContent = n[key];
+  const items = notices();
+  const count = document.getElementById("notif-count");
+  count.hidden = items.length === 0;
+  count.textContent = items.length;
+  document.getElementById("notif-btn").setAttribute("aria-label", items.length ? "Notifications, " + items.length + " new" : "Notifications");
+  const menu = document.getElementById("notif-menu");
+  menu.replaceChildren(el("h2", "menu-head", "Notifications"));
+  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing new."));
+  for (const item of items) {
+    const row = el("button", "menu-item", item.text);
+    row.type = "button";
+    row.setAttribute("role", "menuitem");
+    row.addEventListener("click", () => { closeMenus(); navigate("/sticks"); selectStick(item.id); });
+    menu.append(row);
+  }
+}
+
+function notices() {
+  const list = [];
+  for (const stick of sticks) for (const issue of issuesOf(stick)) list.push({ id: stick.stick_id, text: teamName(stick) + ": " + issue.text });
+  return list;
+}
+
+for (const tile of document.querySelectorAll("#stick-tiles .tile")) {
+  tile.addEventListener("click", () => document.querySelector('.chip[data-filter="' + tile.dataset.tile + '"]').click());
+}
+
+const notifBtn = document.getElementById("notif-btn");
+const notifMenu = document.getElementById("notif-menu");
+function closeMenus() {
+  notifMenu.hidden = true;
+  notifBtn.setAttribute("aria-expanded", "false");
+  document.getElementById("gresults").hidden = true;
+}
+notifBtn.addEventListener("click", () => {
+  const open = notifMenu.hidden;
+  closeMenus();
+  notifMenu.hidden = !open;
+  notifBtn.setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
+document.addEventListener("click", (event) => { if (!event.target.closest(".menu-wrap, .side-search")) closeMenus(); });
+
+const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
+function searchAll(text) {
+  const q = text.trim().toLowerCase();
+  if (!q) return [];
+  const has = (value) => String(value || "").toLowerCase().includes(q);
+  const found = [];
+  for (const s of sticks) if (has(teamName(s)) || has(s.stick_id) || has(s.current_user)) found.push({ group: "Sticks", text: teamName(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
+  if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
+  for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
+  for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
+  return found.slice(0, 8);
+}
+const gsearch = document.getElementById("gsearch");
+const gresults = document.getElementById("gresults");
+gsearch.addEventListener("input", () => {
+  const found = searchAll(gsearch.value);
+  gresults.replaceChildren();
+  gresults.hidden = !gsearch.value.trim();
+  if (!found.length) gresults.append(el("li", "muted menu-empty", "No matches"));
+  for (const item of found) {
+    const li = el("li");
+    const button = el("button", "menu-item", item.group + " · " + item.text);
+    button.type = "button";
+    button.addEventListener("click", () => { closeMenus(); gsearch.value = ""; item.go(); });
+    li.append(button);
+    gresults.append(li);
+  }
+  document.getElementById("gstatus").textContent = found.length === 1 ? "1 result" : found.length + " results";
+});
+gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.querySelector("button"); if (first) first.click(); } });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.getElementById("side").hidden) { event.preventDefault(); gsearch.focus(); }
+});
+
+const railToggle = document.getElementById("rail-toggle");
+function setRail(collapsed) {
+  document.querySelector(".shell").dataset.rail = collapsed ? "collapsed" : "open";
+  railToggle.setAttribute("aria-pressed", String(collapsed));
+  railToggle.title = collapsed ? "Expand navigation" : "Collapse navigation";
+  try { localStorage.setItem("ck-rail", collapsed ? "collapsed" : "open"); } catch (error) { /* the choice lasts until the page closes */ }
+}
+railToggle.addEventListener("click", () => setRail(railToggle.getAttribute("aria-pressed") !== "true"));
+try { setRail(localStorage.getItem("ck-rail") === "collapsed"); } catch (error) { setRail(false); }

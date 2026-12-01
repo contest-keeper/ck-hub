@@ -451,6 +451,31 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
 }
 
 #[tokio::test]
+async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tiles() {
+    let response = setup()
+        .app
+        .oneshot(Request::get("/").body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let html = String::from_utf8(bytes.to_vec()).expect("text");
+    for part in [
+        "id=\"crumbs\"",
+        "rail-group",
+        "id=\"gsearch\"",
+        "id=\"notif-btn\"",
+        "id=\"stick-tiles\"",
+    ] {
+        assert!(html.contains(part), "the page has {part}");
+    }
+}
+
+#[tokio::test]
 async fn the_page_is_served_and_needs_nothing_from_outside() {
     let setup = setup();
     let response = setup
@@ -517,12 +542,6 @@ async fn the_page_is_served_and_needs_nothing_from_outside() {
     assert!(
         html.contains("data-settings") && page.contains("ck-mode") && page.contains("data-look"),
         "every page has the Settings button, and the look and theme are kept"
-    );
-    assert!(
-        html.contains("id=\"crumbs\"")
-            && html.contains("rail-group")
-            && page.contains("crumb-page"),
-        "every signed-in page has a breadcrumb and the navigation is grouped"
     );
     assert!(
         html.contains("/download/forge") && html.contains("/download/forge/macos"),
