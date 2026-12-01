@@ -1144,14 +1144,26 @@ function siteList(sites) {
 
 const siteDialog = document.getElementById("site-dialog");
 let siteDone = null;
+let siteReturn = null;
 function openSiteDialog(done) {
   siteDone = done;
+  siteReturn = document.activeElement;
+  document.getElementById("site-help").hidden = true;
+  document.getElementById("site-info").setAttribute("aria-expanded", "false");
   document.getElementById("site-input").value = "";
   document.getElementById("site-msg").textContent = "";
   siteDialog.showModal();
   document.getElementById("site-input").focus();
 }
 document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
+document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
+siteDialog.addEventListener("click", (event) => { if (event.target === siteDialog) siteDialog.close(); });
+siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
+document.getElementById("site-info").addEventListener("click", (event) => {
+  const help = document.getElementById("site-help");
+  help.hidden = !help.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
+});
 document.getElementById("site-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const name = siteName(document.getElementById("site-input").value);

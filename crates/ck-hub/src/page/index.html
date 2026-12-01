@@ -176,10 +176,12 @@
   </section>
   <dialog class="dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="stack"></div><button class="btn" id="detail-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="stack"></div><button class="btn" id="media-close" type="button">Close</button></dialog>
-  <dialog class="dialog" id="site-dialog" aria-label="Add a site">
-    <form id="site-form" class="stack" method="dialog">
-      <h2>Add a site</h2>
-      <p class="muted">Type the address as you see it in the browser, for example <b>www.example.com/page</b>. Only the site name is kept (no web prefix, no www., no path), like <b>example.com</b>. It allows the site and its subpages.</p>
+  <dialog class="dialog" id="site-dialog" aria-labelledby="site-title">
+    <div class="tb" aria-hidden="true"><b>Add a site</b><i></i><i></i></div>
+    <form id="site-form" class="pad" method="dialog">
+      <div class="row"><h2 id="site-title">Add a site</h2><button class="btn sm xbtn" id="site-x" type="button" aria-label="Close">&times;</button></div>
+      <div class="row"><p class="muted site-line">Type the site address, like <b>example.com</b>.</p><button class="btn sm xbtn" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help">i</button></div>
+      <p class="muted" id="site-help" hidden>Type the address as you see it in the browser, for example <b>www.example.com/page</b>. Only the site name is kept (no web prefix, no www., no path), like <b>example.com</b>. It allows the site and its subpages.</p>
       <label for="site-input" class="sr">Site</label>
       <input class="input" id="site-input" autocomplete="off" required>
       <p class="form-msg" id="site-msg" role="status"></p>
