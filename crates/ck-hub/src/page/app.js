@@ -1491,7 +1491,7 @@ function drawSticks() {
   document.getElementById("n-online").textContent = counts.online;
   document.getElementById("n-of").textContent = "of " + counts.all + " online";
   document.getElementById("hero-note").textContent = counts.all === 0
-    ? "No sticks yet."
+    ? "No sticks yet. Make some in Keeper Forge (Downloads) and they appear here once they report."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
       counts.offline ? counts.offline + " offline" : "",
@@ -1569,7 +1569,7 @@ function drawSticks() {
   drawBulk(shown);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet.";
+  empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet. Make some in Keeper Forge (Downloads); they appear here once they report.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);

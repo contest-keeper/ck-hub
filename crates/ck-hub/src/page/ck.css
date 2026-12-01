@@ -3125,3 +3125,23 @@ button.ck-card[data-active="true"] {
     opacity: 0.5;
   }
 }
+
+/* People: the member's button sits in its own column beside the role, not as a bar under the row.
+   Only the button that asks "are you sure?" is solid red; the confirmation spans the row. */
+#members > .ck-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+#members > .ck-row > .ck-btn {
+  justify-self: end;
+}
+#members > .ck-row > .ck-btn--danger {
+  background: var(--k-face);
+  color: var(--k-danger);
+}
+#members > .ck-row > .cmd-confirm {
+  grid-column: 1 / -1;
+}
+/* A button that follows a message is as wide as its label, not the whole page. */
+#image-download-retry {
+  align-self: flex-start;
+}
