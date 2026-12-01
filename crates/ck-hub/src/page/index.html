@@ -39,6 +39,7 @@
   <div class="side-tools">
     <span class="menu-wrap"><button class="btn sm" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu">Notifications <span class="count" id="notif-count" hidden></span></button>
     <div class="menu" id="notif-menu" role="menu" aria-label="Notifications" hidden></div></span>
+    <button class="btn sm nav-close" id="nav-close" type="button">Close navigation</button>
     <button class="btn sm" id="rail-toggle" type="button" aria-pressed="false" title="Collapse navigation">Collapse</button>
   </div>
   <div class="side-search" role="search">
@@ -60,10 +61,23 @@
   </nav>
   <div class="side-foot">
     <div class="who"><label class="sr" for="org">Organization</label><select class="input" id="org" hidden></select><b id="org-name"></b><span class="muted" id="who-name"></span></div>
+    <span class="menu-wrap acct-wrap"><button class="btn sm acct-btn" id="help-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="help-menu">Help and guides</button>
+    <div class="menu up" id="help-menu" role="menu" aria-label="Help and guides" hidden>
+      <button class="menu-item" type="button" role="menuitem" data-help="how">How Contest Keeper works</button>
+      <button class="menu-item" type="button" role="menuitem" data-help="states">Loading, error and empty states</button>
+    </div></span>
+    <span class="menu-wrap acct-wrap"><button class="btn sm acct-btn" id="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acct-menu"><span class="avatar" id="acct-avatar" aria-hidden="true"></span><span id="acct-label">Account</span></button>
+    <div class="menu up" id="acct-menu" role="menu" aria-label="Account" hidden>
+      <p class="menu-who"><b id="acct-name"></b><span class="muted" id="acct-org"></span></p>
+      <button class="menu-item" type="button" role="menuitem" id="acct-appearance">Appearance</button>
+      <button class="menu-item" type="button" role="menuitem" id="acct-logout">Log out</button>
+    </div></span>
     <div class="foot-actions"><span data-settings></span><button class="btn sm" id="logout" type="button">Log out</button></div>
   </div>
 </aside>
+<div class="scrim" id="nav-scrim" hidden></div>
 <main class="main" id="main">
+  <button class="btn sm nav-open" id="nav-open" type="button" aria-controls="side" aria-expanded="false">Open navigation</button>
   <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"><a href="/">Keeper Hub</a><span aria-hidden="true">›</span><span id="crumb-org"></span><span aria-hidden="true">›</span><span id="crumb-page" aria-current="page"></span></nav>
   <div id="notice" class="banner" role="status"></div>
   <div id="problem" class="banner bad" role="alert">The Hub cannot be reached. The list below is the last one received.</div>
@@ -164,9 +178,14 @@
       <button class="chip" type="button" data-filter="new" aria-pressed="false">Not activated <small id="c-new"></small></button>
       <button class="chip" type="button" data-filter="archived" aria-pressed="false">Archived <small id="c-archived"></small></button>
     </div>
-    <div class="cols">
+    <div class="tools view-tools">
+      <span class="seg" role="radiogroup" aria-label="View"><button type="button" role="radio" data-view="table" aria-checked="true">Table</button><button type="button" role="radio" data-view="board" aria-checked="false">Board</button></span>
+    </div>
+    <div class="bulk" id="bulk" role="region" aria-label="Selected sticks" hidden></div>
+    <div class="board" id="board" hidden></div>
+    <div class="cols" id="table-view">
       <div class="a">
-        <div class="wrap"><table><thead><tr><th>Team</th><th>Status</th><th>Logged in as</th><th>Last seen</th></tr></thead><tbody id="rows"></tbody></table><p class="muted empty" id="empty" hidden></p></div>
+        <div class="wrap"><table><thead><tr><th class="chk"><input type="checkbox" id="pick-all" aria-label="Select all shown sticks"></th><th>Team</th><th>Status</th><th>Logged in as</th><th>Last seen</th></tr></thead><tbody id="rows"></tbody></table><p class="muted empty" id="empty" hidden></p></div>
       </div>
       <p class="sr-only" id="cmd-status" role="status"></p>
     </div>
@@ -195,6 +214,7 @@
       <p class="form-msg" id="profile-msg" role="status"></p>
     </section>
   </section>
+  <dialog class="dialog" id="help-dialog" aria-labelledby="help-title"><h2 id="help-title"></h2><div id="help-body" class="stack"></div><button class="btn" id="help-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="stack"></div><button class="btn" id="detail-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="stack"></div><button class="btn" id="media-close" type="button">Close</button></dialog>
   <dialog class="dialog" id="site-dialog" aria-labelledby="site-title">

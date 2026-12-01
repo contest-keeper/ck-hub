@@ -470,6 +470,11 @@ async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tile
         "id=\"gsearch\"",
         "id=\"notif-btn\"",
         "id=\"stick-tiles\"",
+        "id=\"board\"",
+        "id=\"bulk\"",
+        "id=\"help-menu\"",
+        "id=\"acct-menu\"",
+        "id=\"nav-scrim\"",
     ] {
         assert!(html.contains(part), "the page has {part}");
     }
