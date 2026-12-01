@@ -1737,6 +1737,9 @@ function show(next) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
+  document.getElementById("crumbs").hidden = !inApp;
+  document.getElementById("crumb-org").textContent = document.getElementById("org-name").textContent;
+  document.getElementById("crumb-page").textContent = TITLES[next];
   document.getElementById("tb-title").textContent = "Keeper Hub - " + TITLES[next];
   document.title = TITLES[next] + " · Keeper Hub";
 }

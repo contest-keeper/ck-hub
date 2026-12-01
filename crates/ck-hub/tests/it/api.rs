@@ -519,6 +519,12 @@ async fn the_page_is_served_and_needs_nothing_from_outside() {
         "every page has the Settings button, and the look and theme are kept"
     );
     assert!(
+        html.contains("id=\"crumbs\"")
+            && html.contains("rail-group")
+            && page.contains("crumb-page"),
+        "every signed-in page has a breadcrumb and the navigation is grouped"
+    );
+    assert!(
         html.contains("/download/forge") && html.contains("/download/forge/macos"),
         "the downloads view includes links for Keeper Forge on Windows and macOS"
     );

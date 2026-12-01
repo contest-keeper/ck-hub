@@ -38,10 +38,13 @@
 </svg>Keeper Hub</span>
   <nav class="nav" aria-label="Main">
     <a href="/" id="nav-overview"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
+    <div class="rail-group">Operations</div>
     <a href="/sticks" id="nav-sticks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sticks<span class="count" id="nav-count" hidden></span></a>
     <a href="/contests" id="nav-contests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v4a6 6 0 0 1-12 0zM9 20h6M12 14v6"/></svg>Contests</a>
     <a href="/profiles" id="nav-profiles"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6"/></svg>Profiles</a>
+    <div class="rail-group">Organization</div>
     <a href="/people" id="nav-people"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.3 2.4 3.5 6"/></svg>People</a>
+    <div class="rail-group">Resources</div>
     <a href="/download/image" id="nav-downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Downloads</a>
   </nav>
   <div class="side-foot">
@@ -50,6 +53,7 @@
   </div>
 </aside>
 <main class="main" id="main">
+  <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"><a href="/">Keeper Hub</a><span aria-hidden="true">›</span><span id="crumb-org"></span><span aria-hidden="true">›</span><span id="crumb-page" aria-current="page"></span></nav>
   <div id="notice" class="banner" role="status"></div>
   <div id="problem" class="banner bad" role="alert">The Hub cannot be reached. The list below is the last one received.</div>
   <form id="login" class="card center" autocomplete="on" novalidate hidden>
