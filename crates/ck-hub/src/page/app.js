@@ -1497,9 +1497,10 @@ function drawSticks() {
       const box = el("input");
       box.type = "checkbox";
       box.checked = bulk.has(stick.stick_id);
+      box.dataset.key = "pick:" + stick.stick_id;
       box.setAttribute("aria-label", "Select " + teamName(stick));
       box.addEventListener("click", (event) => event.stopPropagation());
-      box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); drawBulk(shown); });
+      box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); render(); });
       check.appendChild(box);
     }
     const team = cell(row, "");
@@ -1962,6 +1963,7 @@ async function refresh() {
       sticks = [];
       contests = [];
       profiles = [];
+      contestsLoaded = false;
       drawTools();
       document.getElementById("gsearch").value = "";
       document.getElementById("gresults").replaceChildren();
@@ -2425,18 +2427,19 @@ function drawBulk(shown) {
       const question = el("span", "", "Archive them? Each is deleted with its data when the time is up.");
       question.id = "bulk-question";
       bulkBox.appendChild(question);
-      for (const days of [7, 30]) bulkBox.appendChild(bulkButton("Archive for " + days + " days", "btn sm danger", () => archiveSelected(days)));
-      bulkBox.appendChild(bulkButton("Cancel", "btn sm", () => { bulkAsking = false; drawBulk(shown); }));
+      for (const days of [7, 30]) bulkBox.appendChild(bulkButton("Archive for " + days + " days", "btn sm danger", () => archiveSelected(days), "archive-" + days));
+      bulkBox.appendChild(bulkButton("Cancel", "btn sm", () => { bulkAsking = false; render("bulk:ask"); }, "cancel"));
     } else {
-      bulkBox.appendChild(bulkButton("Archive…", "btn sm danger", () => { bulkAsking = true; drawBulk(shown); }));
-      bulkBox.appendChild(bulkButton("Clear selection", "btn sm", () => { bulk.clear(); render(); }));
+      bulkBox.appendChild(bulkButton("Archive…", "btn sm danger", () => { bulkAsking = true; render("bulk:cancel"); }, "ask"));
+      bulkBox.appendChild(bulkButton("Clear selection", "btn sm", () => { bulk.clear(); render(); }, "clear"));
     }
   }
   drawBoard(shown);
 }
 
-function bulkButton(label, className, onClick) {
+function bulkButton(label, className, onClick, key) {
   const button = el("button", className, label);
+  button.dataset.key = "bulk:" + key;
   button.type = "button";
   button.addEventListener("click", onClick);
   return button;
@@ -2444,10 +2447,16 @@ function bulkButton(label, className, onClick) {
 
 async function archiveSelected(days) {
   const ids = [...bulk];
+  const started = org; // a switch of organization must not send the rest of the batch to another one
   let failed = 0;
   for (const id of ids) {
-    const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(id) + "/archive", { days });
-    if (result.ok) bulk.delete(id); else failed += 1;
+    if (org !== started) { failed += ids.length - ids.indexOf(id); break; }
+    try {
+      const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(started) + "/sticks/" + encodeURIComponent(id) + "/archive", { days });
+      if (result.ok) bulk.delete(id); else failed += 1;
+    } catch (error) {
+      failed += 1;
+    }
   }
   bulkAsking = false;
   notice(failed ? failed + " of " + ids.length + " sticks could not be archived." : ids.length + (ids.length === 1 ? " stick archived." : " sticks archived."), failed === 0);
@@ -2456,11 +2465,13 @@ async function archiveSelected(days) {
 
 function drawBoard(shown) {
   const board = document.getElementById("board");
-  board.hidden = stickView !== "board";
-  document.getElementById("table-view").hidden = stickView === "board";
-  for (const button of document.querySelectorAll("[data-view]")) button.setAttribute("aria-checked", String(button.dataset.view === stickView));
+  // Classic has no board, and archived sticks are only reachable from the table.
+  const shownView = stickView === "board" && document.documentElement.dataset.look !== "classic" && filter !== "archived" ? "board" : "table";
+  board.hidden = shownView !== "board";
+  document.getElementById("table-view").hidden = shownView === "board";
+  for (const button of document.querySelectorAll("[data-view]")) button.setAttribute("aria-checked", String(button.dataset.view === shownView));
   board.replaceChildren();
-  if (stickView !== "board") return;
+  if (shownView !== "board") return;
   const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
   for (const [title, test] of columns) {
     const inColumn = shown.filter((s) => !isInactive(s) && test(s));
