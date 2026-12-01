@@ -116,9 +116,30 @@ function span(seconds) {
   return (seconds / 3600).toFixed(1) + " h";
 }
 
+// The names the script has always used, in the design's classes, so one stylesheet looks the same
+// in both looks. A name with no match keeps its own style from app.css.
+const CK_CLASS = {
+  card: "ck-panel", well: "ck-panel--solid", stack: "ck-stack", btn: "ck-btn", pri: "ck-btn--primary",
+  sm: "ck-btn--sm", danger: "ck-btn--danger", input: "ck-input", muted: "ck-muted", hint: "ck-hint",
+  mono: "ck-mono", sr: "ck-sr", field: "ck-field", "menu-item": "ck-menu-item", "menu-head": "ck-menu-head",
+  "menu-empty": "ck-hint",
+};
+const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", new: "" };
+function ck(className) {
+  const names = className.split(" ");
+  const pill = names.includes("pill");
+  const out = [];
+  for (const name of names) {
+    if (pill && name === "pill") out.push("ck-pill");
+    else if (pill && name in CK_PILL) { if (CK_PILL[name]) out.push(CK_PILL[name]); }
+    else out.push(CK_CLASS[name] || name);
+  }
+  return out.join(" ");
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
-  if (className) node.className = className;
+  if (className) node.className = ck(className);
   if (text !== undefined) node.textContent = text;
   return node;
 }
@@ -179,6 +200,7 @@ function matches(stick) {
 }
 
 function matchesFilter(stick) {
+  if (filter === "online" && !stick.online) return false;
   if (filter === "attn" && !needsLook(stick)) return false;
   if (filter === "offline" && !isOffline(stick)) return false;
   if (filter === "new" && !neverSeen(stick)) return false;
@@ -219,8 +241,8 @@ async function fetchHistory(stick) {
 }
 
 function table(head, rows) {
-  const scroll = el("div", "scroll");
-  const grid = el("table");
+  const scroll = el("div", "ck-table-wrap");
+  const grid = el("table", "ck-table");
   const top = el("tr");
   for (const name of head) top.appendChild(el("th", "", name));
   grid.appendChild(top);
@@ -813,7 +835,7 @@ function recordingPanel(stick) {
   if (ready.length) {
     const all = link("Download all (" + ready.length + " files, .zip)", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/recordings/archive");
     all.removeAttribute("target");
-    all.className = "btn sm";
+    all.className = ck("btn sm");
     all.download = "recordings.zip";
     box.appendChild(all);
   }
@@ -1440,6 +1462,20 @@ document.addEventListener("keydown", (event) => {
   if (back) { event.preventDefault(); render(back); }
 });
 
+const PAGE_SIZE = 25;
+let pageNo = 0;
+
+// What the stick is doing, from its last heartbeat and its warnings.
+function stateOf(stick) {
+  if (isArchived(stick)) return "Archived";
+  if (isRetired(stick)) return "Key retired";
+  if (!stick.activated || !stick.last) return "Waiting for the first heartbeat";
+  if (!stick.online) return "Not reporting";
+  if (stick.warnings.length) return stick.warnings[0];
+  const rec = stick.last.recorder || "";
+  return rec ? rec.charAt(0).toUpperCase() + rec.slice(1) : "Reporting";
+}
+
 function drawSticks() {
   const body = document.getElementById("rows");
   body.replaceChildren();
@@ -1461,9 +1497,6 @@ function drawSticks() {
       counts.offline ? counts.offline + " offline" : "",
       counts.new ? counts.new + " not activated" : "",
     ].filter(Boolean).join(" · ");
-  for (const name of ["all", "attn", "offline", "new", "archived"]) {
-    document.getElementById("c-" + name).textContent = counts[name];
-  }
   const navCount = document.getElementById("nav-count");
   navCount.hidden = counts.attn === 0;
   navCount.textContent = counts.attn;
@@ -1490,11 +1523,16 @@ function drawSticks() {
 
   const shown = sticks.filter(matches).sort((a, b) =>
     rank(a) - rank(b) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
-  for (const stick of shown) {
-    const row = el("tr", (needsLook(stick) ? "flag " : "") + (stick.stick_id === selected ? "sel" : ""));
-    const check = cell(row, "", "chk");
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  pageNo = Math.min(pageNo, pages - 1);
+  const first = pageNo * PAGE_SIZE;
+  const visible = shown.slice(first, first + PAGE_SIZE);
+  for (const stick of visible) {
+    const row = el("tr", stick.stick_id === selected ? "is-selected" : "");
+    row.dataset.clickable = "true";
+    const check = cell(row, "", "ck-td-check");
     if (isAdmin() && filter !== "archived") {
-      const box = el("input");
+      const box = el("input", "ck-checkbox");
       box.type = "checkbox";
       box.checked = bulk.has(stick.stick_id);
       box.dataset.key = "pick:" + stick.stick_id;
@@ -1503,21 +1541,31 @@ function drawSticks() {
       box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); render(); });
       check.appendChild(box);
     }
-    const team = cell(row, "");
-    const pick = el("button", "rowbtn", teamName(stick));
+    cell(row, "").appendChild(statusPill(stick));
+    const name = cell(row, "");
+    const pick = el("button", "ck-th-btn hub-rowbtn", stick.machine_number ? "Machine " + stick.machine_number : "Stick");
     pick.type = "button";
     pick.dataset.key = "row:" + stick.stick_id;
     pick.setAttribute("aria-label", "Show details for " + teamName(stick));
     if (stick.stick_id === selected) pick.setAttribute("aria-current", "true");
     // The whole row opens the details; the button stays for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
-    team.appendChild(pick);
-    team.appendChild(el("span", "sub", [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : stick.site].filter(Boolean).join(" · ")));
-    cell(row, "").appendChild(statusPill(stick));
-    cell(row, stick.current_user ?? "", stick.current_user ? "" : "muted");
-    cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "muted");
+    name.appendChild(pick);
+    name.appendChild(document.createTextNode(" "));
+    name.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
+    cell(row, teamName(stick));
+    cell(row, stick.site || "—", stick.site ? "" : "ck-muted");
+    cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
+    cell(row, String(stick.submissions ?? 0), "ck-td-num");
+    cell(row, stateOf(stick), "ck-muted");
     body.appendChild(row);
   }
+  document.getElementById("pager-count").textContent = shown.length
+    ? (first + 1) + "-" + (first + visible.length) + " of " + shown.length + (shown.length === 1 ? " stick" : " sticks")
+    : "0 sticks";
+  document.getElementById("page-of").textContent = "Page " + (pageNo + 1) + " of " + pages;
+  document.getElementById("page-prev").disabled = pageNo === 0;
+  document.getElementById("page-next").disabled = pageNo >= pages - 1;
   drawBulk(shown);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
@@ -1550,6 +1598,13 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
+const DESCS = {
+  overview: "Everything at a glance. Open a page for the details.",
+  contests: "Add the judge rounds of a contest and pick the profile its sticks start from.",
+  profiles: "Stick profiles saved from Keeper Forge, and the contest each one belongs to.",
+  people: "Members, pending invitations and new invites for your organization.",
+  downloads: "Download Keeper Forge for your computer and the Linux images it writes to sticks.",
+};
 const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
@@ -1573,7 +1628,7 @@ function imageItem(image) {
   if (recommended) head.appendChild(el("span", "pill on", "Recommended"));
   if (isDevBuild(image)) head.appendChild(el("span", "pill warn", "Development build"));
   head.appendChild(el("span", "grow"));
-  head.appendChild(link("Download · " + bytesText(image.size), image.url)).className = "btn" + (recommended ? " pri" : "");
+  head.appendChild(link("Download · " + bytesText(image.size), image.url)).className = ck("btn" + (recommended ? " pri" : ""));
   item.appendChild(head);
   item.appendChild(el("p", "muted", [linux, image.profile, imageDate(image)].filter(Boolean).join(" · ")));
   const more = el("details");
@@ -1644,8 +1699,8 @@ function showForge(email, orgs) {
   document.getElementById("forge-code-box").hidden = !pairing;
   if (pairing) document.getElementById("forge-code").textContent = pairingCode;
   const yes = document.getElementById("forge-yes");
-  yes.textContent = pairing ? "Yes, connect Forge" : "Connect Keeper Forge";
-  document.getElementById("forge-no").textContent = pairing ? "It is not my code" : "Cancel";
+  yes.textContent = pairing ? "Yes, connect Keeper Forge" : "Connect Keeper Forge";
+  document.getElementById("forge-no").textContent = pairing ? "No" : "Cancel";
   if (pairing && !validPairingCode) {
     forgeMessage("bad", "This link has no valid code. Start the sign-in again in Keeper Forge.");
     yes.disabled = true;
@@ -1671,7 +1726,7 @@ document.getElementById("forge-code-form").addEventListener("submit", (event) =>
 function forgeMessage(kind, text) {
   const result = document.getElementById("forge-result");
   result.hidden = false;
-  result.className = "banner " + kind;
+  result.className = "ck-note ck-note--" + (kind === "ok" ? "ok" : "error");
   result.textContent = text;
 }
 
@@ -1738,22 +1793,31 @@ let view = null;
 function show(next) {
   view = next;
   const inApp = next !== "login" && next !== "forge";
-  document.getElementById("login").hidden = next !== "login";
-  document.getElementById("forge").hidden = next !== "forge";
+  const frame = document.getElementById("frame");
+  frame.classList.toggle("ck-frame--sidebar", inApp);
+  frame.classList.toggle("ck-frame--bare", !inApp);
+  frame.classList.toggle("ck-frame--centered", !inApp);
+  document.getElementById("login-center").hidden = next !== "login";
+  document.getElementById("forge-center").hidden = next !== "forge";
   for (const name of ["overview", "sticks", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  document.getElementById("main").classList.toggle("stage", !inApp);
   for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
-  document.getElementById("crumbs").hidden = !inApp;
-  document.getElementById("crumb-org").textContent = document.getElementById("org-name").textContent;
+  const orgName = document.getElementById("org-name").textContent;
+  document.getElementById("pagehead").hidden = !inApp;
+  document.getElementById("crumb-org").textContent = orgName;
   document.getElementById("crumb-page").textContent = TITLES[next];
-  document.getElementById("tb-title").textContent = "Keeper Hub - " + TITLES[next];
+  document.getElementById("page-title").textContent = TITLES[next];
+  document.getElementById("page-desc").textContent = next === "sticks"
+    ? "Every contest stick for " + orgName + ", with its live status."
+    : DESCS[next] || "";
+  document.getElementById("live").hidden = next !== "sticks";
+  document.getElementById("page-actions").hidden = next !== "sticks";
   document.title = TITLES[next] + " · Keeper Hub";
 }
 
@@ -1783,10 +1847,10 @@ async function call(method, path, body) {
 function notice(text, good) {
   const box = document.getElementById("notice");
   box.textContent = text;
-  box.className = "banner " + (good ? "ok" : "bad");
-  box.style.display = "flex";
+  box.className = "ck-note ck-note--flash ck-note--" + (good ? "ok" : "error");
+  box.hidden = false;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { box.style.display = "none"; }, 20000);
+  noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
 }
 
 function say2(id, text, good) {
@@ -1830,7 +1894,7 @@ function drawPeople(goto) {
     const memberRows = document.getElementById("members");
     memberRows.replaceChildren();
     for (const member of members) {
-      const row = el("li");
+      const row = el("li", "ck-row");
       const text = el("div");
       text.appendChild(el("b", "", member.email));
       const own = member.email === myEmail;
@@ -1873,7 +1937,7 @@ function drawPeople(goto) {
     const inviteRows = document.getElementById("invitations");
     inviteRows.replaceChildren();
     for (const invitation of invitations) {
-      const row = el("li");
+      const row = el("li", "ck-row");
       const text = el("div");
       text.appendChild(el("b", "", invitation.email));
       text.appendChild(el("div", "hint", capital(invitation.role) + " · expires " + new Date(invitation.expires_at).toLocaleString()));
@@ -1922,9 +1986,8 @@ async function loadStaff(isStaff) {
   const rows = document.getElementById("all-orgs");
   rows.replaceChildren();
   for (const entry of result.data) {
-    const row = el("li");
+    const row = el("li", "ck-row");
     row.appendChild(document.createTextNode(entry.name));
-    row.appendChild(el("span", "grow"));
     row.appendChild(el("span", "muted mono", entry.slug));
     rows.appendChild(row);
   }
@@ -1945,7 +2008,7 @@ function showProblem(problem, text) {
     retry.addEventListener("click", () => refresh());
     problem.replaceChildren(el("span", "", text), retry);
   }
-  problem.style.display = "flex";
+  problem.hidden = false;
 }
 
 async function refresh() {
@@ -1968,7 +2031,7 @@ async function refresh() {
       document.getElementById("gsearch").value = "";
       document.getElementById("gresults").replaceChildren();
       show("login");
-      problem.style.display = "none";
+      problem.hidden = true;
       return;
     }
     if (me.ok && inviteToken) {
@@ -1994,12 +2057,10 @@ async function refresh() {
       select.replaceChildren(...orgs.map((o) => new Option(o.name, o.slug)));
     }
     select.value = org || "";
-    select.hidden = orgs.length < 2;
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
     myEmail = account.email;
     document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
-    document.getElementById("org-name").hidden = orgs.length > 1;
     const who = account.email + (current ? " · " + capital(current.role) : "");
     document.getElementById("who-name").textContent = who;
     document.getElementById("who-name").title = who;
@@ -2008,13 +2069,13 @@ async function refresh() {
     show(page);
     if (page === "forge") {
       refreshFailed = false;
-      problem.style.display = "none";
+      problem.hidden = true;
       showForge(account.email, orgs);
       return;
     }
     if (page === "downloads") {
       refreshFailed = false;
-      problem.style.display = "none";
+      problem.hidden = true;
       if (!downloadsLoaded) await loadImageDownloads();
       return;
     }
@@ -2029,14 +2090,14 @@ async function refresh() {
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
       problem.textContent = "You are not a member of any organization yet. Ask an owner to add you.";
-      problem.style.display = "flex";
+      problem.hidden = false;
       return;
     }
     if (page === "people") {
       await loadPeople();
       if (myGen !== navGen) return;
       refreshFailed = false;
-      problem.style.display = "none";
+      problem.hidden = true;
       return;
     }
     const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
@@ -2055,7 +2116,7 @@ async function refresh() {
     refreshFailed = false;
     render();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
-    problem.style.display = "none";
+    problem.hidden = true;
   } catch (error) {
     if (myGen !== navGen) return;
     refreshFailed = true;
@@ -2093,7 +2154,7 @@ function say(text, good) {
   const message = document.getElementById("login-error");
   message.textContent = text;
   message.hidden = !text;
-  message.className = "banner " + (good ? "ok" : "bad");
+  message.className = "ck-note ck-note--" + (good ? "ok" : "error");
 }
 
 function setMode(next) {
@@ -2123,7 +2184,8 @@ function setMode(next) {
 function setPasswordShown(shown) {
   document.getElementById("pass").type = shown ? "text" : "password";
   const toggle = document.getElementById("pw-toggle");
-  toggle.textContent = shown ? "Hide" : "Show";
+  toggle.querySelector("use").setAttribute("href", shown ? "#i-eye-off" : "#i-eye");
+  toggle.setAttribute("aria-label", shown ? "Hide password" : "Show password");
   toggle.setAttribute("aria-pressed", String(shown));
 }
 
@@ -2280,15 +2342,14 @@ document.getElementById("search").addEventListener("input", (event) => {
   render();
 });
 
-for (const chip of document.querySelectorAll(".chip")) {
-  chip.addEventListener("click", () => {
-    filter = chip.dataset.filter;
-    for (const other of document.querySelectorAll(".chip")) {
-      other.setAttribute("aria-pressed", String(other === chip));
-    }
-    render();
-  });
+function setFilter(value) {
+  filter = value;
+  pageNo = 0;
+  document.getElementById("status-filter").value = value;
+  for (const tile of document.querySelectorAll("#stick-tiles .ck-tile")) tile.setAttribute("aria-pressed", String(tile.dataset.tile === value));
+  render();
 }
+document.getElementById("status-filter").addEventListener("change", (event) => setFilter(event.target.value));
 
 
 openedFromMail().then(refresh);
@@ -2300,11 +2361,12 @@ setInterval(() => {
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
   const live = sticks.filter((s) => !isInactive(s));
-  const n = { all: live.length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
-  for (const [id, key] of [["t-online", "all"], ["t-attn", "attn"], ["t-offline", "offline"], ["t-new", "new"]]) document.getElementById(id).textContent = n[key];
+  const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
+  for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
-  document.getElementById("acct-label").textContent = email || "Account";
+  document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
+  document.getElementById("acct-sub").textContent = email;
   const items = notices();
   const count = document.getElementById("notif-count");
   count.hidden = items.length === 0;
@@ -2333,8 +2395,8 @@ function notices() {
   return list;
 }
 
-for (const tile of document.querySelectorAll("#stick-tiles .tile")) {
-  tile.addEventListener("click", () => document.querySelector('.chip[data-filter="' + tile.dataset.tile + '"]').click());
+for (const tile of document.querySelectorAll("#stick-tiles .ck-tile")) {
+  tile.addEventListener("click", () => setFilter(tile.dataset.tile));
 }
 
 const notifBtn = document.getElementById("notif-btn");
@@ -2397,7 +2459,7 @@ document.addEventListener("keydown", (event) => {
 
 const railToggle = document.getElementById("rail-toggle");
 function setRail(collapsed) {
-  document.querySelector(".shell").dataset.rail = collapsed ? "collapsed" : "open";
+  document.getElementById("frame").dataset.rail = collapsed ? "collapsed" : "open";
   railToggle.setAttribute("aria-pressed", String(collapsed));
   railToggle.title = collapsed ? "Expand navigation" : "Collapse navigation";
   try { localStorage.setItem("ck-rail", collapsed ? "collapsed" : "open"); } catch (error) { /* the choice lasts until the page closes */ }
@@ -2473,25 +2535,32 @@ function drawBoard(shown) {
   board.replaceChildren();
   if (shownView !== "board") return;
   const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
+  const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok" };
   for (const [title, test] of columns) {
     const inColumn = shown.filter((s) => !isInactive(s) && test(s));
-    const column = el("section", "board-col");
+    const column = el("section", "ck-board-col");
     column.setAttribute("aria-label", title);
-    column.appendChild(el("h3", "", title + " " + inColumn.length));
-    if (!inColumn.length) column.appendChild(el("p", "muted", "None."));
+    const head = el("div", "ck-board-head");
+    head.appendChild(el("span", "ck-pill " + TONES[title], title));
+    head.appendChild(el("span", "ck-muted", String(inColumn.length)));
+    column.appendChild(head);
+    if (!inColumn.length) column.appendChild(el("p", "ck-muted", "None."));
     for (const stick of inColumn) {
-      const card = el("button", "board-card" + (stick.stick_id === selected ? " sel" : ""));
+      const card = el("button", "ck-card");
       card.type = "button";
-      card.appendChild(el("b", "", teamName(stick)));
-      card.appendChild(el("span", "sub", [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : stick.site].filter(Boolean).join(" · ")));
-      card.appendChild(statusPill(stick));
+      const top = el("span", "hub-split");
+      top.appendChild(el("span", "hub-strong", stick.machine_number ? "Machine " + stick.machine_number : "Stick"));
+      top.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
+      card.appendChild(top);
+      card.appendChild(el("span", "", teamName(stick)));
+      card.appendChild(el("span", "ck-hint", [stick.site, stateOf(stick), stick.last ? ago(stick.last.seconds_ago) : ""].filter(Boolean).join(" · ")));
       card.addEventListener("click", () => selectStick(stick.stick_id));
       column.appendChild(card);
     }
     board.appendChild(column);
   }
   const total = sticks.filter((s) => !isInactive(s)).length;
-  board.appendChild(el("p", "muted board-foot", shown.filter((s) => !isInactive(s)).length + " of " + total + " sticks, grouped by status"));
+  board.appendChild(el("p", "ck-muted hub-board-foot", shown.filter((s) => !isInactive(s)).length + " of " + total + " sticks, grouped by status"));
 }
 
 for (const button of document.querySelectorAll("[data-view]")) {
@@ -2534,21 +2603,20 @@ function toggleMenu(button, menu) {
 }
 document.getElementById("help-btn").addEventListener("click", () => toggleMenu(document.getElementById("help-btn"), document.getElementById("help-menu")));
 document.getElementById("acct-btn").addEventListener("click", () => {
-  const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
-  document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
-  document.getElementById("acct-label").textContent = email || "Account";
-  document.getElementById("acct-name").textContent = email;
+  const who = (document.getElementById("who-name").textContent || "").split(" · ");
+  document.getElementById("acct-name").textContent = who[0];
+  document.getElementById("acct-email").textContent = who[1] || "";
   document.getElementById("acct-org").textContent = document.getElementById("org-name").textContent;
   toggleMenu(document.getElementById("acct-btn"), document.getElementById("acct-menu"));
 });
-document.getElementById("acct-appearance").addEventListener("click", () => { closeMenus(); document.querySelector(".side-foot .set-btn").click(); });
+document.getElementById("acct-appearance").addEventListener("click", () => { closeMenus(); document.querySelector("#settings-host .set-btn").click(); });
 document.getElementById("acct-logout").addEventListener("click", () => { closeMenus(); document.getElementById("logout").click(); });
 
 // Narrow screens: the navigation slides over the page.
-const shell = document.querySelector(".shell");
+const shell = document.getElementById("frame");
 const navScrim = document.getElementById("nav-scrim");
 function setNavOpen(open) {
-  shell.dataset.navOpen = String(open);
+  shell.dataset.railOpen = String(open);
   navScrim.hidden = !open;
   document.getElementById("nav-open").setAttribute("aria-expanded", String(open));
 }
@@ -2557,3 +2625,26 @@ document.getElementById("nav-close").addEventListener("click", () => setNavOpen(
 navScrim.addEventListener("click", () => setNavOpen(false));
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") setNavOpen(false); });
 document.getElementById("side").addEventListener("click", (event) => { if (event.target.closest("a[href], #rail-toggle")) setNavOpen(false); });
+
+// Pages of the table, the row height, and the two actions of the page header.
+document.getElementById("page-prev").addEventListener("click", () => { pageNo = Math.max(0, pageNo - 1); render(); });
+document.getElementById("page-next").addEventListener("click", () => { pageNo += 1; render(); });
+document.getElementById("density").addEventListener("click", (event) => {
+  const compact = event.currentTarget.getAttribute("aria-pressed") !== "true";
+  event.currentTarget.setAttribute("aria-pressed", String(compact));
+  document.getElementById("sticks-table").dataset.density = compact ? "compact" : "comfortable";
+});
+document.getElementById("act-refresh").addEventListener("click", () => refresh());
+document.getElementById("act-export").addEventListener("click", () => {
+  const cellText = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
+  const lines = [["Machine", "Stick", "Team", "Room", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
+  for (const stick of sticks.filter(matches)) {
+    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.site, stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(cellText).join(","));
+  }
+  const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "sticks.csv";
+  link.click();
+  URL.revokeObjectURL(url);
+});
