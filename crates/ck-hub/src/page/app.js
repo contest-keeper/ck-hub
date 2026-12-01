@@ -759,13 +759,12 @@ async function fetchRecordings(stick) {
 }
 
 const mediaDialog = document.getElementById("media-dialog");
-// A click on the backdrop closes a dialog; a click on its own padding (same target, inside its box) does not.
+// A click on the backdrop closes a dialog; one on its padding, or a drag that starts inside it, does not.
 function closeOnBackdrop(dialog) {
-  dialog.addEventListener("click", (event) => {
-    if (event.target !== dialog) return;
-    const b = dialog.getBoundingClientRect();
-    if (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom) dialog.close();
-  });
+  const outside = (e) => { const b = dialog.getBoundingClientRect(); return e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom; };
+  let pressed = false;
+  dialog.addEventListener("mousedown", (e) => { pressed = e.target === dialog && outside(e); });
+  dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) dialog.close(); pressed = false; });
 }
 document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
 closeOnBackdrop(mediaDialog);
