@@ -759,8 +759,16 @@ async function fetchRecordings(stick) {
 }
 
 const mediaDialog = document.getElementById("media-dialog");
+// A click on the backdrop closes a dialog; a click on its own padding (same target, inside its box) does not.
+function closeOnBackdrop(dialog) {
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const b = dialog.getBoundingClientRect();
+    if (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom) dialog.close();
+  });
+}
 document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
-mediaDialog.addEventListener("click", (event) => { if (event.target === mediaDialog) mediaDialog.close(); });
+closeOnBackdrop(mediaDialog);
 // Closing stops the video: the player is thrown away with the pop-up's content.
 mediaDialog.addEventListener("close", () => document.getElementById("media-box").replaceChildren());
 function showMedia(recording, address) {
@@ -916,7 +924,7 @@ detailDialog.addEventListener("close", () => {
 });
 document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
 // A click on the backdrop (the dialog itself, not its content) closes it.
-detailDialog.addEventListener("click", (event) => { if (event.target === detailDialog) detailDialog.close(); });
+closeOnBackdrop(detailDialog);
 
 function selectStick(id) {
   selected = id;
@@ -1157,7 +1165,7 @@ function openSiteDialog(done) {
 }
 document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
 document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
-siteDialog.addEventListener("click", (event) => { if (event.target === siteDialog) siteDialog.close(); });
+closeOnBackdrop(siteDialog);
 siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
 document.getElementById("site-info").addEventListener("click", (event) => {
   const help = document.getElementById("site-help");
