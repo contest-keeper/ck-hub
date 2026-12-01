@@ -85,6 +85,26 @@ const NOT_FOUND_PAGE: &str = include_str!("../page/not_found.html");
 const THEME_JS: &str = include_str!("../page/theme.js");
 const APP_JS: &str = include_str!("../page/app.js");
 const APP_CSS: &str = include_str!("../page/app.css");
+/// The design handoff's tokens and components, and the fonts it names.
+const CK_CSS: &str = include_str!("../page/ck.css");
+const FONTS: [(&str, &[u8]); 4] = [
+    (
+        "inter-latin.woff2",
+        include_bytes!("../page/fonts/inter-latin.woff2"),
+    ),
+    (
+        "inter-latin-ext.woff2",
+        include_bytes!("../page/fonts/inter-latin-ext.woff2"),
+    ),
+    (
+        "jetbrains-mono-latin.woff2",
+        include_bytes!("../page/fonts/jetbrains-mono-latin.woff2"),
+    ),
+    (
+        "jetbrains-mono-latin-ext.woff2",
+        include_bytes!("../page/fonts/jetbrains-mono-latin-ext.woff2"),
+    ),
+];
 
 /// Where sticks send events. The stick's agent uses the same address.
 pub(crate) const EVENTS_PATH: &str = "/api/v1/events";
@@ -100,6 +120,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
+        .route("/assets/ck.css", get(ck_css))
+        .route("/assets/fonts/{name}", get(font))
         .route("/forge/connect", get(page))
         .route("/code", get(page))
         .route("/sticks", get(page))
@@ -258,7 +280,7 @@ async fn security_headers(mut response: Response) -> Response {
     if !headers.contains_key("content-security-policy") {
         headers.insert(
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src data:; \
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; \
              img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'"
                 .parse()
                 .expect("a valid header"),
@@ -303,6 +325,25 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     asset("text/css; charset=utf-8", APP_CSS)
+}
+
+async fn ck_css() -> impl IntoResponse {
+    asset("text/css; charset=utf-8", CK_CSS)
+}
+
+/// One of the four font files the stylesheet names; any other name is not found.
+async fn font(Path(name): Path<String>) -> Response {
+    match FONTS.iter().find(|(file, _)| *file == name) {
+        Some((_, bytes)) => (
+            [
+                (CONTENT_TYPE, "font/woff2"),
+                (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            *bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {

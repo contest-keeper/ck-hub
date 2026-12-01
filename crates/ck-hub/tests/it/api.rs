@@ -451,6 +451,29 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
 }
 
 #[tokio::test]
+async fn the_fonts_of_the_design_are_served_and_nothing_else_is() {
+    let setup = setup();
+    for (name, status) in [
+        ("inter-latin.woff2", StatusCode::OK),
+        ("jetbrains-mono-latin.woff2", StatusCode::OK),
+        ("open-sans-latin.woff2", StatusCode::NOT_FOUND),
+        ("..%2Fapp.css", StatusCode::NOT_FOUND),
+    ] {
+        let response = setup
+            .app
+            .clone()
+            .oneshot(
+                Request::get(format!("/assets/fonts/{name}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), status, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tiles() {
     let response = setup()
         .app
@@ -475,6 +498,9 @@ async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tile
         "id=\"help-menu\"",
         "id=\"acct-menu\"",
         "id=\"nav-scrim\"",
+        "id=\"status-filter\"",
+        "id=\"density\"",
+        "id=\"page-next\"",
     ] {
         assert!(html.contains(part), "the page has {part}");
     }
@@ -507,6 +533,7 @@ async fn the_page_is_served_and_needs_nothing_from_outside() {
         ("/assets/theme.js", "text/javascript"),
         ("/assets/app.js", "text/javascript"),
         ("/assets/app.css", "text/css"),
+        ("/assets/ck.css", "text/css"),
     ] {
         assert!(html.contains(path), "the page loads {path}");
         let asset = setup
