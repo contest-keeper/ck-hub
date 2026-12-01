@@ -1706,3 +1706,16 @@ async fn a_stick_over_its_total_event_budget_is_told_to_wait_at_the_start_of_a_b
     let (status, _) = send_event(&app, "old-0", 5, "", "ana").await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+/// `.dialog` sets `display:flex`, which beats the browser's rule that hides a closed dialog, so
+/// every pop-up showed on the page and could not be closed. A closed dialog must stay hidden.
+#[tokio::test]
+async fn a_closed_dialog_stays_hidden() {
+    let setup = setup();
+    let request = Request::get("/assets/app.css")
+        .body(Body::empty())
+        .expect("request");
+    let (status, css) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(css.contains(".dialog:not([open]){display:none}"));
+}

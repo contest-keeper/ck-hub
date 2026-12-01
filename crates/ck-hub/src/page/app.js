@@ -759,8 +759,15 @@ async function fetchRecordings(stick) {
 }
 
 const mediaDialog = document.getElementById("media-dialog");
+// A click on the backdrop closes a dialog; one on its padding, or a drag that starts inside it, does not.
+function closeOnBackdrop(dialog) {
+  const outside = (e) => { const b = dialog.getBoundingClientRect(); return e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom; };
+  let pressed = false;
+  dialog.addEventListener("mousedown", (e) => { pressed = e.target === dialog && outside(e); });
+  dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) dialog.close(); pressed = false; });
+}
 document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
-mediaDialog.addEventListener("click", (event) => { if (event.target === mediaDialog) mediaDialog.close(); });
+closeOnBackdrop(mediaDialog);
 // Closing stops the video: the player is thrown away with the pop-up's content.
 mediaDialog.addEventListener("close", () => document.getElementById("media-box").replaceChildren());
 function showMedia(recording, address) {
@@ -916,7 +923,7 @@ detailDialog.addEventListener("close", () => {
 });
 document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
 // A click on the backdrop (the dialog itself, not its content) closes it.
-detailDialog.addEventListener("click", (event) => { if (event.target === detailDialog) detailDialog.close(); });
+closeOnBackdrop(detailDialog);
 
 function selectStick(id) {
   selected = id;
@@ -1144,14 +1151,26 @@ function siteList(sites) {
 
 const siteDialog = document.getElementById("site-dialog");
 let siteDone = null;
+let siteReturn = null;
 function openSiteDialog(done) {
   siteDone = done;
+  siteReturn = document.activeElement;
+  document.getElementById("site-help").hidden = true;
+  document.getElementById("site-info").setAttribute("aria-expanded", "false");
   document.getElementById("site-input").value = "";
   document.getElementById("site-msg").textContent = "";
   siteDialog.showModal();
   document.getElementById("site-input").focus();
 }
 document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
+document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
+closeOnBackdrop(siteDialog);
+siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
+document.getElementById("site-info").addEventListener("click", (event) => {
+  const help = document.getElementById("site-help");
+  help.hidden = !help.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
+});
 document.getElementById("site-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const name = siteName(document.getElementById("site-input").value);
