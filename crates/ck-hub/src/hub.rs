@@ -1036,7 +1036,7 @@ fn recorder_text(state: RecorderState) -> &'static str {
     }
 }
 
-/// Refuses what PostgreSQL could not keep, so the stick is told once instead of retrying for ever:
+/// Refuses what a store cannot keep (limits kept from the PostgreSQL store this replaced), so the stick is told once instead of retrying for ever:
 /// a sequence above `i64::MAX`, or text with a NUL character.
 fn storable(body: &[u8], seq: u64) -> Result<(), Rejection> {
     if i64::try_from(seq).is_err() || body.windows(6).any(|w| w == b"\\u0000") {

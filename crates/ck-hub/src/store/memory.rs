@@ -633,7 +633,7 @@ impl Store for MemoryStore {
         now: OffsetDateTime,
     ) -> Result<Option<String>, StoreError> {
         let mut tokens = self.email_tokens.lock().expect("tokens lock");
-        // A token of another purpose is left alone, as in PostgreSQL.
+        // A token of another purpose is left alone, as in the other stores.
         let Some(at) = tokens
             .iter()
             .position(|(hash, _, kind, _)| hash == token_hash && *kind == purpose)

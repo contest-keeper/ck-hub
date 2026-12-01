@@ -68,7 +68,7 @@ fn check(stick: &NewStick) -> Result<(), String> {
             "stick {id}: the secret must be {MIN_TOKEN_LENGTH} to {MAX_TOKEN_LENGTH} characters without spaces"
         ));
     }
-    // PostgreSQL keeps the number as a 32-bit integer.
+    // The number is limited to 32 bits, as it was in the PostgreSQL store this replaced.
     if stick
         .machine_number
         .is_some_and(|number| i32::try_from(number).is_err())
