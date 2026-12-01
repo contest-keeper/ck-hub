@@ -1825,9 +1825,9 @@ Apache License 2.0
 ================================================================================
 
 Used by:
-  - clap 4.6.7  https://github.com/clap-rs/clap
-  - clap_builder 4.6.7  https://github.com/clap-rs/clap
-  - clap_derive 4.6.7  https://github.com/clap-rs/clap
+  - clap 4.6.10  https://github.com/clap-rs/clap
+  - clap_builder 4.6.10  https://github.com/clap-rs/clap
+  - clap_derive 4.6.9  https://github.com/clap-rs/clap
   - clap_lex 1.1.1  https://github.com/clap-rs/clap
 
                                  Apache License
