@@ -1959,6 +1959,12 @@ async function refresh() {
       downloadsLoaded = false;
       peopleData = null;
       confirmingMember = null;
+      sticks = [];
+      contests = [];
+      profiles = [];
+      drawTools();
+      document.getElementById("gsearch").value = "";
+      document.getElementById("gresults").replaceChildren();
       show("login");
       problem.style.display = "none";
       return;
@@ -2292,7 +2298,7 @@ setInterval(() => {
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
   const live = sticks.filter((s) => !isInactive(s));
-  const n = { all: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
+  const n = { all: live.length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
   for (const [id, key] of [["t-online", "all"], ["t-attn", "attn"], ["t-offline", "offline"], ["t-new", "new"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
@@ -2303,6 +2309,10 @@ function drawTools() {
   count.textContent = items.length;
   document.getElementById("notif-btn").setAttribute("aria-label", items.length ? "Notifications, " + items.length + " new" : "Notifications");
   const menu = document.getElementById("notif-menu");
+  const signature = items.map((item) => item.id + item.text).join("|");
+  if (menu.dataset.signature === signature) return;
+  menu.dataset.signature = signature;
+  const hadFocus = menu.contains(document.activeElement);
   menu.replaceChildren(el("h2", "menu-head", "Notifications"));
   if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing new."));
   for (const item of items) {
@@ -2312,6 +2322,7 @@ function drawTools() {
     row.addEventListener("click", () => { closeMenus(); navigate("/sticks"); selectStick(item.id); });
     menu.append(row);
   }
+  if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
 function notices() {
@@ -2377,7 +2388,7 @@ gsearch.addEventListener("input", () => {
   }
   document.getElementById("gstatus").textContent = found.length === 1 ? "1 result" : found.length + " results";
 });
-gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.querySelector("button"); if (first) first.click(); } });
+gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.hidden ? null : gresults.querySelector("button"); if (first) first.click(); } });
 document.addEventListener("keydown", (event) => {
   if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.getElementById("side").hidden) { event.preventDefault(); gsearch.focus(); }
 });
