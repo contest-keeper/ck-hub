@@ -147,6 +147,30 @@ fn organization_from(doc: OrgDoc) -> Organization {
     }
 }
 
+/// A batch that bumps the organization's guard document, with an `ETag` check when it exists, so
+/// two writers that both passed the "someone must stay owner" check cannot both commit.
+fn guard_batch(
+    guard_id: &str,
+    guard: Option<(GuardDoc, azure_core::http::Etag)>,
+) -> Result<TransactionalBatch, StoreError> {
+    let next = GuardDoc {
+        id: guard_id.to_owned(),
+        pk: GLOBAL.to_owned(),
+        kind: "guard".to_owned(),
+        changes: guard.as_ref().map_or(0, |(doc, _)| doc.changes) + 1,
+    };
+    let batch = TransactionalBatch::new(GLOBAL.to_owned());
+    match guard {
+        Some((_, etag)) => batch.replace_item(
+            guard_id.to_owned(),
+            &next,
+            Some(BatchReplaceOptions::default().with_precondition(Precondition::if_match(etag))),
+        ),
+        None => batch.create_item(&next),
+    }
+    .map_err(failed)
+}
+
 fn role_of(text: &str) -> Result<Role, StoreError> {
     Role::parse(text).ok_or_else(|| failed(format!("unknown role {text:?} in the store")))
 }
@@ -676,25 +700,7 @@ impl CosmosStore {
             if member.role == "owner" && owners <= 1 {
                 return Ok(Removal::LastOwner);
             }
-            let next = GuardDoc {
-                id: guard_id.clone(),
-                pk: GLOBAL.to_owned(),
-                kind: "guard".to_owned(),
-                changes: guard.as_ref().map_or(0, |(doc, _)| doc.changes) + 1,
-            };
-            let mut batch = TransactionalBatch::new(GLOBAL.to_owned());
-            batch = match guard {
-                Some((_, etag)) => batch.replace_item(
-                    guard_id.clone(),
-                    &next,
-                    Some(
-                        BatchReplaceOptions::default()
-                            .with_precondition(Precondition::if_match(etag)),
-                    ),
-                ),
-                None => batch.create_item(&next),
-            }
-            .map_err(failed)?;
+            let mut batch = guard_batch(&guard_id, guard)?;
             batch = batch.delete_item(member_id.clone(), None);
             if self.commit(batch)? {
                 return Ok(Removal::Removed);
@@ -728,25 +734,7 @@ impl CosmosStore {
             if member.role == "owner" && role != Role::Owner && owners <= 1 {
                 return Ok(RoleChange::LastOwner);
             }
-            let next = GuardDoc {
-                id: guard_id.clone(),
-                pk: GLOBAL.to_owned(),
-                kind: "guard".to_owned(),
-                changes: guard.as_ref().map_or(0, |(doc, _)| doc.changes) + 1,
-            };
-            let mut batch = TransactionalBatch::new(GLOBAL.to_owned());
-            batch = match guard {
-                Some((_, etag)) => batch.replace_item(
-                    guard_id.clone(),
-                    &next,
-                    Some(
-                        BatchReplaceOptions::default()
-                            .with_precondition(Precondition::if_match(etag)),
-                    ),
-                ),
-                None => batch.create_item(&next),
-            }
-            .map_err(failed)?;
+            let mut batch = guard_batch(&guard_id, guard)?;
             let changed = MemberDoc {
                 role: role.as_str().to_owned(),
                 ..member
