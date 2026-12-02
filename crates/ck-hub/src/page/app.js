@@ -2252,6 +2252,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   if (!picked) return;
   org = picked.slug;
   activity = [];
+  confirmingClear = false;
   contests = [];
   profiles = [];
   editingProfile = null;
@@ -2548,6 +2549,7 @@ let confirmingClear = false;
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
 const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
 
 async function loadActivity() {
   const gen = navGen;
@@ -2585,6 +2587,8 @@ async function clearActivity() {
   if (gen !== navGen) return;
   if (result.ok) {
     writeNews({ ...readNews(), events: [] });
+    // Gone on the Hub, so gone here even if the new list cannot be read.
+    activity = [];
     await loadActivity();
   } else {
     notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);
@@ -2604,8 +2608,11 @@ function newsRows() {
   // What the log already says is not said a second time. A stick can also change in ways the log
   // does not see (the registry file), so a notice is dropped only when the log says that same
   // thing about that stick.
+  // An entry from before the compared list is about an earlier time. The slack covers a browser
+  // clock that differs from the Hub's; past it, a notice shows twice rather than not at all.
   const inLog = (item) => !!item.logged
-    && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what));
+    && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
+      && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
   return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
@@ -2683,8 +2690,9 @@ function recordNews() {
   const kept = readNews();
   const found = changes(kept.seen, sticks);
   const at = Date.now();
-  const fresh = found.events.map((item) => ({ ...item, at, unread: true }));
-  writeNews({ ...kept, seen: found.seen, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
+  // `since` is the list compared with: the change happened after it.
+  const fresh = found.events.map((item) => ({ ...item, at, since: kept.seenAt || 0, unread: true }));
+  writeNews({ ...kept, seen: found.seen, seenAt: at, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
 }
 
 function markNewsRead() {
