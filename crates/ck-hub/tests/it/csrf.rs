@@ -52,11 +52,14 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/recordings/r/complete"),
     ("POST", "/api/v1/register"),
     ("POST", "/api/v1/staff/organizations"),
+    ("POST", "/api/v1/staff/accounts/x/approve"),
+    ("POST", "/api/v1/invitations/x/accept"),
     ("POST", "/api/v1/verify-email"),
 ];
 
 /// Paths that only answer GET, so nothing can be forged through them.
 pub(crate) const READ_ONLY: &[&str] = &[
+    "/api/v1/staff/accounts",
     "/api/v1/config-signing-key",
     "/api/v1/images",
     "/api/v1/me",

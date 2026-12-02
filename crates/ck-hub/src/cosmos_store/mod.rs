@@ -747,6 +747,22 @@ impl Store for CosmosStore {
         self.x_remove_member(organization_id, user_id)
     }
 
+    fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {
+        self.x_approve_user(user_id)
+    }
+
+    fn pending_users(&self) -> Result<Vec<User>, StoreError> {
+        self.x_pending_users()
+    }
+
+    fn open_invitations_for(
+        &self,
+        email: &str,
+        now: OffsetDateTime,
+    ) -> Result<Vec<Invitation>, StoreError> {
+        self.x_open_invitations_for(email, now)
+    }
+
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
         self.x_set_staff(user_id, staff)
     }

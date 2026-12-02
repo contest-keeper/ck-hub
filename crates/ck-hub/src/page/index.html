@@ -117,6 +117,7 @@
   </div>
   <main class="ck-stack" id="content">
   <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
+  <div id="my-invitations" class="ck-stack" aria-live="polite"></div>
   <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub cannot be reached. The list below is the last one received.</div>
   <p id="booting" class="ck-muted" role="status">Loading&hellip;</p>
   <div class="ck-center hub-narrow" id="login-center" hidden>
@@ -220,7 +221,10 @@
     </div>
     <p id="people-msg" class="ck-hint" role="status"></p>
     <section id="staff" class="ck-panel" aria-labelledby="plat" hidden>
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="plat">Platform <span class="ck-pill ck-pill--staff">Staff only</span></h2><p class="ck-hint">Create a new organization and invite its first owner.</p></div></div>
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="plat">Platform <span class="ck-pill ck-pill--staff">Staff only</span></h2><p class="ck-hint">Approve new accounts, or create an organization and invite its first owner.</p></div></div>
+      <h3 class="ck-label">Accounts waiting for approval</h3>
+      <ul class="ck-list" id="pending-accounts"></ul>
+      <p class="ck-hint" id="pending-msg" role="status"></p>
       <form class="ck-stack" id="staff-form">
         <div class="ck-field"><label class="ck-label" for="staff-slug">Short name</label><input class="ck-input" id="staff-slug" required autocomplete="off"><span class="ck-hint">Letters and dashes. Used in links.</span></div>
         <div class="ck-field"><label class="ck-label" for="staff-name">Name people see</label><input class="ck-input" id="staff-name" required autocomplete="off"></div>

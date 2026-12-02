@@ -448,6 +448,7 @@ impl Store for MemoryStore {
             email_verified_at: user.email_verified_at,
             created_at: user.created_at,
             is_platform_staff: false,
+            pending: user.pending,
         };
         users.push(user.clone());
         Ok(Some(user))
@@ -786,6 +787,38 @@ impl Store for MemoryStore {
         } else {
             Removal::NotMember
         })
+    }
+
+    fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {
+        let mut users = self.users.lock().expect("users lock");
+        if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
+            user.pending = false;
+        }
+        Ok(())
+    }
+
+    fn pending_users(&self) -> Result<Vec<User>, StoreError> {
+        let users = self.users.lock().expect("users lock");
+        let mut waiting: Vec<User> = users
+            .iter()
+            .filter(|user| user.pending && user.email_verified_at.is_some())
+            .cloned()
+            .collect();
+        waiting.sort_by_key(|user| user.email.to_lowercase());
+        Ok(waiting)
+    }
+
+    fn open_invitations_for(
+        &self,
+        email: &str,
+        now: OffsetDateTime,
+    ) -> Result<Vec<Invitation>, StoreError> {
+        let invitations = self.invitations.lock().expect("invitations lock");
+        Ok(invitations
+            .iter()
+            .filter(|(open, _)| open.expires_at > now && open.email.eq_ignore_ascii_case(email))
+            .map(|(open, _)| open.clone())
+            .collect())
     }
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
