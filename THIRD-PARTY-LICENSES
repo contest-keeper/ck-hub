@@ -5305,7 +5305,7 @@ Used by:
   - miniz_oxide 0.9.1  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
   - num-conv 0.2.2  https://github.com/jhpratt/num-conv
   - pin-project-internal 1.2.0  https://github.com/taiki-e/pin-project
-  - pin-project-lite 0.2.17  https://github.com/taiki-e/pin-project-lite
+  - pin-project-lite 0.2.19  https://github.com/taiki-e/pin-project-lite
   - pin-project 1.2.0  https://github.com/taiki-e/pin-project
   - proc-macro2 1.0.107  https://github.com/dtolnay/proc-macro2
   - quote 1.0.47  https://github.com/dtolnay/quote
