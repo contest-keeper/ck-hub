@@ -1867,6 +1867,8 @@ function notice(text, good) {
 // Organizations whose invitation was already tried by itself, so a failing one is left to the button.
 // Keyed by the organization, not the invitation id: a restored invitation gets a new id.
 const autoAccepted = new Set();
+// Counts the sessions that ended, so a loop started under an earlier one cannot record attempts in the next.
+let sessionEnds = 0;
 let invitationsShown = "[]";
 // Invitations for the logged-in address, accepted here without the mailed link.
 function drawMyInvitations(invitations) {
@@ -2104,6 +2106,7 @@ async function refresh() {
     if (me.status === 401) {
       refreshFailed = false;
       // The next account to sign in gets its own first automatic attempt.
+      sessionEnds += 1;
       autoAccepted.clear();
       drawMyInvitations([]);
       downloadsLoaded = false;
@@ -2142,7 +2145,9 @@ async function refresh() {
     // the page again, so the mailed link's token is gone by the first login. Members are asked instead.
     const first = account.organizations.length ? [] : (account.invitations || []).filter((i) => !autoAccepted.has(i.organization));
     if (first.length) {
+      const session = sessionEnds;
       for (const invitation of first) {
+        if (session !== sessionEnds) break;
         autoAccepted.add(invitation.organization);
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
         if (result.ok) notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
