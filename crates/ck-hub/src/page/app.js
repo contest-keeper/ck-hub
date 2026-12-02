@@ -1978,7 +1978,7 @@ function drawPeople(goto) {
           for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
           pick.addEventListener("change", () => {
             if (pick.value === "owner" || own) { confirmingRole = { id: member.user_id, role: pick.value }; drawPeople(); }
-            else change(pick.value);
+            else void change(pick.value);
           });
           row.appendChild(pick);
         }
