@@ -2126,6 +2126,8 @@ async function refresh() {
     sticks = loadedSticks;
     sticksLoaded = true;
     listedAt = new Date();
+    recordNews();
+    drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
     if (page === "sticks" || page === "overview") render();
@@ -2305,6 +2307,7 @@ document.getElementById("staff-form").addEventListener("submit", async (event) =
 
 document.getElementById("logout").addEventListener("click", async () => {
   try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
+  forgetNews();
   await refresh();
 });
 
@@ -2395,25 +2398,36 @@ function drawTools() {
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
-  const items = notices();
+  const events = readNews().events;
+  const unread = events.filter((item) => item.unread).length;
   const count = document.getElementById("notif-count");
-  count.hidden = items.length === 0;
-  count.textContent = items.length;
-  document.getElementById("notif-btn").setAttribute("aria-label", items.length ? "Notifications, " + items.length + " new" : "Notifications");
+  count.hidden = unread === 0;
+  count.textContent = unread;
+  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
+  const issues = notices();
   const menu = document.getElementById("notif-menu");
-  const signature = items.map((item) => item.id + item.text).join("|");
+  // The offline time in an issue ticks, so the signature changes with it, as before.
+  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), issues]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
   menu.replaceChildren(el("h2", "menu-head", "Notifications"));
-  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing new."));
-  for (const item of items) {
-    const row = el("button", "menu-item", item.text);
+  if (!events.length && !issues.length) menu.append(el("p", "muted menu-empty", "Nothing new."));
+  const add = (id, text) => {
+    const row = el("button", "menu-item", text);
     row.type = "button";
     row.setAttribute("role", "menuitem");
-    row.addEventListener("click", () => { closeMenus(); navigate("/sticks"); selectStick(item.id); });
+    row.addEventListener("click", () => {
+      closeMenus();
+      navigate("/sticks");
+      // A deleted stick has no details to open.
+      if (sticks.some((s) => s.stick_id === id)) selectStick(id);
+    });
     menu.append(row);
-  }
+  };
+  for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text);
+  if (issues.length) menu.append(el("h2", "menu-head", "Needs a look now"));
+  for (const item of issues) add(item.id, item.text);
   if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
@@ -2421,6 +2435,79 @@ function notices() {
   const list = [];
   for (const stick of sticks) for (const issue of issuesOf(stick)) list.push({ id: stick.stick_id, text: teamName(stick) + ": " + issue.text });
   return list;
+}
+
+// What changed since the list this browser saw last. With nothing seen before there is nothing to
+// compare with, so a first visit does not announce every stick.
+function changes(seen, list) {
+  const now = {};
+  const events = [];
+  for (const stick of list) {
+    const id = stick.stick_id;
+    const state = { name: teamName(stick), booted: !!(stick.activated && stick.last), online: stick.online,
+      retired: isRetired(stick), archived: isArchived(stick), warnings: stick.warnings };
+    now[id] = state;
+    if (!seen) continue;
+    const was = seen[id];
+    const say = (what) => events.push({ id, text: state.name + ": " + what });
+    if (!was) { if (!isInactive(stick)) say("new stick added"); }
+    else if (state.retired && !was.retired) say("key retired, the stick was written again");
+    else if (state.archived && !was.archived) say("archived");
+    else if (was.archived && !state.archived) say("restored from the archive");
+    if (isInactive(stick)) continue;
+    if (was) {
+      if (state.booted && !was.booted) say("reported for the first time");
+      else if (!state.online && was.online) say("went offline");
+    }
+    for (const warning of state.warnings) if (!was || !was.warnings.includes(warning)) say(warning);
+  }
+  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted" });
+  return { seen: now, events };
+}
+
+// shortcut: kept per browser and compared between refreshes, so a change that comes and goes between
+// two loads is missed and each device has its own read mark; keep an event log on the Hub when
+// organisers need shared or emailed alerts.
+const NEWS_LIMIT = 50;
+const newsInMemory = {};
+const newsKey = () => "ck-news:" + myEmail + ":" + org;
+
+function readNews() {
+  const empty = { seen: null, events: [] };
+  if (!org) return empty;
+  try {
+    const kept = JSON.parse(localStorage.getItem(newsKey()));
+    if (kept && Array.isArray(kept.events)) return kept;
+  } catch (error) { /* storage blocked or damaged: this page's memory is used */ }
+  return newsInMemory[newsKey()] || empty;
+}
+
+function writeNews(news) {
+  newsInMemory[newsKey()] = news;
+  try { localStorage.setItem(newsKey(), JSON.stringify(news)); } catch (error) { /* kept in memory only */ }
+}
+
+// Team names and user names must not stay behind on a shared computer.
+function forgetNews() {
+  for (const key in newsInMemory) delete newsInMemory[key];
+  try {
+    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:")) localStorage.removeItem(key);
+  } catch (error) { /* storage blocked: nothing was written */ }
+}
+
+function recordNews() {
+  const kept = readNews();
+  const found = changes(kept.seen, sticks);
+  const at = Date.now();
+  const fresh = found.events.map((item) => ({ ...item, at, unread: true }));
+  writeNews({ seen: found.seen, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
+}
+
+function markNewsRead() {
+  const kept = readNews();
+  if (!kept.events.some((item) => item.unread)) return;
+  writeNews({ seen: kept.seen, events: kept.events.map((item) => ({ ...item, unread: false })) });
+  drawTools();
 }
 
 for (const tile of document.querySelectorAll("#stick-tiles .ck-tile")) {
@@ -2447,6 +2534,7 @@ notifBtn.addEventListener("click", () => {
   closeMenus();
   notifMenu.hidden = !open;
   notifBtn.setAttribute("aria-expanded", String(open));
+  if (open) markNewsRead();
 });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
