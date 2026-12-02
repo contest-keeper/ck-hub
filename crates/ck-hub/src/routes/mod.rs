@@ -59,8 +59,9 @@ use enrolment::{
     hardware_write_in, mint_code_in, sign_config_in,
 };
 use organizations::{
-    accept_invitation, invitations_of, invite, members_of, remove_member, revoke_invitation,
-    staff_create_organization, staff_organizations,
+    accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
+    revoke_invitation, staff_approve_account, staff_create_organization, staff_organizations,
+    staff_pending_accounts,
 };
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
@@ -233,8 +234,17 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         .route("/api/v1/invitations/accept", post(accept_invitation))
         .route(
+            "/api/v1/invitations/{id}/accept",
+            post(accept_own_invitation),
+        )
+        .route(
             "/api/v1/staff/organizations",
             get(staff_organizations).post(staff_create_organization),
+        )
+        .route("/api/v1/staff/accounts", get(staff_pending_accounts))
+        .route(
+            "/api/v1/staff/accounts/{id}/approve",
+            post(staff_approve_account),
         )
         .route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))

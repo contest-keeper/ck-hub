@@ -99,6 +99,7 @@ impl Hub {
                 password_hash,
                 email_verified_at: None,
                 created_at: now,
+                pending: true,
             })
             .map_err(failed)?;
         let user = match created {
