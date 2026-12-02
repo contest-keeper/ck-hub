@@ -55,6 +55,8 @@ pub const MAX_EVENTS_PER_STICK: u64 = 200_000;
 
 /// Kept with an event that came through the queue, in the place of a chain problem.
 const QUEUED: &str = "queued while the Hub was down";
+/// A report that took longer than this to arrive had waited somewhere.
+const LATE_ARRIVAL: Duration = Duration::minutes(10);
 
 /// How many locks the sticks share to keep their own messages in order.
 const WRITE_LOCKS: usize = 64;
@@ -1009,7 +1011,10 @@ impl Hub {
                 submissions: stored.iter().filter(|s| taken(s)).count(),
                 last_submission: last_submission(&stored),
                 submission_problems,
-                notes: outage_note(&stored).into_iter().collect(),
+                notes: outage_note(&stored)
+                    .into_iter()
+                    .chain(late_note(&stored))
+                    .collect(),
                 warnings: {
                     let mut found = warnings(&stored, boot.as_deref());
                     found.extend(problem_warning(submission_problems));
@@ -1322,14 +1327,33 @@ fn outage_note(stored: &[StoredEvent]) -> Option<String> {
         .map_or(0, |at| at + 1);
     let queued = &queued[start..];
     let (first, last) = (queued.first()?, queued.last()?);
-    let clock = |at: &OffsetDateTime| {
-        let at = at.to_offset(time::UtcOffset::UTC);
-        format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
-    };
     Some(format!(
         "Keeper Hub was unavailable. {} reports from this stick, sent between {} and {} UTC, arrived afterwards.",
         queued.len(),
-        clock(first),
-        clock(last)
+        minute_of(first),
+        minute_of(last)
     ))
+}
+
+/// Says that reports waited on the stick itself, so an organizer knows the list may still be
+/// filling. Those the proxy queued are told by [`outage_note`].
+fn late_note(stored: &[StoredEvent]) -> Option<String> {
+    let late: Vec<OffsetDateTime> = stored
+        .iter()
+        .filter(|item| item.integrity.as_deref() != Some(QUEUED))
+        .filter(|item| item.received_at - item.event.sent_at.as_offset_date_time() > LATE_ARRIVAL)
+        .map(|item| item.received_at)
+        .collect();
+    let last = late.iter().max()?;
+    Some(format!(
+        "{} reports from this stick arrived more than {} minutes after they were made, the latest at {} UTC. Either the stick could not deliver them in time or its clock is slow.",
+        late.len(),
+        LATE_ARRIVAL.whole_minutes(),
+        minute_of(last)
+    ))
+}
+
+fn minute_of(at: &OffsetDateTime) -> String {
+    let at = at.to_offset(time::UtcOffset::UTC);
+    format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
 }
