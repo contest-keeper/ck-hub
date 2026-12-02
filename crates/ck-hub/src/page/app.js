@@ -669,7 +669,7 @@ function commandPanel(stick) {
       draft.note = "";
       render(action === "message" ? "msg" : "act:cancel");
     });
-    if (action === "shutdown") button.classList.add("danger");
+    if (action === "shutdown") button.className += " " + ck("danger");
     button.disabled = draft.busy || !stick.online;
     if (!stick.online) button.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(button);
@@ -1576,7 +1576,7 @@ function drawSticks() {
   document.getElementById("page-of").textContent = "Page " + (pageNo + 1) + " of " + pages;
   document.getElementById("page-prev").disabled = pageNo === 0;
   document.getElementById("page-next").disabled = pageNo >= pages - 1;
-  drawBulk(shown);
+  drawBulk(shown, visible);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
   empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report.";
@@ -2788,10 +2788,11 @@ const bulk = new Set();
 let bulkAsking = false;
 const bulkBox = document.getElementById("bulk");
 
-function drawBulk(shown) {
-  for (const id of [...bulk]) if (!sticks.some((s) => s.stick_id === id && !isInactive(s))) bulk.delete(id);
+function drawBulk(shown, visible) {
+  // A tick that the filter or an archive has since hidden must not be archived unseen.
+  for (const id of [...bulk]) if (!shown.some((s) => s.stick_id === id && !isInactive(s))) bulk.delete(id);
   const all = document.getElementById("pick-all");
-  const ids = shown.filter((s) => !isInactive(s)).map((s) => s.stick_id);
+  const ids = visible.filter((s) => !isInactive(s)).map((s) => s.stick_id);
   all.hidden = !isAdmin() || ids.length === 0;
   all.checked = ids.length > 0 && ids.every((id) => bulk.has(id));
   all.indeterminate = !all.checked && ids.some((id) => bulk.has(id));

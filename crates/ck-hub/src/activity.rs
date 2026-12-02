@@ -27,16 +27,27 @@ pub struct Activity {
 impl Hub {
     /// Writes an entry. A failure is only logged: the thing it describes has already happened.
     pub(crate) fn note(&self, organization: &str, actor: &str, what: String, stick: Option<&str>) {
+        if let Err(error) = self.try_note(organization, actor, what, stick, (self.clock)()) {
+            tracing::error!("an activity entry was not kept: {error}");
+        }
+    }
+
+    fn try_note(
+        &self,
+        organization: &str,
+        actor: &str,
+        what: String,
+        stick: Option<&str>,
+        at: OffsetDateTime,
+    ) -> Result<(), StoreError> {
         let entry = Activity {
             id: new_command_id(),
-            at: (self.clock)(),
+            at,
             actor: actor.to_owned(),
             what,
             stick_id: stick.map(str::to_owned),
         };
-        if let Err(error) = self.store.add_activity(organization, entry) {
-            tracing::error!("an activity entry was not kept: {error}");
-        }
+        self.store.add_activity(organization, entry)
     }
 
     /// The newest entries of the organization that are not too old, newest first.
@@ -49,14 +60,12 @@ impl Hub {
 
     /// Removes every entry. One new entry says who did, so the log cannot be emptied unnoticed.
     pub(crate) fn clear_activity(&self, organization: &str, actor: &str) -> Result<(), StoreError> {
-        self.store
-            .delete_activity_before(organization, (self.clock)() + Duration::days(1))?;
-        self.note(
-            organization,
-            actor,
-            "deleted the activity log".to_owned(),
-            None,
-        );
+        // The entry is kept first, so a failed write leaves the log intact. It is stamped at the
+        // cutoff, which the delete keeps, so the delete does not take it too.
+        let cutoff = (self.clock)() + Duration::milliseconds(1);
+        let what = "deleted the activity log".to_owned();
+        self.try_note(organization, actor, what, None, cutoff)?;
+        self.store.delete_activity_before(organization, cutoff)?;
         Ok(())
     }
 
