@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0](https://github.com/contest-keeper/ck-hub/compare/v0.2.0...v0.3.0) (2026-12-02)
+
+
+### Features
+
+* hold uninvited sign-ups for approval and show open invitations ([#168](https://github.com/contest-keeper/ck-hub/issues/168)) ([53baaf2](https://github.com/contest-keeper/ck-hub/commit/53baaf271e4ff64bddb7824937fadc0d5f05c25b))
+* keep an activity log for each organization ([#169](https://github.com/contest-keeper/ck-hub/issues/169)) ([c7e71b2](https://github.com/contest-keeper/ck-hub/commit/c7e71b2a982c09ef4257ae3275016a407ffe0aa5))
+
+
+### Bug Fixes
+
+* make user facing messages clearer and more formal ([#171](https://github.com/contest-keeper/ck-hub/issues/171)) ([a705680](https://github.com/contest-keeper/ck-hub/commit/a7056802f39b879be5befab84e5a89706700c434))
+
 ## [0.2.0](https://github.com/contest-keeper/ck-hub/compare/v0.1.0...v0.2.0) (2026-12-02)
 
 
