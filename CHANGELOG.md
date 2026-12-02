@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/contest-keeper/ck-hub/compare/v0.3.2...v0.3.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* give the help dialog heading default text ([#181](https://github.com/contest-keeper/ck-hub/issues/181)) ([33d150e](https://github.com/contest-keeper/ck-hub/commit/33d150ee36cd1319e6ebc3c1e98f026160d0258f))
+
 ## [0.3.2](https://github.com/contest-keeper/ck-hub/compare/v0.3.1...v0.3.2) (2026-12-02)
 
 
