@@ -39,6 +39,9 @@ struct ContestAssertion {
 /// A stick sends a heartbeat every few seconds and a few events; this leaves room for a burst and
 /// stops a stick with a leaked secret from filling the database.
 const MAX_MESSAGES_PER_MINUTE: u32 = 120;
+/// How long after its contest window a stick may still deliver what happened inside it, so an outage
+/// over the end of a contest does not lose the evidence. The same day recordings get.
+const LATE_EVENTS: Duration = Duration::hours(24);
 
 /// Events kept for one boot of one stick: its sequence number may not pass this. The message limit
 /// of 120 a minute fills it after about 7 hours; a longer boot is refused with a 429, which a stick
@@ -52,6 +55,8 @@ pub const MAX_EVENTS_PER_STICK: u64 = 200_000;
 
 /// Kept with an event that came through the queue, in the place of a chain problem.
 const QUEUED: &str = "queued while the Hub was down";
+/// A report that took longer than this to arrive had waited somewhere.
+const LATE_ARRIVAL: Duration = Duration::minutes(10);
 
 /// How many locks the sticks share to keep their own messages in order.
 const WRITE_LOCKS: usize = 64;
@@ -711,7 +716,7 @@ impl Hub {
     ) -> Result<u64, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let (organization, id, scope) =
-            self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
+            self.authenticate_at(stick_header, signature, body, received_at, LATE_EVENTS)?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
         }
@@ -720,7 +725,12 @@ impl Hub {
         if event.stick_id != id {
             return Err(Rejection::BadRequest("the event is for another stick"));
         }
-        if scope.is_some_and(|scope| !scope.agrees_with(event.payload.get("contest_id"))) {
+        if scope.is_some_and(|scope| {
+            // Once the window has closed, the grace is only for what happened inside it.
+            let late = !scope.accepts_at(received_at, Duration::ZERO)
+                && !scope.accepts_at(event.sent_at.as_offset_date_time(), Duration::ZERO);
+            late || !scope.agrees_with(event.payload.get("contest_id"))
+        }) {
             return Err(Rejection::Unauthorized);
         }
         storable(body, event.seq)?;
@@ -1001,7 +1011,10 @@ impl Hub {
                 submissions: stored.iter().filter(|s| taken(s)).count(),
                 last_submission: last_submission(&stored),
                 submission_problems,
-                notes: outage_note(&stored).into_iter().collect(),
+                notes: outage_note(&stored)
+                    .into_iter()
+                    .chain(late_note(&stored))
+                    .collect(),
                 warnings: {
                     let mut found = warnings(&stored, boot.as_deref());
                     found.extend(problem_warning(submission_problems));
@@ -1314,14 +1327,33 @@ fn outage_note(stored: &[StoredEvent]) -> Option<String> {
         .map_or(0, |at| at + 1);
     let queued = &queued[start..];
     let (first, last) = (queued.first()?, queued.last()?);
-    let clock = |at: &OffsetDateTime| {
-        let at = at.to_offset(time::UtcOffset::UTC);
-        format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
-    };
     Some(format!(
         "Keeper Hub was unavailable. {} reports from this stick, sent between {} and {} UTC, arrived afterwards.",
         queued.len(),
-        clock(first),
-        clock(last)
+        minute_of(first),
+        minute_of(last)
     ))
+}
+
+/// Says that reports waited on the stick itself, so an organizer knows the list may still be
+/// filling. Those the proxy queued are told by [`outage_note`].
+fn late_note(stored: &[StoredEvent]) -> Option<String> {
+    let late: Vec<OffsetDateTime> = stored
+        .iter()
+        .filter(|item| item.integrity.as_deref() != Some(QUEUED))
+        .filter(|item| item.received_at - item.event.sent_at.as_offset_date_time() > LATE_ARRIVAL)
+        .map(|item| item.received_at)
+        .collect();
+    let last = late.iter().max()?;
+    Some(format!(
+        "{} reports from this stick arrived more than {} minutes after they were made, the latest at {} UTC. Either the stick could not deliver them in time or its clock is slow.",
+        late.len(),
+        LATE_ARRIVAL.whole_minutes(),
+        minute_of(last)
+    ))
+}
+
+fn minute_of(at: &OffsetDateTime) -> String {
+    let at = at.to_offset(time::UtcOffset::UTC);
+    format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
 }
