@@ -1864,7 +1864,8 @@ function notice(text, good) {
   noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
 }
 
-// Invitations already tried by itself, so a failing one is left to the button.
+// Organizations whose invitation was already tried by itself, so a failing one is left to the button.
+// Keyed by the organization, not the invitation id: a restored invitation gets a new id.
 const autoAccepted = new Set();
 let invitationsShown = "[]";
 // Invitations for the logged-in address, accepted here without the mailed link.
@@ -2137,10 +2138,10 @@ async function refresh() {
     if (myGen !== navGen) return;
     // An account with no organization yet joins what it was invited to at once: confirming the email loads
     // the page again, so the mailed link's token is gone by the first login. Members are asked instead.
-    const first = account.organizations.length ? [] : (account.invitations || []).filter((i) => !autoAccepted.has(i.id));
+    const first = account.organizations.length ? [] : (account.invitations || []).filter((i) => !autoAccepted.has(i.organization));
     if (first.length) {
       for (const invitation of first) {
-        autoAccepted.add(invitation.id);
+        autoAccepted.add(invitation.organization);
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
         if (result.ok) notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
       }
