@@ -3144,6 +3144,14 @@ button.ck-card[data-active="true"] {
 #members > .ck-row > .cmd-confirm {
   grid-column: 1 / -1;
 }
+/* On a phone the address takes the whole first line and the role and buttons go below it, so they never cover it. */
+@media (max-width: 520px) {
+  #members > .ck-row > div:first-child,
+  #invitations > .ck-row > div:first-child {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+}
 /* A button that follows a message is as wide as its label, not the whole page. */
 #image-download-retry {
   align-self: flex-start;
