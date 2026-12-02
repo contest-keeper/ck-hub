@@ -2117,8 +2117,9 @@ async function refresh() {
     sticks = loadedSticks;
     sticksLoaded = true;
     listedAt = new Date();
-    // The list does not wait for contests and profiles; the draw after them adds their data.
-    render();
+    // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
+    // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
+    if (page === "sticks" || page === "overview") render();
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
     if (!contestsLoaded) {
       const asked = org;
@@ -2152,7 +2153,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   sticks = [];
   sticksLoaded = false;
   // Show the cleared list now, not the old rows until the Hub answers.
-  if (DATA_PAGES.has(currentPage())) render();
+  if (currentPage() === "sticks" || currentPage() === "overview") render();
   navGen += 1;
   refresh();
 });
