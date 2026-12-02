@@ -2022,6 +2022,10 @@ function showProblem(problem, text) {
   problem.hidden = false;
 }
 
+// The order the stick lists were asked for, so a late answer to an older question is dropped.
+let listsAsked = 0;
+let listShown = 0;
+
 async function refresh() {
   const problem = document.getElementById("problem");
   const myGen = navGen;
@@ -2117,12 +2121,14 @@ async function refresh() {
       return;
     }
     const requested = org;
+    const asked = ++listsAsked;
     const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
     if (myGen !== navGen) return;
     if (!response.ok) throw new Error("HTTP " + response.status);
     const loadedSticks = await response.json();
     // Checked before storing: an answer for the organization left behind must not be kept.
-    if (myGen !== navGen || requested !== org) return;
+    if (myGen !== navGen || requested !== org || asked < listShown) return;
+    listShown = asked;
     sticks = loadedSticks;
     sticksLoaded = true;
     listedAt = new Date();
@@ -2307,6 +2313,7 @@ document.getElementById("staff-form").addEventListener("submit", async (event) =
 
 document.getElementById("logout").addEventListener("click", async () => {
   try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
+  navGen += 1;
   forgetNews();
   await refresh();
 });
@@ -2451,9 +2458,11 @@ function changes(seen, list) {
     const was = seen[id];
     const say = (what) => events.push({ id, text: state.name + ": " + what });
     if (!was) { if (!isInactive(stick)) say("new stick added"); }
-    else if (state.retired && !was.retired) say("key retired, the stick was written again");
-    else if (state.archived && !was.archived) say("archived");
-    else if (was.archived && !state.archived) say("restored from the archive");
+    else {
+      if (state.retired && !was.retired) say("key retired, the stick was written again");
+      if (state.archived && !was.archived) say("archived");
+      else if (was.archived && !state.archived) say("restored from the archive");
+    }
     if (isInactive(stick)) continue;
     if (was) {
       if (state.booted && !was.booted) say("reported for the first time");
@@ -2469,27 +2478,31 @@ function changes(seen, list) {
 // two loads is missed and each device has its own read mark; keep an event log on the Hub when
 // organisers need shared or emailed alerts.
 const NEWS_LIMIT = 50;
-const newsInMemory = {};
+// What storage refused to keep: newer than what it still holds.
+const newsUnsaved = {};
 const newsKey = () => "ck-news:" + myEmail + ":" + org;
 
 function readNews() {
   const empty = { seen: null, events: [] };
   if (!org) return empty;
+  if (newsUnsaved[newsKey()]) return newsUnsaved[newsKey()];
   try {
     const kept = JSON.parse(localStorage.getItem(newsKey()));
     if (kept && Array.isArray(kept.events)) return kept;
-  } catch (error) { /* storage blocked or damaged: this page's memory is used */ }
-  return newsInMemory[newsKey()] || empty;
+  } catch (error) { /* storage blocked or damaged: start again */ }
+  return empty;
 }
 
 function writeNews(news) {
-  newsInMemory[newsKey()] = news;
-  try { localStorage.setItem(newsKey(), JSON.stringify(news)); } catch (error) { /* kept in memory only */ }
+  try {
+    localStorage.setItem(newsKey(), JSON.stringify(news));
+    delete newsUnsaved[newsKey()];
+  } catch (error) { newsUnsaved[newsKey()] = news; }
 }
 
 // Team names and user names must not stay behind on a shared computer.
 function forgetNews() {
-  for (const key in newsInMemory) delete newsInMemory[key];
+  for (const key in newsUnsaved) delete newsUnsaved[key];
   try {
     for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:")) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
