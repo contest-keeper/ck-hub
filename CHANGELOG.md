@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/contest-keeper/ck-hub/compare/v0.3.0...v0.3.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* address review findings on the promotion to main ([370548d](https://github.com/contest-keeper/ck-hub/commit/370548d7c12cc041c0d902a2d800f41169e6bedc))
+* stop release-please bumping files that need a lock and licence update ([#175](https://github.com/contest-keeper/ck-hub/issues/175)) ([b74ca5e](https://github.com/contest-keeper/ck-hub/commit/b74ca5e10fc436548daef3311919f61c5523162d))
+
 ## [0.3.0](https://github.com/contest-keeper/ck-hub/compare/v0.2.0...v0.3.0) (2026-12-02)
 
 
