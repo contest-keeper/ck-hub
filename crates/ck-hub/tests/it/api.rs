@@ -874,7 +874,7 @@ async fn without_a_judge_the_submissions_say_nothing_is_compared() {
         seen["judge_note"]
             .as_str()
             .expect("note")
-            .contains("not set up")
+            .contains("not configured")
     );
 }
 

@@ -29,10 +29,10 @@ pub enum SignError {
     NoKey,
     #[error("{0}")]
     BadRequest(String),
-    #[error("too many requests in a minute")]
+    #[error("Too many requests were received within one minute. Please wait and try again.")]
     RateLimited,
     /// The stick id is another organization's, or the stick was deleted.
-    #[error("this stick id is not available to this organization")]
+    #[error("This stick ID is not available to this organization.")]
     NotYours,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -44,7 +44,7 @@ fn stick_of(bytes: &[u8]) -> Result<StickId, SignError> {
     struct Head {
         schema: u32,
     }
-    let unreadable = |_| SignError::BadRequest("the settings file cannot be read".to_owned());
+    let unreadable = |_| SignError::BadRequest("The settings file could not be read.".to_owned());
     let head: Head = serde_json::from_slice(bytes).map_err(unreadable)?;
     match head.schema {
         ENROLMENT_SCHEMA => serde_json::from_slice::<EnrolmentConfig>(bytes)
@@ -54,7 +54,7 @@ fn stick_of(bytes: &[u8]) -> Result<StickId, SignError> {
             .map(|config| config.stick_id)
             .map_err(unreadable),
         other => Err(SignError::BadRequest(format!(
-            "settings of version {other} are not signed"
+            "Settings of version {other} cannot be signed."
         ))),
     }
 }
@@ -90,7 +90,7 @@ impl Hub {
         let key = self.config_key.as_ref().ok_or(SignError::NoKey)?;
         if bytes.len() > MAX_SIGNED_SETTINGS_BYTES {
             return Err(SignError::BadRequest(
-                "the settings file is too large".to_owned(),
+                "The settings file is too large.".to_owned(),
             ));
         }
         let stick = stick_of(bytes)?;

@@ -117,7 +117,7 @@
   </div>
   <main class="ck-stack" id="content">
   <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
-  <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub cannot be reached. The list below is the last one received.</div>
+  <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub could not be reached. The list below is the last one received.</div>
   <p id="booting" class="ck-muted" role="status">Loading&hellip;</p>
   <div class="ck-center hub-narrow" id="login-center" hidden>
   <form id="login" class="ck-panel" autocomplete="on" novalidate>
@@ -146,7 +146,7 @@
   <section id="forge" class="ck-panel" aria-live="polite">
     <div class="ck-stack ck-auth-heading"><h1 class="ck-h1">Connect Keeper Forge</h1><p class="ck-muted">Allow Keeper Forge to register sticks for your organization.</p></div>
     <form class="ck-field" id="forge-code-form" hidden><label class="ck-label" for="forge-code-input">Code shown in Keeper Forge</label><div class="hub-inline"><input class="ck-input ck-mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="ck-btn ck-btn--primary" type="submit">Continue</button></div></form>
-    <div class="ck-panel ck-panel--solid hub-pair" id="forge-code-box" hidden><span class="ck-muted">Is this the code Keeper Forge shows?</span><b class="ck-mono hub-code" id="forge-code"></b><span class="ck-muted">It expires in 10 minutes.</span></div>
+    <div class="ck-panel ck-panel--solid hub-pair" id="forge-code-box" hidden><span class="ck-muted">Does this match the code shown in Keeper Forge?</span><b class="ck-mono hub-code" id="forge-code"></b><span class="ck-muted">The code expires in 10 minutes.</span></div>
     <dl class="ck-props ck-props--stacked"><div><dt>Signed in as</dt><dd id="forge-who"></dd></div><div><dt>Organization</dt><dd id="forge-org"></dd></div></dl>
     <div id="forge-result" class="ck-note" role="alert" hidden></div>
     <div class="hub-inline"><button class="ck-btn ck-btn--primary" type="button" id="forge-yes">Yes, connect Keeper Forge</button><button class="ck-btn" type="button" id="forge-no">No</button></div>
@@ -185,7 +185,7 @@
   </section>
   <section id="view-contests" class="ck-stack" hidden>
     <section class="ck-panel" id="contests-card" aria-labelledby="contests-h">
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="contests-h">Contests</h2><p class="ck-hint">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission and which ones no stick reported.</p></div></div>
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="contests-h">Contests</h2><p class="ck-hint">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission, including those that no stick reported.</p></div></div>
       <div id="contests" class="ck-stack"></div>
       <form class="hub-inline" id="contest-form" hidden>
         <label for="contest-name" class="ck-sr">New contest name</label>
@@ -197,17 +197,17 @@
   </section>
   <section id="view-profiles" class="ck-stack" hidden>
     <section class="ck-panel" id="profiles-card" aria-labelledby="profiles-h" hidden>
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="profiles-h">Profiles</h2><p class="ck-hint">The settings Keeper Forge writes to a stick. Pick one as a contest's default on the Contests page. The Wi-Fi password and the wallpaper are kept as they are; change them in Keeper Forge.</p></div></div>
-      <p class="ck-muted" id="profiles-empty" hidden>No profiles yet. Make one in Keeper Forge.</p>
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="profiles-h">Profiles</h2><p class="ck-hint">These are the settings that Keeper Forge writes to a stick. You may select one as the default for a contest on the Contests page. The Wi-Fi password and wallpaper are kept unchanged; to change them, use Keeper Forge.</p></div></div>
+      <p class="ck-muted" id="profiles-empty" hidden>No profiles have been created yet. Please create one in Keeper Forge.</p>
       <div id="profiles" class="ck-stack"></div>
       <p class="ck-hint" id="profile-msg" role="status"></p>
     </section>
   </section>
   <section id="view-people" class="ck-stack" hidden>
-    <p id="people-denied" class="ck-muted" hidden>Only an owner or an admin can see the people of an organization.</p>
+    <p id="people-denied" class="ck-muted" hidden>Only an owner or administrator can view the members of an organization.</p>
     <div id="people" class="ck-stack" hidden>
       <section class="ck-panel" aria-labelledby="mem-h"><div class="ck-panel-head"><h2 class="ck-h2" id="mem-h">Members <span class="ck-muted" id="mem-count"></span></h2></div><ul class="ck-list" id="members"></ul></section>
-      <section class="ck-panel" aria-labelledby="inv-h"><div class="ck-panel-head"><h2 class="ck-h2" id="inv-h">Waiting for an answer</h2></div><ul class="ck-list" id="invitations"></ul><p class="ck-muted" id="no-invitations">No open invitations.</p></section>
+      <section class="ck-panel" aria-labelledby="inv-h"><div class="ck-panel-head"><h2 class="ck-h2" id="inv-h">Waiting for an answer</h2></div><ul class="ck-list" id="invitations"></ul><p class="ck-muted" id="no-invitations">There are no open invitations.</p></section>
       <section class="ck-panel" aria-labelledby="new-h">
         <div class="ck-panel-head"><h2 class="ck-h2" id="new-h">Invite someone</h2></div>
         <form class="ck-stack" id="invite-form">
@@ -241,8 +241,8 @@
     </section>
     <section class="ck-panel" aria-labelledby="how"><div class="ck-panel-head"><h2 class="ck-h2" id="how">How to use a download</h2></div>
       <ol class="hub-steps" id="how-steps">
-        <li><span class="hub-num">1</span><span>Sign in to Keeper Forge. It fetches Keeper OS for you.</span></li>
-        <li><span class="hub-num">2</span><span>Offline? Download an image below, then in Keeper Forge choose Import file.</span></li>
+        <li><span class="hub-num">1</span><span>Sign in to Keeper Forge, and it will download Keeper OS for you.</span></li>
+        <li><span class="hub-num">2</span><span>Working offline? Download an image below, then select Import file in Keeper Forge.</span></li>
       </ol>
     </section>
     <p id="image-download-status" class="ck-hint" role="status"></p>
@@ -262,7 +262,7 @@
       <div class="ck-dialog-body ck-stack">
         <div class="hub-split"><h2 class="ck-h2" id="site-title">Add a site</h2><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-x" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <div class="hub-split"><p class="ck-muted site-line">Type the site address, like <b>example.com</b>.</p><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg></button></div>
-        <p class="ck-muted" id="site-help" hidden>Type the address as you see it in the browser, for example <b>www.example.com/page</b>. Only the site name is kept (no web prefix, no www., no path), like <b>example.com</b>. It allows the site and its subpages.</p>
+        <p class="ck-muted" id="site-help" hidden>Enter the address as it appears in your browser, for example <b>www.example.com/page</b>. Only the site name is kept (without the web prefix, "www." or the path), for example <b>example.com</b>. This allows the site and all of its pages.</p>
         <label for="site-input" class="ck-sr">Site</label>
         <input class="ck-input" id="site-input" autocomplete="off" required>
         <p class="ck-hint" id="site-msg" role="status"></p>

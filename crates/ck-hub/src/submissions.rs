@@ -266,14 +266,16 @@ fn ask_judge(
     let mut judged: Vec<JudgeSubmission> = Vec::new();
     match ask {
         None => {
-            note = Some("The judge is not set up on this Hub, so nothing is compared.".to_owned());
+            note = Some(
+                "The judge is not configured on this Hub, so no comparison is made.".to_owned(),
+            );
         }
         Some(_) if handles.is_empty() => {
-            note = Some("No one has logged in on this stick yet.".to_owned());
+            note = Some("No one has signed in on this stick yet.".to_owned());
         }
         Some(_) if contests.is_empty() => {
             note = Some(
-                "No contest is known for this stick yet: it has not opened or submitted to one."
+                "No contest is known for this stick yet because no contest has been opened or submitted to from it."
                     .to_owned(),
             );
         }
@@ -730,14 +732,14 @@ mod tests {
     #[test]
     fn it_says_why_nothing_is_compared() {
         let none = view(&[login(0)], None, at(10_000));
-        assert!(none.judge_note.expect("a note").contains("not set up"));
+        assert!(none.judge_note.expect("a note").contains("not configured"));
         let ask = |_: u64, _: &str| Ok(vec![]);
         let nobody = view(&[], Some(&ask), at(10_000));
         assert!(
             nobody
                 .judge_note
                 .expect("a note")
-                .contains("No one has logged in")
+                .contains("No one has signed in")
         );
         let no_contest = view(&[login(0)], Some(&ask), at(10_000));
         assert!(

@@ -116,10 +116,10 @@ pub enum EnrolError {
     BadRequest(String),
     #[error("{0}")]
     Conflict(String),
-    #[error("too many requests in a minute")]
+    #[error("Too many requests were received within one minute. Please wait and try again.")]
     RateLimited,
     /// The code is not valid. The reason is not told.
-    #[error("the code is not valid")]
+    #[error("The code is not valid.")]
     Invalid,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -135,12 +135,12 @@ pub(crate) fn check_hardware(hardware: &crate::store::Hardware) -> Result<(), En
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return Err(EnrolError::BadRequest(
-            "the hardware fingerprint must be 64 lowercase hex digits".to_owned(),
+            "The hardware fingerprint must consist of 64 lowercase hexadecimal digits.".to_owned(),
         ));
     }
     if hint.len() > 8 || !hint.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(EnrolError::BadRequest(
-            "the serial hint is at most 8 letters or digits".to_owned(),
+            "The serial hint may contain at most 8 letters or digits.".to_owned(),
         ));
     }
     Ok(())
@@ -228,7 +228,7 @@ impl Hub {
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         if !hex {
             return Err(EnrolError::BadRequest(
-                "the settings hash must be 64 lowercase hex digits".to_owned(),
+                "The settings hash must consist of 64 lowercase hexadecimal digits.".to_owned(),
             ));
         }
         Ok(self
@@ -265,13 +265,13 @@ impl Hub {
             .is_some_and(|number| i32::try_from(number).is_err())
         {
             return Err(EnrolError::BadRequest(
-                "the machine number is too large".to_owned(),
+                "The machine number is too large.".to_owned(),
             ));
         }
         let minutes = spec.lifetime_minutes.unwrap_or(DEFAULT_LIFETIME_MINUTES);
         if !(MIN_LIFETIME_MINUTES..=MAX_LIFETIME_MINUTES).contains(&minutes) {
             return Err(EnrolError::BadRequest(format!(
-                "the lifetime must be {MIN_LIFETIME_MINUTES} to {MAX_LIFETIME_MINUTES} minutes"
+                "The lifetime must be between {MIN_LIFETIME_MINUTES} and {MAX_LIFETIME_MINUTES} minutes."
             )));
         }
         let now = (self.clock)();
@@ -284,7 +284,7 @@ impl Hub {
             registry.refresh();
             if registry.find(stick_id).is_some() {
                 return Err(EnrolError::Conflict(
-                    "that stick id is already taken".to_owned(),
+                    "This stick ID is already in use.".to_owned(),
                 ));
             }
         }
@@ -308,7 +308,7 @@ impl Hub {
         )?;
         if !added {
             return Err(EnrolError::Conflict(
-                "that stick id is already taken".to_owned(),
+                "This stick ID is already in use.".to_owned(),
             ));
         }
         self.store
@@ -348,7 +348,7 @@ impl Hub {
             }
         }
         Err(EnrolError::Store(StoreError(
-            "no free stick id was found".to_owned(),
+            "No available stick ID was found. Please try again.".to_owned(),
         )))
     }
 

@@ -445,12 +445,15 @@ fn denied(denied: Denied) -> Response {
 
 fn denied_for(reason: &AccessError) -> Denied {
     match reason {
-        AccessError::Unauthorized => (StatusCode::UNAUTHORIZED, "log in first"),
-        AccessError::NotFound => (StatusCode::NOT_FOUND, "no such organization"),
-        AccessError::Forbidden => (StatusCode::FORBIDDEN, "this needs a different role"),
+        AccessError::Unauthorized => (StatusCode::UNAUTHORIZED, "Please log in first."),
+        AccessError::NotFound => (StatusCode::NOT_FOUND, "The organization was not found."),
+        AccessError::Forbidden => (
+            StatusCode::FORBIDDEN,
+            "Your role does not permit this action.",
+        ),
         AccessError::Ambiguous => (
             StatusCode::CONFLICT,
-            "you belong to several organizations: use /api/v1/orgs/{slug}/...",
+            "You belong to several organizations. Please use /api/v1/orgs/{slug}/...",
         ),
         AccessError::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,

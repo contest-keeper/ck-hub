@@ -167,7 +167,7 @@ pub(super) async fn show_recordings(hub: Arc<Hub>, access: Access, id: String) -
         .await
     {
         Ok(Ok(Some(list))) => Json(list).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -320,7 +320,7 @@ pub(super) async fn view_recording(
         }
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "no such recording" })),
+            Json(json!({ "error": "The recording was not found." })),
         )
             .into_response(),
         Ok(Err(error)) => {
@@ -363,7 +363,7 @@ pub(super) async fn download_recordings(
             .into_response(),
         Ok(Ok(_)) => (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "this stick has no recordings to download" })),
+            Json(json!({ "error": "This stick has no recordings to download." })),
         )
             .into_response(),
         Ok(Err(error)) => {

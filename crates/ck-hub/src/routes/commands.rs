@@ -21,7 +21,7 @@ pub(super) async fn show_commands(hub: Arc<Hub>, access: Access, id: String) -> 
         .await
     {
         Ok(Ok(Some(list))) => Json(list).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -45,7 +45,7 @@ pub(super) async fn one_command(
         Ok(Ok(Some(command))) => Json(command).into_response(),
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "no such command" })),
+            Json(json!({ "error": "The command was not found." })),
         )
             .into_response(),
         Ok(Err(error)) => {
@@ -85,7 +85,7 @@ pub(super) async fn queue_command(
         |why: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response();
     let body: NewCommandBody = match serde_json::from_slice(&body) {
         Ok(body) => body,
-        Err(error) => return bad(format!("the command cannot be read: {error}")),
+        Err(error) => return bad(format!("The command could not be read: {error}")),
     };
     let result = tokio::task::spawn_blocking(move || {
         hub.send_command(

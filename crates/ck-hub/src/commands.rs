@@ -157,13 +157,13 @@ pub fn action_type(action: &Action) -> &'static str {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
-    #[error("no such stick")]
+    #[error("The stick was not found.")]
     NotFound,
     #[error("{0}")]
     BadRequest(String),
-    #[error("this stick already has {MAX_OPEN_PER_STICK} commands waiting")]
+    #[error("This stick already has {MAX_OPEN_PER_STICK} commands waiting.")]
     TooManyOpen,
-    #[error("too many commands in a minute")]
+    #[error("Too many commands were sent within one minute. Please wait and try again.")]
     RateLimited,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -202,13 +202,13 @@ impl Hub {
                 .is_some_and(|seen| seen.heartbeat.screen_unlock)
         {
             return Err(CommandError::BadRequest(
-                "This stick has not reported support for screen unlock.".to_owned(),
+                "This stick has not reported support for unlocking the screen.".to_owned(),
             ));
         }
         let lifetime = lifetime_seconds.unwrap_or(DEFAULT_LIFETIME_SECONDS);
         if !(MIN_LIFETIME_SECONDS..=MAX_LIFETIME_S).contains(&lifetime) {
             return Err(CommandError::BadRequest(format!(
-                "the lifetime must be {MIN_LIFETIME_SECONDS} to {MAX_LIFETIME_S} seconds"
+                "The lifetime must be between {MIN_LIFETIME_SECONDS} and {MAX_LIFETIME_S} seconds."
             )));
         }
         let issued_at = now.replace_nanosecond(0).unwrap_or(now);
