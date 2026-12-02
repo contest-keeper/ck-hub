@@ -4,9 +4,9 @@ use super::{
     Activity, AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest,
     EnrolledStick, Event, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission,
     Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering,
-    Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, SeenHeartbeat,
-    Stick, StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent,
-    Token, TokenPurpose, User, Wallpaper, settled, submit_event,
+    Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, RoleChange,
+    SeenHeartbeat, Stick, StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent,
+    SubmitEvent, Token, TokenPurpose, User, Wallpaper, settled, submit_event,
 };
 
 /// A profile and when it was last saved.
@@ -787,6 +787,30 @@ impl Store for MemoryStore {
         } else {
             Removal::NotMember
         })
+    }
+
+    fn set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError> {
+        let mut members = self.members.lock().expect("members lock");
+        let owners = members
+            .iter()
+            .filter(|(org, _, role)| org == organization_id && *role == Role::Owner)
+            .count();
+        let Some(member) = members
+            .iter_mut()
+            .find(|(org, user, _)| org == organization_id && user == user_id)
+        else {
+            return Ok(RoleChange::NotMember);
+        };
+        if member.2 == Role::Owner && role != Role::Owner && owners <= 1 {
+            return Ok(RoleChange::LastOwner);
+        }
+        member.2 = role;
+        Ok(RoleChange::Changed)
     }
 
     fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {

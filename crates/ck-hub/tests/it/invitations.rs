@@ -270,6 +270,88 @@ fn members_are_listed_and_removed_by_the_rules_and_the_last_owner_stays() {
 }
 
 #[test]
+fn only_owners_change_roles_and_a_lowered_admin_loses_admin_rights_at_once() {
+    let s = setup();
+    let owner = s.session("owner@example.org");
+    let admin = s.member("admin@example.org", Role::Admin);
+    let viewer = s.member("viewer@example.org", Role::Viewer);
+    let id = |email: &str| {
+        s.hub
+            .members_of(&owner, SLUG)
+            .expect("members")
+            .into_iter()
+            .find(|m| m.email == email)
+            .expect("member")
+            .user_id
+    };
+    let (admin_id, viewer_id, owner_id) = (
+        id("admin@example.org"),
+        id("viewer@example.org"),
+        id("owner@example.org"),
+    );
+    for session in [&admin, &viewer] {
+        assert_eq!(
+            s.hub
+                .set_member_role(session, SLUG, &viewer_id, Role::Admin),
+            Err(MemberError::Forbidden)
+        );
+    }
+    assert_eq!(
+        s.hub
+            .set_member_role(&owner, SLUG, "no such user", Role::Admin),
+        Err(MemberError::NotFound)
+    );
+    // A member of another organization is not found here.
+    s.hub
+        .create_user("other@example.org", PASSWORD)
+        .expect("user");
+    s.hub
+        .create_organization("other", "Other", "other@example.org")
+        .expect("organization");
+    let other_id = s
+        .hub
+        .members_of(&s.session("other@example.org"), "other")
+        .expect("members")[0]
+        .user_id
+        .clone();
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &other_id, Role::Viewer),
+        Err(MemberError::NotFound)
+    );
+    // Lowering the admin takes the admin routes away from the session they already hold.
+    assert!(s.hub.invitations_of(&admin, SLUG).is_ok());
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &admin_id, Role::Viewer),
+        Ok(())
+    );
+    assert_eq!(
+        s.hub.invitations_of(&admin, SLUG),
+        Err(MemberError::Forbidden)
+    );
+    // Unchanged is fine; the last owner cannot be lowered; a second owner can hand over.
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &admin_id, Role::Viewer),
+        Ok(())
+    );
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &owner_id, Role::Admin),
+        Err(MemberError::LastOwner)
+    );
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &viewer_id, Role::Owner),
+        Ok(())
+    );
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &owner_id, Role::Admin),
+        Ok(())
+    );
+    assert_eq!(
+        s.hub.set_member_role(&owner, SLUG, &viewer_id, Role::Owner),
+        Err(MemberError::Forbidden)
+    );
+}
+
+#[test]
 fn invitations_can_be_listed_and_revoked_by_those_who_may_make_them() {
     let s = setup();
     let owner = s.session("owner@example.org");

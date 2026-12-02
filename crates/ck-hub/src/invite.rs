@@ -5,7 +5,9 @@ use time::Duration;
 use crate::accounts::{AccessError, Account, token_hash, unavailable, valid_email, valid_slug};
 use crate::hub::Hub;
 use crate::mail::Mail;
-use crate::store::{Invitation, Member, Membership, Organization, Removal, Role, StoreError};
+use crate::store::{
+    Invitation, Member, Membership, Organization, Removal, Role, RoleChange, StoreError,
+};
 
 pub const INVITATION_LIFETIME_DAYS: i64 = 7;
 
@@ -347,6 +349,49 @@ impl Hub {
                 self.note(&access.organization.id, &access.account.email, what, None);
             }
             Removal::NotMember => {}
+        }
+        Ok(())
+    }
+
+    /// Changes a member's role. Owners only, and an owner may change anyone, themselves included.
+    pub fn set_member_role(
+        &self,
+        session: &str,
+        slug: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<(), MemberError> {
+        let access = self.access(session, slug, Role::Owner)?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            MemberError::Unavailable
+        };
+        let target = self
+            .store
+            .members_of(&access.organization.id)
+            .map_err(store_failed)?
+            .into_iter()
+            .find(|member| member.user_id == user_id)
+            .ok_or(MemberError::NotFound)?;
+        if target.role == role {
+            return Ok(());
+        }
+        match self
+            .store
+            .set_member_role(&access.organization.id, user_id, role)
+            .map_err(store_failed)?
+        {
+            RoleChange::LastOwner => return Err(MemberError::LastOwner),
+            RoleChange::NotMember => return Err(MemberError::NotFound),
+            RoleChange::Changed => {
+                let what = format!(
+                    "changed {} from {} to {}",
+                    target.email,
+                    target.role.as_str(),
+                    role.as_str()
+                );
+                self.note(&access.organization.id, &access.account.email, what, None);
+            }
         }
         Ok(())
     }

@@ -37,6 +37,7 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/orgs/o/invitations"),
     ("DELETE", "/api/v1/orgs/o/invitations/i"),
     ("DELETE", "/api/v1/orgs/o/members/u"),
+    ("PATCH", "/api/v1/orgs/o/members/u"),
     ("POST", "/api/v1/orgs/o/sticks"),
     ("DELETE", "/api/v1/orgs/o/sticks/s"),
     ("POST", "/api/v1/orgs/o/sticks/s/archive"),

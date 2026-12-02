@@ -240,6 +240,15 @@ pub enum Removal {
     LastOwner,
 }
 
+/// What changing a member's role did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleChange {
+    Changed,
+    NotMember,
+    /// The member is the only owner, so the role was kept.
+    LastOwner,
+}
+
 /// Every method fails with [`StoreError`] when the data cannot be read or written.
 pub trait Store: Send + Sync {
     /// Widens when a boot was heard from, for a heartbeat that came late through the queue and is
@@ -448,6 +457,15 @@ pub trait Store: Send + Sync {
     /// Removes the member, unless that would leave the organization without an owner. The check
     /// and the removal are one step, so two owners leaving at once cannot both succeed.
     fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError>;
+
+    /// Sets the member's role, unless that would leave the organization without an owner. Checked
+    /// in one step with removals, so a lowering and a removal at once cannot leave zero owners.
+    fn set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError>;
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError>;
 

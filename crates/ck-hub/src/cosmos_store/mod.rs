@@ -33,8 +33,8 @@ use crate::judge::{JudgeSubmission, SubmitEvent};
 use crate::recordings::Recording;
 use crate::store::{
     BootSpan, Contest, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization,
-    Profile, ProfileSummary, Removal, Role, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
-    StoredEvent, TokenPurpose, User, Wallpaper,
+    Profile, ProfileSummary, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store,
+    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -745,6 +745,15 @@ impl Store for CosmosStore {
 
     fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError> {
         self.x_remove_member(organization_id, user_id)
+    }
+
+    fn set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError> {
+        self.x_set_member_role(organization_id, user_id, role)
     }
 
     fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {

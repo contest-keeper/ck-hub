@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, Store, TokenPurpose,
+    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, RoleChange, Store,
+    TokenPurpose,
 };
 use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
@@ -2178,6 +2179,51 @@ fn last_owner_contract(store: Arc<dyn Store>) {
             answers.contains(&Err(ck_hub::MemberError::LastOwner)),
             "round {round}: the other is told it is the last owner"
         );
+
+        // Two owners lowering themselves, or one lowering and one leaving, so both calls reach the
+        // store (an owner lowered by the other may be refused before it): one stays.
+        for removal in [false, true] {
+            let slug = format!("race{removal}{tag}");
+            hub.create_organization(&slug, "Org", &a).expect("org");
+            hub.add_member(&slug, &b, Role::Owner).expect("b owner");
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let answers: Vec<Result<(), ck_hub::MemberError>> = std::thread::scope(|scope| {
+                let act = |session: String, who: String, leave: bool| {
+                    let (hub, slug, gate) = (Arc::clone(&hub), slug.clone(), Arc::clone(&gate));
+                    scope.spawn(move || {
+                        gate.wait();
+                        if leave {
+                            hub.remove_member(&session, &slug, &who)
+                        } else {
+                            hub.set_member_role(&session, &slug, &who, Role::Viewer)
+                        }
+                    })
+                };
+                let first = act(sessions[0].clone(), a_id.clone(), false);
+                let second = act(sessions[1].clone(), b_id.clone(), removal);
+                vec![first.join().expect("a"), second.join().expect("b")]
+            });
+            assert_eq!(
+                answers.iter().filter(|answer| answer.is_ok()).count(),
+                1,
+                "round {round}, removal {removal}: exactly one succeeds"
+            );
+            assert!(
+                answers.contains(&Err(ck_hub::MemberError::LastOwner)),
+                "round {round}, removal {removal}: the other is told it is the last owner"
+            );
+            let stayed = &sessions[usize::from(answers[0].is_ok())];
+            let owners = hub
+                .members_of(stayed, &slug)
+                .expect("members")
+                .iter()
+                .filter(|member| member.role == Role::Owner)
+                .count();
+            assert_eq!(
+                owners, 1,
+                "round {round}, removal {removal}: one owner stays"
+            );
+        }
     }
 }
 
@@ -2561,6 +2607,39 @@ fn invitations_contract(store: &dyn Store) {
         Removal::NotMember
     );
     assert_eq!(store.members_of(&org).expect("read").len(), 2);
+    assert_eq!(
+        store
+            .set_member_role(&org, &ana.id, Role::Admin)
+            .expect("write"),
+        RoleChange::LastOwner
+    );
+    assert_eq!(
+        store
+            .set_member_role(&org, &bo.id, Role::Owner)
+            .expect("write"),
+        RoleChange::Changed
+    );
+    assert_eq!(
+        store
+            .set_member_role(&org, &ana.id, Role::Viewer)
+            .expect("write"),
+        RoleChange::Changed
+    );
+    assert_eq!(
+        store
+            .set_member_role(&org, &cy.id, Role::Admin)
+            .expect("write"),
+        RoleChange::NotMember
+    );
+    assert_eq!(
+        store
+            .members_of(&org)
+            .expect("read")
+            .iter()
+            .map(|m| m.role)
+            .collect::<Vec<_>>(),
+        vec![Role::Viewer, Role::Owner]
+    );
 
     // Staff flag, and the list of organizations.
     assert!(

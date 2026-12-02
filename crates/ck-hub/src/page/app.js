@@ -1454,9 +1454,17 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
 // Escape closes an open confirmation in the stick details or people list and restores focus.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (confirmingRole && (document.activeElement.dataset.key || "").startsWith("people:r-")) {
+    const was = confirmingRole.id;
+    confirmingRole = null;
+    event.preventDefault();
+    drawPeople("people:r-" + was);
+    return;
+  }
   if (confirmingMember && document.getElementById("members").contains(document.activeElement)) {
     const was = confirmingMember;
     confirmingMember = null;
+    confirmingRole = null;
     event.preventDefault();
     drawPeople("people:m-" + was);
     return;
@@ -1841,6 +1849,8 @@ let myRole = null;
 let myEmail = null;
 let noticeTimer = null;
 let confirmingMember = null;
+let confirmingRole = null;
+const changingRole = new Set();
 let peopleData = null;
 
 async function call(method, path, body) {
@@ -1951,7 +1961,58 @@ function drawPeople(goto) {
       const own = member.email === myEmail;
       if (own) { text.appendChild(document.createTextNode(" ")); text.appendChild(el("span", "pill new", "You")); }
       row.appendChild(text);
-      row.appendChild(el("span", "muted", capital(member.role)));
+      if (myRole === "owner") {
+        const change = async (role) => {
+          confirmingRole = null;
+          // One change at a time per member: two in flight could commit in the wrong order.
+          const key = base + "/" + member.user_id;
+          changingRole.add(key);
+          drawPeople();
+          try {
+            const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
+            if (result.ok) say2("people-msg", "", true);
+            else say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
+          } catch (error) {
+            say2("people-msg", "The request could not be completed. Please try again.", false);
+          }
+          changingRole.delete(key);
+          await refresh();
+          // The selector was disabled while the request ran, which dropped the focus: give it back.
+          if (document.activeElement === document.body) drawPeople("people:r-" + member.user_id);
+        };
+        if (confirmingRole && confirmingRole.base === base && confirmingRole.id === member.user_id) {
+          const role = confirmingRole.role;
+          const ask = el("div", "cmd-confirm");
+          const qId = "role-q-" + member.user_id;
+          const question = el("p", "bad", role === "owner" ? "Make " + member.email + " an owner?" : "Lower your own role to " + role + "? You cannot undo this yourself.");
+          question.id = qId;
+          ask.appendChild(question);
+          const buttons = el("div", "cmd-bar");
+          const yes = actionButton("Confirm", member.email, () => change(role), "r-yes-" + member.user_id);
+          buttons.appendChild(yes);
+          const no = el("button", "btn sm", "Cancel");
+          no.type = "button";
+          no.dataset.key = "people:r-no-" + member.user_id;
+          no.addEventListener("click", () => { confirmingRole = null; drawPeople("people:r-" + member.user_id); });
+          for (const b of [yes, no]) b.setAttribute("aria-describedby", qId);
+          buttons.appendChild(no);
+          ask.appendChild(buttons);
+          row.appendChild(ask);
+        } else {
+          const pick = el("select");
+          pick.dataset.key = "people:r-" + member.user_id;
+          pick.disabled = changingRole.has(base + "/" + member.user_id);
+          pick.setAttribute("aria-label", "Role of " + member.email);
+          for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
+          pick.addEventListener("change", () => {
+            if (pick.value === "owner" || own) { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople("people:r-no-" + member.user_id); }
+            else void change(pick.value);
+          });
+          row.appendChild(pick);
+        }
+      } else {
+        row.appendChild(el("span", "muted", capital(member.role)));
+      }
       if (own || RANK[myRole] > RANK[member.role]) {
         if (confirmingMember === member.user_id) {
           const ask = el("div", "cmd-confirm");
@@ -2114,6 +2175,7 @@ async function refresh() {
       downloadsLoaded = false;
       peopleData = null;
       confirmingMember = null;
+      confirmingRole = null;
       sticks = [];
       sticksLoaded = false;
       activity = [];
@@ -2268,6 +2330,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   editingProfile = null;
   contestsLoaded = false;
   confirmingMember = null;
+  confirmingRole = null;
   peopleData = null;
   listedAt = null;
   sticks = [];
@@ -2450,6 +2513,7 @@ async function openedFromMail() {
 function resetRouteState(guardLogin) {
   navGen += 1;
   confirmingMember = null;
+  confirmingRole = null;
   peopleData = null;
   say2("people-msg", "", true);
   if (!guardLogin || (view && view !== "login")) show(currentPage());

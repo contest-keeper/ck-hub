@@ -62,8 +62,8 @@ use enrolment::{
 };
 use organizations::{
     accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
-    revoke_invitation, staff_approve_account, staff_create_organization, staff_organizations,
-    staff_pending_accounts,
+    revoke_invitation, set_member_role, staff_approve_account, staff_create_organization,
+    staff_organizations, staff_pending_accounts,
 };
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
@@ -236,7 +236,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/orgs/{slug}/members", get(members_of))
         .route(
             "/api/v1/orgs/{slug}/members/{user_id}",
-            delete(remove_member),
+            delete(remove_member).patch(set_member_role),
         )
         .route("/api/v1/invitations/accept", post(accept_invitation))
         .route(
