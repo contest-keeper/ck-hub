@@ -1,6 +1,5 @@
 //! `ck-hub`: runs the Hub server, and makes organizer accounts for it.
 
-use std::fs::OpenOptions;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -544,7 +543,8 @@ struct File {
 }
 
 async fn import_registry(args: ImportRegistryArgs) -> Result<(), String> {
-    let text = std::fs::read_to_string(&args.file)
+    let text = tokio::fs::read_to_string(&args.file)
+        .await
         .map_err(|e| format!("cannot read {}: {e}", args.file.display()))?;
     let file: File = serde_json::from_str(&text)
         .map_err(|e| format!("{} is not a registry file: {e}", args.file.display()))?;
@@ -631,11 +631,14 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     };
     let log = match &args.log {
         Some(path) => Some(
-            OpenOptions::new()
+            tokio::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .map_err(|e| format!("cannot open the log {}: {e}", path.display()))?,
+                .await
+                .map_err(|e| format!("cannot open the log {}: {e}", path.display()))?
+                .into_std()
+                .await,
         ),
         None => None,
     };
@@ -649,7 +652,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
             // The store owns a runtime, which panics when it is dropped inside an async task, and
             // the Hub's tasks and threads may hold the last reference at shutdown. This reference
             // is never given back: the process is ending, and the operating system frees it.
-            std::mem::forget(Arc::clone(&store));
+            Box::leak(Box::new(Arc::clone(&store)));
             store
         }
         Backend::Memory => {
