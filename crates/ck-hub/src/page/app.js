@@ -2550,6 +2550,7 @@ let confirmingClear = false;
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
 const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
+let logShown = 0;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
 
 async function loadActivity() {
@@ -2560,7 +2561,8 @@ async function loadActivity() {
     const response = await fetch(activityPath(), { cache: "no-store" });
     if (!response.ok) return;
     const entries = await response.json();
-    if (gen !== navGen || asked !== logsAsked) return;
+    if (gen !== navGen || asked < logShown) return;
+    logShown = asked;
     activity = entries;
   } catch (error) { return; /* the list from before stays; the next refresh asks again */ }
   // A first visit does not announce the whole log.
@@ -2576,6 +2578,7 @@ async function clearActivity() {
   }
   confirmingClear = false;
   const gen = navGen;
+  const target = org;
   let result;
   try {
     result = await call("DELETE", activityPath());
@@ -2585,11 +2588,13 @@ async function clearActivity() {
     return;
   }
   // Logged out or moved to another organization meanwhile: nothing here is about it any more.
-  if (gen !== navGen) return;
+  if (gen !== navGen || org !== target) return;
   if (result.ok) {
     writeNews({ ...readNews(), events: [] });
-    // Gone on the Hub, so gone here even if the new list cannot be read.
+    // Gone on the Hub, so gone here even if the new list cannot be read, and an answer to a
+    // question asked before must not bring it back.
     activity = [];
+    logShown = logsAsked + 1;
     await loadActivity();
   } else {
     notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);

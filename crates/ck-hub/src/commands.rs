@@ -241,8 +241,13 @@ impl Hub {
         };
         self.store.queue_command(organization, stored.clone())?;
         // Old history goes when a new command comes, so no job has to run for it.
-        self.store
-            .delete_commands_before(organization, now - Duration::days(HISTORY_DAYS))?;
+        // The command is queued by now, so a failed clean-up must not report it as not sent.
+        if let Err(error) = self
+            .store
+            .delete_commands_before(organization, now - Duration::days(HISTORY_DAYS))
+        {
+            tracing::error!("old commands were not removed: {error}");
+        }
         Ok(view(&stored, now))
     }
 
