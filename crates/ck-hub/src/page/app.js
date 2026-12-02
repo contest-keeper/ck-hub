@@ -2070,6 +2070,8 @@ async function refresh() {
     document.getElementById("who-name").title = who;
     document.getElementById("nav-people").hidden = !(myRole === "owner" || myRole === "admin" || account.staff === true);
     document.getElementById("nav-profiles").hidden = !isAdmin();
+    // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
+    if (!sticksLoaded) drawSticks();
     show(page);
     if (page === "forge") {
       refreshFailed = false;
@@ -2090,7 +2092,7 @@ async function refresh() {
     if (!org) {
       refreshFailed = false;
       sticks = [];
-      sticksLoaded = false;
+      sticksLoaded = true; // no organization, so there is nothing to wait for
       if (DATA_PAGES.has(page)) render();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
@@ -2143,6 +2145,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   peopleData = null;
   listedAt = null;
   sticks = [];
+  sticksLoaded = false;
   navGen += 1;
   refresh();
 });
