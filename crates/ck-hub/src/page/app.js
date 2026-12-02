@@ -2438,7 +2438,7 @@ notifBtn.addEventListener("click", () => {
   notifBtn.setAttribute("aria-expanded", String(open));
 });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
-document.addEventListener("click", (event) => { if (!event.target.closest(".menu-wrap, .side-search")) closeMenus(); });
+document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
 const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
 function searchAll(text) {
