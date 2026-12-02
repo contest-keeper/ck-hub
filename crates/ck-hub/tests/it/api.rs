@@ -1324,10 +1324,11 @@ async fn the_page_script_is_valid_javascript() {
         let (_, script) = call(&setup.app, request).await;
         let file = setup.dir.path().join("page.js");
         fs::write(&file, &script).expect("write the script");
-        let Ok(output) = std::process::Command::new("node")
+        let Ok(output) = tokio::process::Command::new("node")
             .arg("--check")
             .arg(&file)
             .output()
+            .await
         else {
             eprintln!("skipped: Node is not installed, so the page script was not parsed");
             return;

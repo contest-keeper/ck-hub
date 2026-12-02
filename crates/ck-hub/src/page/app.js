@@ -48,7 +48,7 @@ function contestPanel(contest, kind = "codeforces") {
   box.appendChild(toggle);
   if (!open) return box;
   const cached = contestViews.get(key);
-  if (!cached || Date.now() - cached.at > 30000) fetchContest(contest, kind);
+  if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded." : "Loading…"));
     return box;
@@ -102,6 +102,8 @@ let sticksLoaded = false;
 let filter = "all";
 let query = "";
 let org = null;
+// The organizations the Hub listed for this account: the only slugs the picker may select.
+let knownOrgs = [];
 let selected = null;
 let detailTab = "overview";
 
@@ -373,7 +375,7 @@ function proofPanel(stick) {
   const box = el("div", "net");
   const cached = proofs.get(stick.stick_id);
   const version = stick.submissions + ":" + stick.network_requests;
-  if (!cached || cached.version !== version || Date.now() - cached.at > 30000) fetchProof(stick);
+  if (!cached || cached.version !== version || Date.now() - cached.at > 30000) void fetchProof(stick);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The submissions could not be loaded." : "Loading…"));
     return box;
@@ -435,7 +437,7 @@ function networkPanel(stick) {
     return box;
   }
   const cached = histories.get(stick.stick_id);
-  if (!cached || cached.requests !== stick.network_requests) fetchHistory(stick);
+  if (!cached || cached.requests !== stick.network_requests) void fetchHistory(stick);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The history could not be loaded." : "Loading…"));
     return box;
@@ -723,7 +725,7 @@ function commandPanel(stick) {
     for (const days of [7, 30]) {
       buttons.appendChild(act("Archive for " + days + " days", "archive-" + days, () => {
         draft.archiving = false;
-        changeStick(stick, "POST", "/archive", { days }, "Stick archived.");
+        void changeStick(stick, "POST", "/archive", { days }, "Stick archived.");
       }, "btn sm danger"));
     }
     buttons.appendChild(act("Cancel", "archive-no", () => { draft.archiving = false; render("act:archive"); }));
@@ -742,7 +744,7 @@ function commandHistory(stick) {
   const box = el("div", "net");
   const cached = commandLists.get(stick.stick_id);
   const open = cached && cached.data && cached.data.some((c) => c.state === "queued" || c.state === "delivered");
-  if (!cached || Date.now() - cached.at > (open ? 4000 : 30000)) fetchCommands(stick);
+  if (!cached || Date.now() - cached.at > (open ? 4000 : 30000)) void fetchCommands(stick);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The commands could not be loaded." : "Loading…"));
     return box;
@@ -805,7 +807,7 @@ function showMedia(recording, address) {
 function recordingPanel(stick) {
   const box = el("div", "net");
   const cached = recordingLists.get(stick.stick_id);
-  if (!cached || Date.now() - cached.at > 30000) fetchRecordings(stick);
+  if (!cached || Date.now() - cached.at > 30000) void fetchRecordings(stick);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The recordings could not be loaded." : "Loading…"));
     return box;
@@ -1145,7 +1147,13 @@ function profileField(label, input) {
 // A site is kept as its bare name, the way Keeper Forge writes it: no scheme, www., port or path.
 // shortcut: no check that the name is a real domain, the stick's proxy ignores one that is not.
 function siteName(text) {
-  return text.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[\/?#:]/)[0].replace(/^\.+|\.+$/g, "");
+  const host = text.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, "").split(/[\/?#:]/)[0];
+  // Dots are trimmed with indexes, because a regular expression for it backtracks in quadratic time.
+  let start = 0;
+  let end = host.length;
+  while (start < end && host[start] === ".") start += 1;
+  while (end > start && host[end - 1] === ".") end -= 1;
+  return host.slice(start, end);
 }
 
 // The allowed sites as a list with a remove button on each and an Add button that opens a pop-up.
@@ -1318,7 +1326,7 @@ function drawProfiles() {
     row.setAttribute("aria-expanded", String(!!open));
     row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" · ")));
     row.addEventListener("click", () => {
-      if (open) { editRequest += 1; editingProfile = null; render(); } else editProfile(profile.id);
+      if (open) { editRequest += 1; editingProfile = null; render(); } else void editProfile(profile.id);
     });
     if (!open) return row;
     const wrap = el("div", "stack");
@@ -1395,7 +1403,7 @@ function contestCard(contest) {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const added = { judge: judge.value, round_id: Number(id.value) };
-      saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
+      void saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
     });
     card.appendChild(form);
   }
@@ -2060,6 +2068,7 @@ async function refresh() {
     if (select.options.length !== orgs.length) {
       select.replaceChildren(...orgs.map((o) => new Option(o.name, o.slug)));
     }
+    knownOrgs = orgs;
     select.value = org || "";
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
@@ -2142,7 +2151,9 @@ async function refresh() {
 }
 
 document.getElementById("org").addEventListener("change", (event) => {
-  org = event.target.value;
+  const picked = knownOrgs.find((o) => o.slug === event.target.value);
+  if (!picked) return;
+  org = picked.slug;
   contests = [];
   profiles = [];
   editingProfile = null;
@@ -2155,7 +2166,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   // Show the cleared list now, not the old rows until the Hub answers.
   if (currentPage() === "sticks" || currentPage() === "overview") render();
   navGen += 1;
-  refresh();
+  void refresh();
 });
 
 const MODES = {
@@ -2330,7 +2341,7 @@ function resetRouteState(guardLogin) {
   peopleData = null;
   say2("people-msg", "", true);
   if (!guardLogin || (view && view !== "login")) show(currentPage());
-  refresh();
+  void refresh();
 }
 
 function navigate(path) {
@@ -2369,10 +2380,10 @@ function setFilter(value) {
 document.getElementById("status-filter").addEventListener("change", (event) => setFilter(event.target.value));
 
 
-openedFromMail().then(refresh);
+void openedFromMail().then(refresh);
 window.addEventListener("hashchange", () => openedFromMail());
 setInterval(() => {
-  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) refresh();
+  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) void refresh();
 }, REFRESH_MS);
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
