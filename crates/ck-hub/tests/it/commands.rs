@@ -247,6 +247,8 @@ async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
     s.hub.purge_activity().expect("purged");
     let admin = cookie(&s.app, "admin@example.org").await;
     assert_eq!(activity(&s.app, &admin, "GET").await.1, json!([]));
+    let (status, sent) = send(&s.app, &admin, "stick-a", &message("again")).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
 
     assert_eq!(
         activity(&s.app, &admin, "DELETE").await.0,

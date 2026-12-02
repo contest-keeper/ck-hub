@@ -2075,6 +2075,10 @@ async function refresh() {
     }
     knownOrgs = orgs;
     select.value = org || "";
+    if (org !== activityOrg) {
+      activity = [];
+      activityOrg = org;
+    }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
     myEmail = account.email;
@@ -2087,6 +2091,8 @@ async function refresh() {
     // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
     if (!sticksLoaded) drawSticks();
     show(page);
+    // Not waited for: the page does not depend on the log. It never rejects.
+    void loadActivity().then(drawTools);
     if (page === "forge") {
       refreshFailed = false;
       problem.hidden = true;
@@ -2147,9 +2153,6 @@ async function refresh() {
     }
     refreshFailed = false;
     render();
-    await loadActivity();
-    if (myGen !== navGen) return;
-    drawTools();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
     problem.hidden = true;
   } catch (error) {
@@ -2449,7 +2452,7 @@ function drawTools() {
     clear.addEventListener("click", (event) => {
       // The menu is redrawn under the pointer, which must not count as a click outside it.
       event.stopPropagation();
-      clearActivity();
+      void clearActivity();
     });
     menu.append(clear);
   }
@@ -2458,6 +2461,7 @@ function drawTools() {
 
 // The activity log the Hub keeps, for admins and owners.
 let activity = [];
+let activityOrg = null;
 let confirmingClear = false;
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
 const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
@@ -2487,7 +2491,14 @@ async function clearActivity() {
   }
   confirmingClear = false;
   const gen = navGen;
-  const result = await call("DELETE", activityPath());
+  let result;
+  try {
+    result = await call("DELETE", activityPath());
+  } catch (error) {
+    notice("Could not reach the Hub, so the log may or may not have been deleted.", false);
+    drawTools();
+    return;
+  }
   // Logged out or moved to another organization meanwhile: nothing here is about it any more.
   if (gen !== navGen) return;
   if (result.ok) {
@@ -2508,12 +2519,11 @@ function newsRows() {
     return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what,
       unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail };
   });
-  // What the log already says is not said a second time. A stick can also be added, removed or
-  // first heard from in ways the log does not see (the registry file), so those are dropped only
-  // when the log has the stick.
-  const inLog = (item) => item.logged === true
-    || (item.logged === "entry" && activity.some((entry) => entry.stick_id === item.id))
-    || (item.logged === "boot" && activity.some((entry) => entry.stick_id === item.id && entry.what.endsWith("booted for the first time")));
+  // What the log already says is not said a second time. A stick can also change in ways the log
+  // does not see (the registry file), so a notice is dropped only when the log says that same
+  // thing about that stick.
+  const inLog = (item) => !!item.logged
+    && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what));
   return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
@@ -2536,20 +2546,20 @@ function changes(seen, list) {
     if (!seen) continue;
     const was = seen[id];
     const say = (what, logged) => events.push({ id, text: state.name + ": " + what, logged });
-    if (!was) { if (!isInactive(stick)) say("new stick added", "entry"); }
+    if (!was) { if (!isInactive(stick)) say("new stick added", "^(prepared|a new stick enrolled|wrote the USB)"); }
     else {
-      if (state.retired && !was.retired) say("key retired, the stick was written again", true);
-      if (state.archived && !was.archived) say("archived", true);
-      else if (was.archived && !state.archived) say("restored from the archive", true);
+      if (state.retired && !was.retired) say("key retired, the stick was written again", "^retired the key");
+      if (state.archived && !was.archived) say("archived", "^archived ");
+      else if (was.archived && !state.archived) say("restored from the archive", "^restored ");
     }
     if (isInactive(stick)) continue;
     if (was) {
-      if (state.booted && !was.booted) say("reported for the first time", "boot");
+      if (state.booted && !was.booted) say("reported for the first time", "booted for the first time$");
       else if (!state.online && was.online) say("went offline");
     }
     for (const warning of state.warnings) if (!was || !was.warnings.includes(warning)) say(warning);
   }
-  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted", logged: "entry" });
+  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted", logged: "^deleted " });
   return { seen: now, events };
 }
 

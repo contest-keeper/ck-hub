@@ -165,10 +165,11 @@ pub(super) async fn remove_profile(
         Err(reason) => return denied(reason),
     };
     let removed = tokio::task::spawn_blocking(move || {
+        // The name is only for the log: failing to read it must not stop the deletion.
         let name = hub
-            .profiles(&access.organization.id)?
-            .into_iter()
-            .find(|profile| profile.id == id)
+            .profiles(&access.organization.id)
+            .ok()
+            .and_then(|all| all.into_iter().find(|profile| profile.id == id))
             .map_or_else(|| id.clone(), |profile| profile.name);
         let deleted = hub.delete_profile(&access.organization.id, &id)?;
         if deleted {
