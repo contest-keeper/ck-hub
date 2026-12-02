@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.2](https://github.com/contest-keeper/ck-hub/compare/v0.3.1...v0.3.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* do not retry a failed automatic invitation for the same organization ([#176](https://github.com/contest-keeper/ck-hub/issues/176)) ([19f18c6](https://github.com/contest-keeper/ck-hub/commit/19f18c68751de5258d33532517e001d11a4aa38a))
+* key automatic invitation attempts by account and keep the navigation guard ([#178](https://github.com/contest-keeper/ck-hub/issues/178)) ([46eb446](https://github.com/contest-keeper/ck-hub/commit/46eb446ab58a573b78bd85ac58316315bff19526))
+* update the yanked pin-project-lite ([#179](https://github.com/contest-keeper/ck-hub/issues/179)) ([95ceda6](https://github.com/contest-keeper/ck-hub/commit/95ceda60a3141eea49b8ed002257dc349901b42f))
+
 ## [0.3.1](https://github.com/contest-keeper/ck-hub/compare/v0.3.0...v0.3.1) (2026-12-02)
 
 
