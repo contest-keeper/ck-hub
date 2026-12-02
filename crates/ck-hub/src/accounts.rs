@@ -54,6 +54,9 @@ pub enum LoginError {
     /// The password was right but the email was never confirmed. Said only after the password
     /// matched, so a guesser learns nothing from it.
     NotVerified,
+    /// Confirmed, but nobody invited it and no administrator approved it. Also said only after
+    /// the password matched.
+    Pending,
     TooManyAttempts,
     Unavailable,
 }
@@ -318,6 +321,24 @@ impl Hub {
         if user.email_verified_at.is_none() {
             return Err(LoginError::NotVerified);
         }
+        // An account nobody asked for stays out until an administrator lets it in. An invitation,
+        // or a membership someone already gave it, counts as being asked for.
+        if user.pending && !user.is_platform_staff {
+            let failed = |error: StoreError| {
+                unavailable(&error);
+                LoginError::Unavailable
+            };
+            let wanted = !self
+                .store
+                .open_invitations_for(&user.email, now)
+                .map_err(failed)?
+                .is_empty()
+                || !self.store.memberships(&user.id).map_err(failed)?.is_empty();
+            if !wanted {
+                return Err(LoginError::Pending);
+            }
+            self.store.approve_user(&user.id).map_err(failed)?;
+        }
 
         // Expired sessions are only ever deleted here, so the table does not grow for ever.
         self.store.delete_expired_sessions(now).map_err(|error| {
@@ -483,6 +504,8 @@ pub fn create_user(
             password_hash,
             email_verified_at: Some(now),
             created_at: now,
+            // Made by whoever runs the Hub.
+            pending: false,
         })
         .map_err(|error| {
             unavailable(&error);

@@ -1,9 +1,10 @@
 //! Invitations, members and the staff routes for making organizations.
 
 use super::{
-    AcceptError, AccessError, Arc, Deserialize, HeaderMap, Hub, IntoResponse, InviteError, Json,
-    MemberError, Path, Response, Role, StaffError, State, StatusCode, TokenBody, accepted_mail,
-    bad_link, bad_request, denied, denied_for, error_text, json, no_mail, rfc3339, with_session,
+    AcceptError, AccessError, Arc, Denied, Deserialize, HeaderMap, Hub, IntoResponse, InviteError,
+    Json, MemberError, Membership, Path, Response, Role, StaffError, State, StatusCode, TokenBody,
+    accepted_mail, bad_link, bad_request, denied, denied_for, error_text, json, no_mail, rfc3339,
+    with_session,
 };
 
 #[derive(Deserialize)]
@@ -147,6 +148,22 @@ pub(super) async fn accept_invitation(
         hub.accept_invitation(token, &body.token)
     })
     .await;
+    accepted(result)
+}
+
+pub(super) async fn accept_own_invitation(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = with_session(hub, &headers, move |hub, token| {
+        hub.accept_own_invitation(token, &id)
+    })
+    .await;
+    accepted(result)
+}
+
+fn accepted(result: Result<Result<Membership, AcceptError>, Denied>) -> Response {
     match result {
         Err(reason) => denied(reason),
         Ok(Ok(membership)) => Json(json!({
@@ -214,6 +231,40 @@ pub(super) async fn staff_organizations(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
+        Ok(Err(error)) => staff_denied(&error),
+    }
+}
+
+pub(super) async fn staff_pending_accounts(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+) -> Response {
+    let result = with_session(hub, &headers, Hub::staff_pending_accounts).await;
+    match result {
+        Err(reason) => denied(reason),
+        Ok(Ok(list)) => Json(
+            list.iter()
+                .map(|user| json!({ "id": user.id, "email": user.email }))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Ok(Err(error)) => staff_denied(&error),
+    }
+}
+
+pub(super) async fn staff_approve_account(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Response {
+    let result = with_session(hub, &headers, move |hub, token| {
+        hub.staff_approve_account(token, &user_id)
+    })
+    .await;
+    match result {
+        Err(reason) => denied(reason),
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => StatusCode::NOT_FOUND.into_response(),
         Ok(Err(error)) => staff_denied(&error),
     }
 }

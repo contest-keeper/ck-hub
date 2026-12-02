@@ -62,6 +62,11 @@ pub(super) async fn login(
             Json(json!({ "error": "Please confirm your email address first by opening the link we sent you." })),
         )
             .into_response(),
+        Ok(Err(LoginError::Pending)) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Your account is waiting for an administrator to approve it." })),
+        )
+            .into_response(),
         Ok(Err(LoginError::TooManyAttempts)) => login_refused(),
         Ok(Err(LoginError::Unavailable)) | Err(_) => unavailable(),
     }
@@ -201,12 +206,26 @@ pub(super) async fn me(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Respo
     let result = tokio::task::spawn_blocking(move || {
         let account = hub.account(&token)?;
         let memberships = hub.organizations_of(&account)?;
-        Ok::<_, AccessError>((account, memberships))
+        let invitations = hub.invitations_for(&account)?;
+        Ok::<_, AccessError>((account, memberships, invitations))
     })
     .await;
     match result {
-        Ok(Ok((account, memberships))) => {
-            Json(account_json(&account, &memberships)).into_response()
+        Ok(Ok((account, memberships, invitations))) => {
+            let mut answer = account_json(&account, &memberships);
+            if !invitations.is_empty() {
+                answer["invitations"] = invitations
+                    .iter()
+                    .map(|(invitation, organization)| {
+                        json!({
+                            "id": invitation.id,
+                            "organization": organization.name,
+                            "role": invitation.role.as_str(),
+                        })
+                    })
+                    .collect();
+            }
+            Json(answer).into_response()
         }
         Ok(Err(reason)) => denied(denied_for(&reason)),
         Err(_) => denied(denied_for(&AccessError::Unavailable)),

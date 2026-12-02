@@ -2,7 +2,7 @@
 
 use time::Duration;
 
-use crate::accounts::{AccessError, token_hash, unavailable, valid_email, valid_slug};
+use crate::accounts::{AccessError, Account, token_hash, unavailable, valid_email, valid_slug};
 use crate::hub::Hub;
 use crate::mail::Mail;
 use crate::store::{Invitation, Member, Membership, Organization, Removal, Role, StoreError};
@@ -194,11 +194,81 @@ impl Hub {
             .take_invitation(&hash, now)
             .map_err(store_failed)?
             .ok_or(AcceptError::Invalid)?;
+        self.join(&account, &invitation)
+    }
+
+    /// The open invitations for the account's address, each with its organization. Every login
+    /// confirmed that address, so they can be shown and accepted without the mailed link.
+    pub fn invitations_for(
+        &self,
+        account: &Account,
+    ) -> Result<Vec<(Invitation, Organization)>, AccessError> {
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            AccessError::Unavailable
+        };
+        let open = self
+            .store
+            .open_invitations_for(&account.email, (self.clock)())
+            .map_err(store_failed)?;
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let organizations = self.store.organizations().map_err(store_failed)?;
+        Ok(open
+            .into_iter()
+            .filter_map(|invitation| {
+                let organization = organizations
+                    .iter()
+                    .find(|o| o.id == invitation.organization_id)?
+                    .clone();
+                Some((invitation, organization))
+            })
+            .collect())
+    }
+
+    /// Accepts one of the invitations [`Hub::invitations_for`] lists.
+    pub fn accept_own_invitation(
+        &self,
+        session: &str,
+        invitation_id: &str,
+    ) -> Result<Membership, AcceptError> {
+        let account = self.account(session).map_err(|error| match error {
+            AccessError::Unavailable => AcceptError::Unavailable,
+            _ => AcceptError::Unauthorized,
+        })?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            AcceptError::Unavailable
+        };
+        // Looked up among this address's own, so someone else's invitation looks unknown.
+        let invitation = self
+            .store
+            .open_invitations_for(&account.email, (self.clock)())
+            .map_err(store_failed)?
+            .into_iter()
+            .find(|invitation| invitation.id == invitation_id)
+            .ok_or(AcceptError::Invalid)?;
+        // Whoever deletes it first used it.
+        if !self
+            .store
+            .delete_invitation(&invitation.organization_id, &invitation.id)
+            .map_err(store_failed)?
+        {
+            return Err(AcceptError::Invalid);
+        }
+        self.join(&account, &invitation)
+    }
+
+    fn join(&self, account: &Account, invitation: &Invitation) -> Result<Membership, AcceptError> {
         // Already a member is fine: the invitation is used up and the role stays as it is.
         self.store
             .add_member(&invitation.organization_id, &account.id, invitation.role)
-            .map_err(store_failed)?;
-        self.organizations_of(&account)
+            .map_err(|error| {
+                failed(&error);
+                AcceptError::Unavailable
+            })?;
+        self.organizations_of(account)
             .map_err(|_| AcceptError::Unavailable)?
             .into_iter()
             .find(|m| m.organization.id == invitation.organization_id)
@@ -357,7 +427,47 @@ impl Hub {
         })
     }
 
-    fn staff_account(&self, session: &str) -> Result<crate::accounts::Account, StaffError> {
+    /// For platform staff: the confirmed accounts waiting for approval.
+    pub fn staff_pending_accounts(
+        &self,
+        session: &str,
+    ) -> Result<Vec<crate::store::User>, StaffError> {
+        self.staff_account(session)?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            StaffError::Unavailable
+        };
+        let now = (self.clock)();
+        let mut waiting = Vec::new();
+        for user in self.store.pending_users().map_err(store_failed)? {
+            // An invited account gets in at its next login, so it needs no approval.
+            if self
+                .store
+                .open_invitations_for(&user.email, now)
+                .map_err(store_failed)?
+                .is_empty()
+            {
+                waiting.push(user);
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// For platform staff: lets a waiting account log in. False when there is no such account.
+    pub fn staff_approve_account(&self, session: &str, user_id: &str) -> Result<bool, StaffError> {
+        self.staff_account(session)?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            StaffError::Unavailable
+        };
+        if self.store.user(user_id).map_err(store_failed)?.is_none() {
+            return Ok(false);
+        }
+        self.store.approve_user(user_id).map_err(store_failed)?;
+        Ok(true)
+    }
+
+    fn staff_account(&self, session: &str) -> Result<Account, StaffError> {
         let account = self.account(session).map_err(|error| match error {
             AccessError::Unavailable => StaffError::Unavailable,
             _ => StaffError::Unauthorized,

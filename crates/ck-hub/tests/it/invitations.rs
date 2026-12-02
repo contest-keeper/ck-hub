@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use ck_hub::{
-    AcceptError, Hub, INVITATION_LIFETIME_DAYS, InviteError, MAX_MAILS_PER_ADDRESS, Mailer,
-    MemberError, MemoryMailer, MemoryStore, PasswordCost, Registry, Role, StaffError, Store,
-    token_after,
+    AcceptError, Hub, INVITATION_LIFETIME_DAYS, InviteError, LoginError, MAX_MAILS_PER_ADDRESS,
+    Mailer, MemberError, MemoryMailer, MemoryStore, PasswordCost, Registry, Role, StaffError,
+    Store, token_after,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -394,4 +394,67 @@ fn a_bad_slug_or_a_taken_slug_is_refused() {
         make("fresh", "not an address").err(),
         Some(StaffError::BadEmail)
     );
+}
+
+#[test]
+fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
+    let s = setup();
+    let owner = s.session("owner@example.org");
+    let staff = s.session("staff@example.org");
+    let staff_id = s.hub.account(&staff).expect("staff").id;
+    s.store.set_staff(&staff_id, true).expect("staff");
+    s.hub
+        .invite(&owner, SLUG, "asked@example.org", Role::Viewer)
+        .expect("invited");
+    let invitation = s.invite_token("asked@example.org");
+    for email in ["asked@example.org", "stranger@example.org"] {
+        s.hub.register_account(email, PASSWORD).expect("registered");
+        let mail = s.mailer.last_to(email).expect("a mail");
+        s.hub
+            .verify_email(&token_after(&mail.body, "#verify=").expect("a token"))
+            .expect("verified");
+    }
+
+    let (asked, _) = s.hub.login("asked@example.org", PASSWORD).expect("invited");
+    s.hub
+        .accept_invitation(&asked, &invitation)
+        .expect("joined");
+    assert_eq!(
+        s.hub.login("stranger@example.org", PASSWORD).err(),
+        Some(LoginError::Pending)
+    );
+
+    let waiting = s.hub.staff_pending_accounts(&staff).expect("list");
+    assert_eq!(waiting.len(), 1);
+    assert!(matches!(
+        s.hub.staff_approve_account(&asked, &waiting[0].id),
+        Err(StaffError::Forbidden)
+    ));
+    assert!(matches!(
+        s.hub.staff_approve_account(&staff, &waiting[0].id),
+        Ok(true)
+    ));
+    assert!(s.hub.login("stranger@example.org", PASSWORD).is_ok());
+}
+
+#[test]
+fn an_invitee_sees_and_accepts_the_invitation_without_the_link() {
+    let s = setup();
+    let owner = s.session("owner@example.org");
+    let invitee = s.session("asked@example.org");
+    let other = s.session("other@example.org");
+    s.hub
+        .invite(&owner, SLUG, "Asked@example.org", Role::Viewer)
+        .expect("invited");
+    let account = s.hub.account(&invitee).expect("account");
+    let open = s.hub.invitations_for(&account).expect("list");
+    assert_eq!(open.len(), 1);
+    let id = &open[0].0.id;
+    assert_eq!(
+        s.hub.accept_own_invitation(&other, id).err(),
+        Some(AcceptError::Invalid)
+    );
+    let joined = s.hub.accept_own_invitation(&invitee, id).expect("joined");
+    assert_eq!(joined.role, Role::Viewer);
+    assert_eq!(s.hub.invitations_for(&account).expect("list").len(), 0);
 }
