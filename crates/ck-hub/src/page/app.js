@@ -2551,6 +2551,10 @@ function drawBoard(shown) {
   for (const button of document.querySelectorAll("[data-view]")) button.setAttribute("aria-checked", String(button.dataset.view === shownView));
   board.replaceChildren();
   if (shownView !== "board") return;
+  if (!sticksLoaded) {
+    board.appendChild(el("p", "ck-muted", "Loading sticks…"));
+    return;
+  }
   const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
   const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok" };
   for (const [title, test] of columns) {
