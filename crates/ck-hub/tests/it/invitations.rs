@@ -456,5 +456,5 @@ fn an_invitee_sees_and_accepts_the_invitation_without_the_link() {
     );
     let joined = s.hub.accept_own_invitation(&invitee, id).expect("joined");
     assert_eq!(joined.role, Role::Viewer);
-    assert!(s.hub.invitations_for(&account).expect("list").is_empty());
+    assert_eq!(s.hub.invitations_for(&account).expect("list").len(), 0);
 }
