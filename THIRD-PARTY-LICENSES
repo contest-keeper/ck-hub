@@ -5291,7 +5291,7 @@ Apache License 2.0
 Used by:
   - ck-protocol 0.1.0  https://github.com/contest-keeper/ck-protocol
   - ck-crypto 0.1.0  https://github.com/contest-keeper/ck-protocol
-  - ck-hub 0.1.0  https://github.com/contest-keeper/ck-hub
+  - ck-hub 0.3.0  https://github.com/contest-keeper/ck-hub
   - async-trait 0.1.92  https://github.com/dtolnay/async-trait
   - aws-lc-sys 0.47.0  https://github.com/aws/aws-lc-rs
   - constant_time_eq 0.6.2  https://codeberg.org/cesarb/constant_time_eq
