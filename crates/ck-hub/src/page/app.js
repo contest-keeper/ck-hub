@@ -1457,6 +1457,7 @@ document.addEventListener("keydown", (event) => {
   if (confirmingMember && document.getElementById("members").contains(document.activeElement)) {
     const was = confirmingMember;
     confirmingMember = null;
+    confirmingRole = null;
     event.preventDefault();
     drawPeople("people:m-" + was);
     return;
@@ -2306,6 +2307,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   editingProfile = null;
   contestsLoaded = false;
   confirmingMember = null;
+  confirmingRole = null;
   peopleData = null;
   listedAt = null;
   sticks = [];
@@ -2488,6 +2490,7 @@ async function openedFromMail() {
 function resetRouteState(guardLogin) {
   navGen += 1;
   confirmingMember = null;
+  confirmingRole = null;
   peopleData = null;
   say2("people-msg", "", true);
   if (!guardLogin || (view && view !== "login")) show(currentPage());
