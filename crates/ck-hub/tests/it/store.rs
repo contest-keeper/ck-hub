@@ -2180,41 +2180,44 @@ fn last_owner_contract(store: Arc<dyn Store>) {
             "round {round}: the other is told it is the last owner"
         );
 
-        // Two owners lowering each other, or one lowering the other while that one removes the
-        // first: either way one owner is left.
+        // Two owners lowering each other, or each acting on themselves (one lowers, one leaves;
+        // others may not touch an owner, so only self-operations reach the store): one stays.
         for removal in [false, true] {
             let slug = format!("race{removal}{tag}");
             hub.create_organization(&slug, "Org", &a).expect("org");
             hub.add_member(&slug, &b, Role::Owner).expect("b owner");
             let gate = Arc::new(std::sync::Barrier::new(2));
             let answers: Vec<Result<(), ck_hub::MemberError>> = std::thread::scope(|scope| {
-                let (h1, s1, g1, b_id) = (
+                let (h1, s1, g1, a1, b1) = (
                     Arc::clone(&hub),
                     slug.clone(),
                     Arc::clone(&gate),
+                    a_id.clone(),
                     b_id.clone(),
                 );
                 let first = scope.spawn({
                     let session = sessions[0].clone();
                     move || {
                         g1.wait();
-                        h1.set_member_role(&session, &s1, &b_id, Role::Viewer)
+                        let target = if removal { &a1 } else { &b1 };
+                        h1.set_member_role(&session, &s1, target, Role::Viewer)
                     }
                 });
-                let (h2, s2, g2, a_id) = (
+                let (h2, s2, g2, a2, b2) = (
                     Arc::clone(&hub),
                     slug.clone(),
                     Arc::clone(&gate),
                     a_id.clone(),
+                    b_id.clone(),
                 );
                 let second = scope.spawn({
                     let session = sessions[1].clone();
                     move || {
                         g2.wait();
                         if removal {
-                            h2.remove_member(&session, &s2, &a_id)
+                            h2.remove_member(&session, &s2, &b2)
                         } else {
-                            h2.set_member_role(&session, &s2, &a_id, Role::Viewer)
+                            h2.set_member_role(&session, &s2, &a2, Role::Viewer)
                         }
                     }
                 });

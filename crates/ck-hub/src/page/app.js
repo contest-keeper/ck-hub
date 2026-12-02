@@ -1955,11 +1955,15 @@ function drawPeople(goto) {
       if (myRole === "owner") {
         const change = async (role) => {
           confirmingRole = null;
-          const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
-          if (!result.ok) say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
+          try {
+            const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
+            if (!result.ok) say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
+          } catch (error) {
+            say2("people-msg", "The request could not be completed. Please try again.", false);
+          }
           await refresh();
         };
-        if (confirmingRole && confirmingRole.id === member.user_id) {
+        if (confirmingRole && confirmingRole.base === base && confirmingRole.id === member.user_id) {
           const role = confirmingRole.role;
           const ask = el("div", "cmd-confirm");
           ask.appendChild(el("p", "bad", role === "owner" ? "Make " + member.email + " an owner?" : "Lower your own role to " + role + "? You cannot undo this yourself."));
@@ -1977,7 +1981,7 @@ function drawPeople(goto) {
           pick.setAttribute("aria-label", "Role of " + member.email);
           for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
           pick.addEventListener("change", () => {
-            if (pick.value === "owner" || own) { confirmingRole = { id: member.user_id, role: pick.value }; drawPeople(); }
+            if (pick.value === "owner" || own) { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople(); }
             else void change(pick.value);
           });
           row.appendChild(pick);
