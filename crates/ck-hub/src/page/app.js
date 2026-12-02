@@ -2107,15 +2107,18 @@ async function refresh() {
       problem.hidden = true;
       return;
     }
+    const requested = org;
     const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
     if (myGen !== navGen) return;
     if (!response.ok) throw new Error("HTTP " + response.status);
     const loadedSticks = await response.json();
     // Checked before storing: an answer for the organization left behind must not be kept.
-    if (myGen !== navGen) return;
+    if (myGen !== navGen || requested !== org) return;
     sticks = loadedSticks;
     sticksLoaded = true;
     listedAt = new Date();
+    // The list does not wait for contests and profiles; the draw after them adds their data.
+    render();
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
     if (!contestsLoaded) {
       const asked = org;
@@ -2148,6 +2151,8 @@ document.getElementById("org").addEventListener("change", (event) => {
   listedAt = null;
   sticks = [];
   sticksLoaded = false;
+  // Show the cleared list now, not the old rows until the Hub answers.
+  if (DATA_PAGES.has(currentPage())) render();
   navGen += 1;
   refresh();
 });
