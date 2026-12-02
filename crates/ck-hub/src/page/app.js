@@ -1490,8 +1490,8 @@ function drawSticks() {
     if (needsLook(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
-  document.getElementById("n-online").textContent = counts.online;
-  document.getElementById("n-of").textContent = "of " + counts.all + " online";
+  document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
+  document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
   document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
     ? "No sticks yet. Make some in Keeper Forge (Downloads) and they appear here once they report."
     : [
@@ -1562,7 +1562,7 @@ function drawSticks() {
     cell(row, stateOf(stick), "ck-muted");
     body.appendChild(row);
   }
-  document.getElementById("pager-count").textContent = shown.length
+  document.getElementById("pager-count").textContent = !sticksLoaded ? "" : shown.length
     ? (first + 1) + "-" + (first + visible.length) + " of " + shown.length + (shown.length === 1 ? " stick" : " sticks")
     : "0 sticks";
   document.getElementById("page-of").textContent = "Page " + (pageNo + 1) + " of " + pages;
@@ -2110,9 +2110,11 @@ async function refresh() {
     const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
     if (myGen !== navGen) return;
     if (!response.ok) throw new Error("HTTP " + response.status);
-    sticks = await response.json();
-    sticksLoaded = true;
+    const loadedSticks = await response.json();
+    // Checked before storing: an answer for the organization left behind must not be kept.
     if (myGen !== navGen) return;
+    sticks = loadedSticks;
+    sticksLoaded = true;
     listedAt = new Date();
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
     if (!contestsLoaded) {
