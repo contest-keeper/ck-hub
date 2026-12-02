@@ -2180,52 +2180,47 @@ fn last_owner_contract(store: Arc<dyn Store>) {
             "round {round}: the other is told it is the last owner"
         );
 
-        // Two owners lowering each other, or each acting on themselves (one lowers, one leaves;
-        // others may not touch an owner, so only self-operations reach the store): one stays.
+        // Two owners lowering themselves, or one lowering and one leaving, so both calls reach the
+        // store (an owner lowered by the other may be refused before it): one stays.
         for removal in [false, true] {
             let slug = format!("race{removal}{tag}");
             hub.create_organization(&slug, "Org", &a).expect("org");
             hub.add_member(&slug, &b, Role::Owner).expect("b owner");
             let gate = Arc::new(std::sync::Barrier::new(2));
             let answers: Vec<Result<(), ck_hub::MemberError>> = std::thread::scope(|scope| {
-                let (h1, s1, g1, a1, b1) = (
-                    Arc::clone(&hub),
-                    slug.clone(),
-                    Arc::clone(&gate),
-                    a_id.clone(),
-                    b_id.clone(),
-                );
-                let first = scope.spawn({
-                    let session = sessions[0].clone();
-                    move || {
-                        g1.wait();
-                        let target = if removal { &a1 } else { &b1 };
-                        h1.set_member_role(&session, &s1, target, Role::Viewer)
-                    }
-                });
-                let (h2, s2, g2, a2, b2) = (
-                    Arc::clone(&hub),
-                    slug.clone(),
-                    Arc::clone(&gate),
-                    a_id.clone(),
-                    b_id.clone(),
-                );
-                let second = scope.spawn({
-                    let session = sessions[1].clone();
-                    move || {
-                        g2.wait();
-                        if removal {
-                            h2.remove_member(&session, &s2, &b2)
+                let act = |session: String, who: String, leave: bool| {
+                    let (hub, slug, gate) = (Arc::clone(&hub), slug.clone(), Arc::clone(&gate));
+                    scope.spawn(move || {
+                        gate.wait();
+                        if leave {
+                            hub.remove_member(&session, &slug, &who)
                         } else {
-                            h2.set_member_role(&session, &s2, &a2, Role::Viewer)
+                            hub.set_member_role(&session, &slug, &who, Role::Viewer)
                         }
-                    }
-                });
+                    })
+                };
+                let first = act(sessions[0].clone(), a_id.clone(), false);
+                let second = act(sessions[1].clone(), b_id.clone(), removal);
                 vec![first.join().expect("a"), second.join().expect("b")]
             });
             assert_eq!(
                 answers.iter().filter(|answer| answer.is_ok()).count(),
                 1,
+                "round {round}, removal {removal}: exactly one succeeds"
+            );
+            assert!(
+                answers.contains(&Err(ck_hub::MemberError::LastOwner)),
+                "round {round}, removal {removal}: the other is told it is the last owner"
+            );
+            let stayed = &sessions[usize::from(answers[0].is_ok())];
+            let owners = hub
+                .members_of(stayed, &slug)
+                .expect("members")
+                .iter()
+                .filter(|member| member.role == Role::Owner)
+                .count();
+            assert_eq!(
+                owners, 1,
                 "round {round}, removal {removal}: one owner stays"
             );
         }

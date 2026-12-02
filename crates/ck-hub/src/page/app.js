@@ -1454,6 +1454,13 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
 // Escape closes an open confirmation in the stick details or people list and restores focus.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (confirmingRole && (document.activeElement.dataset.key || "").startsWith("people:r-")) {
+    const was = confirmingRole.id;
+    confirmingRole = null;
+    event.preventDefault();
+    drawPeople("people:r-" + was);
+    return;
+  }
   if (confirmingMember && document.getElementById("members").contains(document.activeElement)) {
     const was = confirmingMember;
     confirmingMember = null;
@@ -1970,6 +1977,8 @@ function drawPeople(goto) {
           }
           changingRole.delete(key);
           await refresh();
+          // The selector was disabled while the request ran, which dropped the focus: give it back.
+          if (document.activeElement === document.body) drawPeople("people:r-" + member.user_id);
         };
         if (confirmingRole && confirmingRole.base === base && confirmingRole.id === member.user_id) {
           const role = confirmingRole.role;
@@ -1984,18 +1993,19 @@ function drawPeople(goto) {
           const no = el("button", "btn sm", "Cancel");
           no.type = "button";
           no.dataset.key = "people:r-no-" + member.user_id;
-          no.addEventListener("click", () => { confirmingRole = null; drawPeople(); });
+          no.addEventListener("click", () => { confirmingRole = null; drawPeople("people:r-" + member.user_id); });
           for (const b of [yes, no]) b.setAttribute("aria-describedby", qId);
           buttons.appendChild(no);
           ask.appendChild(buttons);
           row.appendChild(ask);
         } else {
           const pick = el("select");
+          pick.dataset.key = "people:r-" + member.user_id;
           pick.disabled = changingRole.has(base + "/" + member.user_id);
           pick.setAttribute("aria-label", "Role of " + member.email);
           for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
           pick.addEventListener("change", () => {
-            if (pick.value === "owner" || own) { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople(); }
+            if (pick.value === "owner" || own) { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople("people:r-no-" + member.user_id); }
             else void change(pick.value);
           });
           row.appendChild(pick);
