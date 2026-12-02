@@ -138,6 +138,8 @@ pub struct User {
     pub created_at: OffsetDateTime,
     /// Platform staff make organizations. They do not see inside them.
     pub is_platform_staff: bool,
+    /// Signed up by itself and neither invited nor approved yet: it cannot log in.
+    pub pending: bool,
 }
 
 /// What a store needs to make an account. The store picks the id.
@@ -147,6 +149,7 @@ pub struct NewUser {
     pub password_hash: String,
     pub email_verified_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
+    pub pending: bool,
 }
 
 /// What a mailed one-time token may be used for.
@@ -446,6 +449,20 @@ pub trait Store: Send + Sync {
     fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError>;
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError>;
+
+    /// Lets a waiting account log in from now on.
+    fn approve_user(&self, user_id: &str) -> Result<(), StoreError>;
+
+    /// Confirmed accounts still waiting for approval, ordered by email.
+    fn pending_users(&self) -> Result<Vec<User>, StoreError>;
+
+    /// The invitations of every organization for this address (capitals do not matter) that have
+    /// not ended by `now`.
+    fn open_invitations_for(
+        &self,
+        email: &str,
+        now: OffsetDateTime,
+    ) -> Result<Vec<Invitation>, StoreError>;
 
     /// Every organization, ordered by slug.
     fn organizations(&self) -> Result<Vec<Organization>, StoreError>;

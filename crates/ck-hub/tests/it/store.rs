@@ -237,6 +237,7 @@ fn identity_contract(store: &dyn Store) {
         password_hash: hash.to_owned(),
         email_verified_at: Some(time(0)),
         created_at: time(0),
+        pending: false,
     };
 
     // Accounts: an email is taken once, capitals do not make another one, and it reads back whole.
@@ -444,6 +445,7 @@ fn verification_contract(store: &dyn Store) {
                 password_hash: "hash".to_owned(),
                 email_verified_at: verified,
                 created_at: time(10),
+                pending: false,
             })
             .expect("write")
             .expect("a new account")
@@ -539,6 +541,7 @@ fn passwords_and_cleanup_contract(
                 password_hash: "hash".to_owned(),
                 email_verified_at: None,
                 created_at: time(10),
+                pending: false,
             })
             .expect("write")
             .expect("a new account")
@@ -2364,11 +2367,41 @@ fn invitations_contract(store: &dyn Store) {
                 password_hash: "hash".to_owned(),
                 email_verified_at: Some(time(0)),
                 created_at: time(0),
+                pending: name == "cy",
             })
             .expect("write")
             .expect("a new account")
     };
     let (ana, bo, cy) = (person("ana"), person("bo"), person("cy"));
+    let waits = |id: &str| {
+        let waiting = store.pending_users().expect("read");
+        waiting.iter().any(|user| user.id == id)
+    };
+    assert!(waits(&cy.id) && !waits(&bo.id));
+    store.approve_user(&cy.id).expect("write");
+    assert!(!waits(&cy.id));
+    let invited = format!("{id}-asked@example.org");
+    store
+        .put_invitation(
+            &org,
+            &invited,
+            Role::Viewer,
+            &format!("{id}-asked"),
+            None,
+            time(10),
+        )
+        .expect("write");
+    let open = |at| {
+        store
+            .open_invitations_for(&invited.to_uppercase(), at)
+            .expect("read")
+            .len()
+    };
+    assert_eq!((open(time(9)), open(time(10))), (1, 0));
+    store
+        .take_invitation(&format!("{id}-asked"), time(0))
+        .expect("write");
+    assert_eq!(open(time(0)), 0);
     let hash = |name: &str| format!("{id}-hash-{name}");
 
     // One open invitation per organization and address, capitals aside: inviting again replaces it.

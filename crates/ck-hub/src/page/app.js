@@ -1864,6 +1864,42 @@ function notice(text, good) {
   noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
 }
 
+// Invitations already tried by itself, so a failing one is left to the button.
+const autoAccepted = new Set();
+let invitationsShown = "[]";
+// Invitations for the logged-in address, accepted here without the mailed link.
+function drawMyInvitations(invitations) {
+  // Redrawn only on a change, so the periodic refresh does not take the focus off a button.
+  const next = JSON.stringify(invitations);
+  if (next === invitationsShown) return;
+  invitationsShown = next;
+  const box = document.getElementById("my-invitations");
+  box.replaceChildren();
+  for (const invitation of invitations) {
+    const row = el("div", "ck-note");
+    row.appendChild(el("span", "", "You are invited to " + invitation.organization + " as " + invitation.role + ". "));
+    const accept = el("button", "btn sm", "Accept");
+    accept.type = "button";
+    accept.setAttribute("aria-label", "Accept the invitation to " + invitation.organization);
+    accept.addEventListener("click", async () => {
+      accept.disabled = true;
+      try {
+        const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
+        if (result.ok) {
+          org = result.data.organization.slug;
+          notice("You joined " + result.data.organization.name + " as " + result.data.role + ".", true);
+        } else {
+          notice((result.data && result.data.error) || "That invitation did not work.", false);
+        }
+      } catch (error) { notice("Could not reach the Hub.", false); }
+      accept.disabled = false;
+      await refresh();
+    });
+    row.appendChild(accept);
+    box.appendChild(row);
+  }
+}
+
 function say2(id, text, good) {
   const box = document.getElementById(id);
   box.textContent = text;
@@ -1992,6 +2028,7 @@ async function loadStaff(isStaff) {
   const panel = document.getElementById("staff");
   panel.hidden = !isStaff;
   if (!isStaff) return;
+  await loadPending();
   const result = await call("GET", "/api/v1/staff/organizations");
   if (!result.ok) return;
   const rows = document.getElementById("all-orgs");
@@ -2003,6 +2040,36 @@ async function loadStaff(isStaff) {
     rows.appendChild(row);
   }
   document.getElementById("orgs-summary").textContent = result.data.length + (result.data.length === 1 ? " existing organization" : " existing organizations");
+}
+
+let pendingShown = null;
+async function loadPending() {
+  const result = await call("GET", "/api/v1/staff/accounts");
+  if (!result.ok) return;
+  // Redrawn only on a change, so the periodic refresh does not take the focus off a button.
+  const next = JSON.stringify(result.data);
+  if (next === pendingShown) return;
+  pendingShown = next;
+  const rows = document.getElementById("pending-accounts");
+  rows.replaceChildren();
+  for (const account of result.data) {
+    const row = el("li", "ck-row");
+    row.appendChild(el("b", "", account.email));
+    const approve = el("button", "btn sm", "Approve");
+    approve.type = "button";
+    approve.setAttribute("aria-label", "Approve " + account.email);
+    approve.addEventListener("click", async () => {
+      approve.disabled = true;
+      let done = false;
+      try { done = (await call("POST", "/api/v1/staff/accounts/" + encodeURIComponent(account.id) + "/approve")).ok; } catch (error) { /* said below */ }
+      say2("pending-msg", done ? account.email + " can log in now." : "That did not work.", done);
+      pendingShown = null;
+      try { await loadPending(); } catch (error) { approve.disabled = false; }
+    });
+    row.appendChild(approve);
+    rows.appendChild(row);
+  }
+  if (!result.data.length) rows.appendChild(el("li", "ck-hint", "Nobody is waiting."));
 }
 
 let navGen = 0;
@@ -2031,6 +2098,7 @@ async function refresh() {
     if (myGen !== navGen) return;
     if (me.status === 401) {
       refreshFailed = false;
+      drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
       confirmingMember = null;
@@ -2062,7 +2130,21 @@ async function refresh() {
     if (!me.ok) throw new Error("HTTP " + me.status);
     const account = await me.json();
     if (myGen !== navGen) return;
+    // An account with no organization yet joins what it was invited to at once: confirming the email loads
+    // the page again, so the mailed link's token is gone by the first login. Members are asked instead.
+    const first = account.organizations.length ? [] : (account.invitations || []).filter((i) => !autoAccepted.has(i.id));
+    if (first.length) {
+      for (const invitation of first) {
+        autoAccepted.add(invitation.id);
+        const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
+        if (result.ok) notice("You joined " + result.data.organization.name + " as " + result.data.role + ".", true);
+      }
+      if (myGen === navGen) await refresh();
+      return;
+    }
     const orgs = account.organizations;
+    const invitations = account.invitations || [];
+    drawMyInvitations(invitations);
     const select = document.getElementById("org");
     if (!orgs.some((o) => o.slug === org)) org = orgs.length ? orgs[0].slug : null;
     if (select.options.length !== orgs.length) {
@@ -2106,7 +2188,7 @@ async function refresh() {
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
       problem.textContent = "You are not a member of any organization yet. Ask an owner to add you.";
-      problem.hidden = false;
+      problem.hidden = invitations.length > 0;
       return;
     }
     if (page === "people") {
@@ -2171,7 +2253,7 @@ document.getElementById("org").addEventListener("change", (event) => {
 
 const MODES = {
   login: { title: "Welcome back", intro: "Sign in to your Keeper Hub account.", email: true, pass: "Password", autocomplete: "current-password", button: "Log in", path: "/api/v1/login" },
-  register: { title: "Create an account", intro: "Confirm your email, then ask an owner to add you.", email: true, pass: "Password", help: "At least 12 characters.", autocomplete: "new-password", button: "Create account", path: "/api/v1/register", done: "Check your email for the link." },
+  register: { title: "Create an account", intro: "Confirm your email. Without an invitation, an administrator has to approve the account.", email: true, pass: "Password", help: "At least 12 characters.", autocomplete: "new-password", button: "Create account", path: "/api/v1/register", done: "Check your email for the link." },
   forgot: { title: "Reset your password", intro: "We email a one-hour reset link.", email: true, pass: null, button: "Send reset link", path: "/api/v1/password-reset", done: "Check your email. If that address has an account, a link is on its way." },
   reset: { title: "Choose a new password", intro: "Enter a new password for your account.", email: false, pass: "New password", help: "At least 12 characters.", autocomplete: "new-password", button: "Change password", path: "/api/v1/password-reset/confirm", done: "Password changed. Log in with it." },
 };

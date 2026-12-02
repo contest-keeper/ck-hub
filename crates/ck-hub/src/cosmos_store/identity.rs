@@ -25,6 +25,9 @@ struct UserDoc {
     verified_us: Option<i64>,
     created_us: i64,
     staff: bool,
+    // Missing in accounts made before approval existed: those stay able to log in.
+    #[serde(default)]
+    pending: bool,
 }
 
 /// Id `email:<lower case address>`: its existence is what keeps an address to one account.
@@ -132,6 +135,7 @@ fn user_from(doc: UserDoc) -> Result<User, StoreError> {
         email_verified_at: doc.verified_us.map(from_micros).transpose()?,
         created_at: from_micros(doc.created_us)?,
         is_platform_staff: doc.staff,
+        pending: doc.pending,
     })
 }
 
@@ -175,6 +179,7 @@ impl CosmosStore {
             verified_us: user.email_verified_at.map(micros),
             created_us: micros(user.created_at),
             staff: false,
+            pending: user.pending,
         };
         let email = EmailDoc {
             id: format!("email:{}", lower(&user.email)),
@@ -698,6 +703,35 @@ impl CosmosStore {
         Err(failed(
             "a member could not be removed: too many writers at once",
         ))
+    }
+
+    pub(super) fn x_approve_user(&self, user_id: &str) -> Result<(), StoreError> {
+        self.update_doc::<UserDoc, _>(GLOBAL, &user_key(user_id), |user| user.pending = false)
+            .map(|_| ())
+    }
+
+    pub(super) fn x_pending_users(&self) -> Result<Vec<User>, StoreError> {
+        let mut waiting: Vec<UserDoc> = self.query_docs(
+            GLOBAL,
+            "SELECT * FROM c WHERE c.kind = 'user' AND c.pending = true",
+            &[],
+        )?;
+        waiting.retain(|user| user.verified_us.is_some());
+        waiting.sort_by_key(|user| lower(&user.email));
+        waiting.into_iter().map(user_from).collect()
+    }
+
+    pub(super) fn x_open_invitations_for(
+        &self,
+        email: &str,
+        now: OffsetDateTime,
+    ) -> Result<Vec<Invitation>, StoreError> {
+        let open: Vec<InvitationDoc> = self.query_docs(
+            GLOBAL,
+            "SELECT * FROM c WHERE c.kind = 'inv' AND c.email_lower = @email AND c.expires_us > @now",
+            &[("@email", lower(email).into()), ("@now", micros(now).into())],
+        )?;
+        open.into_iter().map(invitation_from).collect()
     }
 
     pub(super) fn x_set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
