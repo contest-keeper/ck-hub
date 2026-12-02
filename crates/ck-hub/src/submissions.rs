@@ -28,6 +28,9 @@ pub(crate) const GRACE: Duration = Duration::seconds(120);
 const MAX_CONTESTS: usize = 2;
 const MAX_HANDLES: usize = 2;
 const MAX_ROWS: usize = 200;
+/// How far before its arrival a report's own time is believed. A stick that was offline sends late;
+/// a stick with a wrong clock must not pull weeks of an account's history into the comparison.
+const MAX_LATE: Duration = Duration::hours(24);
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SubmissionsView {
@@ -140,6 +143,15 @@ fn stick_submission(
     }
 }
 
+/// When what an event tells happened: the stick's time, so a report held through an outage does not
+/// move the moment to its arrival, but never later than that arrival.
+fn happened_at(item: &StoredEvent) -> OffsetDateTime {
+    item.event
+        .sent_at
+        .as_offset_date_time()
+        .clamp(item.received_at - MAX_LATE, item.received_at)
+}
+
 /// Who logged in on the stick, with when they first did, and the contests it was used in, the most
 /// recent last.
 fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
@@ -158,8 +170,8 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                 {
                     match handles.iter_mut().find(|(known, _)| *known == handle) {
                         // The first time a person was seen is what later submissions are compared from.
-                        Some(entry) => entry.1 = entry.1.min(item.received_at),
-                        None => handles.push((handle, item.received_at)),
+                        Some(entry) => entry.1 = entry.1.min(happened_at(item)),
+                        None => handles.push((handle, happened_at(item))),
                     }
                 }
                 if item.event.kind == EventKind::Submission
@@ -569,6 +581,30 @@ mod tests {
             json!({"platform": "codeforces", "username": "ana", "contest_id": "2285",
                    "problem": problem, "accepted": true, "submission_id": id}),
         )
+    }
+
+    #[test]
+    fn a_login_that_arrives_late_still_covers_what_was_submitted_during_the_outage() {
+        // Signed in at 0, offline, delivered an hour later.
+        let mut held = [login(0), submit(2, 2000, "A", true)];
+        for report in &mut held {
+            report.received_at = at(3600);
+        }
+        let ask = |_: u64, _: &str| Ok(vec![judged(30, "C", 600)]);
+        let seen = view(&held, Some(&ask), at(10_000));
+        assert_eq!(seen.judge.len(), 1);
+        assert!(seen.judge[0].suspect, "no stick reported it");
+
+        // A clock far in the past reaches back one day and no further.
+        let mut wrong_clock = login(-30 * 86_400);
+        wrong_clock.received_at = at(0);
+        let ask = |_: u64, _: &str| Ok(vec![judged(1, "A", -2 * 86_400)]);
+        let seen = view(
+            &[wrong_clock, submit(2, 100, "A", true)],
+            Some(&ask),
+            at(10_000),
+        );
+        assert_eq!(seen.judge, []);
     }
 
     #[test]
