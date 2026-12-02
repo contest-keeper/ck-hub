@@ -61,9 +61,9 @@ struct Manifest {
 /// Why a manifest cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum ImagesError {
-    #[error("the image list cannot be read right now")]
+    #[error("The image list cannot be read at the moment. Please try again later.")]
     Unavailable,
-    #[error("the image list is not valid: {0}")]
+    #[error("The image list is not valid: {0}")]
     Invalid(String),
 }
 
@@ -147,7 +147,9 @@ impl ImageSource for StorageImages {
 /// [`ImagesError::Invalid`] when it is too big, is not the expected JSON, or an entry is wrong.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Image>, ImagesError> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(ImagesError::Invalid("the manifest is too big".to_owned()));
+        return Err(ImagesError::Invalid(
+            "The manifest is too large.".to_owned(),
+        ));
     }
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|e| ImagesError::Invalid(e.to_string()))?;
@@ -158,7 +160,9 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Image>, ImagesError> {
 /// One wrong entry rejects the whole list: a half-trusted list is worse than a clear error.
 fn validate(images: &[Image]) -> Result<(), ImagesError> {
     if images.len() > MAX_IMAGES {
-        return Err(ImagesError::Invalid("too many images".to_owned()));
+        return Err(ImagesError::Invalid(
+            "The manifest contains too many images.".to_owned(),
+        ));
     }
     for (i, image) in images.iter().enumerate() {
         if let Some(why) = problem(image) {
@@ -181,7 +185,7 @@ fn problem(image: &Image) -> Option<&'static str> {
         });
     if !id_ok {
         return Some(
-            "the id must be 1 to 64 lowercase letters, digits, dashes, dots or underscores",
+            "The ID must be 1 to 64 characters: lowercase letters, digits, dashes, dots or underscores.",
         );
     }
     for (text, name) in [
@@ -192,32 +196,32 @@ fn problem(image: &Image) -> Option<&'static str> {
     ] {
         if text.is_empty() || text.len() > 100 || text.chars().any(char::is_control) {
             return Some(match name {
-                "name" => "the name must be 1 to 100 characters without control characters",
-                "version" => "the version must be 1 to 100 characters without control characters",
-                "family" => "the family must be 1 to 100 characters without control characters",
-                _ => "the profile must be 1 to 100 characters without control characters",
+                "name" => "The name must be 1 to 100 characters, without control characters.",
+                "version" => "The version must be 1 to 100 characters, without control characters.",
+                "family" => "The family must be 1 to 100 characters, without control characters.",
+                _ => "The profile must be 1 to 100 characters, without control characters.",
             });
         }
     }
     if !is_safe_blob(&image.blob) {
-        return Some("the file path must be inside images/ with plain names only");
+        return Some("The file path must be inside images/ and contain plain names only.");
     }
     if image
         .filename
         .as_deref()
         .is_some_and(|filename| !is_safe_filename(filename))
     {
-        return Some("the filename must be a plain basename of at most 200 bytes");
+        return Some("The file name must be a plain name of at most 200 bytes.");
     }
     if image
         .source_offer
         .as_deref()
         .is_some_and(|b| !is_safe_blob(b))
     {
-        return Some("the source offer path must be inside images/ with plain names only");
+        return Some("The source offer path must be inside images/ and contain plain names only.");
     }
     if image.size == 0 {
-        return Some("the size must be more than zero");
+        return Some("The size must be greater than zero.");
     }
     let hash_ok = image.sha256.len() == 64
         && image

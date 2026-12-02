@@ -43,7 +43,7 @@ const VERIFY: Letter = Letter {
     purpose: TokenPurpose::Verify,
     lifetime: Duration::hours(VERIFY_LIFETIME_HOURS),
     subject: "Confirm your Keeper Hub email",
-    text: "Open this link to confirm your email. It works once, for a day.",
+    text: "Please open this link to confirm your email address. It can be used once and is valid for one day.",
     marker: "verify",
 };
 
@@ -51,8 +51,9 @@ const RESET: Letter = Letter {
     purpose: TokenPurpose::Reset,
     lifetime: Duration::minutes(RESET_LIFETIME_MINUTES),
     subject: "Reset your Keeper Hub password",
-    text: "Open this link to choose a new password. It works once, for an hour. If you did not \
-           ask for it, ignore this mail: nothing changes.",
+    text: "Please open this link to choose a new password. It can be used once and is valid for \
+           one hour. If you did not request it, you may ignore this email; no changes will be \
+           made.",
     marker: "reset",
 };
 
@@ -99,6 +100,7 @@ impl Hub {
                 password_hash,
                 email_verified_at: None,
                 created_at: now,
+                pending: true,
             })
             .map_err(failed)?;
         let user = match created {
@@ -204,9 +206,9 @@ impl Hub {
             to: user.email.clone(),
             subject: "You already have a Keeper Hub account".to_owned(),
             body: format!(
-                "Someone, maybe you, tried to sign up with this address. You already have an \
-                 account: log in at {}/. If you forgot the password, use \"Forgot password\" \
-                 there. If it was not you, ignore this mail.",
+                "Someone, possibly you, tried to sign up with this address. An account already \
+                 exists: please log in at {}/. If you have forgotten your password, select \
+                 \"Forgot password\" there. If this was not you, you may ignore this email.",
                 self.base_url()
             ),
         });

@@ -565,6 +565,20 @@ impl Hub {
         })
     }
 
+    /// What the activity log calls a stick: its team, or its id.
+    pub(crate) fn stick_name(&self, organization: &str, id: &str) -> String {
+        let team = StickId::parse(id).ok().and_then(|id| {
+            let stored = self.store.stick(&id).ok().flatten();
+            stored
+                .filter(|(owner, _)| owner == organization)
+                .map(|(_, stick)| stick)
+                .or_else(|| self.registry_entry(organization, &id).ok().flatten())
+                .map(|stick| stick.team)
+        });
+        team.filter(|team| !team.is_empty())
+            .unwrap_or_else(|| format!("stick {id}"))
+    }
+
     /// Archives a stick for `days`: it stops being accepted and is deleted when the time is up,
     /// unless it is restored first. Returns false for a stick that is unknown or already deleted.
     pub(crate) fn archive_stick(
@@ -630,8 +644,13 @@ impl Hub {
         let mut removed = 0;
         for organization in self.store.organizations()? {
             for id in self.store.sticks_due_for_deletion(&organization.id, now)? {
+                let name = self.stick_name(&organization.id, id.as_str());
                 match self.delete_stick(&organization.id, id.as_str()) {
-                    Ok(true) => removed += 1,
+                    Ok(true) => {
+                        removed += 1;
+                        let what = format!("deleted the archived {name}: its time was up");
+                        self.note(&organization.id, "", what, Some(id.as_str()));
+                    }
                     Ok(false) => {}
                     // One stick that cannot be removed now does not hold up the others.
                     Err(error) => tracing::warn!("an archived stick could not be deleted: {error}"),
@@ -1164,7 +1183,7 @@ fn problem_warning(problems: usize) -> Option<String> {
 
 fn trust_warning(trust: Option<ck_protocol::ConfigTrust>) -> Option<String> {
     (trust == Some(ck_protocol::ConfigTrust::Rejected)).then(|| {
-        "Settings refused: this stick refused a settings file the Hub did not sign (edited, unsigned or made for another stick) and kept its earlier settings.".to_owned()
+        "Settings refused: this stick refused a settings file that the Hub did not sign (edited, unsigned or created for another stick) and kept its previous settings.".to_owned()
     })
 }
 
@@ -1215,7 +1234,7 @@ fn two_places_warning(spans: &[BootSpan]) -> Option<String> {
             .any(|b| a.first_seen < b.last_seen && b.first_seen < a.last_seen)
     });
     overlapping.then(|| {
-        "two machines are sending heartbeats as this stick at the same time: its credential is in use in two places"
+        "Possible copy: two machines are sending heartbeats as this stick at the same time. Its credential is in use in two places."
             .to_owned()
     })
 }
@@ -1239,13 +1258,13 @@ fn warnings(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
 /// What is wrong with `event` when `previous` is the closest earlier event kept of its boot.
 fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str> {
     match previous {
-        Some(last) if event.seq > last.seq + 1 => Some("an event is missing before this one"),
+        Some(last) if event.seq > last.seq + 1 => Some("An event is missing before this one."),
         Some(last) if event.prev_hash != ck_crypto::sha256_hex(&last.canonical_bytes()) => {
-            Some("this event does not follow the one before it")
+            Some("This event does not follow the previous one.")
         }
         // The first event of a boot, or the first the Hub has seen after it restarted.
         None if event.seq == 1 && event.prev_hash == FIRST_PREV_HASH => None,
-        None if event.seq == 1 => Some("the first event of a boot names a previous one"),
+        None if event.seq == 1 => Some("The first event of a start-up refers to a previous event."),
         None => Some("the Hub has no earlier events of this boot"),
         Some(_) => None,
     }
@@ -1300,7 +1319,7 @@ fn outage_note(stored: &[StoredEvent]) -> Option<String> {
         format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
     };
     Some(format!(
-        "Keeper Hub was down: {} reports from this stick, sent between {} and {} UTC, arrived afterwards",
+        "Keeper Hub was unavailable. {} reports from this stick, sent between {} and {} UTC, arrived afterwards.",
         queued.len(),
         clock(first),
         clock(last)

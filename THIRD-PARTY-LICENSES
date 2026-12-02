@@ -1825,9 +1825,9 @@ Apache License 2.0
 ================================================================================
 
 Used by:
-  - clap 4.6.7  https://github.com/clap-rs/clap
-  - clap_builder 4.6.7  https://github.com/clap-rs/clap
-  - clap_derive 4.6.7  https://github.com/clap-rs/clap
+  - clap 4.6.10  https://github.com/clap-rs/clap
+  - clap_builder 4.6.10  https://github.com/clap-rs/clap
+  - clap_derive 4.6.9  https://github.com/clap-rs/clap
   - clap_lex 1.1.1  https://github.com/clap-rs/clap
 
                                  Apache License
@@ -5291,7 +5291,7 @@ Apache License 2.0
 Used by:
   - ck-protocol 0.1.0  https://github.com/contest-keeper/ck-protocol
   - ck-crypto 0.1.0  https://github.com/contest-keeper/ck-protocol
-  - ck-hub 0.1.0  https://github.com/contest-keeper/ck-hub
+  - ck-hub 0.3.0  https://github.com/contest-keeper/ck-hub
   - async-trait 0.1.92  https://github.com/dtolnay/async-trait
   - aws-lc-sys 0.47.0  https://github.com/aws/aws-lc-rs
   - constant_time_eq 0.6.2  https://codeberg.org/cesarb/constant_time_eq
@@ -5305,7 +5305,7 @@ Used by:
   - miniz_oxide 0.9.1  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
   - num-conv 0.2.2  https://github.com/jhpratt/num-conv
   - pin-project-internal 1.2.0  https://github.com/taiki-e/pin-project
-  - pin-project-lite 0.2.17  https://github.com/taiki-e/pin-project-lite
+  - pin-project-lite 0.2.19  https://github.com/taiki-e/pin-project-lite
   - pin-project 1.2.0  https://github.com/taiki-e/pin-project
   - proc-macro2 1.0.107  https://github.com/dtolnay/proc-macro2
   - quote 1.0.47  https://github.com/dtolnay/quote

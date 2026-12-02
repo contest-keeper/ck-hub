@@ -1,12 +1,12 @@
 //! The in-memory [`Store`]: for the tests and for a Hub started without a database.
 
 use super::{
-    AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest, EnrolledStick, Event,
-    FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission, Member, Membership,
-    Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering, Organization, Profile,
-    ProfileSummary, Recording, Redemption, Removal, Role, SeenHeartbeat, Stick, StickHardware,
-    StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent, Token, TokenPurpose, User,
-    Wallpaper, settled, submit_event,
+    Activity, AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest,
+    EnrolledStick, Event, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission,
+    Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering,
+    Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, SeenHeartbeat,
+    Stick, StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent,
+    Token, TokenPurpose, User, Wallpaper, settled, submit_event,
 };
 
 /// A profile and when it was last saved.
@@ -39,6 +39,7 @@ pub struct MemoryStore {
     profiles: Mutex<HashMap<(String, String), KeptProfile>>,
     contests: Mutex<HashMap<(String, String), Contest>>,
     commands: Mutex<Vec<(String, StoredCommand)>>,
+    activity: Mutex<Vec<(String, Activity)>>,
     /// Per code hash: the organization, what it was minted for and whether it is used.
     enrolment_codes: Mutex<HashMap<String, KeptCode>>,
     recordings: Mutex<Vec<(String, Recording)>>,
@@ -447,6 +448,7 @@ impl Store for MemoryStore {
             email_verified_at: user.email_verified_at,
             created_at: user.created_at,
             is_platform_staff: false,
+            pending: user.pending,
         };
         users.push(user.clone());
         Ok(Some(user))
@@ -785,6 +787,38 @@ impl Store for MemoryStore {
         } else {
             Removal::NotMember
         })
+    }
+
+    fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {
+        let mut users = self.users.lock().expect("users lock");
+        if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
+            user.pending = false;
+        }
+        Ok(())
+    }
+
+    fn pending_users(&self) -> Result<Vec<User>, StoreError> {
+        let users = self.users.lock().expect("users lock");
+        let mut waiting: Vec<User> = users
+            .iter()
+            .filter(|user| user.pending && user.email_verified_at.is_some())
+            .cloned()
+            .collect();
+        waiting.sort_by_key(|user| user.email.to_lowercase());
+        Ok(waiting)
+    }
+
+    fn open_invitations_for(
+        &self,
+        email: &str,
+        now: OffsetDateTime,
+    ) -> Result<Vec<Invitation>, StoreError> {
+        let invitations = self.invitations.lock().expect("invitations lock");
+        Ok(invitations
+            .iter()
+            .filter(|(open, _)| open.expires_at > now && open.email.eq_ignore_ascii_case(email))
+            .map(|(open, _)| open.clone())
+            .collect())
     }
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
@@ -1267,6 +1301,40 @@ impl Store for MemoryStore {
             .iter()
             .find(|(owner, c)| owner == organization && c.id() == id)
             .map(|(_, c)| c.clone()))
+    }
+
+    fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
+        self.activity
+            .lock()
+            .expect("activity lock")
+            .push((organization.to_owned(), entry));
+        Ok(())
+    }
+
+    fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError> {
+        let mut found: Vec<Activity> = self
+            .activity
+            .lock()
+            .expect("activity lock")
+            .iter()
+            .filter(|(owner, _)| owner == organization)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        found.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    fn delete_activity_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.activity
+            .lock()
+            .expect("activity lock")
+            .retain(|(owner, entry)| owner != organization || entry.at >= before);
+        Ok(())
     }
 
     fn delete_commands_before(

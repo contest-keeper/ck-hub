@@ -237,6 +237,7 @@ fn identity_contract(store: &dyn Store) {
         password_hash: hash.to_owned(),
         email_verified_at: Some(time(0)),
         created_at: time(0),
+        pending: false,
     };
 
     // Accounts: an email is taken once, capitals do not make another one, and it reads back whole.
@@ -444,6 +445,7 @@ fn verification_contract(store: &dyn Store) {
                 password_hash: "hash".to_owned(),
                 email_verified_at: verified,
                 created_at: time(10),
+                pending: false,
             })
             .expect("write")
             .expect("a new account")
@@ -539,6 +541,7 @@ fn passwords_and_cleanup_contract(
                 password_hash: "hash".to_owned(),
                 email_verified_at: None,
                 created_at: time(10),
+                pending: false,
             })
             .expect("write")
             .expect("a new account")
@@ -1104,6 +1107,30 @@ fn recordings_contract(store: &dyn Store) {
     assert!(store.recording(&one.id, &first.id).expect("read").is_some());
     store.delete_recording(&one.id, &first.id).expect("write");
     assert_eq!(store.recording(&one.id, &first.id).expect("read"), None);
+}
+
+fn activity_contract(store: &dyn Store) {
+    let (one, two) = (unique(), unique());
+    let entry = |id: &str, at: i64| ck_hub::Activity {
+        id: format!("{one}-{id}"),
+        at: time(at),
+        actor: "admin@example.org".to_owned(),
+        what: id.to_owned(),
+        stick_id: None,
+    };
+    for (id, at) in [("old", 10), ("new", 30), ("middle", 20)] {
+        store.add_activity(&one, entry(id, at)).expect("kept");
+    }
+    let said = |organization: &str, limit: u32| -> Vec<String> {
+        let list = store.activity_of(organization, limit).expect("read");
+        list.into_iter().map(|e| e.what).collect()
+    };
+    assert_eq!(said(&one, 10), ["new", "middle", "old"]);
+    assert_eq!(said(&one, 1), ["new"]);
+    assert_eq!(said(&two, 10).len(), 0);
+    store.delete_activity_before(&two, time(99)).expect("done");
+    store.delete_activity_before(&one, time(20)).expect("done");
+    assert_eq!(said(&one, 10), ["new", "middle"]);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2263,6 +2290,7 @@ fn the_memory_store_keeps_its_contract() {
     preregistered_enrolment_contract(&MemoryStore::default());
     recoverable_enrolment_contract(&MemoryStore::default());
     concurrent_heartbeats(&MemoryStore::default());
+    activity_contract(&MemoryStore::default());
     commands_contract(&MemoryStore::default());
     recordings_contract(&MemoryStore::default());
     profiles_contract(&MemoryStore::default());
@@ -2336,6 +2364,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     profiles_contract(&store);
     big_wallpaper_contract(&store, &format!("{id}-wall"));
     contests_contract(&store);
+    activity_contract(&store);
     judge_contract(&store);
     heartbeats_and_events_are_kept_apart(
         &store,
@@ -2364,11 +2393,41 @@ fn invitations_contract(store: &dyn Store) {
                 password_hash: "hash".to_owned(),
                 email_verified_at: Some(time(0)),
                 created_at: time(0),
+                pending: name == "cy",
             })
             .expect("write")
             .expect("a new account")
     };
     let (ana, bo, cy) = (person("ana"), person("bo"), person("cy"));
+    let waits = |id: &str| {
+        let waiting = store.pending_users().expect("read");
+        waiting.iter().any(|user| user.id == id)
+    };
+    assert!(waits(&cy.id) && !waits(&bo.id));
+    store.approve_user(&cy.id).expect("write");
+    assert!(!waits(&cy.id));
+    let invited = format!("{id}-asked@example.org");
+    store
+        .put_invitation(
+            &org,
+            &invited,
+            Role::Viewer,
+            &format!("{id}-asked"),
+            None,
+            time(10),
+        )
+        .expect("write");
+    let open = |at| {
+        store
+            .open_invitations_for(&invited.to_uppercase(), at)
+            .expect("read")
+            .len()
+    };
+    assert_eq!((open(time(9)), open(time(10))), (1, 0));
+    store
+        .take_invitation(&format!("{id}-asked"), time(0))
+        .expect("write");
+    assert_eq!(open(time(0)), 0);
     let hash = |name: &str| format!("{id}-hash-{name}");
 
     // One open invitation per organization and address, capitals aside: inviting again replaces it.

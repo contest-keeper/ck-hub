@@ -43,10 +43,15 @@ pub(super) async fn retire_credential_in(
 }
 
 pub(super) async fn retire_credential_of(hub: Arc<Hub>, access: Access, id: String) -> Response {
-    match tokio::task::spawn_blocking(move || hub.retire_stick(&access.organization.id, &id)).await
-    {
+    let retired = tokio::task::spawn_blocking(move || {
+        logged(&hub, &access, &id, "retired the key of", |org| {
+            hub.retire_stick(org, &id)
+        })
+    })
+    .await;
+    match retired {
         Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Ok(false)) => denied((StatusCode::NOT_FOUND, "no such stick")),
+        Ok(Ok(false)) => denied((StatusCode::NOT_FOUND, "The stick was not found.")),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -78,12 +83,20 @@ pub(super) async fn archive_stick(
         .map(|request| request.days)
         .filter(|days| ARCHIVE_DAYS.contains(days))
     else {
-        return (StatusCode::BAD_REQUEST, "days must be 7 or 30").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            "The number of days must be 7 or 30.",
+        )
+            .into_response();
     };
     stick_change(
-        tokio::task::spawn_blocking(move || hub.archive_stick(&access.organization.id, &id, days))
-            .await,
-        "no such stick",
+        tokio::task::spawn_blocking(move || {
+            logged(&hub, &access, &id, "archived", |org| {
+                hub.archive_stick(org, &id, days)
+            })
+        })
+        .await,
+        "The stick was not found.",
     )
 }
 
@@ -94,9 +107,13 @@ pub(super) async fn restore_stick(
 ) -> Response {
     match require_in(&hub, &headers, slug, Role::Admin).await {
         Ok(access) => stick_change(
-            tokio::task::spawn_blocking(move || hub.restore_stick(&access.organization.id, &id))
-                .await,
-            "no such archived stick",
+            tokio::task::spawn_blocking(move || {
+                logged(&hub, &access, &id, "restored", |org| {
+                    hub.restore_stick(org, &id)
+                })
+            })
+            .await,
+            "The archived stick was not found.",
         ),
         Err(reason) => denied(reason),
     }
@@ -110,12 +127,35 @@ pub(super) async fn delete_stick(
 ) -> Response {
     match require_in(&hub, &headers, slug, Role::Admin).await {
         Ok(access) => stick_change(
-            tokio::task::spawn_blocking(move || hub.delete_stick(&access.organization.id, &id))
-                .await,
-            "no such archived stick",
+            tokio::task::spawn_blocking(move || {
+                logged(&hub, &access, &id, "deleted", |org| {
+                    hub.delete_stick(org, &id)
+                })
+            })
+            .await,
+            "The archived stick was not found.",
         ),
         Err(reason) => denied(reason),
     }
+}
+
+/// Makes a change to a stick and, when it changed something, logs who did. The name is read first,
+/// because a deleted stick has none.
+fn logged(
+    hub: &Hub,
+    access: &Access,
+    id: &str,
+    did: &str,
+    change: impl FnOnce(&str) -> Result<bool, crate::store::StoreError>,
+) -> Result<bool, crate::store::StoreError> {
+    let organization = &access.organization.id;
+    let name = hub.stick_name(organization, id);
+    let changed = change(organization)?;
+    if changed {
+        let what = format!("{did} {name}");
+        hub.note(organization, &access.account.email, what, Some(id));
+    }
+    Ok(changed)
 }
 
 pub(super) fn stick_change(
@@ -147,7 +187,7 @@ pub(super) async fn network_of(
 pub(super) async fn show_network(hub: Arc<Hub>, access: Access, id: String) -> Response {
     match tokio::task::spawn_blocking(move || hub.network_of(&access.organization.id, &id)).await {
         Ok(Ok(Some(view))) => Json(view).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -187,7 +227,7 @@ pub(super) async fn contest_submissions_of(
                 .as_deref()
                 .map_or(Some(JudgeKind::Codeforces), JudgeKind::from_key);
             let (Ok(contest), Some(kind)) = (contest.parse::<u64>(), kind) else {
-                return (StatusCode::NOT_FOUND, "there is no such contest").into_response();
+                return (StatusCode::NOT_FOUND, "The contest was not found.").into_response();
             };
             match tokio::task::spawn_blocking(move || {
                 hub.contest_submissions(&access.organization.id, kind, contest)
@@ -211,7 +251,7 @@ pub(super) async fn show_submissions(hub: Arc<Hub>, access: Access, id: String) 
         .await
     {
         Ok(Ok(Some(view))) => Json(view).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -224,14 +264,25 @@ pub(super) async fn show_submissions(hub: Arc<Hub>, access: Access, id: String) 
 /// instead of by an untagged type, so a mistake is reported with the name of the wrong field.
 pub(super) fn read_sticks(body: &[u8]) -> Result<Vec<NewStick>, String> {
     let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| format!("the request is not valid JSON: {e}"))?;
-    let invalid = |e: serde_json::Error| format!("the request is not a stick or a registry: {e}");
+        serde_json::from_slice(body).map_err(|e| format!("The request is not valid JSON: {e}"))?;
+    let invalid =
+        |e: serde_json::Error| format!("The request does not describe a stick or a registry: {e}");
     match value.get("sticks") {
         Some(list) => serde_json::from_value(list.clone()).map_err(invalid),
         None => serde_json::from_value(value)
             .map(|stick| vec![stick])
             .map_err(invalid),
     }
+}
+
+/// The first few names, so a whole registry does not make a huge entry.
+fn shortened(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut text = names[..names.len().min(SHOWN)].join(", ");
+    if names.len() > SHOWN {
+        text = format!("{text} and {} more", names.len() - SHOWN);
+    }
+    text
 }
 
 pub(super) async fn register_in(
@@ -253,9 +304,27 @@ pub(super) async fn register_into(hub: Arc<Hub>, access: Access, body: Bytes) ->
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response();
         }
     };
-    match tokio::task::spawn_blocking(move || hub.register_sticks(&access.organization.id, sticks))
-        .await
-    {
+    let registered = tokio::task::spawn_blocking(move || {
+        let names: Vec<String> = sticks
+            .iter()
+            .map(|stick| {
+                if stick.team.is_empty() {
+                    stick.stick_id.as_str().to_owned()
+                } else {
+                    stick.team.clone()
+                }
+            })
+            .collect();
+        let done = hub.register_sticks(&access.organization.id, sticks)?;
+        if done.added > 0 {
+            // The list is what was sent: some of it may have been known already.
+            let what = format!("added {} stick(s) from: {}", done.added, shortened(&names));
+            hub.note(&access.organization.id, &access.account.email, what, None);
+        }
+        Ok(done)
+    })
+    .await;
+    match registered {
         Ok(Ok(done)) => {
             let answer = json!({
                 "added": done.added,

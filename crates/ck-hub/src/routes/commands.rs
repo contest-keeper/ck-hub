@@ -1,5 +1,7 @@
 //! Commands an organizer queues for a stick and the stick acknowledges.
 
+use crate::commands::action_type;
+
 use super::{
     Access, Arc, Bytes, CommandError, Deserialize, HeaderMap, Hub, IntoResponse, Json, Path,
     Response, Role, State, StatusCode, denied, json, require_in, unavailable,
@@ -21,7 +23,7 @@ pub(super) async fn show_commands(hub: Arc<Hub>, access: Access, id: String) -> 
         .await
     {
         Ok(Ok(Some(list))) => Json(list).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -45,7 +47,7 @@ pub(super) async fn one_command(
         Ok(Ok(Some(command))) => Json(command).into_response(),
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "no such command" })),
+            Json(json!({ "error": "The command was not found." })),
         )
             .into_response(),
         Ok(Err(error)) => {
@@ -85,16 +87,27 @@ pub(super) async fn queue_command(
         |why: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response();
     let body: NewCommandBody = match serde_json::from_slice(&body) {
         Ok(body) => body,
-        Err(error) => return bad(format!("the command cannot be read: {error}")),
+        Err(error) => return bad(format!("The command could not be read: {error}")),
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.send_command(
+        // The kind only: the text of a message does not belong in the log.
+        let kind = action_type(&body.action).replace('_', " ");
+        let sent = hub.send_command(
             &access.organization.id,
             &access.account,
             &id,
             body.action,
             body.lifetime_seconds,
-        )
+        )?;
+        let name = hub.stick_name(&access.organization.id, &id);
+        let what = format!("sent the {kind} command to {name}");
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            what,
+            Some(&id),
+        );
+        Ok(sent)
     })
     .await;
     let refuse =

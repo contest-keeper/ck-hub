@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.3.1](https://github.com/contest-keeper/ck-hub/compare/v0.3.0...v0.3.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* address review findings on the promotion to main ([370548d](https://github.com/contest-keeper/ck-hub/commit/370548d7c12cc041c0d902a2d800f41169e6bedc))
+* stop release-please bumping files that need a lock and licence update ([#175](https://github.com/contest-keeper/ck-hub/issues/175)) ([b74ca5e](https://github.com/contest-keeper/ck-hub/commit/b74ca5e10fc436548daef3311919f61c5523162d))
+
+## [0.3.0](https://github.com/contest-keeper/ck-hub/compare/v0.2.0...v0.3.0) (2026-12-02)
+
+
+### Features
+
+* hold uninvited sign-ups for approval and show open invitations ([#168](https://github.com/contest-keeper/ck-hub/issues/168)) ([53baaf2](https://github.com/contest-keeper/ck-hub/commit/53baaf271e4ff64bddb7824937fadc0d5f05c25b))
+* keep an activity log for each organization ([#169](https://github.com/contest-keeper/ck-hub/issues/169)) ([c7e71b2](https://github.com/contest-keeper/ck-hub/commit/c7e71b2a982c09ef4257ae3275016a407ffe0aa5))
+
+
+### Bug Fixes
+
+* make user facing messages clearer and more formal ([#171](https://github.com/contest-keeper/ck-hub/issues/171)) ([a705680](https://github.com/contest-keeper/ck-hub/commit/a7056802f39b879be5befab84e5a89706700c434))
+
+## [0.2.0](https://github.com/contest-keeper/ck-hub/compare/v0.1.0...v0.2.0) (2026-12-02)
+
+
+### Features
+
+* rebuild the hub pages on the design handoff ([#162](https://github.com/contest-keeper/ck-hub/issues/162)) ([0423172](https://github.com/contest-keeper/ck-hub/commit/042317291e380e8dfd9813aa3e9a64abfb964b8e))
+* restyle the hub modern look to the design handoff ([#160](https://github.com/contest-keeper/ck-hub/issues/160)) ([8c0f01a](https://github.com/contest-keeper/ck-hub/commit/8c0f01a82ba60f04e909f8085a7be34fba8878a0))
+* show stick changes in the hub bell ([#167](https://github.com/contest-keeper/ck-hub/issues/167)) ([5aba06c](https://github.com/contest-keeper/ck-hub/commit/5aba06c4c571701ac4f8a379c65c44683b09e59a))
+
+
+### Bug Fixes
+
+* open the account menu and keep the people buttons small ([#165](https://github.com/contest-keeper/ck-hub/issues/165)) ([86e691e](https://github.com/contest-keeper/ck-hub/commit/86e691e5ac609b8d8ccecedc1f1949638af7a622))
+* resolve SonarCloud findings ([#166](https://github.com/contest-keeper/ck-hub/issues/166)) ([290e54a](https://github.com/contest-keeper/ck-hub/commit/290e54aa1709bf9deecbc70cb49804075aeeeb0a))
+* use the real icon, show loading, and repair the Hub pages ([#163](https://github.com/contest-keeper/ck-hub/issues/163)) ([26362e4](https://github.com/contest-keeper/ck-hub/commit/26362e424dc3cb2c993706b26030217ec71ac2df))
+
 ## 0.1.0 (2026-12-01)
 
 

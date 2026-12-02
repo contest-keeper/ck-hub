@@ -1,9 +1,10 @@
 //! Invitations, members and the staff routes for making organizations.
 
 use super::{
-    AcceptError, AccessError, Arc, Deserialize, HeaderMap, Hub, IntoResponse, InviteError, Json,
-    MemberError, Path, Response, Role, StaffError, State, StatusCode, TokenBody, accepted_mail,
-    bad_link, bad_request, denied, denied_for, error_text, json, no_mail, rfc3339, with_session,
+    AcceptError, AccessError, Arc, Denied, Deserialize, HeaderMap, Hub, IntoResponse, InviteError,
+    Json, MemberError, Membership, Path, Response, Role, StaffError, State, StatusCode, TokenBody,
+    accepted_mail, bad_link, bad_request, denied, denied_for, error_text, json, no_mail, rfc3339,
+    with_session,
 };
 
 #[derive(Deserialize)]
@@ -26,7 +27,7 @@ pub(super) fn member_denied(error: &MemberError) -> Response {
         MemberError::NotFound => denied(denied_for(&AccessError::NotFound)),
         MemberError::LastOwner => error_text(
             StatusCode::CONFLICT,
-            "an organization keeps at least one owner",
+            "An organization must keep at least one owner.",
         ),
         MemberError::Unavailable => denied(denied_for(&AccessError::Unavailable)),
     }
@@ -39,7 +40,7 @@ pub(super) async fn invite(
     Json(body): Json<InviteBody>,
 ) -> Response {
     let Some(role) = Role::parse(&body.role) else {
-        return bad_request("the role must be owner, admin or viewer");
+        return bad_request("The role must be owner, admin or viewer.");
     };
     let result = with_session(hub, &headers, move |hub, token| {
         hub.invite(token, &slug, &body.email, role)
@@ -49,7 +50,7 @@ pub(super) async fn invite(
         Err(reason) => denied(reason),
         Ok(Ok(())) => accepted_mail("invitation sent"),
         Ok(Err(InviteError::NoMail)) => no_mail(),
-        Ok(Err(InviteError::BadEmail)) => bad_request("that is not an email address"),
+        Ok(Err(InviteError::BadEmail)) => bad_request("Please enter a valid email address."),
         Ok(Err(InviteError::Unauthorized)) => denied(denied_for(&AccessError::Unauthorized)),
         Ok(Err(InviteError::Forbidden)) => denied(denied_for(&AccessError::Forbidden)),
         Ok(Err(InviteError::NotFound)) => denied(denied_for(&AccessError::NotFound)),
@@ -147,6 +148,22 @@ pub(super) async fn accept_invitation(
         hub.accept_invitation(token, &body.token)
     })
     .await;
+    accepted(result)
+}
+
+pub(super) async fn accept_own_invitation(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = with_session(hub, &headers, move |hub, token| {
+        hub.accept_own_invitation(token, &id)
+    })
+    .await;
+    accepted(result)
+}
+
+fn accepted(result: Result<Result<Membership, AcceptError>, Denied>) -> Response {
     match result {
         Err(reason) => denied(reason),
         Ok(Ok(membership)) => Json(json!({
@@ -160,7 +177,7 @@ pub(super) async fn accept_invitation(
         Ok(Err(AcceptError::Unauthorized)) => denied(denied_for(&AccessError::Unauthorized)),
         Ok(Err(AcceptError::WrongAccount)) => error_text(
             StatusCode::FORBIDDEN,
-            "this invitation is for another account: log in with the address it was sent to",
+            "This invitation is for another account. Please log in with the address it was sent to.",
         ),
         Ok(Err(AcceptError::Invalid)) => bad_link(),
         Ok(Err(AcceptError::Unavailable)) => denied(denied_for(&AccessError::Unavailable)),
@@ -173,13 +190,13 @@ pub(super) fn staff_denied(error: &StaffError) -> Response {
         StaffError::Unauthorized => denied(denied_for(&AccessError::Unauthorized)),
         StaffError::Forbidden => StatusCode::NOT_FOUND.into_response(),
         StaffError::NoMail => no_mail(),
-        StaffError::BadEmail => bad_request("that is not an email address"),
+        StaffError::BadEmail => bad_request("Please enter a valid email address."),
         StaffError::BadSlug => bad_request(
-            "the slug must be lowercase letters, digits and hyphens, and the name must not be empty",
+            "The short name may contain only lowercase letters, digits and hyphens, and the display name must not be empty.",
         ),
         StaffError::SlugTaken => error_text(
             StatusCode::CONFLICT,
-            "an organization with that slug exists",
+            "An organization with this short name already exists.",
         ),
         StaffError::Unavailable => denied(denied_for(&AccessError::Unavailable)),
     }
@@ -196,7 +213,7 @@ pub(super) async fn staff_create_organization(
     .await;
     match result {
         Err(reason) => denied(reason),
-        Ok(Ok(_)) => accepted_mail("the organization was made and its owner invited"),
+        Ok(Ok(_)) => accepted_mail("The organization has been created and its owner invited."),
         Ok(Err(error)) => staff_denied(&error),
     }
 }
@@ -214,6 +231,40 @@ pub(super) async fn staff_organizations(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
+        Ok(Err(error)) => staff_denied(&error),
+    }
+}
+
+pub(super) async fn staff_pending_accounts(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+) -> Response {
+    let result = with_session(hub, &headers, Hub::staff_pending_accounts).await;
+    match result {
+        Err(reason) => denied(reason),
+        Ok(Ok(list)) => Json(
+            list.iter()
+                .map(|user| json!({ "id": user.id, "email": user.email }))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Ok(Err(error)) => staff_denied(&error),
+    }
+}
+
+pub(super) async fn staff_approve_account(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Response {
+    let result = with_session(hub, &headers, move |hub, token| {
+        hub.staff_approve_account(token, &user_id)
+    })
+    .await;
+    match result {
+        Err(reason) => denied(reason),
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => StatusCode::NOT_FOUND.into_response(),
         Ok(Err(error)) => staff_denied(&error),
     }
 }

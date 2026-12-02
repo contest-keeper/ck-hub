@@ -13,7 +13,7 @@ pub(super) const MAX_PROFILE_BODY_BYTES: usize =
 pub(super) fn no_such_profile() -> Response {
     (
         StatusCode::NOT_FOUND,
-        Json(json!({ "error": "no such profile" })),
+        Json(json!({ "error": "The profile was not found." })),
     )
         .into_response()
 }
@@ -102,14 +102,18 @@ pub(super) async fn save_profile(
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("the request is not a profile: {e}") })),
+                Json(json!({ "error": format!("The request does not contain a valid profile: {e}") })),
             )
                 .into_response();
         }
     };
-    let result =
-        tokio::task::spawn_blocking(move || hub.put_profile(&access.organization.id, &id, input))
-            .await;
+    let result = tokio::task::spawn_blocking(move || {
+        let what = format!("saved the profile {}", input.name);
+        hub.put_profile(&access.organization.id, &id, input)?;
+        hub.note(&access.organization.id, &access.account.email, what, None);
+        Ok(())
+    })
+    .await;
     match result {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(ProfileError::Invalid(why))) => {
@@ -156,10 +160,33 @@ pub(super) async fn remove_profile(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    match with_profiles(hub, &headers, move |hub, org| hub.delete_profile(org, &id)).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => no_such_profile(),
-        Err(response) => *response,
+    let access = match require(&hub, &headers, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let removed = tokio::task::spawn_blocking(move || {
+        // The name is only for the log: failing to read it must not stop the deletion.
+        let name = hub
+            .profiles(&access.organization.id)
+            .ok()
+            .and_then(|all| all.into_iter().find(|profile| profile.id == id))
+            .map_or_else(|| id.clone(), |profile| profile.name);
+        let deleted = hub.delete_profile(&access.organization.id, &id)?;
+        if deleted {
+            let what = format!("deleted the profile {name}");
+            hub.note(&access.organization.id, &access.account.email, what, None);
+        }
+        Ok::<_, crate::store::StoreError>(deleted)
+    })
+    .await;
+    match removed {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => no_such_profile(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
     }
 }
 
@@ -237,13 +264,16 @@ pub(super) async fn edit_profile_in(
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("the request is not a profile edit: {e}") })),
+                Json(json!({ "error": format!("The request does not contain a valid profile change: {e}") })),
             )
                 .into_response();
         }
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.edit_profile(&access.organization.id, &id, &edit.name, edit.settings)
+        hub.edit_profile(&access.organization.id, &id, &edit.name, edit.settings)?;
+        let what = format!("edited the profile {}", edit.name);
+        hub.note(&access.organization.id, &access.account.email, what, None);
+        Ok(())
     })
     .await;
     match result {

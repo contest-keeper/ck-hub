@@ -160,7 +160,7 @@ async fn an_exact_claim_can_be_recovered_after_the_minted_code_expires() {
 
     let invalid = (
         StatusCode::UNAUTHORIZED,
-        json!({ "error": "the code is not valid" }),
+        json!({ "error": "The code is not valid." }),
     );
     assert_eq!(
         claim(&s.app, code, id, "a-different-client-token-for-claim-tests").await,
@@ -188,7 +188,7 @@ async fn recovery_requires_a_claimed_credential_that_has_not_been_retired() {
     let legacy_token = legacy["token"].as_str().expect("token");
     let invalid = (
         StatusCode::UNAUTHORIZED,
-        json!({ "error": "the code is not valid" }),
+        json!({ "error": "The code is not valid." }),
     );
     assert_eq!(claim(&s.app, code, legacy_id, legacy_token).await, invalid);
 

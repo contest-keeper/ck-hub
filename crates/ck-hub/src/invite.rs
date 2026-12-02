@@ -2,7 +2,7 @@
 
 use time::Duration;
 
-use crate::accounts::{AccessError, token_hash, unavailable, valid_email, valid_slug};
+use crate::accounts::{AccessError, Account, token_hash, unavailable, valid_email, valid_slug};
 use crate::hub::Hub;
 use crate::mail::Mail;
 use crate::store::{Invitation, Member, Membership, Organization, Removal, Role, StoreError};
@@ -122,8 +122,8 @@ impl Hub {
                 to: email.to_owned(),
                 subject: format!("You are already in {}", access.organization.name),
                 body: format!(
-                    "Someone invited this address to {} on Keeper Hub, but you are already in it. \
-                     Log in at {}/.",
+                    "Someone invited this address to {} on Keeper Hub, but it is already a \
+                     member. Please log in at {}/.",
                     access.organization.name,
                     self.base_url()
                 ),
@@ -145,6 +145,8 @@ impl Hub {
                 now + Duration::days(INVITATION_LIFETIME_DAYS),
             )
             .map_err(store_failed)?;
+        let what = format!("invited {email} as {}", role.as_str());
+        self.note(&access.organization.id, &access.account.email, what, None);
         self.send(Mail {
             to: email.to_owned(),
             subject: format!("Join {} on Keeper Hub", access.organization.name),
@@ -194,11 +196,103 @@ impl Hub {
             .take_invitation(&hash, now)
             .map_err(store_failed)?
             .ok_or(AcceptError::Invalid)?;
-        // Already a member is fine: the invitation is used up and the role stays as it is.
-        self.store
-            .add_member(&invitation.organization_id, &account.id, invitation.role)
+        self.join(&account, &invitation, &hash)
+    }
+
+    /// The open invitations for the account's address, each with its organization. Every login
+    /// confirmed that address, so they can be shown and accepted without the mailed link.
+    pub fn invitations_for(
+        &self,
+        account: &Account,
+    ) -> Result<Vec<(Invitation, Organization)>, AccessError> {
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            AccessError::Unavailable
+        };
+        let open = self
+            .store
+            .open_invitations_for(&account.email, (self.clock)())
             .map_err(store_failed)?;
-        self.organizations_of(&account)
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let organizations = self.store.organizations().map_err(store_failed)?;
+        Ok(open
+            .into_iter()
+            .filter_map(|invitation| {
+                let organization = organizations
+                    .iter()
+                    .find(|o| o.id == invitation.organization_id)?
+                    .clone();
+                Some((invitation, organization))
+            })
+            .collect())
+    }
+
+    /// Accepts one of the invitations [`Hub::invitations_for`] lists.
+    pub fn accept_own_invitation(
+        &self,
+        session: &str,
+        invitation_id: &str,
+    ) -> Result<Membership, AcceptError> {
+        let account = self.account(session).map_err(|error| match error {
+            AccessError::Unavailable => AcceptError::Unavailable,
+            _ => AcceptError::Unauthorized,
+        })?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            AcceptError::Unavailable
+        };
+        // Looked up among this address's own, so someone else's invitation looks unknown.
+        let invitation = self
+            .store
+            .open_invitations_for(&account.email, (self.clock)())
+            .map_err(store_failed)?
+            .into_iter()
+            .find(|invitation| invitation.id == invitation_id)
+            .ok_or(AcceptError::Invalid)?;
+        // Whoever deletes it first used it.
+        if !self
+            .store
+            .delete_invitation(&invitation.organization_id, &invitation.id)
+            .map_err(store_failed)?
+        {
+            return Err(AcceptError::Invalid);
+        }
+        // No link token is at hand here, so a restored invitation gets a new one nobody has.
+        let hash = token_hash(ck_crypto::generate_stick_token().expose());
+        self.join(&account, &invitation, &hash)
+    }
+
+    fn join(
+        &self,
+        account: &Account,
+        invitation: &Invitation,
+        hash: &str,
+    ) -> Result<Membership, AcceptError> {
+        // Already a member is fine: the invitation is used up and the role stays as it is.
+        if let Err(error) =
+            self.store
+                .add_member(&invitation.organization_id, &account.id, invitation.role)
+        {
+            failed(&error);
+            // The invitation is already used up; without it a retry is refused and a first owner
+            // would never get in. Put it back (best effort) so the person can try again.
+            if let Err(error) = self.store.put_invitation(
+                &invitation.organization_id,
+                &invitation.email,
+                invitation.role,
+                hash,
+                invitation.invited_by.as_deref(),
+                invitation.expires_at,
+            ) {
+                failed(&error);
+            }
+            return Err(AcceptError::Unavailable);
+        }
+        let what = "accepted an invitation".to_owned();
+        self.note(&invitation.organization_id, &account.email, what, None);
+        self.organizations_of(account)
             .map_err(|_| AcceptError::Unavailable)?
             .into_iter()
             .find(|m| m.organization.id == invitation.organization_id)
@@ -244,7 +338,15 @@ impl Hub {
             .map_err(store_failed)?
         {
             Removal::LastOwner => return Err(MemberError::LastOwner),
-            Removal::Removed | Removal::NotMember => {}
+            Removal::Removed => {
+                let what = if own {
+                    "left the organization".to_owned()
+                } else {
+                    format!("removed {}", target.email)
+                };
+                self.note(&access.organization.id, &access.account.email, what, None);
+            }
+            Removal::NotMember => {}
         }
         Ok(())
     }
@@ -285,9 +387,15 @@ impl Hub {
         if !access.role.may_manage(invitation.role) {
             return Err(MemberError::Forbidden);
         }
-        self.store
+        let cancelled = self
+            .store
             .delete_invitation(&access.organization.id, invitation_id)
             .map_err(store_failed)?;
+        // It may have been accepted since it was read: then nothing was cancelled.
+        if cancelled {
+            let what = format!("cancelled the invitation of {}", invitation.email);
+            self.note(&access.organization.id, &access.account.email, what, None);
+        }
         Ok(())
     }
 
@@ -337,9 +445,9 @@ impl Hub {
             to: owner_email.to_owned(),
             subject: format!("Join {} on Keeper Hub", organization.name),
             body: format!(
-                "You were invited to be the owner of {} on Keeper Hub. Open the link while \
-                 logged in with this address (make an account first if you have none). It works \
-                 once, for {} days.\n\n{}/#invite={token}\n",
+                "You have been invited to be the owner of {} on Keeper Hub. Please open the link \
+                 while logged in with this address (create an account first if you do not have \
+                 one). The link can be used once and is valid for {} days.\n\n{}/#invite={token}\n",
                 organization.name,
                 INVITATION_LIFETIME_DAYS,
                 self.base_url()
@@ -357,7 +465,47 @@ impl Hub {
         })
     }
 
-    fn staff_account(&self, session: &str) -> Result<crate::accounts::Account, StaffError> {
+    /// For platform staff: the confirmed accounts waiting for approval.
+    pub fn staff_pending_accounts(
+        &self,
+        session: &str,
+    ) -> Result<Vec<crate::store::User>, StaffError> {
+        self.staff_account(session)?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            StaffError::Unavailable
+        };
+        let now = (self.clock)();
+        let mut waiting = Vec::new();
+        for user in self.store.pending_users().map_err(store_failed)? {
+            // An invited account gets in at its next login, so it needs no approval.
+            if self
+                .store
+                .open_invitations_for(&user.email, now)
+                .map_err(store_failed)?
+                .is_empty()
+            {
+                waiting.push(user);
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// For platform staff: lets a waiting account log in. False when there is no such account.
+    pub fn staff_approve_account(&self, session: &str, user_id: &str) -> Result<bool, StaffError> {
+        self.staff_account(session)?;
+        let store_failed = |error: StoreError| {
+            failed(&error);
+            StaffError::Unavailable
+        };
+        if self.store.user(user_id).map_err(store_failed)?.is_none() {
+            return Ok(false);
+        }
+        self.store.approve_user(user_id).map_err(store_failed)?;
+        Ok(true)
+    }
+
+    fn staff_account(&self, session: &str) -> Result<Account, StaffError> {
         let account = self.account(session).map_err(|error| match error {
             AccessError::Unavailable => StaffError::Unavailable,
             _ => StaffError::Unauthorized,

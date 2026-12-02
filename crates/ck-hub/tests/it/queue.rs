@@ -130,7 +130,7 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
     let view = &hub.sticks(&org).expect("sticks")[0];
     assert_eq!(view.warnings, Vec::<String>::new());
     assert!(
-        view.notes[0].contains("was down: 200 reports"),
+        view.notes[0].contains("was unavailable. 200 reports"),
         "{:?}",
         view.notes
     );
@@ -174,7 +174,7 @@ fn a_gap_the_queue_fills_stops_being_a_warning() {
     let view = &hub.sticks(&org).expect("sticks")[0];
     assert_eq!(view.warnings, Vec::<String>::new());
     assert!(
-        view.notes[0].contains("was down: 1 reports"),
+        view.notes[0].contains("was unavailable. 1 reports"),
         "{:?}",
         view.notes
     );

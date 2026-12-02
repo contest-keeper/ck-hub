@@ -54,12 +54,17 @@ pub(super) async fn login(
             .into_response(),
         Ok(Err(LoginError::BadCredentials)) => (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "wrong email or password" })),
+            Json(json!({ "error": "The email address or password is incorrect. Please try again." })),
         )
             .into_response(),
         Ok(Err(LoginError::NotVerified)) => (
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "confirm your email first: open the link we mailed you" })),
+            Json(json!({ "error": "Please confirm your email address first by opening the link we sent you." })),
+        )
+            .into_response(),
+        Ok(Err(LoginError::Pending)) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Your account is waiting for an administrator to approve it." })),
         )
             .into_response(),
         Ok(Err(LoginError::TooManyAttempts)) => login_refused(),
@@ -70,7 +75,7 @@ pub(super) async fn login(
 fn login_refused() -> Response {
     (
         StatusCode::TOO_MANY_REQUESTS,
-        Json(json!({ "error": "too many wrong passwords, wait a few minutes" })),
+        Json(json!({ "error": "There have been too many incorrect password attempts. Please wait a few minutes." })),
     )
         .into_response()
 }
@@ -111,12 +116,12 @@ pub(super) fn no_mail() -> Response {
 
 pub(super) fn short_password() -> Response {
     bad_request(&format!(
-        "the password needs at least {MIN_PASSWORD_LENGTH} characters"
+        "The password must be at least {MIN_PASSWORD_LENGTH} characters long."
     ))
 }
 
 pub(super) fn bad_link() -> Response {
-    bad_request("this link is not valid any more")
+    bad_request("This link is no longer valid.")
 }
 
 /// The same answer whether or not the address has an account.
@@ -135,8 +140,8 @@ pub(super) async fn sign_up(
         tokio::task::spawn_blocking(move || hub.register_account(&body.email, &body.password))
             .await;
     match result {
-        Ok(Ok(())) => accepted_mail("check your email"),
-        Ok(Err(SignupError::BadEmail)) => bad_request("that is not an email address"),
+        Ok(Ok(())) => accepted_mail("Please check your email."),
+        Ok(Err(SignupError::BadEmail)) => bad_request("Please enter a valid email address."),
         Ok(Err(SignupError::PasswordTooShort)) => short_password(),
         Ok(Err(SignupError::MailNotSetUp)) => no_mail(),
         Ok(Err(SignupError::Unavailable)) | Err(_) => unavailable(),
@@ -159,7 +164,7 @@ pub(super) async fn password_reset(
     Json(body): Json<EmailBody>,
 ) -> Response {
     match tokio::task::spawn_blocking(move || hub.request_password_reset(&body.email)).await {
-        Ok(Ok(())) => accepted_mail("if that address has an account, a link is on its way"),
+        Ok(Ok(())) => accepted_mail("If an account exists for this address, a link has been sent."),
         Ok(Err(SignupError::MailNotSetUp)) => no_mail(),
         Ok(Err(_)) | Err(_) => unavailable(),
     }
@@ -201,12 +206,26 @@ pub(super) async fn me(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Respo
     let result = tokio::task::spawn_blocking(move || {
         let account = hub.account(&token)?;
         let memberships = hub.organizations_of(&account)?;
-        Ok::<_, AccessError>((account, memberships))
+        let invitations = hub.invitations_for(&account)?;
+        Ok::<_, AccessError>((account, memberships, invitations))
     })
     .await;
     match result {
-        Ok(Ok((account, memberships))) => {
-            Json(account_json(&account, &memberships)).into_response()
+        Ok(Ok((account, memberships, invitations))) => {
+            let mut answer = account_json(&account, &memberships);
+            if !invitations.is_empty() {
+                answer["invitations"] = invitations
+                    .iter()
+                    .map(|(invitation, organization)| {
+                        json!({
+                            "id": invitation.id,
+                            "organization": organization.name,
+                            "role": invitation.role.as_str(),
+                        })
+                    })
+                    .collect();
+            }
+            Json(answer).into_response()
         }
         Ok(Err(reason)) => denied(denied_for(&reason)),
         Err(_) => denied(denied_for(&AccessError::Unavailable)),
@@ -245,7 +264,9 @@ pub(super) async fn forge_connect(
     match result {
         Ok(Ok(redirect)) => Json(json!({ "redirect": redirect })).into_response(),
         Ok(Err(ForgeError::Unauthorized)) => denied(denied_for(&AccessError::Unauthorized)),
-        Ok(Err(ForgeError::BadRequest)) => bad_request("that is not a request from Keeper Forge"),
+        Ok(Err(ForgeError::BadRequest)) => {
+            bad_request("This request did not come from Keeper Forge.")
+        }
         Ok(Err(ForgeError::Unavailable)) | Err(_) => unavailable(),
     }
 }
@@ -269,7 +290,7 @@ pub(super) async fn forge_token(
         }))
         .into_response(),
         Ok(Err(TokenError::Invalid | TokenError::PasswordTooShort)) => {
-            bad_request("this code is not valid any more")
+            bad_request("This code is no longer valid.")
         }
         Ok(Err(TokenError::Unavailable)) | Err(_) => unavailable(),
     }
@@ -290,12 +311,14 @@ fn pairing_failed(error: &PairingError) -> Response {
     match error {
         PairingError::Ended => (
             StatusCode::GONE,
-            Json(json!({ "error": "that code is not waiting any more" })),
+            Json(json!({ "error": "This code is no longer awaiting approval." })),
         )
             .into_response(),
         PairingError::TooManyAttempts => (
             StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({ "error": "too many tries, wait a few minutes" })),
+            Json(
+                json!({ "error": "There have been too many attempts. Please wait a few minutes." }),
+            ),
         )
             .into_response(),
         PairingError::Unauthorized => denied(denied_for(&AccessError::Unauthorized)),
@@ -306,7 +329,7 @@ fn pairing_failed(error: &PairingError) -> Response {
 fn too_many_forge() -> Response {
     (
         StatusCode::TOO_MANY_REQUESTS,
-        Json(json!({ "error": "too many requests from this address, wait a minute" })),
+        Json(json!({ "error": "Too many requests have been received from this address. Please wait a minute." })),
     )
         .into_response()
 }
@@ -367,7 +390,7 @@ pub(super) async fn pairing_answer(
         return denied(denied_for(&AccessError::Unauthorized));
     };
     let Ok(body) = serde_json::from_slice::<AnswerBody>(&body) else {
-        return bad_request("send the code and whether you agree");
+        return bad_request("Please send the code and your decision.");
     };
     match tokio::task::spawn_blocking(move || hub.answer_pairing(&token, &body.code, body.approve))
         .await

@@ -451,6 +451,62 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
 }
 
 #[tokio::test]
+async fn the_fonts_of_the_design_are_served_and_nothing_else_is() {
+    let setup = setup();
+    for (name, status) in [
+        ("inter-latin.woff2", StatusCode::OK),
+        ("jetbrains-mono-latin.woff2", StatusCode::OK),
+        ("open-sans-latin.woff2", StatusCode::NOT_FOUND),
+        ("..%2Fapp.css", StatusCode::NOT_FOUND),
+    ] {
+        let response = setup
+            .app
+            .clone()
+            .oneshot(
+                Request::get(format!("/assets/fonts/{name}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), status, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tiles() {
+    let response = setup()
+        .app
+        .oneshot(Request::get("/").body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let html = String::from_utf8(bytes.to_vec()).expect("text");
+    for part in [
+        "id=\"crumbs\"",
+        "rail-group",
+        "id=\"gsearch\"",
+        "id=\"notif-btn\"",
+        "id=\"stick-tiles\"",
+        "id=\"board\"",
+        "id=\"bulk\"",
+        "id=\"help-menu\"",
+        "id=\"acct-menu\"",
+        "id=\"nav-scrim\"",
+        "id=\"status-filter\"",
+        "id=\"density\"",
+        "id=\"page-next\"",
+    ] {
+        assert!(html.contains(part), "the page has {part}");
+    }
+}
+
+#[tokio::test]
 async fn the_page_is_served_and_needs_nothing_from_outside() {
     let setup = setup();
     let response = setup
@@ -477,6 +533,7 @@ async fn the_page_is_served_and_needs_nothing_from_outside() {
         ("/assets/theme.js", "text/javascript"),
         ("/assets/app.js", "text/javascript"),
         ("/assets/app.css", "text/css"),
+        ("/assets/ck.css", "text/css"),
     ] {
         assert!(html.contains(path), "the page loads {path}");
         let asset = setup
@@ -817,7 +874,7 @@ async fn without_a_judge_the_submissions_say_nothing_is_compared() {
         seen["judge_note"]
             .as_str()
             .expect("note")
-            .contains("not set up")
+            .contains("not configured")
     );
 }
 
@@ -1267,10 +1324,11 @@ async fn the_page_script_is_valid_javascript() {
         let (_, script) = call(&setup.app, request).await;
         let file = setup.dir.path().join("page.js");
         fs::write(&file, &script).expect("write the script");
-        let Ok(output) = std::process::Command::new("node")
+        let Ok(output) = tokio::process::Command::new("node")
             .arg("--check")
             .arg(&file)
             .output()
+            .await
         else {
             eprintln!("skipped: Node is not installed, so the page script was not parsed");
             return;
@@ -1718,4 +1776,46 @@ async fn a_closed_dialog_stays_hidden() {
     let (status, css) = call(&setup.app, request).await;
     assert_eq!(status, StatusCode::OK);
     assert!(css.contains(".dialog:not([open]){display:none}"));
+}
+
+/// The click that closes the menus ignores clicks inside these classes. When the markup was rebuilt
+/// they were renamed and the old names stayed in the script, so every click on a menu button counted
+/// as outside and closed the menu at once: the account, help and bell menus did nothing.
+#[tokio::test]
+async fn the_menus_close_only_on_clicks_outside_the_classes_the_page_has() {
+    let setup = setup();
+    let (_, html) = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await;
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let line = script
+        .lines()
+        .find(|line| {
+            line.contains("document.addEventListener(\"click\"") && line.contains("closeMenus")
+        })
+        .expect("the click handler that closes the menus");
+    let selector = line
+        .split("closest(\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the selector it passes to closest");
+    for class in selector
+        .split(',')
+        .map(|part| part.trim().trim_start_matches('.'))
+    {
+        assert!(
+            html.contains(&format!("class=\"{class}\""))
+                || html.contains(&format!("{class} "))
+                || html.contains(&format!(" {class}\"")),
+            "the page has no element of class {class}"
+        );
+    }
 }

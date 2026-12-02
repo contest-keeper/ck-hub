@@ -1,194 +1,279 @@
 <!doctype html>
 <html lang="en" data-look="modern" data-mode="light">
 <head>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keeper Hub</title>
 <script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/ck.css">
 <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
-<div class="win">
-<div class="tb" aria-hidden="true"><b id="tb-title">Keeper Hub</b><i></i><i></i></div>
-<div class="topline" id="topline">
-  <span class="brand"><svg class="logo" aria-hidden="true" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
-<path fill="#0A0A0A" d="M1 2h30v1h-30zM1 3h1v1h-1zM30 3h1v1h-1zM1 4h1v1h-1zM30 4h1v1h-1zM1 5h1v1h-1zM30 5h1v1h-1zM1 6h1v1h-1zM30 6h1v1h-1zM1 7h1v1h-1zM30 7h1v1h-1zM1 8h1v1h-1zM30 8h1v1h-1zM1 9h1v1h-1zM30 9h1v1h-1zM1 10h1v1h-1zM30 10h1v1h-1zM1 11h1v1h-1zM30 11h1v1h-1zM1 12h1v1h-1zM30 12h1v1h-1zM1 13h1v1h-1zM30 13h1v1h-1zM1 14h1v1h-1zM30 14h1v1h-1zM1 15h1v1h-1zM30 15h1v1h-1zM1 16h1v1h-1zM30 16h1v1h-1zM1 17h1v1h-1zM30 17h1v1h-1zM1 18h1v1h-1zM30 18h1v1h-1zM1 19h1v1h-1zM30 19h1v1h-1zM1 20h1v1h-1zM30 20h1v1h-1zM1 21h1v1h-1zM30 21h1v1h-1zM1 22h1v1h-1zM30 22h1v1h-1zM1 23h30v1h-30zM11 24h1v1h-1zM20 24h1v1h-1zM11 25h1v1h-1zM20 25h1v1h-1zM7 26h18v1h-18zM7 27h1v1h-1zM24 27h1v1h-1zM7 28h1v1h-1zM24 28h1v1h-1zM7 29h18v1h-18z"/>
-<path fill="#FFFFFF" d="M2 3h27v1h-27zM2 4h1v1h-1zM2 5h1v1h-1zM27 5h1v1h-1zM2 6h1v1h-1zM27 6h1v1h-1zM2 7h1v1h-1zM27 7h1v1h-1zM2 8h1v1h-1zM27 8h1v1h-1zM2 9h1v1h-1zM13 9h2v1h-2zM17 9h2v1h-2zM27 9h1v1h-1zM2 10h1v1h-1zM8 10h1v1h-1zM13 10h1v1h-1zM17 10h2v1h-2zM23 10h1v1h-1zM27 10h1v1h-1zM2 11h1v1h-1zM7 11h1v1h-1zM11 11h2v1h-2zM16 11h1v1h-1zM19 11h2v1h-2zM24 11h1v1h-1zM27 11h1v1h-1zM2 12h1v1h-1zM6 12h1v1h-1zM11 12h2v1h-2zM15 12h1v1h-1zM19 12h2v1h-2zM25 12h1v1h-1zM27 12h1v1h-1zM2 13h1v1h-1zM7 13h1v1h-1zM13 13h2v1h-2zM18 13h1v1h-1zM24 13h1v1h-1zM27 13h1v1h-1zM2 14h1v1h-1zM8 14h1v1h-1zM13 14h2v1h-2zM17 14h2v1h-2zM23 14h1v1h-1zM27 14h1v1h-1zM2 15h1v1h-1zM27 15h1v1h-1zM2 16h1v1h-1zM27 16h1v1h-1zM2 17h1v1h-1zM27 17h1v1h-1zM2 18h1v1h-1zM27 18h1v1h-1zM2 19h1v1h-1zM27 19h1v1h-1zM2 20h1v1h-1zM5 20h23v1h-23zM2 21h1v1h-1zM12 24h1v1h-1zM12 25h1v1h-1zM8 27h15v1h-15z"/>
-<path fill="#808080" d="M29 3h1v1h-1zM4 4h24v1h-24zM29 4h1v1h-1zM4 5h1v1h-1zM29 5h1v1h-1zM4 6h1v1h-1zM29 6h1v1h-1zM4 7h1v1h-1zM29 7h1v1h-1zM4 8h1v1h-1zM29 8h1v1h-1zM4 9h1v1h-1zM29 9h1v1h-1zM4 10h1v1h-1zM29 10h1v1h-1zM4 11h1v1h-1zM29 11h1v1h-1zM4 12h1v1h-1zM29 12h1v1h-1zM4 13h1v1h-1zM29 13h1v1h-1zM4 14h1v1h-1zM29 14h1v1h-1zM4 15h1v1h-1zM29 15h1v1h-1zM4 16h1v1h-1zM29 16h1v1h-1zM4 17h1v1h-1zM29 17h1v1h-1zM4 18h1v1h-1zM29 18h1v1h-1zM4 19h1v1h-1zM29 19h1v1h-1zM4 20h1v1h-1zM29 20h1v1h-1zM4 21h5v1h-5zM29 21h1v1h-1zM2 22h28v1h-28zM19 24h1v1h-1zM19 25h1v1h-1zM23 27h1v1h-1zM8 28h16v1h-16z"/>
-<path fill="#C0C0C0" d="M3 4h1v1h-1zM28 4h1v1h-1zM3 5h1v1h-1zM28 5h1v1h-1zM3 6h1v1h-1zM28 6h1v1h-1zM3 7h1v1h-1zM28 7h1v1h-1zM3 8h1v1h-1zM28 8h1v1h-1zM3 9h1v1h-1zM28 9h1v1h-1zM3 10h1v1h-1zM28 10h1v1h-1zM3 11h1v1h-1zM28 11h1v1h-1zM3 12h1v1h-1zM28 12h1v1h-1zM3 13h1v1h-1zM28 13h1v1h-1zM3 14h1v1h-1zM28 14h1v1h-1zM3 15h1v1h-1zM28 15h1v1h-1zM3 16h1v1h-1zM28 16h1v1h-1zM3 17h1v1h-1zM28 17h1v1h-1zM3 18h1v1h-1zM28 18h1v1h-1zM3 19h1v1h-1zM28 19h1v1h-1zM3 20h1v1h-1zM28 20h1v1h-1zM3 21h1v1h-1zM9 21h17v1h-17zM28 21h1v1h-1zM13 24h6v1h-6zM13 25h6v1h-6z"/>
-<path fill="#102F57" d="M5 5h22v1h-22zM5 6h22v1h-22zM5 7h8v1h-8zM19 7h8v1h-8zM5 8h8v1h-8zM19 8h8v1h-8zM5 9h6v1h-6zM21 9h6v1h-6zM5 10h3v1h-3zM9 10h2v1h-2zM21 10h2v1h-2zM24 10h3v1h-3zM5 11h2v1h-2zM8 11h1v1h-1zM23 11h1v1h-1zM25 11h2v1h-2zM5 12h1v1h-1zM7 12h2v1h-2zM23 12h2v1h-2zM26 12h1v1h-1zM5 13h2v1h-2zM8 13h3v1h-3zM21 13h3v1h-3zM25 13h2v1h-2zM5 14h3v1h-3zM9 14h2v1h-2zM21 14h2v1h-2zM24 14h3v1h-3zM5 15h8v1h-8zM19 15h8v1h-8zM5 16h8v1h-8zM19 16h8v1h-8zM5 17h22v1h-22zM5 18h22v1h-22zM5 19h22v1h-22z"/>
-<path fill="#6FD6D2" d="M13 7h6v1h-6zM13 8h6v1h-6zM11 9h2v1h-2zM19 9h2v1h-2zM11 10h2v1h-2zM19 10h2v1h-2zM9 11h2v1h-2zM21 11h2v1h-2zM9 12h2v1h-2zM21 12h2v1h-2zM11 13h2v1h-2zM19 13h2v1h-2zM11 14h2v1h-2zM19 14h2v1h-2zM13 15h6v1h-6zM13 16h6v1h-6z"/>
-<path fill="#14A3A0" d="M15 9h2v1h-2zM13 11h1v1h-1zM18 11h1v1h-1zM13 12h1v1h-1zM18 12h1v1h-1zM15 14h2v1h-2zM26 21h2v1h-2z"/>
-<path fill="#0B2545" d="M14 10h3v1h-3zM14 11h2v1h-2zM17 11h1v1h-1zM14 12h1v1h-1zM16 12h2v1h-2zM15 13h3v1h-3z"/>
-</svg>Keeper Hub</span>
-  <span class="grow"></span>
-  <span data-settings></span>
-</div>
-<div class="shell">
-<aside class="side" id="side" hidden>
-  <span class="brand"><svg class="logo" aria-hidden="true" viewBox="0 0 32 32" width="32" height="32" shape-rendering="crispEdges">
-<path fill="#0A0A0A" d="M1 2h30v1h-30zM1 3h1v1h-1zM30 3h1v1h-1zM1 4h1v1h-1zM30 4h1v1h-1zM1 5h1v1h-1zM30 5h1v1h-1zM1 6h1v1h-1zM30 6h1v1h-1zM1 7h1v1h-1zM30 7h1v1h-1zM1 8h1v1h-1zM30 8h1v1h-1zM1 9h1v1h-1zM30 9h1v1h-1zM1 10h1v1h-1zM30 10h1v1h-1zM1 11h1v1h-1zM30 11h1v1h-1zM1 12h1v1h-1zM30 12h1v1h-1zM1 13h1v1h-1zM30 13h1v1h-1zM1 14h1v1h-1zM30 14h1v1h-1zM1 15h1v1h-1zM30 15h1v1h-1zM1 16h1v1h-1zM30 16h1v1h-1zM1 17h1v1h-1zM30 17h1v1h-1zM1 18h1v1h-1zM30 18h1v1h-1zM1 19h1v1h-1zM30 19h1v1h-1zM1 20h1v1h-1zM30 20h1v1h-1zM1 21h1v1h-1zM30 21h1v1h-1zM1 22h1v1h-1zM30 22h1v1h-1zM1 23h30v1h-30zM11 24h1v1h-1zM20 24h1v1h-1zM11 25h1v1h-1zM20 25h1v1h-1zM7 26h18v1h-18zM7 27h1v1h-1zM24 27h1v1h-1zM7 28h1v1h-1zM24 28h1v1h-1zM7 29h18v1h-18z"/>
-<path fill="#FFFFFF" d="M2 3h27v1h-27zM2 4h1v1h-1zM2 5h1v1h-1zM27 5h1v1h-1zM2 6h1v1h-1zM27 6h1v1h-1zM2 7h1v1h-1zM27 7h1v1h-1zM2 8h1v1h-1zM27 8h1v1h-1zM2 9h1v1h-1zM13 9h2v1h-2zM17 9h2v1h-2zM27 9h1v1h-1zM2 10h1v1h-1zM8 10h1v1h-1zM13 10h1v1h-1zM17 10h2v1h-2zM23 10h1v1h-1zM27 10h1v1h-1zM2 11h1v1h-1zM7 11h1v1h-1zM11 11h2v1h-2zM16 11h1v1h-1zM19 11h2v1h-2zM24 11h1v1h-1zM27 11h1v1h-1zM2 12h1v1h-1zM6 12h1v1h-1zM11 12h2v1h-2zM15 12h1v1h-1zM19 12h2v1h-2zM25 12h1v1h-1zM27 12h1v1h-1zM2 13h1v1h-1zM7 13h1v1h-1zM13 13h2v1h-2zM18 13h1v1h-1zM24 13h1v1h-1zM27 13h1v1h-1zM2 14h1v1h-1zM8 14h1v1h-1zM13 14h2v1h-2zM17 14h2v1h-2zM23 14h1v1h-1zM27 14h1v1h-1zM2 15h1v1h-1zM27 15h1v1h-1zM2 16h1v1h-1zM27 16h1v1h-1zM2 17h1v1h-1zM27 17h1v1h-1zM2 18h1v1h-1zM27 18h1v1h-1zM2 19h1v1h-1zM27 19h1v1h-1zM2 20h1v1h-1zM5 20h23v1h-23zM2 21h1v1h-1zM12 24h1v1h-1zM12 25h1v1h-1zM8 27h15v1h-15z"/>
-<path fill="#808080" d="M29 3h1v1h-1zM4 4h24v1h-24zM29 4h1v1h-1zM4 5h1v1h-1zM29 5h1v1h-1zM4 6h1v1h-1zM29 6h1v1h-1zM4 7h1v1h-1zM29 7h1v1h-1zM4 8h1v1h-1zM29 8h1v1h-1zM4 9h1v1h-1zM29 9h1v1h-1zM4 10h1v1h-1zM29 10h1v1h-1zM4 11h1v1h-1zM29 11h1v1h-1zM4 12h1v1h-1zM29 12h1v1h-1zM4 13h1v1h-1zM29 13h1v1h-1zM4 14h1v1h-1zM29 14h1v1h-1zM4 15h1v1h-1zM29 15h1v1h-1zM4 16h1v1h-1zM29 16h1v1h-1zM4 17h1v1h-1zM29 17h1v1h-1zM4 18h1v1h-1zM29 18h1v1h-1zM4 19h1v1h-1zM29 19h1v1h-1zM4 20h1v1h-1zM29 20h1v1h-1zM4 21h5v1h-5zM29 21h1v1h-1zM2 22h28v1h-28zM19 24h1v1h-1zM19 25h1v1h-1zM23 27h1v1h-1zM8 28h16v1h-16z"/>
-<path fill="#C0C0C0" d="M3 4h1v1h-1zM28 4h1v1h-1zM3 5h1v1h-1zM28 5h1v1h-1zM3 6h1v1h-1zM28 6h1v1h-1zM3 7h1v1h-1zM28 7h1v1h-1zM3 8h1v1h-1zM28 8h1v1h-1zM3 9h1v1h-1zM28 9h1v1h-1zM3 10h1v1h-1zM28 10h1v1h-1zM3 11h1v1h-1zM28 11h1v1h-1zM3 12h1v1h-1zM28 12h1v1h-1zM3 13h1v1h-1zM28 13h1v1h-1zM3 14h1v1h-1zM28 14h1v1h-1zM3 15h1v1h-1zM28 15h1v1h-1zM3 16h1v1h-1zM28 16h1v1h-1zM3 17h1v1h-1zM28 17h1v1h-1zM3 18h1v1h-1zM28 18h1v1h-1zM3 19h1v1h-1zM28 19h1v1h-1zM3 20h1v1h-1zM28 20h1v1h-1zM3 21h1v1h-1zM9 21h17v1h-17zM28 21h1v1h-1zM13 24h6v1h-6zM13 25h6v1h-6z"/>
-<path fill="#102F57" d="M5 5h22v1h-22zM5 6h22v1h-22zM5 7h8v1h-8zM19 7h8v1h-8zM5 8h8v1h-8zM19 8h8v1h-8zM5 9h6v1h-6zM21 9h6v1h-6zM5 10h3v1h-3zM9 10h2v1h-2zM21 10h2v1h-2zM24 10h3v1h-3zM5 11h2v1h-2zM8 11h1v1h-1zM23 11h1v1h-1zM25 11h2v1h-2zM5 12h1v1h-1zM7 12h2v1h-2zM23 12h2v1h-2zM26 12h1v1h-1zM5 13h2v1h-2zM8 13h3v1h-3zM21 13h3v1h-3zM25 13h2v1h-2zM5 14h3v1h-3zM9 14h2v1h-2zM21 14h2v1h-2zM24 14h3v1h-3zM5 15h8v1h-8zM19 15h8v1h-8zM5 16h8v1h-8zM19 16h8v1h-8zM5 17h22v1h-22zM5 18h22v1h-22zM5 19h22v1h-22z"/>
-<path fill="#6FD6D2" d="M13 7h6v1h-6zM13 8h6v1h-6zM11 9h2v1h-2zM19 9h2v1h-2zM11 10h2v1h-2zM19 10h2v1h-2zM9 11h2v1h-2zM21 11h2v1h-2zM9 12h2v1h-2zM21 12h2v1h-2zM11 13h2v1h-2zM19 13h2v1h-2zM11 14h2v1h-2zM19 14h2v1h-2zM13 15h6v1h-6zM13 16h6v1h-6z"/>
-<path fill="#14A3A0" d="M15 9h2v1h-2zM13 11h1v1h-1zM18 11h1v1h-1zM13 12h1v1h-1zM18 12h1v1h-1zM15 14h2v1h-2zM26 21h2v1h-2z"/>
-<path fill="#0B2545" d="M14 10h3v1h-3zM14 11h2v1h-2zM17 11h1v1h-1zM14 12h1v1h-1zM16 12h2v1h-2zM15 13h3v1h-3z"/>
-</svg>Keeper Hub</span>
-  <nav class="nav" aria-label="Main">
-    <a href="/" id="nav-overview"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
-    <a href="/sticks" id="nav-sticks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sticks<span class="count" id="nav-count" hidden></span></a>
-    <a href="/contests" id="nav-contests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v4a6 6 0 0 1-12 0zM9 20h6M12 14v6"/></svg>Contests</a>
-    <a href="/profiles" id="nav-profiles"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6"/></svg>Profiles</a>
-    <a href="/people" id="nav-people"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.3 2.4 3.5 6"/></svg>People</a>
-    <a href="/download/image" id="nav-downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Downloads</a>
-  </nav>
-  <div class="side-foot">
-    <div class="who"><label class="sr" for="org">Organization</label><select class="input" id="org" hidden></select><b id="org-name"></b><span class="muted" id="who-name"></span></div>
-    <div class="foot-actions"><span data-settings></span><button class="btn sm" id="logout" type="button">Log out</button></div>
-  </div>
-</aside>
-<main class="main" id="main">
-  <div id="notice" class="banner" role="status"></div>
-  <div id="problem" class="banner bad" role="alert">The Hub cannot be reached. The list below is the last one received.</div>
-  <form id="login" class="card center" autocomplete="on" novalidate hidden>
-    <div class="stack"><h1 id="login-title">Welcome back</h1><p class="muted" id="login-intro"></p></div>
-    <div id="login-error" role="alert" hidden></div>
-    <div class="field" id="email-row"><label for="user">Email</label><input class="input" id="user" name="email" type="email" autocomplete="username" required></div>
-    <div class="field" id="pass-row">
-      <div class="row"><label for="pass" id="pass-label">Password</label><span class="grow"></span><a href="#" id="to-forgot">Forgot password?</a></div>
-      <div class="relwrap"><input class="input" id="pass" name="password" type="password" autocomplete="current-password" required><button class="btn sm pwbtn" type="button" id="pw-toggle" aria-pressed="false" aria-controls="pass">Show</button></div>
-      <span class="help" id="pass-help" hidden></span>
+<svg class="hub-sprite" aria-hidden="true" focusable="false">
+<defs>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+<symbol id="i-panel-left" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+<symbol id="i-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01"/><path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M21.946 12.013H2.054"/><path d="M6 16h.01"/></symbol>
+<symbol id="i-layout" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+<symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="i-circle-off" viewBox="0 0 24 24"><path d="m2 2 20 20"/><path d="M8.35 2.69A10 10 0 0 1 21.3 15.65"/><path d="M19.08 19.08A10 10 0 1 1 4.92 4.92"/></symbol>
+<symbol id="i-rows" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+<symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/></symbol>
+<symbol id="i-log-out" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="i-archive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+<symbol id="i-mail" viewBox="0 0 24 24"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></symbol>
+<symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></symbol>
+</defs>
+</svg>
+<div class="ck-frame ck-frame--bare ck-frame--centered" id="frame" data-rail="open" data-rail-open="false">
+<div class="ck-sidebar" id="side" hidden>
+  <header class="ck-chrome">
+    <div class="ck-sidebar-top">
+      <a class="ck-brand ck-chrome-btn" href="/"><img class="logo" src="/favicon.svg" alt="" width="22" height="22"><span class="ck-sidebar-brand-label">Keeper Hub</span></a>
+      <span class="ck-menu-wrap"><button class="ck-sidebar-tool" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu" aria-label="Notifications"><span class="hub-anchor"><svg class="ck-ico" aria-hidden="true"><use href="#i-bell"/></svg><span class="ck-chrome-badge" id="notif-count" hidden>0</span></span></button><div class="ck-menu" id="notif-menu" role="menu" aria-label="Notifications" hidden></div></span>
+      <button class="ck-sidebar-tool ck-sidebar-collapse" id="rail-toggle" type="button" aria-pressed="false" aria-controls="side" aria-expanded="true" aria-label="Collapse navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
+      <button class="ck-sidebar-tool ck-sidebar-close" id="nav-close" type="button" aria-label="Close navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <button class="btn pri" type="submit" id="login-submit">Log in</button>
-    <p class="muted" id="login-links"><span id="new-here">New here? <a href="#" id="to-register">Create an account</a></span><button class="btn sm" type="button" id="to-login" hidden>Back to log in</button></p>
+    <div class="ck-chrome-select"><select id="org" aria-label="Organization"></select></div>
+    <div class="ck-chrome-search" role="search">
+      <svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="gsearch" type="text" role="combobox" aria-autocomplete="list" aria-controls="gresults" aria-expanded="false" aria-label="Search sticks, people and contests" placeholder="Find a stick or person" autocomplete="off">
+      <kbd class="ck-find-key" aria-hidden="true">/</kbd>
+      <span class="ck-sr" id="gstatus" role="status"></span>
+      <ul class="ck-menu ck-find-results" id="gresults" hidden></ul>
+    </div>
+  </header>
+  <aside class="ck-rail">
+    <nav class="ck-rail-nav" aria-label="Main">
+      <div class="hub-section">
+        <a class="ck-rail-link" href="/" id="nav-overview"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg><span class="ck-rail-label">Overview</span></a>
+        <div class="ck-rail-group">Operations</div>
+        <a class="ck-rail-link" href="/sticks" id="nav-sticks"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg><span class="ck-rail-label">Sticks</span><span class="ck-pill ck-rail-count" id="nav-count" hidden></span></a>
+        <a class="ck-rail-link" href="/contests" id="nav-contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="ck-rail-label">Contests</span></a>
+        <a class="ck-rail-link" href="/profiles" id="nav-profiles"><svg class="ck-ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="ck-rail-label">Profiles</span></a>
+      </div>
+      <div class="hub-section">
+        <div class="ck-rail-group">Organization</div>
+        <a class="ck-rail-link" href="/people" id="nav-people"><svg class="ck-ico" aria-hidden="true"><use href="#i-users"/></svg><span class="ck-rail-label">People</span></a>
+      </div>
+      <div class="hub-section">
+        <div class="ck-rail-group">Resources</div>
+        <a class="ck-rail-link" href="/download/image" id="nav-downloads"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg><span class="ck-rail-label">Downloads</span></a>
+      </div>
+    </nav>
+  </aside>
+  <footer class="ck-sidebar-footer">
+    <span class="ck-menu-wrap"><button class="ck-sidebar-tool ck-sidebar-row" id="help-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="help-menu" aria-label="Help and guides"><svg class="ck-ico" aria-hidden="true"><use href="#i-help"/></svg><span class="ck-rail-label">Help and guides</span></button>
+    <div class="ck-menu hub-up" id="help-menu" role="menu" aria-label="Help and guides" hidden>
+      <button class="ck-menu-item" type="button" role="menuitem" data-help="how">How Contest Keeper works</button>
+      <button class="ck-menu-item" type="button" role="menuitem" data-help="states">Loading, error and empty states</button>
+    </div></span>
+    <span class="ck-menu-wrap"><button class="ck-sidebar-tool ck-sidebar-account" id="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acct-menu" aria-label="Account"><span class="ck-avatar" id="acct-avatar" aria-hidden="true"></span><span class="ck-sidebar-account-copy"><span class="hub-strong" id="acct-label">Account</span><span class="ck-hint" id="acct-sub"></span></span><svg class="ck-ico ck-sidebar-account-chevron" aria-hidden="true"><use href="#i-chevron-up"/></svg></button>
+    <div class="ck-menu hub-up" id="acct-menu" role="menu" aria-label="Account" hidden>
+      <div class="hub-who"><b id="acct-name"></b><span class="ck-hint" id="acct-email"></span><span class="ck-hint" id="acct-org"></span></div>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-appearance"><svg class="ck-ico" aria-hidden="true"><use href="#i-palette"/></svg>Appearance</button>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-logout"><svg class="ck-ico" aria-hidden="true"><use href="#i-log-out"/></svg>Log out</button>
+    </div></span>
+    <span id="org-name" hidden></span><span id="who-name" hidden></span><button id="logout" type="button" hidden>Log out</button>
+    <div id="settings-host" hidden><span data-settings></span></div>
+  </footer>
+</div>
+<div class="ck-scrim" id="nav-scrim" hidden></div>
+<div class="ck-frame-main" id="main">
+  <div class="hub-signedout-tools" id="topline"><span data-settings></span></div>
+  <div class="ck-sidebar-mobile-toggle"><button class="ck-btn ck-btn--sm" id="nav-open" type="button" aria-controls="side" aria-expanded="false" aria-label="Open navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-menu"/></svg></button></div>
+  <div class="ck-stack hub-head" id="pagehead" hidden>
+    <nav aria-label="Breadcrumb" id="crumbs"><ol class="ck-crumbs"><li><a href="/">Keeper Hub</a></li><li><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg><span id="crumb-org"></span></li><li><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg><span id="crumb-page" aria-current="page"></span></li></ol></nav>
+    <header class="ck-pagehead">
+      <div class="ck-pagehead-text">
+        <div class="ck-pagehead-title"><h1 class="ck-h1" id="page-title">Keeper Hub</h1><span class="ck-live" id="live" role="status" hidden><span class="ck-dot ck-dot--ok"></span><span id="live-text">Live</span></span></div>
+        <p class="ck-muted hub-measure" id="page-desc"></p>
+      </div>
+      <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="page-actions" hidden>
+        <button class="ck-btn ck-btn--ghost" id="act-refresh" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
+        <button class="ck-btn ck-btn--ghost" id="act-export" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>Export</button>
+      </div>
+    </header>
+  </div>
+  <main class="ck-stack" id="content">
+  <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
+  <div id="my-invitations" class="ck-stack" aria-live="polite"></div>
+  <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub could not be reached. The list below is the last one received.</div>
+  <p id="booting" class="ck-muted" role="status">Loading&hellip;</p>
+  <div class="ck-center hub-narrow" id="login-center" hidden>
+  <form id="login" class="ck-panel" autocomplete="on" novalidate>
+    <div class="ck-stack ck-auth-heading">
+      <span class="ck-brand ck-auth-brand"><img class="logo" src="/favicon.svg" alt="" width="22" height="22">Keeper Hub</span>
+      <h1 class="ck-h1" id="login-title">Welcome back</h1>
+      <p class="ck-muted" id="login-intro"></p>
+    </div>
+    <div id="login-error" class="ck-note ck-note--error" role="alert" hidden></div>
+    <div class="ck-field" id="email-row"><label class="ck-label" for="user">Email</label><input class="ck-input" id="user" name="email" type="email" autocomplete="username" required></div>
+    <div class="ck-field" id="pass-row">
+      <label class="ck-label" for="pass" id="pass-label">Password</label>
+      <div class="ck-input-wrap"><input class="ck-input" id="pass" name="password" type="password" autocomplete="current-password" required><button class="ck-btn ck-btn--icon" type="button" id="pw-toggle" aria-pressed="false" aria-controls="pass" aria-label="Show password"><svg class="ck-ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+      <span class="ck-hint" id="pass-help" hidden></span>
+    </div>
+    <button class="ck-btn ck-btn--primary" type="submit" id="login-submit">Sign in</button>
+    <div class="hub-split">
+      <a class="ck-link" href="#" id="to-forgot">Forgot password?</a>
+      <span id="new-here"><a class="ck-link" href="#" id="to-register">Create an account</a></span>
+      <button class="ck-btn ck-btn--ghost" type="button" id="to-login" hidden>Back to sign in</button>
+    </div>
+    <span id="login-links" hidden></span>
   </form>
-  <section id="forge" class="card center" hidden aria-live="polite">
-    <div class="stack"><h1>Connect Keeper Forge</h1><p class="muted">Allow Keeper Forge to register sticks for your organization.</p></div>
-    <form class="field" id="forge-code-form" hidden><label for="forge-code-input">Code shown in Keeper Forge</label><div class="row"><input class="input mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="btn pri" type="submit">Continue</button></div></form>
-    <div class="card well pair" id="forge-code-box" hidden><span class="muted">Confirm this code matches Keeper Forge</span><b class="mono pair-code" id="forge-code"></b><span class="muted">Expires in 10 minutes.</span></div>
-    <dl class="facts"><div><dt>Signed in as</dt><dd id="forge-who"></dd></div><div><dt>Organization</dt><dd id="forge-org"></dd></div></dl>
-    <div id="forge-result" role="alert" hidden></div>
-    <div class="row"><button class="btn pri" type="button" id="forge-yes">Connect Keeper Forge</button><button class="btn" type="button" id="forge-no">Cancel</button></div>
+  </div>
+  <div class="ck-center hub-narrow" id="forge-center" hidden>
+  <section id="forge" class="ck-panel" aria-live="polite">
+    <div class="ck-stack ck-auth-heading"><h1 class="ck-h1">Connect Keeper Forge</h1><p class="ck-muted">Allow Keeper Forge to register sticks for your organization.</p></div>
+    <form class="ck-field" id="forge-code-form" hidden><label class="ck-label" for="forge-code-input">Code shown in Keeper Forge</label><div class="hub-inline"><input class="ck-input ck-mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="ck-btn ck-btn--primary" type="submit">Continue</button></div></form>
+    <div class="ck-panel ck-panel--solid hub-pair" id="forge-code-box" hidden><span class="ck-muted">Does this match the code shown in Keeper Forge?</span><b class="ck-mono hub-code" id="forge-code"></b><span class="ck-muted">The code expires in 10 minutes.</span></div>
+    <dl class="ck-props ck-props--stacked"><div><dt>Signed in as</dt><dd id="forge-who"></dd></div><div><dt>Organization</dt><dd id="forge-org"></dd></div></dl>
+    <div id="forge-result" class="ck-note" role="alert" hidden></div>
+    <div class="hub-inline"><button class="ck-btn ck-btn--primary" type="button" id="forge-yes">Yes, connect Keeper Forge</button><button class="ck-btn" type="button" id="forge-no">No</button></div>
   </section>
-  <section id="view-downloads" class="stack" hidden>
-    <div class="head"><div><h1>Downloads</h1><p>Get Keeper Forge, or a Keeper OS image for offline use.</p></div></div>
-    <section class="card" aria-labelledby="forge-dl">
-      <div class="row"><h2 id="forge-dl">Keeper Forge</h2><span class="grow"></span><span class="muted">Desktop app</span></div>
-      <div class="row">
-        <a class="btn pri" href="/download/forge">Download for Windows</a>
-        <a class="btn" href="/download/forge/macos">Download for macOS</a>
-      </div>
-    </section>
-    <section class="card" aria-labelledby="how"><h2 id="how">How to use a download</h2>
-      <ol class="stepper" id="how-steps">
-        <li><span class="dot on">1</span><span>Sign in to Keeper Forge. It fetches Keeper OS for you.</span></li>
-        <li><span class="dot">2</span><span>Offline? Download an image below, then in Keeper Forge choose Use a file from this PC.</span></li>
-      </ol>
-    </section>
-    <p id="image-download-status" class="hint" role="status"></p>
-    <button id="image-download-retry" class="btn" type="button" hidden>Try again</button>
-    <div id="image-download-list" class="dl-list"></div>
-    <details id="image-older" class="card" hidden>
-      <summary id="image-older-summary">Older versions</summary>
-      <div id="image-older-list" class="dl-list"></div>
-    </details>
+  </div>
+  <section id="view-overview" class="ck-stack" hidden>
+    <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="ck-muted" id="hero-note"></p></div>
+    <section class="ck-stack" id="attn-list" aria-label="Needs a look" hidden></section>
+    <div class="ck-tiles" id="overview-tiles"></div>
   </section>
-  <section id="view-people" class="stack" hidden>
-    <div class="head"><div><h1>People</h1><p>Manage members and invitations.</p></div></div>
-    <p id="people-denied" class="muted" hidden>Only an owner or an admin can see the people of an organization.</p>
-    <div id="people" class="cols" hidden>
-      <div class="a stack">
-        <section class="card" aria-labelledby="mem-h"><h2 id="mem-h">Members <span class="muted" id="mem-count"></span></h2><ul class="list" id="members"></ul></section>
-        <section class="card" aria-labelledby="inv-h"><h2 id="inv-h">Waiting for an answer</h2><ul class="list" id="invitations"></ul><p class="muted" id="no-invitations">No open invitations.</p></section>
+  <section id="view-sticks" class="ck-stack" hidden>
+    <div class="ck-tiles" id="stick-tiles" aria-live="polite">
+      <button class="ck-tile ck-tile--info" type="button" data-tile="all" aria-pressed="true"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg>All sticks</span><span class="ck-tile-value" id="t-all">0</span></button>
+      <button class="ck-tile ck-tile--ok" type="button" data-tile="online" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-circle-check"/></svg>Online</span><span class="ck-tile-value" id="t-online">0</span></button>
+      <button class="ck-tile ck-tile--warn" type="button" data-tile="attn" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-alert"/></svg>Needs attention</span><span class="ck-tile-value" id="t-attn">0</span></button>
+      <button class="ck-tile ck-tile--danger" type="button" data-tile="offline" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-circle-off"/></svg>Offline</span><span class="ck-tile-value" id="t-offline">0</span></button>
+    </div>
+    <section class="ck-panel ck-panel--flush">
+      <div class="ck-toolbar">
+        <div class="ck-toolbar-search"><svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg><input class="ck-input" id="search" type="search" aria-label="Find sticks" placeholder="Find by stick, team or room" autocomplete="off"></div>
+        <div class="ck-select"><select class="ck-input" id="status-filter" aria-label="Status"><option value="all">Any status</option><option value="online">Online</option><option value="attn">Needs attention</option><option value="offline">Offline</option><option value="new">Not activated</option><option value="archived">Archived</option></select></div>
+        <span class="hub-end">
+          <div class="ck-seg" role="radiogroup" aria-label="View"><button type="button" role="radio" data-view="table" aria-checked="true">Table</button><button type="button" role="radio" data-view="board" aria-checked="false">Board</button></div>
+          <button class="ck-btn ck-btn--icon" id="density" type="button" aria-pressed="false" aria-label="Compact rows" title="Compact rows"><svg class="ck-ico" aria-hidden="true"><use href="#i-rows"/></svg></button>
+        </span>
       </div>
-      <section class="b card" aria-labelledby="new-h">
-        <h2 id="new-h">Invite someone</h2>
-        <form class="stack" id="invite-form">
-          <div class="field"><label for="invite-email">Email</label><input class="input" id="invite-email" type="email" required autocomplete="off"></div>
-          <fieldset class="stack" id="invite-roles"><legend class="sr">Role</legend></fieldset>
-          <button class="btn pri" type="submit">Send invitation</button>
-          <div id="invite-msg" class="form-msg" role="status"></div>
+      <div class="ck-bulkbar" id="bulk" role="region" aria-label="Selected sticks" hidden></div>
+      <div id="table-view">
+        <div class="ck-table-wrap"><table class="ck-table" aria-label="Sticks" id="sticks-table" data-density="comfortable"><thead><tr><th class="ck-td-check" scope="col"><input class="ck-checkbox" type="checkbox" id="pick-all" aria-label="Select all shown sticks"></th><th scope="col">Status</th><th scope="col">Stick</th><th scope="col">Team</th><th scope="col">Room</th><th scope="col">Last seen</th><th class="ck-td-num" scope="col">Submissions</th><th scope="col">State</th></tr></thead><tbody id="rows"></tbody></table></div>
+        <p class="ck-muted hub-pad" id="empty" hidden></p>
+      </div>
+      <div class="ck-board hub-board" id="board" hidden></div>
+      <div class="hub-pager"><span class="ck-muted" id="pager-count"></span><span class="hub-end"><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-prev" type="button" aria-label="Previous page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><span class="ck-muted" id="page-of">Page 1 of 1</span><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-next" type="button" aria-label="Next page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg></button></span></div>
+    </section>
+    <p class="ck-sr" id="cmd-status" role="status"></p>
+  </section>
+  <section id="view-contests" class="ck-stack" hidden>
+    <section class="ck-panel" id="contests-card" aria-labelledby="contests-h">
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="contests-h">Contests</h2><p class="ck-hint">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission, including those that no stick reported.</p></div></div>
+      <div id="contests" class="ck-stack"></div>
+      <form class="hub-inline" id="contest-form" hidden>
+        <label for="contest-name" class="ck-sr">New contest name</label>
+        <input class="ck-input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
+        <button class="ck-btn ck-btn--primary" type="submit"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>Add contest</button>
+      </form>
+      <p class="ck-hint" id="contest-msg" role="status"></p>
+    </section>
+  </section>
+  <section id="view-profiles" class="ck-stack" hidden>
+    <section class="ck-panel" id="profiles-card" aria-labelledby="profiles-h" hidden>
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="profiles-h">Profiles</h2><p class="ck-hint">These are the settings that Keeper Forge writes to a stick. You may select one as the default for a contest on the Contests page. The Wi-Fi password and wallpaper are kept unchanged; to change them, use Keeper Forge.</p></div></div>
+      <p class="ck-muted" id="profiles-empty" hidden>No profiles have been created yet. Please create one in Keeper Forge.</p>
+      <div id="profiles" class="ck-stack"></div>
+      <p class="ck-hint" id="profile-msg" role="status"></p>
+    </section>
+  </section>
+  <section id="view-people" class="ck-stack" hidden>
+    <p id="people-denied" class="ck-muted" hidden>Only an owner or administrator can view the members of an organization.</p>
+    <div id="people" class="ck-stack" hidden>
+      <section class="ck-panel" aria-labelledby="mem-h"><div class="ck-panel-head"><h2 class="ck-h2" id="mem-h">Members <span class="ck-muted" id="mem-count"></span></h2></div><ul class="ck-list" id="members"></ul></section>
+      <section class="ck-panel" aria-labelledby="inv-h"><div class="ck-panel-head"><h2 class="ck-h2" id="inv-h">Waiting for an answer</h2></div><ul class="ck-list" id="invitations"></ul><p class="ck-muted" id="no-invitations">There are no open invitations.</p></section>
+      <section class="ck-panel" aria-labelledby="new-h">
+        <div class="ck-panel-head"><h2 class="ck-h2" id="new-h">Invite someone</h2></div>
+        <form class="ck-stack" id="invite-form">
+          <div class="ck-field"><label class="ck-label" for="invite-email">Email</label><input class="ck-input" id="invite-email" type="email" required autocomplete="off"></div>
+          <fieldset class="ck-stack hub-fieldset" id="invite-roles"><legend class="ck-label">Role</legend></fieldset>
+          <div><button class="ck-btn ck-btn--primary" type="submit"><svg class="ck-ico" aria-hidden="true"><use href="#i-mail"/></svg>Send invitation</button></div>
+          <div id="invite-msg" class="ck-hint" role="status"></div>
         </form>
       </section>
     </div>
-    <p id="people-msg" class="form-msg" role="status"></p>
-    <section id="staff" class="card" aria-labelledby="plat" hidden>
-      <h2 id="plat">Platform <span class="pill warn">Staff only</span></h2>
-      <p class="muted">Create a new organization and invite its first owner.</p>
-      <form class="grid2" id="staff-form">
-        <div class="field"><label for="staff-slug">Short name</label><input class="input" id="staff-slug" required autocomplete="off"><span class="help">Letters and dashes. Used in links.</span></div>
-        <div class="field"><label for="staff-name">Name people see</label><input class="input" id="staff-name" required autocomplete="off"></div>
-        <div class="field"><label for="staff-owner">First owner's email</label><input class="input" id="staff-owner" type="email" required autocomplete="off"></div>
-        <div class="field"><span class="help" id="staff-msg" role="status"></span><button class="btn pri" type="submit">Create and invite owner</button></div>
+    <p id="people-msg" class="ck-hint" role="status"></p>
+    <section id="staff" class="ck-panel" aria-labelledby="plat" hidden>
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="plat">Platform <span class="ck-pill ck-pill--staff">Staff only</span></h2><p class="ck-hint">Approve new accounts, or create an organization and invite its first owner.</p></div></div>
+      <h3 class="ck-label">Accounts waiting for approval</h3>
+      <ul class="ck-list" id="pending-accounts"></ul>
+      <p class="ck-hint" id="pending-msg" role="status"></p>
+      <form class="ck-stack" id="staff-form">
+        <div class="ck-field"><label class="ck-label" for="staff-slug">Short name</label><input class="ck-input" id="staff-slug" required autocomplete="off"><span class="ck-hint">Letters and dashes. Used in links.</span></div>
+        <div class="ck-field"><label class="ck-label" for="staff-name">Name people see</label><input class="ck-input" id="staff-name" required autocomplete="off"></div>
+        <div class="ck-field"><label class="ck-label" for="staff-owner">First owner's email</label><input class="ck-input" id="staff-owner" type="email" required autocomplete="off"></div>
+        <div><button class="ck-btn ck-btn--primary" type="submit">Create and invite owner</button></div>
+        <span class="ck-hint" id="staff-msg" role="status"></span>
       </form>
-      <details><summary id="orgs-summary">Existing organizations</summary><ul class="list" id="all-orgs"></ul></details>
+      <details><summary id="orgs-summary">Existing organizations</summary><ul class="ck-list" id="all-orgs"></ul></details>
     </section>
   </section>
-  <section id="view-overview" class="stack" hidden>
-    <div class="head"><div><h1>Overview</h1><p>Everything at a glance. Open a page for the details.</p></div><span class="grow"></span></div>
-    <section class="hero" aria-label="Summary"><div class="big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="muted" id="hero-note"></p></section>
-    <section class="attn-list" id="attn-list" aria-label="Needs a look" hidden></section>
-    <div class="cols" id="overview-tiles"></div>
-  </section>
-  <section id="view-sticks" class="stack" hidden>
-    <div class="head"><div><h1>Sticks</h1></div><span class="grow"></span><span class="live" id="live"><i></i><span id="live-text">Live</span></span></div>
-    <div class="tools">
-      <label for="search" class="sr">Search sticks</label>
-      <input class="input" id="search" type="search" placeholder="Search team, computer or user" autocomplete="off">
-      <button class="chip" type="button" data-filter="all" aria-pressed="true">All <small id="c-all"></small></button>
-      <button class="chip" type="button" data-filter="attn" aria-pressed="false">Need a look <small id="c-attn"></small></button>
-      <button class="chip" type="button" data-filter="offline" aria-pressed="false">Offline <small id="c-offline"></small></button>
-      <button class="chip" type="button" data-filter="new" aria-pressed="false">Not activated <small id="c-new"></small></button>
-      <button class="chip" type="button" data-filter="archived" aria-pressed="false">Archived <small id="c-archived"></small></button>
-    </div>
-    <div class="cols">
-      <div class="a">
-        <div class="wrap"><table><thead><tr><th>Team</th><th>Status</th><th>Logged in as</th><th>Last seen</th></tr></thead><tbody id="rows"></tbody></table><p class="muted empty" id="empty" hidden></p></div>
+  <section id="view-downloads" class="ck-stack" hidden>
+    <section class="ck-panel" aria-labelledby="forge-dl">
+      <div class="ck-panel-head"><h2 class="ck-h2" id="forge-dl">Keeper Forge</h2><span class="ck-muted">Desktop app</span></div>
+      <div class="hub-inline">
+        <a class="ck-btn ck-btn--primary" href="/download/forge"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>Download for Windows</a>
+        <a class="ck-btn" href="/download/forge/macos"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>Download for macOS</a>
       </div>
-      <p class="sr-only" id="cmd-status" role="status"></p>
-    </div>
-  </section>
-  <section id="view-contests" class="stack" hidden>
-    <div class="head"><div><h1>Contests</h1></div></div>
-    <section class="card stack" id="contests-card" aria-labelledby="contests-h">
-      <div class="row"><h2 id="contests-h">Contests</h2><span class="grow"></span></div>
-      <p class="muted">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission and which ones no stick reported.</p>
-      <div id="contests" class="stack"></div>
-      <form class="row" id="contest-form" hidden>
-        <label for="contest-name" class="sr">New contest name</label>
-        <input class="input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
-        <button class="btn pri" type="submit">Add contest</button>
-      </form>
-      <p class="form-msg" id="contest-msg" role="status"></p>
     </section>
-  </section>
-  <section id="view-profiles" class="stack" hidden>
-    <div class="head"><div><h1>Profiles</h1></div></div>
-    <section class="card stack" id="profiles-card" aria-labelledby="profiles-h" hidden>
-      <div class="row"><h2 id="profiles-h">Profiles</h2></div>
-      <p class="muted">The settings Keeper Forge writes to a stick. Pick one as a contest's default on the Contests page. The Wi-Fi password and the wallpaper are kept as they are; change them in Keeper Forge.</p>
-      <p class="muted" id="profiles-empty" hidden>No profiles yet. Make one in Keeper Forge.</p>
-      <div id="profiles" class="stack"></div>
-      <p class="form-msg" id="profile-msg" role="status"></p>
+    <section class="ck-panel" aria-labelledby="how"><div class="ck-panel-head"><h2 class="ck-h2" id="how">How to use a download</h2></div>
+      <ol class="hub-steps" id="how-steps">
+        <li><span class="hub-num">1</span><span>Sign in to Keeper Forge, and it will download Keeper OS for you.</span></li>
+        <li><span class="hub-num">2</span><span>Working offline? Download an image below, then select Import file in Keeper Forge.</span></li>
+      </ol>
     </section>
+    <p id="image-download-status" class="ck-hint" role="status"></p>
+    <button id="image-download-retry" class="ck-btn" type="button" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg>Try again</button>
+    <div id="image-download-list" class="ck-stack"></div>
+    <details id="image-older" class="ck-panel" hidden>
+      <summary id="image-older-summary">Older versions</summary>
+      <div id="image-older-list" class="ck-stack"></div>
+    </details>
   </section>
-  <dialog class="dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="stack"></div><button class="btn" id="detail-close" type="button">Close</button></dialog>
-  <dialog class="dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="stack"></div><button class="btn" id="media-close" type="button">Close</button></dialog>
-  <dialog class="dialog" id="site-dialog" aria-labelledby="site-title">
-    <div class="tb" aria-hidden="true"><b>Add a site</b><i></i><i></i></div>
-    <form id="site-form" class="pad" method="dialog">
-      <div class="row"><h2 id="site-title">Add a site</h2><button class="btn sm xbtn" id="site-x" type="button" aria-label="Close">&times;</button></div>
-      <div class="row"><p class="muted site-line">Type the site address, like <b>example.com</b>.</p><button class="btn sm xbtn" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help">i</button></div>
-      <p class="muted" id="site-help" hidden>Type the address as you see it in the browser, for example <b>www.example.com/page</b>. Only the site name is kept (no web prefix, no www., no path), like <b>example.com</b>. It allows the site and its subpages.</p>
-      <label for="site-input" class="sr">Site</label>
-      <input class="input" id="site-input" autocomplete="off" required>
-      <p class="form-msg" id="site-msg" role="status"></p>
-      <div class="row"><button class="btn pri" type="submit">Add</button><button class="btn" id="site-cancel" type="button">Cancel</button></div>
+  </main>
+  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn" id="detail-close" type="button">Close</button></div></dialog>
+  <dialog class="ck-dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn" id="media-close" type="button">Close</button></div></dialog>
+  <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title"></h2><div id="help-body" class="ck-stack"></div></div><div class="ck-dialog-foot"><button class="ck-btn" id="help-close" type="button">Close</button></div></dialog>
+  <dialog class="ck-dialog" id="site-dialog" aria-labelledby="site-title">
+    <form id="site-form" method="dialog">
+      <div class="ck-dialog-body ck-stack">
+        <div class="hub-split"><h2 class="ck-h2" id="site-title">Add a site</h2><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-x" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div class="hub-split"><p class="ck-muted site-line">Type the site address, like <b>example.com</b>.</p><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg></button></div>
+        <p class="ck-muted" id="site-help" hidden>Enter the address as it appears in your browser, for example <b>www.example.com/page</b>. Only the site name is kept (without the web prefix, "www." or the path), for example <b>example.com</b>. This allows the site and all of its pages.</p>
+        <label for="site-input" class="ck-sr">Site</label>
+        <input class="ck-input" id="site-input" autocomplete="off" required>
+        <p class="ck-hint" id="site-msg" role="status"></p>
+      </div>
+      <div class="ck-dialog-foot"><button class="ck-btn" id="site-cancel" type="button">Cancel</button><button class="ck-btn ck-btn--primary" type="submit">Add</button></div>
     </form>
   </dialog>
-</main>
 </div>
 </div>
 <script src="/assets/app.js"></script>

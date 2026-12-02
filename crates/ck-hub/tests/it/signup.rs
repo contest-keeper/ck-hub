@@ -76,7 +76,7 @@ fn registering_sends_a_link_and_the_account_cannot_log_in_until_it_is_used() {
     s.hub
         .verify_email(&s.link_token(NEW, "#verify="))
         .expect("verified");
-    assert!(s.hub.login(NEW, PASSWORD).is_ok());
+    assert_eq!(s.hub.login(NEW, PASSWORD).err(), Some(LoginError::Pending));
 }
 
 #[test]
@@ -166,7 +166,8 @@ fn registering_again_before_confirming_sends_a_fresh_link_and_keeps_the_first_pa
         "the older link is replaced"
     );
     s.hub.verify_email(&second).expect("verified");
-    assert!(s.hub.login(NEW, PASSWORD).is_ok());
+    // Pending, not BadCredentials: the first password still matches.
+    assert_eq!(s.hub.login(NEW, PASSWORD).err(), Some(LoginError::Pending));
 }
 
 #[test]
@@ -237,7 +238,10 @@ fn a_reset_clears_the_login_lockout_and_confirms_an_unverified_account() {
     s.hub
         .reset_password(&token, "a brand new password")
         .expect("reset");
-    assert!(s.hub.login(NEW, "a brand new password").is_ok());
+    assert_eq!(
+        s.hub.login(NEW, "a brand new password").err(),
+        Some(LoginError::Pending)
+    );
 }
 
 #[test]
@@ -318,9 +322,10 @@ mod http {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, cookie, _) = post(&app, "/api/v1/login", json(NEW, PASSWORD)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(cookie);
+        let (status, cookie, text) = post(&app, "/api/v1/login", json(NEW, PASSWORD)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!cookie, "no session before an administrator approves");
+        assert!(text.contains("waiting for an administrator"), "{text}");
     }
 
     #[tokio::test]

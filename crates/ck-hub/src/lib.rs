@@ -3,6 +3,7 @@
 
 mod accounts;
 mod acs_mail;
+mod activity;
 mod codeforces;
 mod commands;
 mod contest;
@@ -47,6 +48,7 @@ pub use accounts::{
     SESSION_LIFETIME_HOURS, add_member, create_organization, create_user,
 };
 pub use acs_mail::AcsMailer;
+pub use activity::{ACTIVITY_DAYS, Activity};
 pub use codeforces::{
     Client as CodeforcesClient, CodeforcesError, Judge, parse_status, signed_query,
 };

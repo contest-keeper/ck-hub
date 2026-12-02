@@ -34,6 +34,7 @@ use crate::signup::{SignupError, TokenError};
 use crate::store::{Membership, Role};
 
 mod accounts;
+mod activity;
 mod commands;
 mod contests;
 mod downloads;
@@ -49,6 +50,7 @@ use accounts::{
     login, logout, me, no_mail, pairing_answer, pairing_poll, pairing_start, password_reset,
     password_reset_confirm, sign_up, verify_email,
 };
+use activity::{activity_in, delete_activity_in};
 use commands::{commands_of, one_command, send_command_in};
 use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
 use downloads::{
@@ -59,8 +61,9 @@ use enrolment::{
     hardware_write_in, mint_code_in, sign_config_in,
 };
 use organizations::{
-    accept_invitation, invitations_of, invite, members_of, remove_member, revoke_invitation,
-    staff_create_organization, staff_organizations,
+    accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
+    revoke_invitation, staff_approve_account, staff_create_organization, staff_organizations,
+    staff_pending_accounts,
 };
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
@@ -85,6 +88,28 @@ const NOT_FOUND_PAGE: &str = include_str!("../page/not_found.html");
 const THEME_JS: &str = include_str!("../page/theme.js");
 const APP_JS: &str = include_str!("../page/app.js");
 const APP_CSS: &str = include_str!("../page/app.css");
+/// The Contest Keeper icon, the same file as the favicon of the website.
+const LOGO_SVG: &str = include_str!("../page/logo.svg");
+/// The design handoff's tokens and components, and the fonts it names.
+const CK_CSS: &str = include_str!("../page/ck.css");
+const FONTS: [(&str, &[u8]); 4] = [
+    (
+        "inter-latin.woff2",
+        include_bytes!("../page/fonts/inter-latin.woff2"),
+    ),
+    (
+        "inter-latin-ext.woff2",
+        include_bytes!("../page/fonts/inter-latin-ext.woff2"),
+    ),
+    (
+        "jetbrains-mono-latin.woff2",
+        include_bytes!("../page/fonts/jetbrains-mono-latin.woff2"),
+    ),
+    (
+        "jetbrains-mono-latin-ext.woff2",
+        include_bytes!("../page/fonts/jetbrains-mono-latin-ext.woff2"),
+    ),
+];
 
 /// Where sticks send events. The stick's agent uses the same address.
 pub(crate) const EVENTS_PATH: &str = "/api/v1/events";
@@ -100,6 +125,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
+        .route("/assets/ck.css", get(ck_css))
+        .route("/favicon.svg", get(logo_svg))
+        .route("/assets/fonts/{name}", get(font))
         .route("/forge/connect", get(page))
         .route("/code", get(page))
         .route("/sticks", get(page))
@@ -143,6 +171,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/invitations/{id}",
             delete(revoke_invitation),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/activity",
+            get(activity_in).delete(delete_activity_in),
         )
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/commands",
@@ -208,8 +240,17 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         .route("/api/v1/invitations/accept", post(accept_invitation))
         .route(
+            "/api/v1/invitations/{id}/accept",
+            post(accept_own_invitation),
+        )
+        .route(
             "/api/v1/staff/organizations",
             get(staff_organizations).post(staff_create_organization),
+        )
+        .route("/api/v1/staff/accounts", get(staff_pending_accounts))
+        .route(
+            "/api/v1/staff/accounts/{id}/approve",
+            post(staff_approve_account),
         )
         .route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))
@@ -258,7 +299,7 @@ async fn security_headers(mut response: Response) -> Response {
     if !headers.contains_key("content-security-policy") {
         headers.insert(
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src data:; \
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; \
              img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'"
                 .parse()
                 .expect("a valid header"),
@@ -303,6 +344,29 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     asset("text/css; charset=utf-8", APP_CSS)
+}
+
+async fn logo_svg() -> impl IntoResponse {
+    asset("image/svg+xml", LOGO_SVG)
+}
+
+async fn ck_css() -> impl IntoResponse {
+    asset("text/css; charset=utf-8", CK_CSS)
+}
+
+/// One of the four font files the stylesheet names; any other name is not found.
+async fn font(Path(name): Path<String>) -> Response {
+    match FONTS.iter().find(|(file, _)| *file == name) {
+        Some((_, bytes)) => (
+            [
+                (CONTENT_TYPE, "font/woff2"),
+                (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            *bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
@@ -397,12 +461,15 @@ fn denied(denied: Denied) -> Response {
 
 fn denied_for(reason: &AccessError) -> Denied {
     match reason {
-        AccessError::Unauthorized => (StatusCode::UNAUTHORIZED, "log in first"),
-        AccessError::NotFound => (StatusCode::NOT_FOUND, "no such organization"),
-        AccessError::Forbidden => (StatusCode::FORBIDDEN, "this needs a different role"),
+        AccessError::Unauthorized => (StatusCode::UNAUTHORIZED, "Please log in first."),
+        AccessError::NotFound => (StatusCode::NOT_FOUND, "The organization was not found."),
+        AccessError::Forbidden => (
+            StatusCode::FORBIDDEN,
+            "Your role does not permit this action.",
+        ),
         AccessError::Ambiguous => (
             StatusCode::CONFLICT,
-            "you belong to several organizations: use /api/v1/orgs/{slug}/...",
+            "You belong to several organizations. Please use /api/v1/orgs/{slug}/...",
         ),
         AccessError::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,

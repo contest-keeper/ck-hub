@@ -157,13 +157,13 @@ pub fn action_type(action: &Action) -> &'static str {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
-    #[error("no such stick")]
+    #[error("The stick was not found.")]
     NotFound,
     #[error("{0}")]
     BadRequest(String),
-    #[error("this stick already has {MAX_OPEN_PER_STICK} commands waiting")]
+    #[error("This stick already has {MAX_OPEN_PER_STICK} commands waiting.")]
     TooManyOpen,
-    #[error("too many commands in a minute")]
+    #[error("Too many commands were sent within one minute. Please wait and try again.")]
     RateLimited,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -202,13 +202,13 @@ impl Hub {
                 .is_some_and(|seen| seen.heartbeat.screen_unlock)
         {
             return Err(CommandError::BadRequest(
-                "This stick has not reported support for screen unlock.".to_owned(),
+                "This stick has not reported support for unlocking the screen.".to_owned(),
             ));
         }
         let lifetime = lifetime_seconds.unwrap_or(DEFAULT_LIFETIME_SECONDS);
         if !(MIN_LIFETIME_SECONDS..=MAX_LIFETIME_S).contains(&lifetime) {
             return Err(CommandError::BadRequest(format!(
-                "the lifetime must be {MIN_LIFETIME_SECONDS} to {MAX_LIFETIME_S} seconds"
+                "The lifetime must be between {MIN_LIFETIME_SECONDS} and {MAX_LIFETIME_S} seconds."
             )));
         }
         let issued_at = now.replace_nanosecond(0).unwrap_or(now);
@@ -241,8 +241,13 @@ impl Hub {
         };
         self.store.queue_command(organization, stored.clone())?;
         // Old history goes when a new command comes, so no job has to run for it.
-        self.store
-            .delete_commands_before(organization, now - Duration::days(HISTORY_DAYS))?;
+        // The command is queued by now, so a failed clean-up must not report it as not sent.
+        if let Err(error) = self
+            .store
+            .delete_commands_before(organization, now - Duration::days(HISTORY_DAYS))
+        {
+            tracing::error!("old commands were not removed: {error}");
+        }
         Ok(view(&stored, now))
     }
 
@@ -325,9 +330,20 @@ impl Hub {
             return;
         };
         // A failure here is not the stick's problem either; the command then simply expires.
-        let _ = self
+        let settled_now = self
             .store
             .record_command_ack(organization, stick, &ack, received_at);
+        if matches!(settled_now, Ok(true))
+            && let Ok(Some(command)) = self.store.command(organization, &ack.command_id)
+        {
+            let what = format!(
+                "the {} command to {}: {}",
+                action_type(&command.signed.command.action).replace('_', " "),
+                self.stick_name(organization, stick.as_str()),
+                settled(&ack).0.as_str(),
+            );
+            self.note(organization, "", what, Some(stick.as_str()));
+        }
     }
 
     fn command_rate_limit(&self, user: &str, now: OffsetDateTime) -> Result<(), CommandError> {
@@ -345,7 +361,7 @@ impl Hub {
 }
 
 /// 32 hex digits from a fresh random secret: only characters a command id may hold.
-fn new_command_id() -> String {
+pub(crate) fn new_command_id() -> String {
     let secret = ck_crypto::generate_stick_token();
     ck_crypto::sha256_hex(secret.expose().as_bytes())[..32].to_owned()
 }
