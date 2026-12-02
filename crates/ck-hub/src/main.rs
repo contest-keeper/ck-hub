@@ -859,6 +859,9 @@ fn start_archive_purge(hub: &Arc<Hub>) {
         .name("archive-purge".into())
         .spawn(move || {
             loop {
+                if let Err(error) = hub.purge_activity() {
+                    tracing::error!("{error}");
+                }
                 match hub.purge_archived_sticks() {
                     Ok(0) => {}
                     Ok(removed) => tracing::info!("deleted {removed} archived sticks"),

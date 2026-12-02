@@ -64,7 +64,10 @@ pub(super) async fn save_contest(
             &name,
             input.default_profile_id,
             input.rounds,
-        )
+        )?;
+        let what = format!("saved the contest {name}");
+        hub.note(&access.organization.id, &access.account.email, what, None);
+        Ok(())
     })
     .await;
     match result {
@@ -85,9 +88,16 @@ pub(super) async fn remove_contest(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || hub.delete_contest(&access.organization.id, &name))
-        .await
-    {
+    let removed = tokio::task::spawn_blocking(move || {
+        let deleted = hub.delete_contest(&access.organization.id, &name)?;
+        if deleted {
+            let what = format!("deleted the contest {name}");
+            hub.note(&access.organization.id, &access.account.email, what, None);
+        }
+        Ok::<_, crate::store::StoreError>(deleted)
+    })
+    .await;
+    match removed {
         Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(false)) => (
             StatusCode::NOT_FOUND,

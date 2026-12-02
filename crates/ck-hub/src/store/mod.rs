@@ -13,6 +13,7 @@ use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::activity::Activity;
 use crate::commands::{CommandState, StoredCommand, settled};
 use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
@@ -577,6 +578,19 @@ pub trait Store: Send + Sync {
 
     /// Returns whether there was such a contest.
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError>;
+
+    /// Keeps an entry of the organization's activity log.
+    fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;
+
+    /// The newest entries of the organization's activity log, newest first.
+    fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError>;
+
+    /// Removes the organization's entries made before `before`. Deleting a stick leaves them.
+    fn delete_activity_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError>;
 
     /// Keeps a signed command of the organization for its stick to pick up.
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError>;

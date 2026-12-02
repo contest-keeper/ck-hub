@@ -565,6 +565,20 @@ impl Hub {
         })
     }
 
+    /// What the activity log calls a stick: its team, or its id.
+    pub(crate) fn stick_name(&self, organization: &str, id: &str) -> String {
+        let team = StickId::parse(id).ok().and_then(|id| {
+            let stored = self.store.stick(&id).ok().flatten();
+            stored
+                .filter(|(owner, _)| owner == organization)
+                .map(|(_, stick)| stick)
+                .or_else(|| self.registry_entry(organization, &id).ok().flatten())
+                .map(|stick| stick.team)
+        });
+        team.filter(|team| !team.is_empty())
+            .unwrap_or_else(|| format!("stick {id}"))
+    }
+
     /// Archives a stick for `days`: it stops being accepted and is deleted when the time is up,
     /// unless it is restored first. Returns false for a stick that is unknown or already deleted.
     pub(crate) fn archive_stick(
@@ -630,8 +644,13 @@ impl Hub {
         let mut removed = 0;
         for organization in self.store.organizations()? {
             for id in self.store.sticks_due_for_deletion(&organization.id, now)? {
+                let name = self.stick_name(&organization.id, id.as_str());
                 match self.delete_stick(&organization.id, id.as_str()) {
-                    Ok(true) => removed += 1,
+                    Ok(true) => {
+                        removed += 1;
+                        let what = format!("deleted the archived {name}: its time was up");
+                        self.note(&organization.id, "", what, Some(id.as_str()));
+                    }
                     Ok(false) => {}
                     // One stick that cannot be removed now does not hold up the others.
                     Err(error) => tracing::warn!("an archived stick could not be deleted: {error}"),

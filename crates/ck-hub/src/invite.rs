@@ -145,6 +145,8 @@ impl Hub {
                 now + Duration::days(INVITATION_LIFETIME_DAYS),
             )
             .map_err(store_failed)?;
+        let what = format!("invited {email} as {}", role.as_str());
+        self.note(&access.organization.id, &access.account.email, what, None);
         self.send(Mail {
             to: email.to_owned(),
             subject: format!("Join {} on Keeper Hub", access.organization.name),
@@ -268,6 +270,8 @@ impl Hub {
                 failed(&error);
                 AcceptError::Unavailable
             })?;
+        let what = "accepted an invitation".to_owned();
+        self.note(&invitation.organization_id, &account.email, what, None);
         self.organizations_of(account)
             .map_err(|_| AcceptError::Unavailable)?
             .into_iter()
@@ -314,7 +318,15 @@ impl Hub {
             .map_err(store_failed)?
         {
             Removal::LastOwner => return Err(MemberError::LastOwner),
-            Removal::Removed | Removal::NotMember => {}
+            Removal::Removed => {
+                let what = if own {
+                    "left the organization".to_owned()
+                } else {
+                    format!("removed {}", target.email)
+                };
+                self.note(&access.organization.id, &access.account.email, what, None);
+            }
+            Removal::NotMember => {}
         }
         Ok(())
     }
@@ -355,9 +367,15 @@ impl Hub {
         if !access.role.may_manage(invitation.role) {
             return Err(MemberError::Forbidden);
         }
-        self.store
+        let cancelled = self
+            .store
             .delete_invitation(&access.organization.id, invitation_id)
             .map_err(store_failed)?;
+        // It may have been accepted since it was read: then nothing was cancelled.
+        if cancelled {
+            let what = format!("cancelled the invitation of {}", invitation.email);
+            self.note(&access.organization.id, &access.account.email, what, None);
+        }
         Ok(())
     }
 

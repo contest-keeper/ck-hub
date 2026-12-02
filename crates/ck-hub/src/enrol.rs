@@ -334,6 +334,8 @@ impl Hub {
             let id = new_stick_id();
             match self.store.redeem_enrolment_code(&hash, now, &id, &token)? {
                 Redemption::Done(stick) => {
+                    let what = format!("a new stick enrolled for \"{}\"", stick.team);
+                    self.note(&stick.organization, "", what, Some(id.as_str()));
                     return Ok(Enrolment {
                         stick_id: id,
                         token: token.expose().to_owned(),
@@ -375,7 +377,11 @@ impl Hub {
             .store
             .claim_enrolment_code(&hash, now, &id, &Token::new(token))?
         {
-            Redemption::Done(_) => Ok(id),
+            Redemption::Done(stick) => {
+                let what = format!("the stick of \"{}\" booted for the first time", stick.team);
+                self.note(&stick.organization, "", what, Some(id.as_str()));
+                Ok(id)
+            }
             Redemption::Invalid | Redemption::IdTaken => Err(self.failed_attempt(now)),
         }
     }
