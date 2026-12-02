@@ -88,7 +88,7 @@ pub(super) async fn list_images(State(hub): State<Arc<Hub>>, headers: HeaderMap)
 pub(super) fn image_list_unavailable() -> Denied {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        "the image list is not available right now",
+        "The image list is not available at the moment. Please try again later.",
     )
 }
 
@@ -118,7 +118,7 @@ pub(super) async fn download_source_offer(
         Err(reason) | Ok(Err(reason)) => denied(reason),
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "no source offer for this image" })),
+            Json(json!({ "error": "No source offer is available for this image." })),
         )
             .into_response(),
         Ok(Ok(Some(blob))) => {
@@ -150,7 +150,7 @@ pub(super) async fn download_image(
         Err(reason) | Ok(Err(reason)) => denied(reason),
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "no such image" })),
+            Json(json!({ "error": "The image was not found." })),
         )
             .into_response(),
         Ok(Ok(Some(image))) => {

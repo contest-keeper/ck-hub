@@ -50,11 +50,11 @@ function contestPanel(contest, kind = "codeforces") {
   const cached = contestViews.get(key);
   if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded." : "Loading…"));
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded. Please try again." : "Loading…"));
     return box;
   }
   const data = cached.data;
-  if (cached.failed) box.appendChild(el("p", "hint", "The last refresh failed. Showing older data."));
+  if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
   box.appendChild(el("p", "", data.submissions.length + " on " + judgeName(kind) + ", " + data.matched + " reported by a stick, " + data.suspect + " suspect."));
   const only = data.suspect > 0 && !showEvery.has(key);
   const label = el("label", "check", " Only suspect");
@@ -81,7 +81,7 @@ function contestPanel(contest, kind = "codeforces") {
       handleLink(s.handles[0], kind, data.site),
       s.problem,
       submissionLink(data.contest_id, s.submission_id, kind, data.site),
-      s.stick_id ? stickName(s.stick_id) : "SUSPECT: no stick reported it",
+      s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick",
       s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
     ], s.suspect ? "refused" : "ok"])));
   if (listed.length > shown.length) {
@@ -167,12 +167,12 @@ const needsLook = (stick) => !isInactive(stick) && stick.warnings.length > 0;
 // What each warning means in plain words and what to do about it. The Hub's warnings are free text,
 // so a warning it does not know gets a general pointer.
 function fixFor(warning) {
-  if (/different users/.test(warning)) return "Ask the team who was logged in. If it was not planned, tell the contest organizer.";
-  if (/two machines/.test(warning)) return "Check that the stick was not copied to another disk. If it was, make a new stick in Keeper Forge.";
-  if (/do not agree with the judge/.test(warning)) return "Open the details: they show which submissions are not from this stick, or are not on the judge.";
-  if (/^Settings refused/.test(warning)) return "Make this stick again in Keeper Forge if its settings are wrong.";
-  if (/^Settings changed/.test(warning)) return "Someone may have edited the stick. Make it again in Keeper Forge if it should not have changed.";
-  return "Open the details to see more.";
+  if (/different users/.test(warning)) return "Please ask the team who was signed in. If this was not planned, notify the contest organizer.";
+  if (/two machines/.test(warning)) return "Please check that the stick was not copied to another disk. If it was, create a new stick in Keeper Forge.";
+  if (/do not agree with the judge/.test(warning)) return "Open the details to see which submissions did not come from this stick or are missing from the judge.";
+  if (/^Settings refused/.test(warning)) return "If the settings are incorrect, please create this stick again in Keeper Forge.";
+  if (/^Settings changed/.test(warning)) return "The stick may have been edited. If no change was expected, please create it again in Keeper Forge.";
+  return "Open the details for more information.";
 }
 
 function issuesOf(stick) {
@@ -180,7 +180,7 @@ function issuesOf(stick) {
   const list = [];
   if (isOffline(stick)) {
     list.push({ text: "Offline for " + span(stick.last.seconds_ago), bad: true,
-      fix: "Check the power cable and the network at " + stick.last.hostname + ". It reconnects by itself." });
+      fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
   }
   for (const warning of stick.warnings) list.push({ text: warning, fix: fixFor(warning), bad: /do not agree with the judge/.test(warning) });
   return list;
@@ -365,7 +365,7 @@ function proofSection(box, data) {
         contestLink(j.contest_id, data.site),
         j.problem,
         submissionLink(j.contest_id, j.submission_id, kind, data.site),
-        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: the stick did not report it",
+        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick",
       ], j.suspect ? "refused" : "ok"])));
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
@@ -377,7 +377,7 @@ function proofPanel(stick) {
   const version = stick.submissions + ":" + stick.network_requests;
   if (!cached || cached.version !== version || Date.now() - cached.at > 30000) void fetchProof(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The submissions could not be loaded." : "Loading…"));
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The submissions could not be loaded. Please try again." : "Loading…"));
     return box;
   }
   const data = cached.data;
@@ -433,13 +433,13 @@ function netTile(value, label, bad) {
 function networkPanel(stick) {
   const box = el("div", "net");
   if (!stick.network_requests) {
-    box.appendChild(el("p", "muted", "Nothing reported yet."));
+    box.appendChild(el("p", "muted", "Nothing has been reported yet."));
     return box;
   }
   const cached = histories.get(stick.stick_id);
   if (!cached || cached.requests !== stick.network_requests) void fetchHistory(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The history could not be loaded." : "Loading…"));
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The history could not be loaded. Please try again." : "Loading…"));
     return box;
   }
   const data = cached.data;
@@ -528,11 +528,11 @@ function networkPanel(stick) {
           bytesText(e.bytes),
         ], e.blocked ? "refused" : ""])));
     } else {
-      group.appendChild(el("p", "hint", refusedOnly ? "Nothing refused in the newest requests." : "No recent request is listed for this site."));
+      group.appendChild(el("p", "hint", refusedOnly ? "No requests were refused among the most recent ones." : "No recent requests are listed for this site."));
     }
     list.appendChild(group);
   }
-  if (!shown.length) list.appendChild(el("p", "muted", "No site matches."));
+  if (!shown.length) list.appendChild(el("p", "muted", "No matching sites were found."));
   box.appendChild(list);
 
   const notes = [];
@@ -587,11 +587,11 @@ async function sendCommand(stick, draft) {
   if (result.ok) {
     draft.action = null;
     draft.text = "";
-    draft.note = "Sent. The stick takes it with its next heartbeat.";
+    draft.note = "The command has been sent. The stick will receive it with its next heartbeat.";
     draft.bad = false;
     commandLists.delete(stick.stick_id);
   } else {
-    draft.note = (result.data && result.data.error) || "The command was not sent (HTTP " + result.status + ").";
+    draft.note = (result.data && result.data.error) || "The command could not be sent (HTTP " + result.status + ").";
     draft.bad = true;
   }
   // The panel is rebuilt on every draw, so the result is spoken from a region that stays in the page.
@@ -630,7 +630,7 @@ function commandPanel(stick) {
   const admin = myRole === "owner" || myRole === "admin";
   const draft = draftOf(stick);
   if (isArchived(stick)) {
-    box.appendChild(el("p", "", "Archived. The Hub deletes this stick and everything kept about it on " +
+    box.appendChild(el("p", "", "The stick has been archived. The Hub will delete it and all data stored about it on " +
       new Date(stick.delete_after).toLocaleDateString() + "."));
     if (!admin) return box;
     const bar = el("div", "cmd-bar");
@@ -642,7 +642,7 @@ function commandPanel(stick) {
     box.appendChild(bar);
     if (confirmingDelete.has(stick.stick_id)) {
       const ask = el("div", "cmd-confirm");
-      const question = el("p", "bad", "Delete " + name + " and everything kept about it? This cannot be undone.");
+      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This action cannot be undone.");
       question.id = "delete-question";
       ask.appendChild(question);
       const buttons = el("div", "cmd-bar");
@@ -655,7 +655,7 @@ function commandPanel(stick) {
     return box;
   }
   if (!admin) {
-    box.appendChild(el("p", "muted", "Only an admin or owner can do this."));
+    box.appendChild(el("p", "muted", "Only an administrator or owner can perform this action."));
     return box;
   }
   const supportsUnlock = stick.last?.screen_unlock === true;
@@ -677,7 +677,7 @@ function commandPanel(stick) {
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
   if (!stick.online) {
-    box.appendChild(el("p", "hint", isRetired(stick) ? "Key retired. You can still archive it." : "Commands need the stick online.")).id = "cmd-off";
+    box.appendChild(el("p", "hint", isRetired(stick) ? "The key has been retired. You can still archive this stick." : "The stick must be online to receive commands.")).id = "cmd-off";
   }
 
   if (draft.action) {
@@ -702,7 +702,7 @@ function commandPanel(stick) {
       shutdown: "Shut down ",
     }[draft.action];
     const question = el("p", draft.action === "shutdown" ? "bad" : "", what + name + "?" +
-      (draft.action === "shutdown" ? " The contestant loses any unsaved work." : ""));
+      (draft.action === "shutdown" ? " The contestant will lose any unsaved work." : ""));
     question.id = "cmd-question";
     ask.appendChild(question);
     var yes = act("Confirm", "confirm", () => sendCommand(stick, draft), "btn sm pri");
@@ -718,7 +718,7 @@ function commandPanel(stick) {
   }
   if (draft.archiving) {
     const ask = el("div", "cmd-confirm");
-    const question = el("p", "", "Archive " + name + "? It is deleted with its data when the time is up.");
+    const question = el("p", "", "Archive " + name + "? It will be deleted, together with its data, when the retention period ends.");
     question.id = "archive-question";
     ask.appendChild(question);
     const buttons = el("div", "cmd-bar");
@@ -746,11 +746,11 @@ function commandHistory(stick) {
   const open = cached && cached.data && cached.data.some((c) => c.state === "queued" || c.state === "delivered");
   if (!cached || Date.now() - cached.at > (open ? 4000 : 30000)) void fetchCommands(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The commands could not be loaded." : "Loading…"));
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The commands could not be loaded. Please try again." : "Loading…"));
     return box;
   }
   if (!cached.data.length) {
-    box.appendChild(el("p", "muted", "No commands sent."));
+    box.appendChild(el("p", "muted", "No commands have been sent."));
     return box;
   }
   box.appendChild(table(["Time", "Command", "By", "State"],
@@ -809,11 +809,11 @@ function recordingPanel(stick) {
   const cached = recordingLists.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > 30000) void fetchRecordings(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The recordings could not be loaded." : "Loading…"));
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The recordings could not be loaded. Please try again." : "Loading…"));
     return box;
   }
   if (!cached.data.length) {
-    box.appendChild(el("p", "muted", "No recordings."));
+    box.appendChild(el("p", "muted", "No recordings are available."));
     return box;
   }
   const recordingUrl = (r) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(r.id) + "/view";
@@ -876,7 +876,7 @@ function facts(stick) {
   };
   add("Contest", stick.contest);
   add("Site", stick.site);
-  add("Logged in as", stick.current_user || "Nobody right now");
+  add("Logged in as", stick.current_user || "No one is currently signed in");
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
@@ -908,7 +908,7 @@ async function changeStick(stick, method, suffix, body, done) {
     notice(done, true);
     await refresh();
   } else {
-    notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);
+    notice((result.data && result.data.error) || "The Hub refused the request (" + result.status + ").", false);
     render();
   }
 }
@@ -969,7 +969,7 @@ function detailPanel(stick) {
   const box = document.getElementById("detail");
   box.replaceChildren();
   if (!stick) {
-    box.appendChild(el("p", "muted", "Select a stick to see details."));
+    box.appendChild(el("p", "muted", "Please select a stick to view its details."));
     return;
   }
   const head = el("div", "row");
@@ -1023,7 +1023,7 @@ function detailPanel(stick) {
       const note = el("div", "attn");
       const why = el("div", "why");
       why.appendChild(el("b", "", "Not activated"));
-      why.appendChild(el("span", "", "Boot this stick online once to activate it."));
+      why.appendChild(el("span", "", "Please start a computer from this stick while online to activate it."));
       note.appendChild(why);
       panel.appendChild(note);
     }
@@ -1087,7 +1087,7 @@ function saveContest(name, change) {
     // An edit queued in one organization must never be sent to another one selected meanwhile.
     const message = document.getElementById("contest-msg");
     if (asked !== org) {
-      message.textContent = "An edit was not saved because another organization was selected.";
+      message.textContent = "A change was not saved because another organization was selected.";
       return false;
     }
     const next = change(contests.find((c) => c.name === name));
@@ -1109,7 +1109,7 @@ function saveContest(name, change) {
     await loadContests();
     render();
     return true;
-  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub cannot be reached."; return false; });
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub could not be reached."; return false; });
   return contestSaves;
 }
 
@@ -1171,7 +1171,7 @@ function siteList(sites) {
       li.appendChild(drop);
       return li;
     }));
-    if (!sites.length) list.appendChild(el("li", "", "No sites: nothing is allowed."));
+    if (!sites.length) list.appendChild(el("li", "", "No sites have been added, so all sites are blocked."));
   };
   const add = el("button", "btn sm", "Add a site");
   add.type = "button";
@@ -1207,7 +1207,7 @@ document.getElementById("site-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const name = siteName(document.getElementById("site-input").value);
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
-    document.getElementById("site-msg").textContent = "That does not look like a site name. Try something like example.com.";
+    document.getElementById("site-msg").textContent = "This does not appear to be a valid site name. Please use a format such as example.com.";
     return;
   }
   siteDone(name);
@@ -1299,7 +1299,7 @@ async function editProfile(id) {
   const response = await fetch(profileUrl(id), { cache: "no-store" });
   // An answer to an earlier Edit click must not replace the form opened since.
   if (mine !== editRequest) return;
-  if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded."; return; }
+  if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded. Please try again."; return; }
   const loaded = await response.json();
   if (mine !== editRequest) return;
   editingProfile = loaded;
@@ -1364,7 +1364,7 @@ function contestCard(contest) {
   } else if (contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
   }
-  let list = el("p", "muted", "No sticks yet. Set this name as the contest when you write a stick.");
+  let list = el("p", "muted", "No sticks yet. Please use this name as the contest when you write a stick.");
   if (members.length) {
     list = el("ul", "chiplist");
     for (const s of members) {
@@ -1444,7 +1444,7 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
   const name = input.value;
   // The same PUT replaces a contest, so a name already used must not send an empty one over it.
   if (contests.some((c) => c.name === name)) {
-    document.getElementById("contest-msg").textContent = "There is already a contest with this name.";
+    document.getElementById("contest-msg").textContent = "A contest with this name already exists.";
     return;
   }
   // The name stays in the box when the contest was not saved.
@@ -1501,7 +1501,7 @@ function drawSticks() {
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
   document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
   document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
-    ? "No sticks yet. Make some in Keeper Forge (Downloads) and they appear here once they report."
+    ? "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
       counts.offline ? counts.offline + " offline" : "",
@@ -1579,7 +1579,7 @@ function drawSticks() {
   drawBulk(shown);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No matching sticks." : "No sticks yet. Make some in Keeper Forge (Downloads); they appear here once they report.";
+  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -1609,8 +1609,8 @@ const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
 const DESCS = {
-  overview: "Everything at a glance. Open a page for the details.",
-  contests: "Add the judge rounds of a contest and pick the profile its sticks start from.",
+  overview: "An overview of your organization. Open a page for details.",
+  contests: "Add the judge rounds of a contest and select the profile its sticks start from.",
   profiles: "Stick profiles saved from Keeper Forge, and the contest each one belongs to.",
   people: "Members, pending invitations and new invites for your organization.",
   downloads: "Download Keeper Forge for your computer and the Linux images it writes to sticks.",
@@ -1660,7 +1660,7 @@ async function loadImageDownloads() {
     const result = await call("GET", "/api/v1/images");
     if (result.status === 401) { downloadsLoaded = false; location.reload(); return; }
     const images = result.data?.images;
-    if (!result.ok || !Array.isArray(images)) throw new Error("No image list");
+    if (!result.ok || !Array.isArray(images)) throw new Error("The image list is unavailable");
     downloadsLoaded = true;
     imageStatus.textContent = images.length ? "" : "No Keeper OS images are available yet.";
     const newest = images.filter((image) => image.latest);
@@ -1671,7 +1671,7 @@ async function loadImageDownloads() {
     imageOlder.hidden = older.length === 0;
   } catch (error) {
     downloadsLoaded = false;
-    imageStatus.textContent = "Keeper OS images are unavailable right now.";
+    imageStatus.textContent = "Keeper OS images are currently unavailable.";
     imageRetry.hidden = false;
   }
 }
@@ -1712,13 +1712,13 @@ function showForge(email, orgs) {
   yes.textContent = pairing ? "Yes, connect Keeper Forge" : "Connect Keeper Forge";
   document.getElementById("forge-no").textContent = pairing ? "No" : "Cancel";
   if (pairing && !validPairingCode) {
-    forgeMessage("bad", "This link has no valid code. Start the sign-in again in Keeper Forge.");
+    forgeMessage("bad", "This link does not contain a valid code. Please start the sign-in again in Keeper Forge.");
     yes.disabled = true;
   } else if (orgs.length === 0) {
-    forgeMessage("bad", "You are not a member of any organization yet. Ask an owner to add you before connecting Keeper Forge.");
+    forgeMessage("bad", "You are not yet a member of any organization. Please ask an owner to add you before connecting Keeper Forge.");
     yes.disabled = true;
   } else if (orgs.length > 1) {
-    forgeMessage("bad", "Keeper Forge requires an account with one organization. This account belongs to " + orgs.length + " (" + orgs.map((o) => o.name).join(", ") + "). Sign in with an account that belongs to a single organization.");
+    forgeMessage("bad", "Keeper Forge requires an account that belongs to one organization. This account belongs to " + orgs.length + " (" + orgs.map((o) => o.name).join(", ") + "). Please sign in with an account that belongs to a single organization.");
     yes.disabled = true;
   } else {
     document.getElementById("forge-result").hidden = true;
@@ -1729,7 +1729,7 @@ function showForge(email, orgs) {
 document.getElementById("forge-code-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const typed = document.getElementById("forge-code-input").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (typed.length !== 8) { forgeMessage("bad", "The code has 8 letters and digits, like K7QM-42XP."); return; }
+  if (typed.length !== 8) { forgeMessage("bad", "The code consists of 8 letters and digits, for example K7QM-42XP."); return; }
   location.assign("/code?code=" + typed.slice(0, 4) + "-" + typed.slice(4));
 });
 
@@ -1756,8 +1756,8 @@ async function answerPairing(approve) {
   });
   if (response.ok) return true;
   document.getElementById("forge-yes").disabled = false;
-  forgeMessage("bad", response.status === 429 ? "Too many tries. Wait a few minutes, then start again in Keeper Forge."
-    : "That code is not waiting any more. Start the sign-in again in Keeper Forge.");
+  forgeMessage("bad", response.status === 429 ? "There have been too many attempts. Please wait a few minutes, then start again in Keeper Forge."
+    : "This code is no longer valid. Please start the sign-in again in Keeper Forge.");
   return false;
 }
 
@@ -1766,11 +1766,11 @@ document.getElementById("forge-no").addEventListener("click", async () => {
   if (!forgeAsk || !forgeAsk.has("code")) { location.assign("/"); return; }
   const { validPairingCode } = forgeCodeInfo(forgeAsk);
   document.getElementById("forge-yes").disabled = true;
-  try { if (await answerPairing(false)) forgeDone("Not connected. If you did not start this, you can close the tab."); }
+  try { if (await answerPairing(false)) forgeDone("Keeper Forge was not connected. If you did not start this request, you may close this tab."); }
   catch (error) {
     // An invalid code stays unanswerable; a valid one can still be approved after a network failure.
     document.getElementById("forge-yes").disabled = !validPairingCode;
-    forgeMessage("bad", "Could not reach the Hub. Check the connection and try again.");
+    forgeMessage("bad", "The Hub could not be reached. Please check your connection and try again.");
   }
 });
 
@@ -1780,8 +1780,8 @@ document.getElementById("forge-yes").addEventListener("click", async () => {
   const fail = (text) => { forgeMessage("bad", text); button.disabled = false; };
   button.disabled = true;
   if (forgeAsk && forgeAsk.has("code")) {
-    try { if (await answerPairing(true)) forgeDone("Keeper Forge is connected. You can close this tab; Keeper Forge carries on by itself within a few seconds."); }
-    catch (error) { fail("Could not reach the Hub. Check the connection and try again."); }
+    try { if (await answerPairing(true)) forgeDone("Keeper Forge is connected. You may close this tab; Keeper Forge will continue automatically within a few seconds."); }
+    catch (error) { fail("The Hub could not be reached. Please check your connection and try again."); }
     return;
   }
   let response;
@@ -1791,10 +1791,10 @@ document.getElementById("forge-yes").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ port: Number(forgeAsk.get("port")), state: forgeAsk.get("state") || "" }),
     });
-  } catch (error) { fail("Could not reach the Hub. Check the connection and try again."); return; }
-  if (!response.ok) { fail("That request did not come from Keeper Forge. Start the sign-in again in Keeper Forge."); return; }
+  } catch (error) { fail("The Hub could not be reached. Please check your connection and try again."); return; }
+  if (!response.ok) { fail("This request did not come from Keeper Forge. Please start the sign-in again in Keeper Forge."); return; }
   const { redirect } = await response.json();
-  forgeDone("Connected. You can close this tab and go back to Keeper Forge.");
+  forgeDone("Connected. You may close this tab and return to Keeper Forge.");
   location.assign(redirect);
 });
 
@@ -1834,7 +1834,7 @@ function show(next) {
 
 const RANK = { owner: 3, admin: 2, viewer: 1 };
 const rolesBelow = (role) => Object.keys(RANK).filter((r) => RANK[r] < RANK[role]);
-const ROLE_TEXT = { owner: "Full control, including people.", admin: "Manages sticks and invites people.", viewer: "Can look at sticks. Cannot change anything." };
+const ROLE_TEXT = { owner: "Full control, including managing people.", admin: "Can manage sticks and invite people.", viewer: "Can view sticks, but cannot make changes." };
 const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 let inviteToken = null;
 let myRole = null;
@@ -1887,11 +1887,11 @@ function drawMyInvitations(invitations) {
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
         if (result.ok) {
           org = result.data.organization.slug;
-          notice("You joined " + result.data.organization.name + " as " + result.data.role + ".", true);
+          notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
         } else {
-          notice((result.data && result.data.error) || "That invitation did not work.", false);
+          notice((result.data && result.data.error) || "This invitation could not be accepted.", false);
         }
-      } catch (error) { notice("Could not reach the Hub.", false); }
+      } catch (error) { notice("The Hub could not be reached. Please try again.", false); }
       accept.disabled = false;
       await refresh();
     });
@@ -1952,14 +1952,14 @@ function drawPeople(goto) {
         if (confirmingMember === member.user_id) {
           const ask = el("div", "cmd-confirm");
           const qId = "member-q-" + member.user_id;
-          const question = el("p", "bad", own ? "Leave this organization?" : "Remove " + member.email + "?");
+          const question = el("p", "bad", own ? "Would you like to leave this organization?" : "Remove " + member.email + "?");
           question.id = qId;
           ask.appendChild(question);
           const buttons = el("div", "cmd-bar");
           const yes = actionButton("Confirm", member.email, async () => {
             confirmingMember = null;
             const result = await call("DELETE", base + "/members/" + encodeURIComponent(member.user_id));
-            if (!result.ok) say2("people-msg", (result.data && result.data.error) || "That did not work.", false);
+            if (!result.ok) say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
             await refresh();
           }, "m-yes-" + member.user_id);
           const no = el("button", "btn sm", "Cancel");
@@ -1992,11 +1992,11 @@ function drawPeople(goto) {
       if (RANK[myRole] > RANK[invitation.role]) {
         row.appendChild(actionButton("Send again", invitation.email, async () => {
           const result = await call("POST", base + "/invitations", { email: invitation.email, role: invitation.role });
-          say2("people-msg", result.ok ? "If that address can join, a new link is on its way to " + invitation.email + "." : (result.data && result.data.error) || "That did not work.", result.ok);
+          say2("people-msg", result.ok ? "If this address is eligible to join, a new link has been sent to " + invitation.email + "." : (result.data && result.data.error) || "The request could not be completed. Please try again.", result.ok);
         }, "s-" + invitation.id));
         row.appendChild(actionButton("Cancel invitation", invitation.email, async () => {
           const result = await call("DELETE", base + "/invitations/" + encodeURIComponent(invitation.id));
-          if (!result.ok) say2("people-msg", (result.data && result.data.error) || "That did not work.", false);
+          if (!result.ok) say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
           await loadPeople();
         }, "c-" + invitation.id));
       }
@@ -2017,7 +2017,7 @@ async function loadPeople() {
   const [members, invitations] = await Promise.all([call("GET", base + "/members"), call("GET", base + "/invitations")]);
   if (org !== requestedOrg) return;
   if (!members.ok || !invitations.ok) {
-    say2("people-msg", "The people list could not be loaded. It will try again.", false);
+    say2("people-msg", "The list of people could not be loaded. Another attempt will be made automatically.", false);
     return;
   }
   peopleData = { base, members: members.data, invitations: invitations.data, roles };
@@ -2062,14 +2062,14 @@ async function loadPending() {
       approve.disabled = true;
       let done = false;
       try { done = (await call("POST", "/api/v1/staff/accounts/" + encodeURIComponent(account.id) + "/approve")).ok; } catch (error) { /* said below */ }
-      say2("pending-msg", done ? account.email + " can log in now." : "That did not work.", done);
+      say2("pending-msg", done ? account.email + " can log in now." : "The request could not be completed. Please try again.", done);
       pendingShown = null;
       try { await loadPending(); } catch (error) { approve.disabled = false; }
     });
     row.appendChild(approve);
     rows.appendChild(row);
   }
-  if (!result.data.length) rows.appendChild(el("li", "ck-hint", "Nobody is waiting."));
+  if (!result.data.length) rows.appendChild(el("li", "ck-hint", "No accounts are waiting for approval."));
 }
 
 let navGen = 0;
@@ -2124,9 +2124,9 @@ async function refresh() {
       const result = await call("POST", "/api/v1/invitations/accept", { token });
       if (result.ok) {
         org = result.data.organization.slug;
-        notice("You joined " + result.data.organization.name + " as " + result.data.role + ".", true);
+        notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
       } else {
-        notice((result.data && result.data.error) || "That invitation did not work.", false);
+        notice((result.data && result.data.error) || "This invitation could not be accepted.", false);
       }
       me = await fetch("/api/v1/me", { cache: "no-store" });
       if (myGen !== navGen) return;
@@ -2141,7 +2141,7 @@ async function refresh() {
       for (const invitation of first) {
         autoAccepted.add(invitation.id);
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
-        if (result.ok) notice("You joined " + result.data.organization.name + " as " + result.data.role + ".", true);
+        if (result.ok) notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
       }
       if (myGen === navGen) await refresh();
       return;
@@ -2191,7 +2191,7 @@ async function refresh() {
       if (DATA_PAGES.has(page)) render();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
-      problem.textContent = "You are not a member of any organization yet. Ask an owner to add you.";
+      problem.textContent = "You are not yet a member of any organization. Please ask an owner to add you.";
       problem.hidden = invitations.length > 0;
       return;
     }
@@ -2233,9 +2233,9 @@ async function refresh() {
   } catch (error) {
     if (myGen !== navGen) return;
     refreshFailed = true;
-    const what = /^HTTP \d+$/.test(error.message) ? "The Hub answered with an error (" + error.message + ")." : "The Hub cannot be reached.";
+    const what = /^HTTP \d+$/.test(error.message) ? "The Hub returned an error (" + error.message + ")." : "The Hub could not be reached.";
     const list = listedAt ? "The list below was received at " + listedAt.toLocaleTimeString() + "." : "No list has been received yet.";
-    showProblem(problem, what + " " + (DATA_PAGES.has(page) ? list : "This page tries again by itself."));
+    showProblem(problem, what + " " + (DATA_PAGES.has(page) ? list : "This page will retry automatically."));
     if (page === "sticks" && !listedAt) document.getElementById("empty").hidden = true;
   }
 }
@@ -2261,9 +2261,9 @@ document.getElementById("org").addEventListener("change", (event) => {
 
 const MODES = {
   login: { title: "Welcome back", intro: "Sign in to your Keeper Hub account.", email: true, pass: "Password", autocomplete: "current-password", button: "Log in", path: "/api/v1/login" },
-  register: { title: "Create an account", intro: "Confirm your email. Without an invitation, an administrator has to approve the account.", email: true, pass: "Password", help: "At least 12 characters.", autocomplete: "new-password", button: "Create account", path: "/api/v1/register", done: "Check your email for the link." },
-  forgot: { title: "Reset your password", intro: "We email a one-hour reset link.", email: true, pass: null, button: "Send reset link", path: "/api/v1/password-reset", done: "Check your email. If that address has an account, a link is on its way." },
-  reset: { title: "Choose a new password", intro: "Enter a new password for your account.", email: false, pass: "New password", help: "At least 12 characters.", autocomplete: "new-password", button: "Change password", path: "/api/v1/password-reset/confirm", done: "Password changed. Log in with it." },
+  register: { title: "Create an account", intro: "Please confirm your email address. Without an invitation, an administrator must approve the account.", email: true, pass: "Password", help: "At least 12 characters are required.", autocomplete: "new-password", button: "Create account", path: "/api/v1/register", done: "Please check your email for the link." },
+  forgot: { title: "Reset your password", intro: "We will email you a reset link that is valid for one hour.", email: true, pass: null, button: "Send reset link", path: "/api/v1/password-reset", done: "Please check your email. If an account exists for this address, a link has been sent." },
+  reset: { title: "Choose a new password", intro: "Enter a new password for your account.", email: false, pass: "New password", help: "At least 12 characters are required.", autocomplete: "new-password", button: "Change password", path: "/api/v1/password-reset/confirm", done: "Your password has been changed. Please log in with the new password." },
 };
 let mode = "login";
 let resetToken = null;
@@ -2320,8 +2320,8 @@ document.getElementById("login").addEventListener("submit", async (event) => {
   const email = document.getElementById("user").value.trim();
   const password = document.getElementById("pass").value;
   // Said next to the form, in words that say what to do, before anything is sent.
-  if (m.email && !/^[^@\s]+@[^@\s]+$/.test(email)) { say("Type your email address, like name@school.example.", false); document.getElementById("user").focus(); return; }
-  if (m.pass !== null && !password) { say("Type your password.", false); document.getElementById("pass").focus(); return; }
+  if (m.email && !/^[^@\s]+@[^@\s]+$/.test(email)) { say("Please enter your email address, for example name@school.example.", false); document.getElementById("user").focus(); return; }
+  if (m.pass !== null && !password) { say("Please enter your password.", false); document.getElementById("pass").focus(); return; }
   const body = mode === "forgot" ? { email }
     : mode === "reset" ? { token: resetToken, password }
     : { email, password };
@@ -2332,7 +2332,7 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     response = await fetch(m.path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch (error) {
     submit.disabled = false;
-    say("Could not reach the Hub. Check the connection and try again.", false);
+    say("The Hub could not be reached. Please check your connection and try again.", false);
     return;
   }
   submit.disabled = false;
@@ -2344,7 +2344,7 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     say(done, true);
     return;
   }
-  const generic = "That did not work. Try again in a moment.";
+  const generic = "The request could not be completed. Please try again in a moment.";
   let said = generic;
   try {
     // The Hub answers plain text when it cannot reach its database (503): show that instead of a guess.
@@ -2360,17 +2360,17 @@ document.getElementById("invite-form").addEventListener("submit", async (event) 
   const email = document.getElementById("invite-email").value;
   const chosen = document.querySelector("input[name='invite-role']:checked");
   say2("invite-msg", "", true);
-  if (!chosen) { say2("invite-msg", "Choose what they can do.", false); return; }
+  if (!chosen) { say2("invite-msg", "Please select a role.", false); return; }
   try {
     const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/invitations", { email, role: chosen.value });
     if (result.ok) {
       document.getElementById("invite-email").value = "";
-      say2("invite-msg", "If that address can join, a link is on its way to " + email + ".", true);
+      say2("invite-msg", "If this address is eligible to join, a link has been sent to " + email + ".", true);
       await loadPeople();
     } else {
-      say2("invite-msg", (result.data && result.data.error) || "That did not work.", false);
+      say2("invite-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
     }
-  } catch (error) { say2("invite-msg", "Could not reach the Hub.", false); }
+  } catch (error) { say2("invite-msg", "The Hub could not be reached. Please try again.", false); }
 });
 
 document.getElementById("staff-form").addEventListener("submit", async (event) => {
@@ -2385,12 +2385,12 @@ document.getElementById("staff-form").addEventListener("submit", async (event) =
     const result = await call("POST", "/api/v1/staff/organizations", body);
     if (result.ok) {
       for (const id of ["staff-slug", "staff-name", "staff-owner"]) document.getElementById(id).value = "";
-      say2("staff-msg", "Made. The owner got a link by mail.", true);
+      say2("staff-msg", "The organization has been created. A link was sent to the owner by email.", true);
       await loadStaff(true);
     } else {
-      say2("staff-msg", (result.data && result.data.error) || "That did not work.", false);
+      say2("staff-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
     }
-  } catch (error) { say2("staff-msg", "Could not reach the Hub.", false); }
+  } catch (error) { say2("staff-msg", "The Hub could not be reached. Please try again.", false); }
 });
 
 document.getElementById("logout").addEventListener("click", async () => {
@@ -2410,7 +2410,7 @@ async function openedFromMail() {
     // Used once the browser has a session: right away if there is one, otherwise after the login.
     inviteToken = token;
     setMode("login");
-    say("Log in, or create an account, with the address the invitation was sent to.", true);
+    say("Please log in, or create an account, using the address the invitation was sent to.", true);
     return;
   }
   if (kind === "reset") {
@@ -2422,9 +2422,9 @@ async function openedFromMail() {
   }
   try {
     const response = await fetch("/api/v1/verify-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
-    if (response.ok) say("Email confirmed. You can log in now.", true);
-    else say("That link is not valid any more.", false);
-  } catch (error) { say("Could not reach the Hub.", false); }
+    if (response.ok) say("Your email address has been confirmed. You can now log in.", true);
+    else say("This link is no longer valid.", false);
+  } catch (error) { say("The Hub could not be reached. Please try again.", false); }
 }
 
 function resetRouteState(guardLogin) {
@@ -2501,7 +2501,7 @@ function drawTools() {
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
   menu.replaceChildren(el("h2", "menu-head", "Notifications"));
-  if (!events.length && !issues.length) menu.append(el("p", "muted menu-empty", "Nothing new."));
+  if (!events.length && !issues.length) menu.append(el("p", "muted menu-empty", "There is nothing new."));
   const add = (id, text) => {
     const row = el("button", "menu-item", text);
     row.type = "button";
@@ -2697,7 +2697,7 @@ function drawBulk(shown) {
   if (bulk.size === 0) { bulkAsking = false; } else {
     bulkBox.appendChild(el("b", "", bulk.size + (bulk.size === 1 ? " stick selected" : " sticks selected")));
     if (bulkAsking) {
-      const question = el("span", "", "Archive them? Each is deleted with its data when the time is up.");
+      const question = el("span", "", "Would you like to archive them? Each will be deleted, with its data, when the retention period ends.");
       question.id = "bulk-question";
       bulkBox.appendChild(question);
       for (const days of [7, 30]) bulkBox.appendChild(bulkButton("Archive for " + days + " days", "btn sm danger", () => archiveSelected(days), "archive-" + days));
@@ -2785,16 +2785,16 @@ for (const button of document.querySelectorAll("[data-view]")) {
 // Help and account menus.
 const HELP = {
   how: ["How Contest Keeper works", [
-    "Keeper Forge makes a contest stick: it writes Keeper OS and your profile to a USB stick.",
-    "A contestant boots a computer from the stick. The stick reports to this Hub about every 15 seconds.",
-    "Sticks tells you which sticks are online, offline or need a look. Open one for its details and commands.",
+    "Keeper Forge creates a contest stick by writing Keeper OS and your profile to a USB stick.",
+    "A contestant starts a computer from the stick, which then reports to this Hub about every 15 seconds.",
+    "Sticks shows which sticks are online, offline or in need of attention. Open one to view its details and commands.",
     "Contests and Profiles group sticks and keep the settings Keeper Forge wrote. People manages who can see this organization.",
   ]],
   states: ["Loading, error and empty states", [
-    "Loading: the list is on its way. Wait a moment; it refreshes by itself.",
-    "The Hub cannot be reached: the list shown is the last one received. Use Retry, or check your connection.",
-    "Session expired: log in again to continue.",
-    "No sticks yet: make sticks in Keeper Forge and they appear here once they report.",
+    "Loading: the list is being retrieved. Please wait; it refreshes automatically.",
+    "The Hub could not be reached: the list shown is the last one received. Select Retry, or check your connection.",
+    "Your session has expired. Please log in again to continue.",
+    "There are no sticks yet: create them in Keeper Forge and they will appear here once they report.",
   ]],
 };
 const helpDialog = document.getElementById("help-dialog");

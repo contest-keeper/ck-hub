@@ -220,7 +220,7 @@ async fn unlock_requires_the_right_admin_and_only_reaches_a_capable_stick() {
         answer["error"]
             .as_str()
             .expect("error")
-            .contains("has not reported support for screen unlock")
+            .contains("has not reported support for unlocking the screen")
     );
     assert_eq!(
         heartbeat_with_unlock(&s.app, "stick-a", TOKEN_A, 1, true).await,
