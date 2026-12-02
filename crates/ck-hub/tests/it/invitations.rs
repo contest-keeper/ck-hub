@@ -399,7 +399,7 @@ fn a_bad_slug_or_a_taken_slug_is_refused() {
 #[test]
 fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
     let s = setup();
-    let owner = s.member("owner@example.org", Role::Owner);
+    let owner = s.session("owner@example.org");
     let staff = s.session("staff@example.org");
     let staff_id = s.hub.account(&staff).expect("staff").id;
     s.store.set_staff(&staff_id, true).expect("staff");
@@ -440,7 +440,7 @@ fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
 #[test]
 fn an_invitee_sees_and_accepts_the_invitation_without_the_link() {
     let s = setup();
-    let owner = s.member("owner@example.org", Role::Owner);
+    let owner = s.session("owner@example.org");
     let invitee = s.session("asked@example.org");
     let other = s.session("other@example.org");
     s.hub
