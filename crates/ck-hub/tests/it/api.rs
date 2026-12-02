@@ -1777,3 +1777,45 @@ async fn a_closed_dialog_stays_hidden() {
     assert_eq!(status, StatusCode::OK);
     assert!(css.contains(".dialog:not([open]){display:none}"));
 }
+
+/// The click that closes the menus ignores clicks inside these classes. When the markup was rebuilt
+/// they were renamed and the old names stayed in the script, so every click on a menu button counted
+/// as outside and closed the menu at once: the account, help and bell menus did nothing.
+#[tokio::test]
+async fn the_menus_close_only_on_clicks_outside_the_classes_the_page_has() {
+    let setup = setup();
+    let (_, html) = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await;
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let line = script
+        .lines()
+        .find(|line| {
+            line.contains("document.addEventListener(\"click\"") && line.contains("closeMenus")
+        })
+        .expect("the click handler that closes the menus");
+    let selector = line
+        .split("closest(\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the selector it passes to closest");
+    for class in selector
+        .split(',')
+        .map(|part| part.trim().trim_start_matches('.'))
+    {
+        assert!(
+            html.contains(&format!("class=\"{class}\""))
+                || html.contains(&format!("{class} "))
+                || html.contains(&format!(" {class}\"")),
+            "the page has no element of class {class}"
+        );
+    }
+}
