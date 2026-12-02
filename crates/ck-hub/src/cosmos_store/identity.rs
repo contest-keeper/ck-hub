@@ -10,8 +10,8 @@ use time::OffsetDateTime;
 use super::docs::{GLOBAL, new_id};
 use super::{CosmosStore, failed, from_micros, micros};
 use crate::store::{
-    Invitation, Member, Membership, NewUser, Organization, Removal, Role, StoreError, TokenPurpose,
-    User,
+    Invitation, Member, Membership, NewUser, Organization, Removal, Role, RoleChange, StoreError,
+    TokenPurpose, User,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -69,7 +69,7 @@ struct MemberDoc {
     role: String,
 }
 
-/// Id `guard:<organization>`. Removing a member bumps it, with an `ETag` check, so two owners
+/// Id `guard:<organization>`. Removing a member or lowering a role bumps it, with an `ETag` check, so two owners
 /// leaving at once cannot both pass the "someone must stay owner" check.
 #[derive(Serialize, Deserialize)]
 struct GuardDoc {
@@ -702,6 +702,64 @@ impl CosmosStore {
         }
         Err(failed(
             "a member could not be removed: too many writers at once",
+        ))
+    }
+
+    pub(super) fn x_set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError> {
+        let guard_id = format!("guard:{organization_id}");
+        let member_id = format!("mem:{organization_id}:{user_id}");
+        for _ in 0..super::ATTEMPTS {
+            let guard = self.read::<GuardDoc>(GLOBAL, &guard_id)?;
+            let members: Vec<MemberDoc> = self.query_docs(
+                GLOBAL,
+                "SELECT * FROM c WHERE c.kind = 'mem' AND c.org_id = @org",
+                &[("@org", organization_id.into())],
+            )?;
+            let owners = members.iter().filter(|m| m.role == "owner").count();
+            let Some(member) = members.into_iter().find(|m| m.user_id == user_id) else {
+                return Ok(RoleChange::NotMember);
+            };
+            // See `x_remove_member`: the last owner stays.
+            if member.role == "owner" && role != Role::Owner && owners <= 1 {
+                return Ok(RoleChange::LastOwner);
+            }
+            let next = GuardDoc {
+                id: guard_id.clone(),
+                pk: GLOBAL.to_owned(),
+                kind: "guard".to_owned(),
+                changes: guard.as_ref().map_or(0, |(doc, _)| doc.changes) + 1,
+            };
+            let mut batch = TransactionalBatch::new(GLOBAL.to_owned());
+            batch = match guard {
+                Some((_, etag)) => batch.replace_item(
+                    guard_id.clone(),
+                    &next,
+                    Some(
+                        BatchReplaceOptions::default()
+                            .with_precondition(Precondition::if_match(etag)),
+                    ),
+                ),
+                None => batch.create_item(&next),
+            }
+            .map_err(failed)?;
+            let changed = MemberDoc {
+                role: role.as_str().to_owned(),
+                ..member
+            };
+            batch = batch
+                .replace_item(member_id.clone(), &changed, None)
+                .map_err(failed)?;
+            if self.commit(batch)? {
+                return Ok(RoleChange::Changed);
+            }
+        }
+        Err(failed(
+            "a member's role could not be changed: too many writers at once",
         ))
     }
 

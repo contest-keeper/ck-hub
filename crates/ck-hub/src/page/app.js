@@ -1841,6 +1841,7 @@ let myRole = null;
 let myEmail = null;
 let noticeTimer = null;
 let confirmingMember = null;
+let confirmingRole = null;
 let peopleData = null;
 
 async function call(method, path, body) {
@@ -1951,7 +1952,39 @@ function drawPeople(goto) {
       const own = member.email === myEmail;
       if (own) { text.appendChild(document.createTextNode(" ")); text.appendChild(el("span", "pill new", "You")); }
       row.appendChild(text);
-      row.appendChild(el("span", "muted", capital(member.role)));
+      if (myRole === "owner") {
+        const change = async (role) => {
+          confirmingRole = null;
+          const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
+          if (!result.ok) say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
+          await refresh();
+        };
+        if (confirmingRole && confirmingRole.id === member.user_id) {
+          const role = confirmingRole.role;
+          const ask = el("div", "cmd-confirm");
+          ask.appendChild(el("p", "bad", role === "owner" ? "Make " + member.email + " an owner?" : "Lower your own role to " + role + "? You cannot undo this yourself."));
+          const buttons = el("div", "cmd-bar");
+          buttons.appendChild(actionButton("Confirm", member.email, () => change(role), "r-yes-" + member.user_id));
+          const no = el("button", "btn sm", "Cancel");
+          no.type = "button";
+          no.dataset.key = "people:r-no-" + member.user_id;
+          no.addEventListener("click", () => { confirmingRole = null; drawPeople(); });
+          buttons.appendChild(no);
+          ask.appendChild(buttons);
+          row.appendChild(ask);
+        } else {
+          const pick = el("select");
+          pick.setAttribute("aria-label", "Role of " + member.email);
+          for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
+          pick.addEventListener("change", () => {
+            if (pick.value === "owner" || own) { confirmingRole = { id: member.user_id, role: pick.value }; drawPeople(); }
+            else change(pick.value);
+          });
+          row.appendChild(pick);
+        }
+      } else {
+        row.appendChild(el("span", "muted", capital(member.role)));
+      }
       if (own || RANK[myRole] > RANK[member.role]) {
         if (confirmingMember === member.user_id) {
           const ask = el("div", "cmd-confirm");
@@ -2114,6 +2147,7 @@ async function refresh() {
       downloadsLoaded = false;
       peopleData = null;
       confirmingMember = null;
+      confirmingRole = null;
       sticks = [];
       sticksLoaded = false;
       activity = [];

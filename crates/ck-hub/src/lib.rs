@@ -100,7 +100,7 @@ pub use signup::{
 };
 pub use store::{
     BootSpan, Contest, Hardware, Invitation, Member, Membership, MemoryStore, NewProfile, NewUser,
-    Organization, Profile, ProfileSummary, Removal, Role, Round, SeenHeartbeat, Stick,
+    Organization, Profile, ProfileSummary, Removal, Role, RoleChange, Round, SeenHeartbeat, Stick,
     StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};

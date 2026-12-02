@@ -8,6 +8,11 @@ use super::{
 };
 
 #[derive(Deserialize)]
+pub(super) struct RoleBody {
+    role: String,
+}
+
+#[derive(Deserialize)]
 pub(super) struct InviteBody {
     email: String,
     role: String,
@@ -130,6 +135,26 @@ pub(super) async fn remove_member(
 ) -> Response {
     let result = with_session(hub, &headers, move |hub, token| {
         hub.remove_member(token, &slug, &user_id)
+    })
+    .await;
+    match result {
+        Err(reason) => denied(reason),
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) => member_denied(&error),
+    }
+}
+
+pub(super) async fn set_member_role(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, user_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<RoleBody>,
+) -> Response {
+    let Some(role) = Role::parse(&body.role) else {
+        return bad_request("The role must be owner, admin or viewer.");
+    };
+    let result = with_session(hub, &headers, move |hub, token| {
+        hub.set_member_role(token, &slug, &user_id, role)
     })
     .await;
     match result {
