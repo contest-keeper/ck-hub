@@ -34,6 +34,7 @@ use crate::signup::{SignupError, TokenError};
 use crate::store::{Membership, Role};
 
 mod accounts;
+mod activity;
 mod commands;
 mod contests;
 mod downloads;
@@ -49,6 +50,7 @@ use accounts::{
     login, logout, me, no_mail, pairing_answer, pairing_poll, pairing_start, password_reset,
     password_reset_confirm, sign_up, verify_email,
 };
+use activity::{activity_in, delete_activity_in};
 use commands::{commands_of, one_command, send_command_in};
 use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
 use downloads::{
@@ -168,6 +170,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/invitations/{id}",
             delete(revoke_invitation),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/activity",
+            get(activity_in).delete(delete_activity_in),
         )
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/commands",

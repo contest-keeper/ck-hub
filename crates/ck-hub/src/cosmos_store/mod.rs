@@ -4,6 +4,7 @@
 //! named by its organization id, so a batch inside that partition is one transaction
 //! per organization. Uniqueness comes from the document id: creating an id that exists answers 409.
 
+mod activity;
 mod commands;
 mod docs;
 mod identity;
@@ -25,6 +26,7 @@ use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::activity::Activity;
 use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent};
@@ -919,6 +921,22 @@ impl Store for CosmosStore {
 
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {
         self.x_command(organization, id)
+    }
+
+    fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
+        self.x_add_activity(organization, entry)
+    }
+
+    fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError> {
+        self.x_activity_of(organization, limit)
+    }
+
+    fn delete_activity_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.x_delete_activity_before(organization, before)
     }
 
     fn delete_commands_before(

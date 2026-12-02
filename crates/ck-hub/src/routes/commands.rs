@@ -1,5 +1,7 @@
 //! Commands an organizer queues for a stick and the stick acknowledges.
 
+use crate::commands::action_type;
+
 use super::{
     Access, Arc, Bytes, CommandError, Deserialize, HeaderMap, Hub, IntoResponse, Json, Path,
     Response, Role, State, StatusCode, denied, json, require_in, unavailable,
@@ -88,13 +90,24 @@ pub(super) async fn queue_command(
         Err(error) => return bad(format!("the command cannot be read: {error}")),
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.send_command(
+        // The kind only: the text of a message does not belong in the log.
+        let kind = action_type(&body.action).replace('_', " ");
+        let sent = hub.send_command(
             &access.organization.id,
             &access.account,
             &id,
             body.action,
             body.lifetime_seconds,
-        )
+        )?;
+        let name = hub.stick_name(&access.organization.id, &id);
+        let what = format!("sent the {kind} command to {name}");
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            what,
+            Some(&id),
+        );
+        Ok(sent)
     })
     .await;
     let refuse =

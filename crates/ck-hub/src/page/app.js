@@ -2040,6 +2040,7 @@ async function refresh() {
       confirmingMember = null;
       sticks = [];
       sticksLoaded = false;
+      activity = [];
       contests = [];
       profiles = [];
       contestsLoaded = false;
@@ -2146,6 +2147,9 @@ async function refresh() {
     }
     refreshFailed = false;
     render();
+    await loadActivity();
+    if (myGen !== navGen) return;
+    drawTools();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
     problem.hidden = true;
   } catch (error) {
@@ -2162,6 +2166,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   const picked = knownOrgs.find((o) => o.slug === event.target.value);
   if (!picked) return;
   org = picked.slug;
+  activity = [];
   contests = [];
   profiles = [];
   editingProfile = null;
@@ -2315,6 +2320,7 @@ document.getElementById("logout").addEventListener("click", async () => {
   try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
   navGen += 1;
   forgetNews();
+  activity = [];
   await refresh();
 });
 
@@ -2405,7 +2411,7 @@ function drawTools() {
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
-  const events = readNews().events;
+  const events = newsRows();
   const unread = events.filter((item) => item.unread).length;
   const count = document.getElementById("notif-count");
   count.hidden = unread === 0;
@@ -2414,7 +2420,8 @@ function drawTools() {
   const issues = notices();
   const menu = document.getElementById("notif-menu");
   // The offline time in an issue ticks, so the signature changes with it, as before.
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), issues]);
+  const clearable = isAdmin() && activity.length > 0;
+  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), issues, clearable, confirmingClear]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
@@ -2435,7 +2442,79 @@ function drawTools() {
   for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text);
   if (issues.length) menu.append(el("h2", "menu-head", "Needs a look now"));
   for (const item of issues) add(item.id, item.text);
-  if (hadFocus) document.getElementById("notif-btn").focus();
+  const clear = clearable ? el("button", "menu-item", confirmingClear ? "Yes, delete everything" : "Delete all activity…") : null;
+  if (clear) {
+    clear.type = "button";
+    clear.setAttribute("role", "menuitem");
+    clear.addEventListener("click", (event) => {
+      // The menu is redrawn under the pointer, which must not count as a click outside it.
+      event.stopPropagation();
+      clearActivity();
+    });
+    menu.append(clear);
+  }
+  if (hadFocus) (clear && confirmingClear ? clear : document.getElementById("notif-btn")).focus();
+}
+
+// The activity log the Hub keeps, for admins and owners.
+let activity = [];
+let confirmingClear = false;
+const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
+const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
+let logsAsked = 0;
+
+async function loadActivity() {
+  const gen = navGen;
+  const asked = ++logsAsked;
+  if (!org || !isAdmin()) { activity = []; return; }
+  try {
+    const response = await fetch(activityPath(), { cache: "no-store" });
+    if (!response.ok) return;
+    const entries = await response.json();
+    if (gen !== navGen || asked !== logsAsked) return;
+    activity = entries;
+  } catch (error) { return; /* the list from before stays; the next refresh asks again */ }
+  // A first visit does not announce the whole log.
+  const kept = readNews();
+  if (kept.activityRead === undefined) writeNews({ ...kept, activityRead: newestActivity() });
+}
+
+async function clearActivity() {
+  if (!confirmingClear) {
+    confirmingClear = true;
+    drawTools();
+    return;
+  }
+  confirmingClear = false;
+  const gen = navGen;
+  const result = await call("DELETE", activityPath());
+  // Logged out or moved to another organization meanwhile: nothing here is about it any more.
+  if (gen !== navGen) return;
+  if (result.ok) {
+    writeNews({ ...readNews(), events: [] });
+    await loadActivity();
+  } else {
+    notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);
+  }
+  drawTools();
+}
+
+// The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
+function newsRows() {
+  const kept = readNews();
+  if (!isAdmin()) return kept.events;
+  const logged = activity.map((entry) => {
+    const at = Date.parse(entry.at);
+    return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what,
+      unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail };
+  });
+  // What the log already says is not said a second time. A stick can also be added, removed or
+  // first heard from in ways the log does not see (the registry file), so those are dropped only
+  // when the log has the stick.
+  const inLog = (item) => item.logged === true
+    || (item.logged === "entry" && activity.some((entry) => entry.stick_id === item.id))
+    || (item.logged === "boot" && activity.some((entry) => entry.stick_id === item.id && entry.what.endsWith("booted for the first time")));
+  return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
 function notices() {
@@ -2456,27 +2535,27 @@ function changes(seen, list) {
     now[id] = state;
     if (!seen) continue;
     const was = seen[id];
-    const say = (what) => events.push({ id, text: state.name + ": " + what });
-    if (!was) { if (!isInactive(stick)) say("new stick added"); }
+    const say = (what, logged) => events.push({ id, text: state.name + ": " + what, logged });
+    if (!was) { if (!isInactive(stick)) say("new stick added", "entry"); }
     else {
-      if (state.retired && !was.retired) say("key retired, the stick was written again");
-      if (state.archived && !was.archived) say("archived");
-      else if (was.archived && !state.archived) say("restored from the archive");
+      if (state.retired && !was.retired) say("key retired, the stick was written again", true);
+      if (state.archived && !was.archived) say("archived", true);
+      else if (was.archived && !state.archived) say("restored from the archive", true);
     }
     if (isInactive(stick)) continue;
     if (was) {
-      if (state.booted && !was.booted) say("reported for the first time");
+      if (state.booted && !was.booted) say("reported for the first time", "boot");
       else if (!state.online && was.online) say("went offline");
     }
     for (const warning of state.warnings) if (!was || !was.warnings.includes(warning)) say(warning);
   }
-  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted" });
+  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted", logged: "entry" });
   return { seen: now, events };
 }
 
-// shortcut: kept per browser and compared between refreshes, so a change that comes and goes between
-// two loads is missed and each device has its own read mark; keep an event log on the Hub when
-// organisers need shared or emailed alerts.
+// shortcut: going offline, warnings and, for viewers, everything here is found by comparing lists in
+// this browser, so a change that comes and goes between two loads is missed; have the Hub log those
+// too when organisers need them shared or emailed.
 const NEWS_LIMIT = 50;
 // What storage refused to keep: newer than what it still holds.
 const newsUnsaved = {};
@@ -2513,13 +2592,13 @@ function recordNews() {
   const found = changes(kept.seen, sticks);
   const at = Date.now();
   const fresh = found.events.map((item) => ({ ...item, at, unread: true }));
-  writeNews({ seen: found.seen, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
+  writeNews({ ...kept, seen: found.seen, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
 }
 
 function markNewsRead() {
   const kept = readNews();
-  if (!kept.events.some((item) => item.unread)) return;
-  writeNews({ seen: kept.seen, events: kept.events.map((item) => ({ ...item, unread: false })) });
+  if (!newsRows().some((item) => item.unread)) return;
+  writeNews({ ...kept, events: kept.events.map((item) => ({ ...item, unread: false })), activityRead: Math.max(kept.activityRead || 0, newestActivity()) });
   drawTools();
 }
 
@@ -2540,6 +2619,7 @@ function closeMenus() {
   }
   notifMenu.hidden = true;
   notifBtn.setAttribute("aria-expanded", "false");
+  confirmingClear = false;
   document.getElementById("gresults").hidden = true;
 }
 notifBtn.addEventListener("click", () => {

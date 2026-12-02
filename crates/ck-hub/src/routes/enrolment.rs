@@ -208,7 +208,13 @@ pub(super) async fn record_write(hub: Arc<Hub>, access: Access, body: Bytes) -> 
         return (StatusCode::BAD_REQUEST, "the stick id is not valid").into_response();
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.record_stick_write(&access.organization.id, &write.hardware, &stick)
+        let count = hub.record_stick_write(&access.organization.id, &write.hardware, &stick)?;
+        let name = hub.stick_name(&access.organization.id, stick.as_str());
+        let did = if count > 1 { "rewrote" } else { "wrote" };
+        let what = format!("{did} the USB stick of {name}");
+        let id = Some(stick.as_str());
+        hub.note(&access.organization.id, &access.account.email, what, id);
+        Ok::<_, EnrolError>(count)
     })
     .await;
     match result {
@@ -246,7 +252,9 @@ pub(super) async fn mint(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
         None => None,
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.mint_enrolment_code(
+        let what = format!("prepared a new stick for \"{}\"", spec.team);
+        let id = stick_id.as_ref().map(|id| id.as_str().to_owned());
+        let minted = hub.mint_enrolment_code(
             &access.organization.id,
             &access.account,
             EnrolmentSpec {
@@ -259,7 +267,14 @@ pub(super) async fn mint(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
                 credential_scope: spec.credential_scope,
                 hardware: spec.hardware,
             },
-        )
+        )?;
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            what,
+            id.as_deref(),
+        );
+        Ok::<_, EnrolError>(minted)
     })
     .await;
     match result {

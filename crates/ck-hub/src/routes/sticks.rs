@@ -43,8 +43,13 @@ pub(super) async fn retire_credential_in(
 }
 
 pub(super) async fn retire_credential_of(hub: Arc<Hub>, access: Access, id: String) -> Response {
-    match tokio::task::spawn_blocking(move || hub.retire_stick(&access.organization.id, &id)).await
-    {
+    let retired = tokio::task::spawn_blocking(move || {
+        logged(&hub, &access, &id, "retired the key of", |org| {
+            hub.retire_stick(org, &id)
+        })
+    })
+    .await;
+    match retired {
         Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(false)) => denied((StatusCode::NOT_FOUND, "no such stick")),
         Ok(Err(error)) => {
@@ -81,8 +86,12 @@ pub(super) async fn archive_stick(
         return (StatusCode::BAD_REQUEST, "days must be 7 or 30").into_response();
     };
     stick_change(
-        tokio::task::spawn_blocking(move || hub.archive_stick(&access.organization.id, &id, days))
-            .await,
+        tokio::task::spawn_blocking(move || {
+            logged(&hub, &access, &id, "archived", |org| {
+                hub.archive_stick(org, &id, days)
+            })
+        })
+        .await,
         "no such stick",
     )
 }
@@ -94,8 +103,12 @@ pub(super) async fn restore_stick(
 ) -> Response {
     match require_in(&hub, &headers, slug, Role::Admin).await {
         Ok(access) => stick_change(
-            tokio::task::spawn_blocking(move || hub.restore_stick(&access.organization.id, &id))
-                .await,
+            tokio::task::spawn_blocking(move || {
+                logged(&hub, &access, &id, "restored", |org| {
+                    hub.restore_stick(org, &id)
+                })
+            })
+            .await,
             "no such archived stick",
         ),
         Err(reason) => denied(reason),
@@ -110,12 +123,35 @@ pub(super) async fn delete_stick(
 ) -> Response {
     match require_in(&hub, &headers, slug, Role::Admin).await {
         Ok(access) => stick_change(
-            tokio::task::spawn_blocking(move || hub.delete_stick(&access.organization.id, &id))
-                .await,
+            tokio::task::spawn_blocking(move || {
+                logged(&hub, &access, &id, "deleted", |org| {
+                    hub.delete_stick(org, &id)
+                })
+            })
+            .await,
             "no such archived stick",
         ),
         Err(reason) => denied(reason),
     }
+}
+
+/// Makes a change to a stick and, when it changed something, logs who did. The name is read first,
+/// because a deleted stick has none.
+fn logged(
+    hub: &Hub,
+    access: &Access,
+    id: &str,
+    did: &str,
+    change: impl FnOnce(&str) -> Result<bool, crate::store::StoreError>,
+) -> Result<bool, crate::store::StoreError> {
+    let organization = &access.organization.id;
+    let name = hub.stick_name(organization, id);
+    let changed = change(organization)?;
+    if changed {
+        let what = format!("{did} {name}");
+        hub.note(organization, &access.account.email, what, Some(id));
+    }
+    Ok(changed)
 }
 
 pub(super) fn stick_change(
@@ -234,6 +270,16 @@ pub(super) fn read_sticks(body: &[u8]) -> Result<Vec<NewStick>, String> {
     }
 }
 
+/// The first few names, so a whole registry does not make a huge entry.
+fn shortened(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut text = names[..names.len().min(SHOWN)].join(", ");
+    if names.len() > SHOWN {
+        text = format!("{text} and {} more", names.len() - SHOWN);
+    }
+    text
+}
+
 pub(super) async fn register_in(
     State(hub): State<Arc<Hub>>,
     Path(slug): Path<String>,
@@ -253,9 +299,27 @@ pub(super) async fn register_into(hub: Arc<Hub>, access: Access, body: Bytes) ->
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response();
         }
     };
-    match tokio::task::spawn_blocking(move || hub.register_sticks(&access.organization.id, sticks))
-        .await
-    {
+    let registered = tokio::task::spawn_blocking(move || {
+        let names: Vec<String> = sticks
+            .iter()
+            .map(|stick| {
+                if stick.team.is_empty() {
+                    stick.stick_id.as_str().to_owned()
+                } else {
+                    stick.team.clone()
+                }
+            })
+            .collect();
+        let done = hub.register_sticks(&access.organization.id, sticks)?;
+        if done.added > 0 {
+            // The list is what was sent: some of it may have been known already.
+            let what = format!("added {} stick(s) from: {}", done.added, shortened(&names));
+            hub.note(&access.organization.id, &access.account.email, what, None);
+        }
+        Ok(done)
+    })
+    .await;
+    match registered {
         Ok(Ok(done)) => {
             let answer = json!({
                 "added": done.added,

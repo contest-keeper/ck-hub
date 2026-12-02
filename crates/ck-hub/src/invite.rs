@@ -145,6 +145,8 @@ impl Hub {
                 now + Duration::days(INVITATION_LIFETIME_DAYS),
             )
             .map_err(store_failed)?;
+        let what = format!("invited {email} as {}", role.as_str());
+        self.note(&access.organization.id, &access.account.email, what, None);
         self.send(Mail {
             to: email.to_owned(),
             subject: format!("Join {} on Keeper Hub", access.organization.name),
@@ -198,6 +200,8 @@ impl Hub {
         self.store
             .add_member(&invitation.organization_id, &account.id, invitation.role)
             .map_err(store_failed)?;
+        let what = "accepted an invitation".to_owned();
+        self.note(&invitation.organization_id, &account.email, what, None);
         self.organizations_of(&account)
             .map_err(|_| AcceptError::Unavailable)?
             .into_iter()
@@ -244,7 +248,15 @@ impl Hub {
             .map_err(store_failed)?
         {
             Removal::LastOwner => return Err(MemberError::LastOwner),
-            Removal::Removed | Removal::NotMember => {}
+            Removal::Removed => {
+                let what = if own {
+                    "left the organization".to_owned()
+                } else {
+                    format!("removed {}", target.email)
+                };
+                self.note(&access.organization.id, &access.account.email, what, None);
+            }
+            Removal::NotMember => {}
         }
         Ok(())
     }
@@ -288,6 +300,8 @@ impl Hub {
         self.store
             .delete_invitation(&access.organization.id, invitation_id)
             .map_err(store_failed)?;
+        let what = format!("cancelled the invitation of {}", invitation.email);
+        self.note(&access.organization.id, &access.account.email, what, None);
         Ok(())
     }
 
