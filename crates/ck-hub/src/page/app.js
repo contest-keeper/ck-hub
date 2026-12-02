@@ -97,6 +97,8 @@ function contestPanel(contest, kind = "codeforces") {
 const SVG_NS = "http" + "://www.w3.org/2000/svg";
 const REFRESH_MS = 5000;
 let sticks = [];
+// False until the first answer: before it, "no sticks" would be a claim the Hub has not made.
+let sticksLoaded = false;
 let filter = "all";
 let query = "";
 let org = null;
@@ -1488,10 +1490,10 @@ function drawSticks() {
     if (needsLook(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
-  document.getElementById("n-online").textContent = counts.online;
-  document.getElementById("n-of").textContent = "of " + counts.all + " online";
-  document.getElementById("hero-note").textContent = counts.all === 0
-    ? "No sticks yet."
+  document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
+  document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
+  document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
+    ? "No sticks yet. Make some in Keeper Forge (Downloads) and they appear here once they report."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
       counts.offline ? counts.offline + " offline" : "",
@@ -1560,7 +1562,7 @@ function drawSticks() {
     cell(row, stateOf(stick), "ck-muted");
     body.appendChild(row);
   }
-  document.getElementById("pager-count").textContent = shown.length
+  document.getElementById("pager-count").textContent = !sticksLoaded ? "" : shown.length
     ? (first + 1) + "-" + (first + visible.length) + " of " + shown.length + (shown.length === 1 ? " stick" : " sticks")
     : "0 sticks";
   document.getElementById("page-of").textContent = "Page " + (pageNo + 1) + " of " + pages;
@@ -1569,7 +1571,7 @@ function drawSticks() {
   drawBulk(shown);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = sticks.length ? "No matching sticks." : "No sticks yet.";
+  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No matching sticks." : "No sticks yet. Make some in Keeper Forge (Downloads); they appear here once they report.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -1792,6 +1794,7 @@ document.getElementById("forge-yes").addEventListener("click", async () => {
 let view = null;
 function show(next) {
   view = next;
+  document.getElementById("booting").hidden = true;
   const inApp = next !== "login" && next !== "forge";
   const frame = document.getElementById("frame");
   frame.classList.toggle("ck-frame--sidebar", inApp);
@@ -2024,6 +2027,7 @@ async function refresh() {
       peopleData = null;
       confirmingMember = null;
       sticks = [];
+      sticksLoaded = false;
       contests = [];
       profiles = [];
       contestsLoaded = false;
@@ -2066,6 +2070,8 @@ async function refresh() {
     document.getElementById("who-name").title = who;
     document.getElementById("nav-people").hidden = !(myRole === "owner" || myRole === "admin" || account.staff === true);
     document.getElementById("nav-profiles").hidden = !isAdmin();
+    // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
+    if (!sticksLoaded) drawSticks();
     show(page);
     if (page === "forge") {
       refreshFailed = false;
@@ -2086,6 +2092,7 @@ async function refresh() {
     if (!org) {
       refreshFailed = false;
       sticks = [];
+      sticksLoaded = true; // no organization, so there is nothing to wait for
       if (DATA_PAGES.has(page)) render();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
@@ -2100,12 +2107,19 @@ async function refresh() {
       problem.hidden = true;
       return;
     }
+    const requested = org;
     const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
     if (myGen !== navGen) return;
     if (!response.ok) throw new Error("HTTP " + response.status);
-    sticks = await response.json();
-    if (myGen !== navGen) return;
+    const loadedSticks = await response.json();
+    // Checked before storing: an answer for the organization left behind must not be kept.
+    if (myGen !== navGen || requested !== org) return;
+    sticks = loadedSticks;
+    sticksLoaded = true;
     listedAt = new Date();
+    // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
+    // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
+    if (page === "sticks" || page === "overview") render();
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
     if (!contestsLoaded) {
       const asked = org;
@@ -2137,6 +2151,9 @@ document.getElementById("org").addEventListener("change", (event) => {
   peopleData = null;
   listedAt = null;
   sticks = [];
+  sticksLoaded = false;
+  // Show the cleared list now, not the old rows until the Hub answers.
+  if (currentPage() === "sticks" || currentPage() === "overview") render();
   navGen += 1;
   refresh();
 });
@@ -2534,6 +2551,10 @@ function drawBoard(shown) {
   for (const button of document.querySelectorAll("[data-view]")) button.setAttribute("aria-checked", String(button.dataset.view === shownView));
   board.replaceChildren();
   if (shownView !== "board") return;
+  if (!sticksLoaded) {
+    board.appendChild(el("p", "ck-muted", "Loading sticks…"));
+    return;
+  }
   const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
   const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok" };
   for (const [title, test] of columns) {

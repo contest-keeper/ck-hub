@@ -85,6 +85,8 @@ const NOT_FOUND_PAGE: &str = include_str!("../page/not_found.html");
 const THEME_JS: &str = include_str!("../page/theme.js");
 const APP_JS: &str = include_str!("../page/app.js");
 const APP_CSS: &str = include_str!("../page/app.css");
+/// The Contest Keeper icon, the same file as the favicon of the website.
+const LOGO_SVG: &str = include_str!("../page/logo.svg");
 /// The design handoff's tokens and components, and the fonts it names.
 const CK_CSS: &str = include_str!("../page/ck.css");
 const FONTS: [(&str, &[u8]); 4] = [
@@ -121,6 +123,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
         .route("/assets/ck.css", get(ck_css))
+        .route("/favicon.svg", get(logo_svg))
         .route("/assets/fonts/{name}", get(font))
         .route("/forge/connect", get(page))
         .route("/code", get(page))
@@ -325,6 +328,10 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     asset("text/css; charset=utf-8", APP_CSS)
+}
+
+async fn logo_svg() -> impl IntoResponse {
+    asset("image/svg+xml", LOGO_SVG)
 }
 
 async fn ck_css() -> impl IntoResponse {
