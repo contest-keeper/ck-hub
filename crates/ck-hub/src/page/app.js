@@ -1864,8 +1864,9 @@ function notice(text, good) {
   noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
 }
 
-// Organizations whose invitation was already tried by itself, so a failing one is left to the button.
-// Keyed by the organization, not the invitation id: a restored invitation gets a new id.
+// Account and organization of each invitation already tried by itself, so a failing one is left to the button.
+// Keyed by them, not the invitation id (a restored invitation gets a new id), and by the account so that
+// another tab signing in someone else does not inherit the attempts.
 const autoAccepted = new Set();
 // Counts the sessions that ended, so a loop started under an earlier one cannot record attempts in the next.
 let sessionEnds = 0;
@@ -2144,11 +2145,11 @@ async function refresh() {
     if (myGen !== navGen || session !== sessionEnds) return;
     // An account with no organization yet joins what it was invited to at once: confirming the email loads
     // the page again, so the mailed link's token is gone by the first login. Members are asked instead.
-    const first = account.organizations.length ? [] : (account.invitations || []).filter((i) => !autoAccepted.has(i.organization));
+    const first = account.organizations.length ? [] : (account.invitations || []).filter((i) => !autoAccepted.has(account.email + "|" + i.organization));
     if (first.length) {
       for (const invitation of first) {
-        if (session !== sessionEnds) break;
-        autoAccepted.add(invitation.organization);
+        if (session !== sessionEnds || myGen !== navGen) break;
+        autoAccepted.add(account.email + "|" + invitation.organization);
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
         if (result.ok) notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
       }
