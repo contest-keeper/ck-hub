@@ -3126,20 +3126,39 @@ button.ck-card[data-active="true"] {
   }
 }
 
-/* People: the member's button sits in its own column beside the role, not as a bar under the row.
+/* People: the row's buttons sit in its own column beside the role, not as a bar under the row.
    Only the button that asks "are you sure?" is solid red; the confirmation spans the row. */
-#members > .ck-row {
+#members > .ck-row,
+#invitations > .ck-row {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
-#members > .ck-row > .ck-btn {
+#members > .ck-row > .ck-btn,
+#invitations > .ck-row > .ck-btn {
   justify-self: end;
 }
-#members > .ck-row > .ck-btn--danger {
+#members > .ck-row > .ck-btn--danger,
+#invitations > .ck-row > .ck-btn--danger {
   background: var(--k-face);
   color: var(--k-danger);
 }
 #members > .ck-row > .cmd-confirm {
   grid-column: 1 / -1;
+}
+/* On a phone the address takes the whole first line and the role and buttons go below it, so they never cover it. */
+@media (max-width: 520px) {
+  #members > .ck-row > div:first-child,
+  #invitations > .ck-row > div:first-child {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 360px) {
+  #invitations > .ck-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #invitations > .ck-row > .ck-btn {
+    justify-self: start;
+  }
 }
 /* A button that follows a message is as wide as its label, not the whole page. */
 #image-download-retry {
