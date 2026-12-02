@@ -1843,6 +1843,7 @@ let myEmail = null;
 let noticeTimer = null;
 let confirmingMember = null;
 let confirmingRole = null;
+let changingRole = null;
 let peopleData = null;
 
 async function call(method, path, body) {
@@ -1956,29 +1957,40 @@ function drawPeople(goto) {
       if (myRole === "owner") {
         const change = async (role) => {
           confirmingRole = null;
+          // One change at a time per member: two in flight could commit in the wrong order.
+          changingRole = member.user_id;
+          drawPeople();
           try {
             const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
-            if (!result.ok) say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
+            if (result.ok) say2("people-msg", "", true);
+            else say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
           } catch (error) {
             say2("people-msg", "The request could not be completed. Please try again.", false);
           }
+          changingRole = null;
           await refresh();
         };
         if (confirmingRole && confirmingRole.base === base && confirmingRole.id === member.user_id) {
           const role = confirmingRole.role;
           const ask = el("div", "cmd-confirm");
-          ask.appendChild(el("p", "bad", role === "owner" ? "Make " + member.email + " an owner?" : "Lower your own role to " + role + "? You cannot undo this yourself."));
+          const qId = "role-q-" + member.user_id;
+          const question = el("p", "bad", role === "owner" ? "Make " + member.email + " an owner?" : "Lower your own role to " + role + "? You cannot undo this yourself.");
+          question.id = qId;
+          ask.appendChild(question);
           const buttons = el("div", "cmd-bar");
-          buttons.appendChild(actionButton("Confirm", member.email, () => change(role), "r-yes-" + member.user_id));
+          const yes = actionButton("Confirm", member.email, () => change(role), "r-yes-" + member.user_id);
+          buttons.appendChild(yes);
           const no = el("button", "btn sm", "Cancel");
           no.type = "button";
           no.dataset.key = "people:r-no-" + member.user_id;
           no.addEventListener("click", () => { confirmingRole = null; drawPeople(); });
+          for (const b of [yes, no]) b.setAttribute("aria-describedby", qId);
           buttons.appendChild(no);
           ask.appendChild(buttons);
           row.appendChild(ask);
         } else {
           const pick = el("select");
+          pick.disabled = changingRole === member.user_id;
           pick.setAttribute("aria-label", "Role of " + member.email);
           for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
           pick.addEventListener("change", () => {
