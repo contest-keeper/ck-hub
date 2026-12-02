@@ -203,7 +203,7 @@ async fn a_report_is_queued_only_when_the_hub_cannot_take_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&body).contains("Keeper Hub is down"));
+    assert!(String::from_utf8_lossy(&body).contains("Keeper Hub is unavailable"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

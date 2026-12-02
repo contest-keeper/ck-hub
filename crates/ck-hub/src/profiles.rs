@@ -59,14 +59,14 @@ fn check_id(id: &str) -> Result<(), ProfileError> {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(ProfileError::Invalid(format!(
-            "a profile id is 1 to {MAX_ID_LENGTH} letters, digits, - or _"
+            "A profile ID must be 1 to {MAX_ID_LENGTH} characters: letters, digits, - or _."
         )));
     }
     Ok(())
 }
 
 fn check_wallpaper_name(name: &str) -> Result<&'static str, ProfileError> {
-    let invalid = |why: &str| Err(ProfileError::Invalid(format!("the wallpaper name {why}")));
+    let invalid = |why: &str| Err(ProfileError::Invalid(format!("The wallpaper name {why}.")));
     if name.is_empty() || name.len() > MAX_WALLPAPER_NAME_LENGTH {
         return invalid("is empty or too long");
     }
@@ -106,13 +106,13 @@ impl Hub {
         let name = input.name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME_LENGTH {
             return Err(ProfileError::Invalid(format!(
-                "a profile name is 1 to {MAX_NAME_LENGTH} characters"
+                "A profile name must be 1 to {MAX_NAME_LENGTH} characters."
             )));
         }
         let size = serde_json::to_vec(&input.settings).map_or(usize::MAX, |bytes| bytes.len());
         if size > MAX_SETTINGS_BYTES {
             return Err(ProfileError::TooLarge(format!(
-                "the settings are over {} KiB",
+                "The settings exceed {} KiB.",
                 MAX_SETTINGS_BYTES / 1024
             )));
         }
@@ -126,13 +126,16 @@ impl Hub {
                 }
                 let data = STANDARD
                     .decode(picture.data_base64.as_bytes())
-                    .map_err(|_| ProfileError::Invalid("the wallpaper is not base64".to_owned()))?;
+                    .map_err(|_| {
+                        ProfileError::Invalid("The wallpaper is not valid base64.".to_owned())
+                    })?;
                 if data.len() > MAX_WALLPAPER_BYTES {
                     return Err(ProfileError::TooLarge(wallpaper_too_large()));
                 }
                 if !looks_like(kind, &data) {
                     return Err(ProfileError::Invalid(
-                        "the wallpaper is not the kind of picture its name says".to_owned(),
+                        "The content of the wallpaper does not match the picture type in its name."
+                            .to_owned(),
                     ));
                 }
                 Some(Wallpaper {
@@ -195,11 +198,13 @@ impl Hub {
             .map_err(|e| unavailable(&e))?
             .is_none()
         {
-            return Err(ProfileError::Invalid("there is no such profile".to_owned()));
+            return Err(ProfileError::Invalid(
+                "The profile was not found.".to_owned(),
+            ));
         }
         if !settings.is_object() {
             return Err(ProfileError::Invalid(
-                "the settings are not an object".to_owned(),
+                "The settings must be an object.".to_owned(),
             ));
         }
         // Forge checks these before it uploads; an edit made here must not get past that.
@@ -313,7 +318,7 @@ fn wifi_of(
 
 fn wallpaper_too_large() -> String {
     format!(
-        "the wallpaper is over {} MB",
+        "The wallpaper exceeds {} MB.",
         MAX_WALLPAPER_BYTES / (1024 * 1024)
     )
 }

@@ -1183,7 +1183,7 @@ fn problem_warning(problems: usize) -> Option<String> {
 
 fn trust_warning(trust: Option<ck_protocol::ConfigTrust>) -> Option<String> {
     (trust == Some(ck_protocol::ConfigTrust::Rejected)).then(|| {
-        "Settings refused: this stick refused a settings file the Hub did not sign (edited, unsigned or made for another stick) and kept its earlier settings.".to_owned()
+        "Settings refused: this stick refused a settings file that the Hub did not sign (edited, unsigned or created for another stick) and kept its previous settings.".to_owned()
     })
 }
 
@@ -1234,7 +1234,7 @@ fn two_places_warning(spans: &[BootSpan]) -> Option<String> {
             .any(|b| a.first_seen < b.last_seen && b.first_seen < a.last_seen)
     });
     overlapping.then(|| {
-        "two machines are sending heartbeats as this stick at the same time: its credential is in use in two places"
+        "Possible copy: two machines are sending heartbeats as this stick at the same time. Its credential is in use in two places."
             .to_owned()
     })
 }
@@ -1258,13 +1258,13 @@ fn warnings(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
 /// What is wrong with `event` when `previous` is the closest earlier event kept of its boot.
 fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str> {
     match previous {
-        Some(last) if event.seq > last.seq + 1 => Some("an event is missing before this one"),
+        Some(last) if event.seq > last.seq + 1 => Some("An event is missing before this one."),
         Some(last) if event.prev_hash != ck_crypto::sha256_hex(&last.canonical_bytes()) => {
-            Some("this event does not follow the one before it")
+            Some("This event does not follow the previous one.")
         }
         // The first event of a boot, or the first the Hub has seen after it restarted.
         None if event.seq == 1 && event.prev_hash == FIRST_PREV_HASH => None,
-        None if event.seq == 1 => Some("the first event of a boot names a previous one"),
+        None if event.seq == 1 => Some("The first event of a start-up refers to a previous event."),
         None => Some("the Hub has no earlier events of this boot"),
         Some(_) => None,
     }
@@ -1319,7 +1319,7 @@ fn outage_note(stored: &[StoredEvent]) -> Option<String> {
         format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
     };
     Some(format!(
-        "Keeper Hub was down: {} reports from this stick, sent between {} and {} UTC, arrived afterwards",
+        "Keeper Hub was unavailable. {} reports from this stick, sent between {} and {} UTC, arrived afterwards.",
         queued.len(),
         clock(first),
         clock(last)

@@ -51,7 +51,7 @@ pub(super) async fn retire_credential_of(hub: Arc<Hub>, access: Access, id: Stri
     .await;
     match retired {
         Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Ok(false)) => denied((StatusCode::NOT_FOUND, "no such stick")),
+        Ok(Ok(false)) => denied((StatusCode::NOT_FOUND, "The stick was not found.")),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -83,7 +83,11 @@ pub(super) async fn archive_stick(
         .map(|request| request.days)
         .filter(|days| ARCHIVE_DAYS.contains(days))
     else {
-        return (StatusCode::BAD_REQUEST, "days must be 7 or 30").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            "The number of days must be 7 or 30.",
+        )
+            .into_response();
     };
     stick_change(
         tokio::task::spawn_blocking(move || {
@@ -92,7 +96,7 @@ pub(super) async fn archive_stick(
             })
         })
         .await,
-        "no such stick",
+        "The stick was not found.",
     )
 }
 
@@ -109,7 +113,7 @@ pub(super) async fn restore_stick(
                 })
             })
             .await,
-            "no such archived stick",
+            "The archived stick was not found.",
         ),
         Err(reason) => denied(reason),
     }
@@ -129,7 +133,7 @@ pub(super) async fn delete_stick(
                 })
             })
             .await,
-            "no such archived stick",
+            "The archived stick was not found.",
         ),
         Err(reason) => denied(reason),
     }
@@ -183,7 +187,7 @@ pub(super) async fn network_of(
 pub(super) async fn show_network(hub: Arc<Hub>, access: Access, id: String) -> Response {
     match tokio::task::spawn_blocking(move || hub.network_of(&access.organization.id, &id)).await {
         Ok(Ok(Some(view))) => Json(view).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -223,7 +227,7 @@ pub(super) async fn contest_submissions_of(
                 .as_deref()
                 .map_or(Some(JudgeKind::Codeforces), JudgeKind::from_key);
             let (Ok(contest), Some(kind)) = (contest.parse::<u64>(), kind) else {
-                return (StatusCode::NOT_FOUND, "there is no such contest").into_response();
+                return (StatusCode::NOT_FOUND, "The contest was not found.").into_response();
             };
             match tokio::task::spawn_blocking(move || {
                 hub.contest_submissions(&access.organization.id, kind, contest)
@@ -247,7 +251,7 @@ pub(super) async fn show_submissions(hub: Arc<Hub>, access: Access, id: String) 
         .await
     {
         Ok(Ok(Some(view))) => Json(view).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "there is no such stick").into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -260,8 +264,9 @@ pub(super) async fn show_submissions(hub: Arc<Hub>, access: Access, id: String) 
 /// instead of by an untagged type, so a mistake is reported with the name of the wrong field.
 pub(super) fn read_sticks(body: &[u8]) -> Result<Vec<NewStick>, String> {
     let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| format!("the request is not valid JSON: {e}"))?;
-    let invalid = |e: serde_json::Error| format!("the request is not a stick or a registry: {e}");
+        serde_json::from_slice(body).map_err(|e| format!("The request is not valid JSON: {e}"))?;
+    let invalid =
+        |e: serde_json::Error| format!("The request does not describe a stick or a registry: {e}");
     match value.get("sticks") {
         Some(list) => serde_json::from_value(list.clone()).map_err(invalid),
         None => serde_json::from_value(value)

@@ -13,7 +13,7 @@ pub(super) const MAX_PROFILE_BODY_BYTES: usize =
 pub(super) fn no_such_profile() -> Response {
     (
         StatusCode::NOT_FOUND,
-        Json(json!({ "error": "no such profile" })),
+        Json(json!({ "error": "The profile was not found." })),
     )
         .into_response()
 }
@@ -102,7 +102,7 @@ pub(super) async fn save_profile(
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("the request is not a profile: {e}") })),
+                Json(json!({ "error": format!("The request does not contain a valid profile: {e}") })),
             )
                 .into_response();
         }
@@ -264,7 +264,7 @@ pub(super) async fn edit_profile_in(
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("the request is not a profile edit: {e}") })),
+                Json(json!({ "error": format!("The request does not contain a valid profile change: {e}") })),
             )
                 .into_response();
         }

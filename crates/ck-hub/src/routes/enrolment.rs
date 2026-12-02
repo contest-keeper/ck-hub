@@ -134,10 +134,13 @@ pub(super) async fn sign(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
     let refuse =
         |status: StatusCode, why: &str| (status, Json(json!({ "error": why }))).into_response();
     let Ok(request) = serde_json::from_slice::<SignBody>(&body) else {
-        return refuse(StatusCode::BAD_REQUEST, "the request cannot be read");
+        return refuse(StatusCode::BAD_REQUEST, "The request could not be read.");
     };
     let Ok(config) = base64::engine::general_purpose::STANDARD.decode(request.config.trim()) else {
-        return refuse(StatusCode::BAD_REQUEST, "the settings must be base64");
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "The settings must be encoded in base64.",
+        );
     };
     let result = tokio::task::spawn_blocking(move || {
         hub.sign_stick_settings(&access.organization.id, &access.account, &config)
@@ -184,10 +187,10 @@ pub(super) async fn config_hash_in(
 
 pub(super) async fn record_config(hub: Arc<Hub>, access: Access, body: Bytes) -> Response {
     let Ok(note) = serde_json::from_slice::<ConfigHashBody>(&body) else {
-        return (StatusCode::BAD_REQUEST, "the request cannot be read").into_response();
+        return (StatusCode::BAD_REQUEST, "The request could not be read.").into_response();
     };
     let Ok(stick) = ck_protocol::StickId::parse(&note.stick_id) else {
-        return (StatusCode::BAD_REQUEST, "the stick id is not valid").into_response();
+        return (StatusCode::BAD_REQUEST, "The stick ID is not valid.").into_response();
     };
     let result = tokio::task::spawn_blocking(move || {
         hub.record_config_hash(&access.organization.id, &stick, &note.sha256)
@@ -202,10 +205,10 @@ pub(super) async fn record_config(hub: Arc<Hub>, access: Access, body: Bytes) ->
 
 pub(super) async fn record_write(hub: Arc<Hub>, access: Access, body: Bytes) -> Response {
     let Ok(write) = serde_json::from_slice::<HardwareWriteBody>(&body) else {
-        return (StatusCode::BAD_REQUEST, "the request cannot be read").into_response();
+        return (StatusCode::BAD_REQUEST, "The request could not be read.").into_response();
     };
     let Ok(stick) = ck_protocol::StickId::parse(&write.stick_id) else {
-        return (StatusCode::BAD_REQUEST, "the stick id is not valid").into_response();
+        return (StatusCode::BAD_REQUEST, "The stick ID is not valid.").into_response();
     };
     let result = tokio::task::spawn_blocking(move || {
         let count = hub.record_stick_write(&access.organization.id, &write.hardware, &stick)?;
@@ -234,7 +237,7 @@ pub(super) async fn mint(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
             Err(error) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": format!("the request cannot be read: {error}") })),
+                    Json(json!({ "error": format!("The request could not be read: {error}") })),
                 )
                     .into_response();
             }
@@ -245,7 +248,7 @@ pub(super) async fn mint(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
             Ok(id) => Some(id),
             Err(_) => {
                 return enrol_refusal(EnrolError::BadRequest(
-                    "the stick id is not valid".to_owned(),
+                    "The stick ID is not valid.".to_owned(),
                 ));
             }
         },
@@ -307,7 +310,7 @@ pub(super) async fn enrol(
     let Ok(body) = serde_json::from_slice::<EnrolBody>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "the request must be {\"code\": \"...\"}" })),
+            Json(json!({ "error": "The request must be {\"code\": \"...\"}." })),
         )
             .into_response();
     };
@@ -343,7 +346,7 @@ pub(super) async fn claim_enrolment(
     }
     let Ok(body) = serde_json::from_slice::<ClaimEnrolmentBody>(&body) else {
         return enrol_refusal(EnrolError::BadRequest(
-            "the request must contain code, stick_id and token".to_owned(),
+            "The request must contain code, stick_id and token.".to_owned(),
         ));
     };
     let counted = Arc::clone(&hub);

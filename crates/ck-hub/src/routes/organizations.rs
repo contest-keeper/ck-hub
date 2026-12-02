@@ -27,7 +27,7 @@ pub(super) fn member_denied(error: &MemberError) -> Response {
         MemberError::NotFound => denied(denied_for(&AccessError::NotFound)),
         MemberError::LastOwner => error_text(
             StatusCode::CONFLICT,
-            "an organization keeps at least one owner",
+            "An organization must keep at least one owner.",
         ),
         MemberError::Unavailable => denied(denied_for(&AccessError::Unavailable)),
     }
@@ -40,7 +40,7 @@ pub(super) async fn invite(
     Json(body): Json<InviteBody>,
 ) -> Response {
     let Some(role) = Role::parse(&body.role) else {
-        return bad_request("the role must be owner, admin or viewer");
+        return bad_request("The role must be owner, admin or viewer.");
     };
     let result = with_session(hub, &headers, move |hub, token| {
         hub.invite(token, &slug, &body.email, role)
@@ -50,7 +50,7 @@ pub(super) async fn invite(
         Err(reason) => denied(reason),
         Ok(Ok(())) => accepted_mail("invitation sent"),
         Ok(Err(InviteError::NoMail)) => no_mail(),
-        Ok(Err(InviteError::BadEmail)) => bad_request("that is not an email address"),
+        Ok(Err(InviteError::BadEmail)) => bad_request("Please enter a valid email address."),
         Ok(Err(InviteError::Unauthorized)) => denied(denied_for(&AccessError::Unauthorized)),
         Ok(Err(InviteError::Forbidden)) => denied(denied_for(&AccessError::Forbidden)),
         Ok(Err(InviteError::NotFound)) => denied(denied_for(&AccessError::NotFound)),
@@ -177,7 +177,7 @@ fn accepted(result: Result<Result<Membership, AcceptError>, Denied>) -> Response
         Ok(Err(AcceptError::Unauthorized)) => denied(denied_for(&AccessError::Unauthorized)),
         Ok(Err(AcceptError::WrongAccount)) => error_text(
             StatusCode::FORBIDDEN,
-            "this invitation is for another account: log in with the address it was sent to",
+            "This invitation is for another account. Please log in with the address it was sent to.",
         ),
         Ok(Err(AcceptError::Invalid)) => bad_link(),
         Ok(Err(AcceptError::Unavailable)) => denied(denied_for(&AccessError::Unavailable)),
@@ -190,13 +190,13 @@ pub(super) fn staff_denied(error: &StaffError) -> Response {
         StaffError::Unauthorized => denied(denied_for(&AccessError::Unauthorized)),
         StaffError::Forbidden => StatusCode::NOT_FOUND.into_response(),
         StaffError::NoMail => no_mail(),
-        StaffError::BadEmail => bad_request("that is not an email address"),
+        StaffError::BadEmail => bad_request("Please enter a valid email address."),
         StaffError::BadSlug => bad_request(
-            "the slug must be lowercase letters, digits and hyphens, and the name must not be empty",
+            "The short name may contain only lowercase letters, digits and hyphens, and the display name must not be empty.",
         ),
         StaffError::SlugTaken => error_text(
             StatusCode::CONFLICT,
-            "an organization with that slug exists",
+            "An organization with this short name already exists.",
         ),
         StaffError::Unavailable => denied(denied_for(&AccessError::Unavailable)),
     }
@@ -213,7 +213,7 @@ pub(super) async fn staff_create_organization(
     .await;
     match result {
         Err(reason) => denied(reason),
-        Ok(Ok(_)) => accepted_mail("the organization was made and its owner invited"),
+        Ok(Ok(_)) => accepted_mail("The organization has been created and its owner invited."),
         Ok(Err(error)) => staff_denied(&error),
     }
 }

@@ -275,14 +275,14 @@ fn render(up: bool, hours: &[(OffsetDateTime, &'static str)]) -> String {
     let (class, headline) = if up && troubled {
         (
             "delayed",
-            "Keeper Hub answers now, but had problems in the last two hours",
+            "Keeper Hub is responding now, but experienced problems during the last two hours",
         )
     } else if up {
-        ("ok", "Keeper Hub is working")
+        ("ok", "Keeper Hub is operating normally")
     } else {
         (
             "outage",
-            "Keeper Hub is down. Reports from sticks are being queued.",
+            "Keeper Hub is unavailable. Reports from sticks are being queued.",
         )
     };
     let mut days = String::new();
@@ -293,7 +293,7 @@ fn render(up: bool, hours: &[(OffsetDateTime, &'static str)]) -> String {
             let hour = at.hour();
             let words = match *state {
                 "ok" => "working",
-                "delayed" => "Hub down or slow",
+                "delayed" => "Hub unavailable or slow",
                 "outage" => "reports refused",
                 _ => "nothing sent",
             };
@@ -348,8 +348,8 @@ mod tests {
             .collect();
         assert_eq!(latest, ["ok", "idle", "delayed"]);
         assert!(render(false, &status.shown(now)).contains("class=\"delayed\""));
-        assert!(render(true, &status.shown(now)).contains("Keeper Hub is working"));
+        assert!(render(true, &status.shown(now)).contains("Keeper Hub is operating normally"));
         status.count(now, Outcome::Refused);
-        assert!(render(true, &status.shown(now)).contains("had problems"));
+        assert!(render(true, &status.shown(now)).contains("experienced problems"));
     }
 }

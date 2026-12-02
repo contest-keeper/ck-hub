@@ -122,8 +122,8 @@ impl Hub {
                 to: email.to_owned(),
                 subject: format!("You are already in {}", access.organization.name),
                 body: format!(
-                    "Someone invited this address to {} on Keeper Hub, but you are already in it. \
-                     Log in at {}/.",
+                    "Someone invited this address to {} on Keeper Hub, but it is already a \
+                     member. Please log in at {}/.",
                     access.organization.name,
                     self.base_url()
                 ),
@@ -425,9 +425,9 @@ impl Hub {
             to: owner_email.to_owned(),
             subject: format!("Join {} on Keeper Hub", organization.name),
             body: format!(
-                "You were invited to be the owner of {} on Keeper Hub. Open the link while \
-                 logged in with this address (make an account first if you have none). It works \
-                 once, for {} days.\n\n{}/#invite={token}\n",
+                "You have been invited to be the owner of {} on Keeper Hub. Please open the link \
+                 while logged in with this address (create an account first if you do not have \
+                 one). The link can be used once and is valid for {} days.\n\n{}/#invite={token}\n",
                 organization.name,
                 INVITATION_LIFETIME_DAYS,
                 self.base_url()
