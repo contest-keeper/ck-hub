@@ -2103,6 +2103,8 @@ async function refresh() {
     if (myGen !== navGen) return;
     if (me.status === 401) {
       refreshFailed = false;
+      // The next account to sign in gets its own first automatic attempt.
+      autoAccepted.clear();
       drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
