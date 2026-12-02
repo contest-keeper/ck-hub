@@ -3152,6 +3152,14 @@ button.ck-card[data-active="true"] {
     overflow-wrap: anywhere;
   }
 }
+@media (max-width: 360px) {
+  #invitations > .ck-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #invitations > .ck-row > .ck-btn {
+    justify-self: start;
+  }
+}
 /* A button that follows a message is as wide as its label, not the whole page. */
 #image-download-retry {
   align-self: flex-start;
