@@ -196,7 +196,7 @@ impl Hub {
             .take_invitation(&hash, now)
             .map_err(store_failed)?
             .ok_or(AcceptError::Invalid)?;
-        self.join(&account, &invitation)
+        self.join(&account, &invitation, &hash)
     }
 
     /// The open invitations for the account's address, each with its organization. Every login
@@ -259,17 +259,37 @@ impl Hub {
         {
             return Err(AcceptError::Invalid);
         }
-        self.join(&account, &invitation)
+        // No link token is at hand here, so a restored invitation gets a new one nobody has.
+        let hash = token_hash(ck_crypto::generate_stick_token().expose());
+        self.join(&account, &invitation, &hash)
     }
 
-    fn join(&self, account: &Account, invitation: &Invitation) -> Result<Membership, AcceptError> {
+    fn join(
+        &self,
+        account: &Account,
+        invitation: &Invitation,
+        hash: &str,
+    ) -> Result<Membership, AcceptError> {
         // Already a member is fine: the invitation is used up and the role stays as it is.
-        self.store
-            .add_member(&invitation.organization_id, &account.id, invitation.role)
-            .map_err(|error| {
+        if let Err(error) =
+            self.store
+                .add_member(&invitation.organization_id, &account.id, invitation.role)
+        {
+            failed(&error);
+            // The invitation is already used up; without it a retry is refused and a first owner
+            // would never get in. Put it back (best effort) so the person can try again.
+            if let Err(error) = self.store.put_invitation(
+                &invitation.organization_id,
+                &invitation.email,
+                invitation.role,
+                hash,
+                invitation.invited_by.as_deref(),
+                invitation.expires_at,
+            ) {
                 failed(&error);
-                AcceptError::Unavailable
-            })?;
+            }
+            return Err(AcceptError::Unavailable);
+        }
         let what = "accepted an invitation".to_owned();
         self.note(&invitation.organization_id, &account.email, what, None);
         self.organizations_of(account)
