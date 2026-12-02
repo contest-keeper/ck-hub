@@ -1843,7 +1843,7 @@ let myEmail = null;
 let noticeTimer = null;
 let confirmingMember = null;
 let confirmingRole = null;
-let changingRole = null;
+const changingRole = new Set();
 let peopleData = null;
 
 async function call(method, path, body) {
@@ -1958,7 +1958,8 @@ function drawPeople(goto) {
         const change = async (role) => {
           confirmingRole = null;
           // One change at a time per member: two in flight could commit in the wrong order.
-          changingRole = member.user_id;
+          const key = base + "/" + member.user_id;
+          changingRole.add(key);
           drawPeople();
           try {
             const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
@@ -1967,7 +1968,7 @@ function drawPeople(goto) {
           } catch (error) {
             say2("people-msg", "The request could not be completed. Please try again.", false);
           }
-          changingRole = null;
+          changingRole.delete(key);
           await refresh();
         };
         if (confirmingRole && confirmingRole.base === base && confirmingRole.id === member.user_id) {
@@ -1990,7 +1991,7 @@ function drawPeople(goto) {
           row.appendChild(ask);
         } else {
           const pick = el("select");
-          pick.disabled = changingRole === member.user_id;
+          pick.disabled = changingRole.has(base + "/" + member.user_id);
           pick.setAttribute("aria-label", "Role of " + member.email);
           for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
           pick.addEventListener("change", () => {
