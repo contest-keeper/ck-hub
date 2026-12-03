@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
 
-use crate::judge::{EventKey, JudgeSubmission, SubmitEvent, without_ranking_repeats};
+use crate::judge::{EventKey, JudgeSubmission, RoundWindow, SubmitEvent, without_ranking_repeats};
 use crate::matcher::{Verdict, match_submissions};
 use crate::submissions::WINDOW;
 
@@ -19,6 +19,8 @@ pub struct ContestView {
     pub contest_id: u64,
     /// Where the judge's pages are; the Hub sets it, the page builds its links from it.
     pub site: &'static str,
+    /// When the judge says the round starts and ends; `None` when it did not say.
+    pub round: Option<RoundWindow>,
     /// Newest first.
     pub submissions: Vec<ContestRow>,
     pub matched: usize,
@@ -114,6 +116,7 @@ pub(crate) fn view(
     ContestView {
         contest_id,
         site: "",
+        round: None,
         matched: rows.iter().filter(|row| row.stick_id.is_some()).count(),
         suspect: rows.iter().filter(|row| row.suspect).count(),
         submissions: rows,

@@ -17,6 +17,30 @@ pub struct JudgeSubmission {
     pub submitted_at: OffsetDateTime,
 }
 
+/// When a judge's contest runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct RoundWindow {
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+}
+
+impl RoundWindow {
+    /// `None` when the judge's numbers do not make a window: a start or length out of range, or a
+    /// length that is not positive.
+    #[must_use]
+    pub fn from_seconds(start: i64, length: i64) -> Option<Self> {
+        if length <= 0 {
+            return None;
+        }
+        Some(Self {
+            start: OffsetDateTime::from_unix_timestamp(start).ok()?,
+            end: OffsetDateTime::from_unix_timestamp(start.checked_add(length)?).ok()?,
+        })
+    }
+}
+
 /// How far apart the two `VJudge` lists may put one submission.
 const SAME_ROW: time::Duration = time::Duration::seconds(2);
 
