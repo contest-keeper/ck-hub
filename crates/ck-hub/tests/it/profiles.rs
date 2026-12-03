@@ -515,12 +515,11 @@ async fn without_a_key_the_hub_keeps_no_wifi_password() {
 #[tokio::test]
 async fn contests_are_kept_per_organization_and_only_admins_change_them() {
     let s = setup().await;
-    let rounds =
-        json!([{ "judge": "codeforces", "round_id": 1234 }, { "judge": "vjudge", "round_id": 9 }]);
+    let rounds = json!([{ "judge": "codeforces", "round_id": 1234 }]);
     let url = "/api/v1/orgs/one/contests/RCPC%202026";
     let body = json!({ "default_profile_id": "p-1", "rounds": rounds });
 
-    // A profile that does not exist is refused; so are repeats and an unknown judge.
+    // A profile that does not exist is refused; so are a second round and an unknown judge.
     let put_as = |cookie: &str, body: Value| {
         let cookie = cookie.to_owned();
         let app = s.app.clone();
@@ -531,8 +530,9 @@ async fn contests_are_kept_per_organization_and_only_admins_change_them() {
         StatusCode::BAD_REQUEST
     );
     put(&s, &s.ana, "p-1", profile("RCPC", Value::Null)).await;
-    let twice = json!({ "default_profile_id": null, "rounds": [rounds[0], rounds[0]] });
-    assert_eq!(put_as(&s.ana, twice).await.status, StatusCode::BAD_REQUEST);
+    let two = json!({ "default_profile_id": null,
+        "rounds": [rounds[0], { "judge": "vjudge", "round_id": 9 }] });
+    assert_eq!(put_as(&s.ana, two).await.status, StatusCode::BAD_REQUEST);
     let unknown =
         json!({ "default_profile_id": null, "rounds": [{ "judge": "atcoder", "round_id": 1 }] });
     assert_eq!(

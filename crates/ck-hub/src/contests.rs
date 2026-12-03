@@ -1,12 +1,11 @@
 //! Contests of an organization (e.g. RCPC): the profile their sticks start from and the judge
-//! rounds they follow. The Hub keeps and shows them; Keeper Forge reads the profile when it writes
+//! round they follow. The Hub keeps and shows them; Keeper Forge reads the profile when it writes
 //! a stick.
 
 use crate::hub::Hub;
 use crate::store::{Contest, Round, StoreError};
 
 const MAX_NAME_LENGTH: usize = 200;
-const MAX_ROUNDS: usize = 50;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContestError {
@@ -38,14 +37,11 @@ impl Hub {
                 "a contest name is 1 to {MAX_NAME_LENGTH} characters of plain text without spaces around it"
             )));
         }
-        // Each round starts a poll of a judge, so the list is bounded and has no repeats.
-        let mut unique = rounds.clone();
-        unique.sort_by_key(|r| (r.judge.key(), r.round_id));
-        unique.dedup();
-        if rounds.len() > MAX_ROUNDS || unique.len() != rounds.len() {
-            return Err(ContestError::Invalid(format!(
-                "a contest has at most {MAX_ROUNDS} rounds, each once"
-            )));
+        // Only saving is limited: a contest stored with more rounds is still read and followed.
+        if rounds.len() > 1 {
+            return Err(ContestError::Invalid(
+                "a contest has at most one round".to_owned(),
+            ));
         }
         if let Some(id) = &default_profile_id
             && self
