@@ -129,3 +129,87 @@ pub(super) async fn queue_command(
         Err(_) => unavailable(),
     }
 }
+
+pub(super) async fn thread_of(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    match tokio::task::spawn_blocking(move || hub.thread_of_stick(&access.organization.id, &id))
+        .await
+    {
+        Ok(Ok(Some(list))) => Json(list).into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The stick was not found." })),
+        )
+            .into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct NewMessageBody {
+    text: String,
+    stick_ids: Vec<String>,
+}
+
+pub(super) async fn send_messages_in(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let refuse =
+        |status: StatusCode, why: String| (status, Json(json!({ "error": why }))).into_response();
+    let body: NewMessageBody = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(error) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                format!("The message could not be read: {error}"),
+            );
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let sent = hub.send_message(
+            &access.organization.id,
+            &access.account,
+            &body.stick_ids,
+            &body.text,
+        )?;
+        // How many, never the text: a message does not belong in the log.
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            format!("sent a message to {} sticks", sent.sent),
+            None,
+        );
+        Ok(sent)
+    })
+    .await;
+    match result {
+        Ok(Ok(sent)) => Json(sent).into_response(),
+        Ok(Err(CommandError::BadRequest(why))) => refuse(StatusCode::BAD_REQUEST, why),
+        Ok(Err(error @ CommandError::RateLimited)) => {
+            refuse(StatusCode::TOO_MANY_REQUESTS, error.to_string())
+        }
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}

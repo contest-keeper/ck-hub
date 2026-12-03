@@ -128,6 +128,9 @@ pub struct StickView {
     pub current_user: Option<String>,
     /// The team name typed on the stick, when it sent one.
     pub reported_team: Option<String>,
+    /// When the contestant last wrote to the organizers; the page marks a thread unread by it.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_message_at: Option<OffsetDateTime>,
     /// What the stick's proxy carried, and how much of it was refused as a site not allowed.
     pub network_requests: usize,
     pub blocked_requests: usize,
@@ -1058,6 +1061,7 @@ impl Hub {
                 last_event_at: stored.last().map(|s| s.received_at),
                 current_user: users_of_boot(&stored, boot.as_deref()).pop(),
                 reported_team: reported_team(&stored),
+                last_message_at: last_message_at(&stored),
                 network_requests,
                 blocked_requests,
                 submissions: stored.iter().filter(|s| taken(s)).count(),
@@ -1172,6 +1176,19 @@ fn reported_team(stored: &[StoredEvent]) -> Option<String> {
             let name: TeamName = serde_json::from_value(s.event.payload.clone()).ok()?;
             name.is_valid().then_some(name.team)
         })
+}
+
+/// When the stick last sent a message that passes the protocol's check.
+fn last_message_at(stored: &[StoredEvent]) -> Option<OffsetDateTime> {
+    stored
+        .iter()
+        .rev()
+        .find(|s| {
+            s.event.kind == EventKind::Message
+                && serde_json::from_value::<StickMessage>(s.event.payload.clone())
+                    .is_ok_and(|m| m.is_valid())
+        })
+        .map(|s| s.received_at)
 }
 
 /// A submission the judge took. One the stick saw refused, for example while the site asked for a

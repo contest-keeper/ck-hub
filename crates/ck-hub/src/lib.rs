@@ -24,6 +24,7 @@ mod invite;
 mod judge;
 mod mail;
 mod matcher;
+mod messages;
 mod network;
 mod profiles;
 mod recordings;
@@ -80,6 +81,7 @@ pub use invite::{AcceptError, INVITATION_LIFETIME_DAYS, InviteError, MemberError
 pub use judge::{EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
 pub use mail::{ConsoleMailer, Mail, MailError, Mailer, MemoryMailer, token_after};
 pub use matcher::{Verdict, match_submissions};
+pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
 pub use profiles::{
     MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
 };

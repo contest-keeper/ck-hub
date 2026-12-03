@@ -1073,8 +1073,191 @@ function keepFocus(draw, goto) {
   if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
 }
 
+// Messages: one thread per stick. The page learns of a new message with the list of sticks, a
+// heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
+const threads = new Map();
+const msg = { open: null, picked: new Set(), query: "", to: "stick", text: "", busy: false, note: "", bad: false };
+const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
+let seenFallback = {};
+
+function seenMessages() {
+  try { return JSON.parse(localStorage.getItem(seenKey())) || seenFallback; } catch (error) { return seenFallback; }
+}
+
+function markSeen(stick) {
+  if (!stick.last_message_at) return;
+  const seen = seenMessages();
+  if (seen[stick.stick_id] === stick.last_message_at) return;
+  seen[stick.stick_id] = stick.last_message_at;
+  seenFallback = seen;
+  try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (error) { /* kept until the page closes */ }
+}
+
+function unreadMessages(stick) {
+  if (!stick.last_message_at) return false;
+  const seen = seenMessages()[stick.stick_id];
+  return !seen || Date.parse(stick.last_message_at) > Date.parse(seen);
+}
+
+async function fetchThread(stick) {
+  const before = threads.get(stick.stick_id);
+  threads.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/messages", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  threads.set(stick.stick_id, { at: Date.now(), data, failed });
+  render();
+}
+
+async function sendMessage(ids) {
+  msg.busy = true;
+  render();
+  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: msg.text.trim(), stick_ids: ids });
+  msg.busy = false;
+  if (result.ok) {
+    const skipped = result.data.skipped.length;
+    msg.text = "";
+    msg.bad = skipped > 0;
+    msg.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
+      (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
+    threads.delete(msg.open);
+  } else {
+    msg.note = (result.data && result.data.error) || "The message could not be sent (HTTP " + result.status + ").";
+    msg.bad = true;
+  }
+  render();
+}
+
+function drawMessages() {
+  const active = sticks.filter((s) => !isInactive(s));
+  const unread = active.filter(unreadMessages).length;
+  const badge = document.getElementById("nav-msg-count");
+  badge.hidden = unread === 0;
+  badge.textContent = unread;
+  badge.setAttribute("aria-label", unread + " unread");
+  const box = document.getElementById("messages");
+  if (document.getElementById("view-messages").hidden) return;
+  box.replaceChildren();
+  const stick = active.find((s) => s.stick_id === msg.open) || null;
+  if (!stick) msg.open = null;
+  if (stick) markSeen(stick);
+
+  const side = el("div", "msg-side");
+  const search = el("input", "input");
+  search.type = "search";
+  search.value = msg.query;
+  search.dataset.key = "msg-search";
+  search.setAttribute("aria-label", "Search sticks");
+  search.placeholder = "Search";
+  search.addEventListener("input", () => { msg.query = search.value.trim().toLowerCase(); render(); });
+  side.appendChild(search);
+  const shown = active.filter((s) => !msg.query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(msg.query))
+    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  if (isAdmin()) {
+    const all = el("label", "check", " Select all");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = shown.length > 0 && shown.every((s) => msg.picked.has(s.stick_id));
+    check.dataset.key = "msg-all";
+    check.addEventListener("change", () => {
+      for (const s of shown) if (check.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id);
+      render();
+    });
+    all.prepend(check);
+    side.appendChild(all);
+  }
+  const list = el("div", "msg-list");
+  for (const s of shown) {
+    const row = el("div", "msg-row");
+    if (isAdmin()) {
+      const pick = el("input");
+      pick.type = "checkbox";
+      pick.checked = msg.picked.has(s.stick_id);
+      pick.dataset.key = "msg-check:" + s.stick_id;
+      pick.setAttribute("aria-label", "Select " + teamName(s));
+      pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id); render(); });
+      row.appendChild(pick);
+    }
+    const open = el("button", "msg-pick", teamName(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
+    open.type = "button";
+    open.dataset.key = "msg-open:" + s.stick_id;
+    if (s.stick_id === msg.open) open.setAttribute("aria-current", "true");
+    open.addEventListener("click", () => { msg.open = s.stick_id; msg.note = ""; msg.to = "stick"; render(); });
+    row.appendChild(open);
+    if (unreadMessages(s)) {
+      const dot = el("span", "msg-unread");
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "Unread");
+      row.appendChild(dot);
+    }
+    list.appendChild(row);
+  }
+  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  side.appendChild(list);
+  box.appendChild(side);
+
+  const main = el("div", "msg-main");
+  if (stick) {
+    const cached = threads.get(stick.stick_id);
+    if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
+    main.appendChild(el("h2", "", teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "")));
+    const log = el("div", "msg-thread");
+    log.setAttribute("role", "log");
+    log.setAttribute("aria-label", "Messages of " + teamName(stick));
+    if (!cached || !cached.data) {
+      log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
+    } else if (!cached.data.length) {
+      log.appendChild(el("p", "muted", "No messages yet."));
+    }
+    for (const item of cached && cached.data ? cached.data : []) {
+      const bubble = el("div", "msg-bubble" + (item.from === "organizer" ? " mine" : ""), item.text);
+      bubble.appendChild(el("small", "", [item.from === "organizer" ? item.by : "Contestant", new Date(item.at).toLocaleString(), item.state && item.state !== "done" ? item.state : ""].filter(Boolean).join(" · ")));
+      log.appendChild(bubble);
+    }
+    main.appendChild(log);
+  } else {
+    main.appendChild(el("p", "muted", "Please select a stick to read its messages."));
+  }
+  if (isAdmin()) {
+    const to = el("select", "input");
+    to.dataset.key = "msg-to";
+    to.setAttribute("aria-label", "Send to");
+    const choices = [["selected", "Selected sticks (" + msg.picked.size + ")"], ["all", "All sticks (" + active.length + ")"]];
+    if (stick) choices.unshift(["stick", teamName(stick)]);
+    if (!choices.some(([id]) => id === msg.to)) msg.to = choices[0][0];
+    for (const [id, label] of choices) to.appendChild(new Option(label, id, false, id === msg.to));
+    to.addEventListener("change", () => { msg.to = to.value; render(); });
+    const text = el("textarea");
+    text.maxLength = 500;
+    text.rows = 3;
+    text.value = msg.text;
+    text.dataset.key = "msg-text";
+    text.setAttribute("aria-label", "Message");
+    const ids = () => (msg.to === "stick" ? [msg.open] : msg.to === "all" ? active.map((s) => s.stick_id) : active.filter((s) => msg.picked.has(s.stick_id)).map((s) => s.stick_id));
+    const send = el("button", "btn pri", "Send");
+    send.type = "button";
+    send.dataset.key = "msg-send";
+    send.disabled = msg.busy || !msg.text.trim() || ids().length === 0;
+    text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim() || ids().length === 0; });
+    send.addEventListener("click", () => sendMessage(ids()));
+    main.appendChild(to);
+    main.appendChild(text);
+    main.appendChild(send);
+    if (msg.note) main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
+  } else {
+    main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
+  }
+  box.appendChild(main);
+}
+
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -1768,13 +1951,14 @@ function currentPage() {
   if (location.pathname === "/download/image") return "downloads";
   if (location.pathname === "/people") return "people";
   if (location.pathname === "/sticks") return "sticks";
+  if (location.pathname === "/messages") return "messages";
   if (location.pathname === "/contests") return "contests";
   if (location.pathname === "/profiles") return "profiles";
   return "overview";
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "messages", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -1785,7 +1969,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", messages: "Messages", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed shows its own name capitalised.
@@ -1980,12 +2164,12 @@ function show(next) {
   frame.classList.toggle("ck-frame--centered", !inApp);
   document.getElementById("login-center").hidden = next !== "login";
   document.getElementById("forge-center").hidden = next !== "forge";
-  for (const name of ["overview", "sticks", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
+  for (const name of ["overview", "sticks", "messages", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["messages", "nav-messages"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -2687,7 +2871,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/messages", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2973,7 +3157,7 @@ notifBtn.addEventListener("click", () => {
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
-const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
+const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
 function searchAll(text) {
   const q = text.trim().toLowerCase();
   if (!q) return [];

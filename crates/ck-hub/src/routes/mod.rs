@@ -51,7 +51,7 @@ use accounts::{
     password_reset_confirm, sign_up, verify_email,
 };
 use activity::{activity_in, delete_activity_in};
-use commands::{commands_of, one_command, send_command_in};
+use commands::{commands_of, one_command, send_command_in, send_messages_in, thread_of};
 use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
@@ -131,6 +131,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/forge/connect", get(page))
         .route("/code", get(page))
         .route("/sticks", get(page))
+        .route("/messages", get(page))
         .route("/contests", get(page))
         .route("/profiles", get(page))
         .route("/people", get(page))
@@ -180,6 +181,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/sticks/{id}/commands",
             get(commands_of).post(send_command_in),
         )
+        .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
+        .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))
         .route(
             "/api/v1/orgs/{slug}/commands/{command_id}",
             get(one_command),
