@@ -84,6 +84,20 @@ fn judge_doc_id(judge: &str, submission: &JudgeSubmission) -> String {
     }
 }
 
+/// Id `contestpw:<hex of the name>`: a document of its own, so saving the contest never replaces
+/// the password and creating it is what makes only one.
+#[derive(Serialize, Deserialize)]
+struct PasswordDoc {
+    id: String,
+    pk: String,
+    kind: String,
+    password: String,
+}
+
+fn contest_password_id(name: &str) -> String {
+    contest_doc_id(name).replacen("contest:", "contestpw:", 1)
+}
+
 fn profile_doc_id(id: &str) -> String {
     format!("prof:{id}")
 }
@@ -285,7 +299,33 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
+        self.delete_doc(organization, &contest_password_id(name))?;
         self.delete_doc(organization, &contest_doc_id(name))
+    }
+
+    pub(super) fn x_contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError> {
+        let id = contest_password_id(name);
+        for _ in 0..ATTEMPTS {
+            if let Some((doc, _)) = self.read::<PasswordDoc>(organization, &id)? {
+                return Ok(doc.password);
+            }
+            let doc = PasswordDoc {
+                id: id.clone(),
+                pk: organization.to_owned(),
+                kind: "contest_password".to_owned(),
+                password: fresh.to_owned(),
+            };
+            // The create fails when another reader got there first; theirs is read next round.
+            if self.create_doc(organization, &id, &doc)? {
+                return Ok(doc.password);
+            }
+        }
+        Err(failed("the contest password cannot be kept"))
     }
 
     pub(super) fn x_add_judge_submissions(

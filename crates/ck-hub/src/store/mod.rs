@@ -594,8 +594,17 @@ pub trait Store: Send + Sync {
     /// The organization's contests, by name.
     fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError>;
 
-    /// Returns whether there was such a contest.
+    /// Returns whether there was such a contest. Its admin password goes with it.
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError>;
+
+    /// The admin password of a contest's sticks: keeps `fresh` unless one is kept, and returns the
+    /// one kept. One step, so two readers at once cannot be told different passwords.
+    fn contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError>;
 
     /// Keeps an entry of the organization's activity log.
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;

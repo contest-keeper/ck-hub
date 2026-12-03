@@ -1346,6 +1346,30 @@ function drawProfiles() {
   }));
 }
 
+// The contests whose admin password is on screen.
+const shownPasswords = new Set();
+
+// The password of the `admin` account on the contest's sticks. The Hub sends it only to admins.
+function adminLogin(contest) {
+  const key = org + ":" + contest.name;
+  const shown = shownPasswords.has(key);
+  const row = el("div", "row");
+  row.append(el("span", "muted", "Stick admin: admin"), el("span", "mono", shown ? contest.admin_password : "•".repeat(8)));
+  const reveal = el("button", "btn sm", shown ? "Hide password" : "Show password");
+  reveal.type = "button";
+  reveal.dataset.key = "pw-show:" + key;
+  reveal.addEventListener("click", () => { if (shown) shownPasswords.delete(key); else shownPasswords.add(key); render(); });
+  const copy = el("button", "btn sm", "Copy password");
+  copy.type = "button";
+  copy.dataset.key = "pw-copy:" + key;
+  copy.addEventListener("click", () => {
+    const say = (text) => { document.getElementById("contest-msg").textContent = text; };
+    navigator.clipboard.writeText(contest.admin_password).then(() => say("The password was copied."), () => say("The password could not be copied. Please show it and type it."));
+  });
+  row.append(reveal, copy);
+  return row;
+}
+
 // The "Keep only this round" button that waits for its confirmation.
 let keepingRound = null;
 
@@ -1367,6 +1391,7 @@ function contestCard(contest) {
     head.appendChild(del);
   }
   card.appendChild(head);
+  if (contest.admin_password) card.appendChild(adminLogin(contest));
   const known = profiles.find((p) => p.id === contest.default_profile_id);
   if (isAdmin()) {
     const pick = el("select", "input");

@@ -944,9 +944,22 @@ fn contests_contract(store: &dyn Store) {
         "one per name, sorted without regard to case"
     );
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    let password = |org: &str, fresh: &str| store.contest_password(org, "Alpha", fresh);
+    assert_eq!(password(&one, "FIRST234").expect("write"), "FIRST234");
+    assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
+    assert_eq!(password(&two, "OTHER234").expect("write"), "OTHER234");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
     assert!(!store.delete_contest(&two, "Alpha").expect("write"));
     assert!(store.delete_contest(&one, "Alpha").expect("write"));
     assert!(!store.delete_contest(&one, "Alpha").expect("write"));
+    assert_eq!(
+        password(&one, "SECOND23").expect("write"),
+        "SECOND23",
+        "the password goes with its contest"
+    );
     assert_eq!(
         store.contests(&one).expect("read"),
         vec![contest("beta/2", None)]
