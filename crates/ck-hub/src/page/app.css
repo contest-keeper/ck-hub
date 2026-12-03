@@ -528,7 +528,8 @@ a.card b { font-size: 24px; }
 .ck-find-results { position: absolute; left: 0; right: 0; top: 100%; z-index: 50; }
 .ck-chrome-badge:not([hidden]) { display: inline-flex; }
 /* The stick details are a panel on the right, as in the design. */
-#detail-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 520px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: auto; }
+#detail-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 520px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; }
+#detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
 #site-dialog { width: min(460px, 94vw); }
 #media-dialog { max-width: min(96vw, 1100px); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
@@ -593,3 +594,7 @@ a.card b { font-size: 24px; }
 :root[data-look="classic"] .ck-crumbs [aria-current], :root[data-look="classic"] .ck-live { color: var(--k-desk-text); }
 
 #notif-menu { max-height: 70vh; overflow-y: auto; }
+
+/* One X, top right, closes a dialog (Esc too); the content leaves room for it. */
+.hub-dialog-x { position: absolute; top: 10px; right: 10px; z-index: 1; }
+.hub-dialog-x + * { padding-right: 36px; }

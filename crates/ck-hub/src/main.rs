@@ -120,7 +120,7 @@ struct ServeArgs {
     #[arg(long, env = "CK_INGRESS_SECRET", hide_env_values = true)]
     ingress_secret: Option<String>,
     /// The address people reach this Hub at, for the links in mail, such as
-    /// <https://hub.contestkeeper.com>
+    /// <https://hub.dev.contestkeeper.com>
     #[arg(long, env = "CK_PUBLIC_URL")]
     public_url: Option<String>,
 }

@@ -107,7 +107,6 @@
     <header class="ck-pagehead">
       <div class="ck-pagehead-text">
         <div class="ck-pagehead-title"><h1 class="ck-h1" id="page-title">Keeper Hub</h1><span class="ck-live" id="live" role="status" hidden><span class="ck-dot ck-dot--ok"></span><span id="live-text">Live</span></span></div>
-        <p class="ck-muted hub-measure" id="page-desc"></p>
       </div>
       <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="page-actions" hidden>
         <button class="ck-btn ck-btn--ghost" id="act-refresh" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
@@ -258,9 +257,9 @@
     </details>
   </section>
   </main>
-  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn" id="detail-close" type="button">Close</button></div></dialog>
-  <dialog class="ck-dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn" id="media-close" type="button">Close</button></div></dialog>
-  <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title">Help</h2><div id="help-body" class="ck-stack"></div></div><div class="ck-dialog-foot"><button class="ck-btn" id="help-close" type="button">Close</button></div></dialog>
+  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="detail-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div id="detail" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="media-dialog" aria-label="Recording"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="media-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div id="media-box" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="help-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title">Help</h2><div id="help-body" class="ck-stack"></div></div></dialog>
   <dialog class="ck-dialog" id="site-dialog" aria-labelledby="site-title">
     <form id="site-form" method="dialog">
       <div class="ck-dialog-body ck-stack">
@@ -271,7 +270,7 @@
         <input class="ck-input" id="site-input" autocomplete="off" required>
         <p class="ck-hint" id="site-msg" role="status"></p>
       </div>
-      <div class="ck-dialog-foot"><button class="ck-btn" id="site-cancel" type="button">Cancel</button><button class="ck-btn ck-btn--primary" type="submit">Add</button></div>
+      <div class="ck-dialog-foot"><button class="ck-btn ck-btn--primary" type="submit">Add</button></div>
     </form>
   </dialog>
 </div>
