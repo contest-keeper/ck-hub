@@ -1614,6 +1614,8 @@ function saveContest(name, change) {
 // together. `siteLists` holds what was set; a stick's `allowed_sites` is what it should have.
 let siteLists = { contests: {}, sticks: {} };
 const siteErrors = new Map();
+// A contest may be named "constructor": only what the map itself holds counts.
+const ownSites = (map, key) => (Object.hasOwn(map, key) ? map[key] : []);
 const sitesUrl = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/allowed-sites";
 const SITE_STATES = { applied: ["Sites applied", "on"], pending: ["Sites pending", "new"], unsupported: ["Sites not supported", "off"] };
 
@@ -1689,7 +1691,7 @@ function stickSites(stick) {
   box.appendChild(el("p", "muted", stick.allowed_sites.length ? "This stick should allow: " + stick.allowed_sites.join(", ") : "No extra sites for this stick or its contest."));
   if (stick.allowed_sites.length && stick.sites_state === "unsupported") box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take the list. Create the stick again with a newer image."));
   box.appendChild(el("p", "muted", "Only for this stick:"));
-  box.appendChild(sitesEditor({ stick: stick.stick_id }, siteLists.sticks[stick.stick_id] || []));
+  box.appendChild(sitesEditor({ stick: stick.stick_id }, ownSites(siteLists.sticks, stick.stick_id)));
   return box;
 }
 
@@ -2076,7 +2078,7 @@ function contestCard(contest) {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
   card.appendChild(el("h4", "", "Extra allowed sites for every stick of the contest"));
-  card.appendChild(sitesEditor({ contest: contest.name }, siteLists.contests[contest.name] || []));
+  card.appendChild(sitesEditor({ contest: contest.name }, ownSites(siteLists.contests, contest.name)));
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");

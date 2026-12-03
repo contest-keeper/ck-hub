@@ -1253,6 +1253,7 @@ fn only_list(commands: &[SignedCommand]) -> (String, Vec<String>) {
 
 /// The lists reach a stick that can take them, once, and one that cannot never gets the command.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One stick's story, in order.
 async fn allowed_sites_follow_the_contest_and_the_stick() {
     let s = setup();
     let admin = cookie(&s.app, "admin@example.org").await;
@@ -1290,6 +1291,16 @@ async fn allowed_sites_follow_the_contest_and_the_stick() {
     // A stick that reports no hash cannot read the command.
     assert_eq!(heartbeat(&s.app, "stick-b", TOKEN_B, 1).await, Vec::new());
     assert_eq!(history(&s.app, &admin, "stick-b").await, json!([]));
+    // Nor does one that lost the support while a command waited, e.g. booted from an older image.
+    let none = Some(ck_protocol::allowed_sites_sha256(&[]));
+    let sent =
+        heartbeat_reporting(&s.app, "stick-b", TOKEN_B, 2, (false, false, false), none).await;
+    assert_eq!(only_list(&sent).1, names(&["b.example.org"]));
+    assert_eq!(heartbeat(&s.app, "stick-b", TOKEN_B, 3).await, Vec::new());
+    assert_eq!(
+        history(&s.app, &admin, "stick-b").await[0]["state"],
+        "failed"
+    );
 
     let own = json!({ "stick": "stick-a", "add": ["a.example.org", "b.example.org"] });
     assert_eq!(change_sites(&s.app, &admin, own).await.0, StatusCode::OK);
@@ -1358,6 +1369,8 @@ async fn allowed_sites_follow_the_contest_and_the_stick() {
     assert_eq!(applied(&s, 6, &both).await, Vec::new());
     *s.now.lock().expect("clock") += Duration::minutes(6);
     assert_ne!(only_list(&applied(&s, 7, &both).await).0, cleared);
+    let log = activity(&s.app, &admin, "GET").await.1.to_string();
+    assert!(!log.contains("set allowed sites command"), "{log}");
 }
 
 #[tokio::test]

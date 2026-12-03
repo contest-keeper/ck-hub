@@ -422,10 +422,10 @@ impl Hub {
             .record_command_ack(organization, stick, &ack, received_at);
         if matches!(settled_now, Ok(true))
             && let Ok(Some(command)) = self.store.command(organization, &ack.command_id)
-            // One change reaches every stick of a contest: only the ones that did not take it are
-            // worth a line, or they push the line saying who changed what off the page.
-            && !(matches!(command.signed.command.action, Action::SetAllowedSites { .. })
-                && ack.result == AckResult::Ok)
+            // One change reaches every stick of a contest, and a failing one gets it again and
+            // again: lines for what the Hub sent by itself would push the line saying who changed
+            // what off the page. The stick's state and command history show how it went.
+            && !command.sent_by_user_id.is_empty()
         {
             let what = format!(
                 "the {} command to {}: {}",
