@@ -597,6 +597,99 @@ a.card b { font-size: 24px; }
 .hub-dialog-x { position: absolute; top: 10px; right: 10px; z-index: 1; }
 .hub-dialog-x + * { padding-right: 36px; }
 
+/* Design pass: spacing and type scales, focus ring, and the polish of the shell and the pages of the Hub.
+   Tokens live in ck.css (--k-s-*, --k-t-*, --k-content-w). Rules work for both looks and both modes
+   through tokens; Classic keeps its bevels, so shape-changing rules are Modern only. */
+.hub-head, #content { width: 100%; max-width: var(--k-content-w); margin-inline: auto; }
+.ck-frame--centered .ck-frame-main > main#content { max-width: none; }
+
+/* Focus: one ring, visible on every surface in both modes. Classic keeps its dotted rectangle (ck.css). */
+:root[data-look="modern"] :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--k-focus); outline-offset: 2px;
+}
+:root[data-look="modern"] .ck-input:focus-visible { outline-offset: 0; }
+/* The sidebar header sits on a light surface in Modern light: keep the accent ring ck.css gives it. */
+:root[data-look="modern"] .ck-sidebar .ck-chrome :focus-visible { outline-color: var(--k-accent); }
+
+/* Shell */
+:root[data-look="modern"] .ck-pagehead { padding-bottom: var(--k-s-4); border-bottom-color: var(--k-line-soft); }
+:root[data-look="modern"] .ck-pagehead h1 { font-weight: 650; }
+:root[data-look="modern"] .ck-crumbs { font-size: var(--k-t-sm); }
+:root[data-look="modern"] .ck-rail-link { transition: background var(--k-dur) var(--k-ease), color var(--k-dur) var(--k-ease); }
+:root[data-look="modern"] .ck-rail-link[aria-current="page"] { font-weight: 600; box-shadow: inset 3px 0 0 var(--k-accent); }
+:root[data-look="modern"] .ck-rail-group { letter-spacing: .06em; font-size: var(--k-t-xs); }
+:root[data-look="modern"] .ck-sidebar-footer { border-top: 1px solid var(--k-line-soft); }
+
+/* Loading and empty text: a quiet centred block, not a stray line */
+#booting, #contests-empty, #profiles-empty, #empty, #image-download-status:not(:empty) {
+  padding: var(--k-s-5) var(--k-s-4); text-align: center; color: var(--k-muted);
+}
+#booting, #contests-empty, #profiles-empty {
+  border: 1px dashed var(--k-line-strong); border-radius: var(--k-radius-lg); background: var(--k-face);
+}
+#no-invitations { padding-top: var(--k-s-3); }
+
+/* Overview */
+#view-overview > .ck-panel[aria-label="Summary"] { padding: var(--k-s-5); gap: var(--k-s-1); border-left: 4px solid var(--k-accent); }
+:root[data-look="classic"] #view-overview > .ck-panel[aria-label="Summary"] { border-left: 0; }
+#view-overview .hub-big { font-size: calc(var(--k-fs-display) + 8px); line-height: 1.1; letter-spacing: var(--k-track-head); }
+#view-overview .hub-big { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--k-s-2); }
+#view-overview .hub-big small { font-size: var(--k-fs-h2); font-weight: 500; }
+#overview-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--k-gap); }
+#overview-tiles > a.ck-panel, #overview-contests > a.ck-panel { text-decoration: none; color: var(--k-text); text-align: left; align-items: stretch; gap: var(--k-s-1); transition: border-color var(--k-dur) var(--k-ease), background var(--k-dur) var(--k-ease); }
+#overview-tiles > a.ck-panel:hover, #overview-contests > a.ck-panel:hover { border-color: var(--k-accent); background: var(--k-row-hover); }
+#overview-tiles > a h2 { font-size: var(--k-t-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--k-muted); }
+#overview-tiles > a b { font-size: var(--k-fs-h1); font-weight: 650; font-variant-numeric: tabular-nums; }
+#overview-tiles > a span { font-size: var(--k-t-sm); }
+#overview-contests > a.ck-panel { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--k-s-2) var(--k-s-3); padding: var(--k-s-3) var(--k-pad); }
+#overview-contests > a .grow { flex: 1; }
+#overview-contests > .ck-h2, #overview-activity > .ck-h2 { margin-top: var(--k-s-2); }
+#overview-contests, #overview-activity { gap: var(--k-s-2); }
+#overview-activity .ck-list li { padding: var(--k-s-3) var(--k-pad); border-bottom: 1px solid var(--k-line-soft); font-size: var(--k-t-sm); }
+#overview-activity .ck-list li:last-child { border-bottom: 0; }
+
+/* Contests and profiles: cards with a clear head, compact forms */
+#contests, #profiles { gap: var(--k-gap); }
+#contests > .ck-panel, #profiles > .ck-panel { gap: var(--k-s-3); }
+#contests > .ck-panel > .row:first-child h3, #profiles > .ck-panel > .row:first-child h3 { font-size: var(--k-fs-h2); font-weight: 650; }
+#profiles > .ck-panel > .row:first-child { min-height: var(--k-ctl-h); gap: var(--k-s-2) var(--k-s-3); }
+#contests form.row, #contests > .ck-panel > .row { gap: var(--k-s-2); }
+#contests form.row .ck-input { flex: 1 1 180px; width: auto; }
+#contests > .ck-panel > select.ck-input { max-width: 360px; }
+#contests > .ck-panel > .ck-btn { align-self: flex-start; }
+#contests .net > .ck-btn { align-self: flex-start; }
+#contest-form { gap: var(--k-s-2); }
+#contest-form .ck-input { flex: 1 1 260px; width: auto; max-width: 420px; }
+.chiplist li { font-size: var(--k-t-sm); }
+.ck-hint:empty { display: none; }
+
+/* Downloads: disclosure widgets and image cards */
+/* Scoped to these pages: the stick Network tab has its own summaries (.site-head) with a grid of four children. */
+:is(#view-downloads, #view-people) details > summary { list-style: none; display: flex; align-items: center; gap: var(--k-s-2); cursor: pointer; font-weight: 600; min-height: var(--k-ctl-h); border-radius: var(--k-radius); }
+:is(#view-downloads, #view-people) details > summary::-webkit-details-marker { display: none; }
+:is(#view-downloads, #view-people) details > summary::before { content: ""; width: 7px; height: 7px; flex: none; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform var(--k-dur) var(--k-ease); margin: 0 var(--k-s-1) 0 2px; }
+:is(#view-downloads, #view-people) details[open] > summary::before { transform: rotate(45deg); }
+:is(#view-downloads, #view-people) details > summary:hover { color: var(--k-accent); }
+#image-download-list > .ck-panel { gap: var(--k-s-2); }
+#image-download-list h2 { font-size: var(--k-fs-h1); font-weight: 650; }
+#image-download-list details p { margin-top: var(--k-s-2); overflow-wrap: anywhere; font-size: var(--k-t-sm); }
+#image-older[open] > summary { margin-bottom: var(--k-s-3); }
+.hub-steps li { align-items: flex-start; gap: var(--k-s-3); }
+.hub-num { width: 22px; height: 22px; margin-top: 1px; background: var(--k-accent); border-color: var(--k-accent); color: var(--k-accent-text); }
+:root[data-look="classic"] .hub-num { background: var(--k-face); border-color: var(--k-line-strong); color: var(--k-text); }
+
+/* People */
+#members .ck-row, #invitations .ck-row { min-height: var(--k-row-h); }
+
+/* Phone width */
+@media (max-width: 600px) {
+  .ck-frame-main { padding: var(--k-s-3) var(--k-s-3) var(--k-s-5); }
+  #view-overview .hub-big { font-size: var(--k-fs-h1); }
+  #view-overview > .ck-panel[aria-label="Summary"] { padding: var(--k-s-4); }
+  #overview-tiles { grid-template-columns: 1fr; }
+  #contest-form .ck-input, #contests > .ck-panel > select.ck-input { max-width: none; }
+}
+
 /* Messages: the sticks on the left, one thread and the box to write in on the right. */
 .msg-layout { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 16px; min-height: 70vh; }
 .msg-side, .msg-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
