@@ -608,6 +608,8 @@ a.card b { font-size: 24px; }
   outline: 2px solid var(--k-focus); outline-offset: 2px;
 }
 :root[data-look="modern"] .ck-input:focus-visible { outline-offset: 0; }
+/* The sidebar header sits on a light surface in Modern light: keep the accent ring ck.css gives it. */
+:root[data-look="modern"] .ck-sidebar .ck-chrome :focus-visible { outline-color: var(--k-accent); }
 
 /* Shell */
 :root[data-look="modern"] .ck-pagehead { padding-bottom: var(--k-s-4); border-bottom-color: var(--k-line-soft); }
@@ -662,11 +664,12 @@ a.card b { font-size: 24px; }
 .ck-hint:empty { display: none; }
 
 /* Downloads: disclosure widgets and image cards */
-details > summary { list-style: none; display: flex; align-items: center; gap: var(--k-s-2); cursor: pointer; font-weight: 600; min-height: var(--k-ctl-h); border-radius: var(--k-radius); }
-details > summary::-webkit-details-marker { display: none; }
-details > summary::before { content: ""; width: 7px; height: 7px; flex: none; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform var(--k-dur) var(--k-ease); margin: 0 var(--k-s-1) 0 2px; }
-details[open] > summary::before { transform: rotate(45deg); }
-details > summary:hover { color: var(--k-accent); }
+/* Scoped to these pages: the stick Network tab has its own summaries (.site-head) with a grid of four children. */
+:is(#view-downloads, #view-people) details > summary { list-style: none; display: flex; align-items: center; gap: var(--k-s-2); cursor: pointer; font-weight: 600; min-height: var(--k-ctl-h); border-radius: var(--k-radius); }
+:is(#view-downloads, #view-people) details > summary::-webkit-details-marker { display: none; }
+:is(#view-downloads, #view-people) details > summary::before { content: ""; width: 7px; height: 7px; flex: none; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform var(--k-dur) var(--k-ease); margin: 0 var(--k-s-1) 0 2px; }
+:is(#view-downloads, #view-people) details[open] > summary::before { transform: rotate(45deg); }
+:is(#view-downloads, #view-people) details > summary:hover { color: var(--k-accent); }
 #image-download-list > .ck-panel { gap: var(--k-s-2); }
 #image-download-list h2 { font-size: var(--k-fs-h1); font-weight: 650; }
 #image-download-list details p { margin-top: var(--k-s-2); overflow-wrap: anywhere; font-size: var(--k-t-sm); }
