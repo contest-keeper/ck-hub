@@ -1385,6 +1385,7 @@ function contestCard(contest) {
     del.type = "button";
     del.addEventListener("click", async () => {
       await fetch(contestUrl(contest.name), { method: "DELETE" });
+      shownPasswords.delete(org + ":" + contest.name);
       await loadContests();
       render();
     });
@@ -2528,6 +2529,7 @@ document.getElementById("staff-form").addEventListener("submit", async (event) =
 });
 
 document.getElementById("logout").addEventListener("click", async () => {
+  shownPasswords.clear();
   try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
   navGen += 1;
   forgetNews();
@@ -2550,6 +2552,7 @@ async function openedFromMail() {
   }
   if (kind === "reset") {
     // The form only shows to someone who is logged out, so end this browser's session first.
+    shownPasswords.clear();
     try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
     resetToken = token;
     setMode("reset");

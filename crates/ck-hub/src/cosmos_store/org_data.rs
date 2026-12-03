@@ -2,6 +2,7 @@
 //! organization (the organization id is the `pk`, and every read and write below names it, since
 //! Cosmos DB has no row-level security: AGENTS rule 10).
 
+use azure_data_cosmos::TransactionalBatch;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -84,8 +85,9 @@ fn judge_doc_id(judge: &str, submission: &JudgeSubmission) -> String {
     }
 }
 
-/// Id `contestpw:<hex of the name>`: a document of its own, so saving the contest never replaces
-/// the password and creating it is what makes only one.
+/// Id `contestpw:<sha256 of the name>`: a document of its own, so saving the contest never
+/// replaces the password and creating it is what makes only one. A digest, because the hex of a
+/// long name would pass the 1023 byte limit of a Cosmos item id.
 #[derive(Serialize, Deserialize)]
 struct PasswordDoc {
     id: String,
@@ -95,7 +97,7 @@ struct PasswordDoc {
 }
 
 fn contest_password_id(name: &str) -> String {
-    contest_doc_id(name).replacen("contest:", "contestpw:", 1)
+    format!("contestpw:{}", ck_crypto::sha256_hex(name.as_bytes()))
 }
 
 fn profile_doc_id(id: &str) -> String {
@@ -299,8 +301,24 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
-        self.delete_doc(organization, &contest_password_id(name))?;
-        self.delete_doc(organization, &contest_doc_id(name))
+        let contest_id = contest_doc_id(name);
+        let password_id = contest_password_id(name);
+        // Both go in one step, so a failed delete never costs a kept contest its password.
+        if self
+            .read::<PasswordDoc>(organization, &password_id)?
+            .is_some()
+        {
+            let batch = TransactionalBatch::new(organization.to_owned())
+                .delete_item(contest_id.clone(), None)
+                .delete_item(password_id.clone(), None);
+            if self.commit(batch)? {
+                return Ok(true);
+            }
+        }
+        // No password yet (a contest never listed to an admin), or a writer got there first.
+        let deleted = self.delete_doc(organization, &contest_id)?;
+        self.delete_doc(organization, &password_id)?;
+        Ok(deleted)
     }
 
     pub(super) fn x_contest_password(

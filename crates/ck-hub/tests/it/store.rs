@@ -964,6 +964,18 @@ fn contests_contract(store: &dyn Store) {
         store.contests(&one).expect("read"),
         vec![contest("beta/2", None)]
     );
+    // The longest name, in 3 byte characters: its password still has an id Cosmos DB accepts.
+    let long = "界".repeat(200);
+    store
+        .put_contest(&one, &contest(&long, None))
+        .expect("write");
+    assert_eq!(
+        store
+            .contest_password(&one, &long, "LONGNAME")
+            .expect("write"),
+        "LONGNAME"
+    );
+    assert!(store.delete_contest(&one, &long).expect("write"));
 }
 
 /// A picture over Cosmos DB's 2 MB document limit (the Hub allows 5 MB) comes back whole, and a
