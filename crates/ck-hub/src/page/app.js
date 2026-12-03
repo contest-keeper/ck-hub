@@ -1364,7 +1364,9 @@ function adminLogin(contest) {
   copy.dataset.key = "pw-copy:" + key;
   copy.addEventListener("click", () => {
     const say = (text) => { document.getElementById("contest-msg").textContent = text; };
-    navigator.clipboard.writeText(contest.admin_password).then(() => say("The password was copied."), () => say("The password could not be copied. Please show it and type it."));
+    const failed = () => say("The password could not be copied. Please show it and type it.");
+    // No clipboard on a page that is not a secure context: writeText is then missing or throws.
+    try { navigator.clipboard.writeText(contest.admin_password).then(() => say("The password was copied."), failed); } catch (error) { failed(); }
   });
   row.append(reveal, copy);
   return row;

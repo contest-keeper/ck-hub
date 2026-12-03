@@ -964,8 +964,8 @@ fn contests_contract(store: &dyn Store) {
         store.contests(&one).expect("read"),
         vec![contest("beta/2", None)]
     );
-    // The longest name, in 3 byte characters: its password still has an id Cosmos DB accepts.
-    let long = "界".repeat(200);
+    // The longest name whose contest id fits Cosmos DB (1022 of 1023 bytes): its password id must fit too.
+    let long = "界".repeat(169);
     store
         .put_contest(&one, &contest(&long, None))
         .expect("write");
