@@ -38,7 +38,7 @@ function contestPanel(contest, kind = "codeforces") {
   const box = el("div", "net");
   const key = contestKey(contest, kind);
   const open = openContests.has(key);
-  const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " contest " + contest);
+  const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " submissions");
   toggle.type = "button";
   toggle.dataset.key = "contest-toggle:" + key;
   toggle.addEventListener("click", () => {
@@ -55,7 +55,6 @@ function contestPanel(contest, kind = "codeforces") {
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
-  box.appendChild(el("p", "", data.submissions.length + " on " + judgeName(kind) + " by people signed in on a stick, " + data.matched + " reported by one, " + data.suspect + " suspect."));
   const only = data.suspect > 0 && !showEvery.has(key);
   const label = el("label", "check", " Only suspect");
   const check = el("input");
@@ -1327,20 +1326,22 @@ function drawProfiles() {
   box.replaceChildren(...profiles.map((profile) => {
     const open = editingProfile && editingProfile.id === profile.id;
     const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
-    const about = [users.length ? "default of " + users.join(", ") : "not a default"];
-    if (profile.updated_at) about.push("changed " + new Date(profile.updated_at).toLocaleString());
-    if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) about.push("same name as another profile");
-    // The whole row is the button: the arrow shows it opens, and opening it again closes it.
-    const row = el("button", "btn profile-row");
-    row.type = "button";
-    row.setAttribute("aria-expanded", String(!!open));
-    row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" · ")));
-    row.addEventListener("click", () => {
+    const wrap = el("div", "card well stack");
+    const head = el("div", "row");
+    head.appendChild(el("h3", "", profile.name));
+    if (users.length) head.appendChild(el("span", "pill on", "Default of " + users.join(", ")));
+    if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) head.appendChild(el("span", "pill warn", "Same name as another"));
+    head.appendChild(el("span", "grow"));
+    if (profile.updated_at) head.appendChild(el("span", "muted", "Changed " + new Date(profile.updated_at).toLocaleDateString()));
+    const edit = el("button", "btn sm", open ? "Hide" : "Edit");
+    edit.type = "button";
+    edit.setAttribute("aria-expanded", String(!!open));
+    edit.addEventListener("click", () => {
       if (open) { editRequest += 1; editingProfile = null; render(); } else void editProfile(profile.id);
     });
-    if (!open) return row;
-    const wrap = el("div", "stack");
-    wrap.append(row, profileForm(editingProfile));
+    head.appendChild(edit);
+    wrap.appendChild(head);
+    if (open) wrap.appendChild(profileForm(editingProfile));
     return wrap;
   }));
 }
@@ -1377,60 +1378,98 @@ function adminLogin(contest) {
 
 // The "Keep only this round" button that waits for its confirmation.
 let keepingRound = null;
+// The contest whose "Delete contest" waits for its confirmation.
+let deletingContest = null;
+
+const DAY_FORMAT = { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+
+// "5 h", "1 h 30 min": how long a round lasts.
+function lasting(start, end) {
+  const minutes = Math.round((Date.parse(end) - Date.parse(start)) / 60000);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours ? hours + " h" : "", rest || !hours ? rest + " min" : ""].filter(Boolean).join(" ");
+}
+
+function roundState(window, now) {
+  if (now < Date.parse(window.start)) return ["Not started", "new"];
+  return now < Date.parse(window.end) ? ["Running", "on"] : ["Ended", "new"];
+}
+
+// A round's line: judge and number, then when it runs, as the judge says.
+function roundLine(round, data) {
+  const line = el("div", "row");
+  line.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
+  const window = data && data.round;
+  if (window) {
+    const [text, tone] = roundState(window, Date.now());
+    line.appendChild(el("span", "pill " + tone, text));
+    line.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")"));
+  }
+  return line;
+}
+
+// The numbers of a contest: its sticks and teams from the Hub, its people and submissions from the judge.
+function contestTiles(members, data) {
+  const tiles = el("div", "tiles");
+  const teams = new Set(members.map((s) => s.team).filter(Boolean));
+  tiles.appendChild(netTile(String(members.length), "sticks"));
+  tiles.appendChild(netTile(String(members.filter((s) => s.online).length), "online"));
+  tiles.appendChild(netTile(String(teams.size), "teams"));
+  if (data) {
+    const users = new Set(data.submissions.flatMap((s) => s.handles.map((h) => h.toLowerCase())));
+    tiles.appendChild(netTile(String(users.size), "users"));
+    tiles.appendChild(netTile(String(data.submissions.length), "submissions"));
+    if (data.suspect) tiles.appendChild(netTile(String(data.suspect), "suspect", true));
+  }
+  return tiles;
+}
 
 function contestCard(contest) {
   const card = el("div", "card well stack");
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const head = el("div", "row");
   head.appendChild(el("h3", "", contest.name));
-  head.appendChild(el("span", "muted", members.length + " sticks, " + members.filter((s) => s.online).length + " online"));
   head.appendChild(el("span", "grow"));
   if (isAdmin()) {
-    const del = el("button", "btn sm", "Delete contest");
+    const key = org + ":" + contest.name;
+    const asked = deletingContest === key;
+    const del = el("button", "btn sm" + (asked ? " danger" : ""), asked ? "Confirm: delete contest" : "Delete contest");
     del.type = "button";
+    del.dataset.key = "contest-delete:" + key;
     del.addEventListener("click", async () => {
+      if (!asked) { deletingContest = key; render(); return; }
+      deletingContest = null;
       await fetch(contestUrl(contest.name), { method: "DELETE" });
-      shownPasswords.delete(org + ":" + contest.name);
+      shownPasswords.delete(key);
       await loadContests();
       render();
     });
+    if (asked) {
+      const no = el("button", "btn sm", "Cancel");
+      no.type = "button";
+      no.addEventListener("click", () => { deletingContest = null; render(); });
+      head.appendChild(no);
+    }
     head.appendChild(del);
   }
   card.appendChild(head);
-  // Only to a current admin: a demoted user keeps the cached listing until the next load.
-  if (isAdmin() && contest.admin_password) card.appendChild(adminLogin(contest));
-  const known = profiles.find((p) => p.id === contest.default_profile_id);
-  if (isAdmin()) {
-    const pick = el("select", "input");
-    pick.setAttribute("aria-label", "Default profile");
-    pick.appendChild(new Option("No default profile", ""));
-    for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
-    pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
-    card.appendChild(pick);
-  } else if (contest.default_profile_id) {
-    card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
-  }
-  let list = el("p", "muted", "No sticks yet. Please use this name as the contest when you write a stick.");
-  if (members.length) {
-    list = el("ul", "chiplist");
-    for (const s of members) {
-      const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
-      item.appendChild(statusPill(s));
-      list.appendChild(item);
-    }
-  }
-  card.appendChild(list);
   // A contest has one round. One stored with more keeps them until an admin chooses which stays.
   const several = contest.rounds.length > 1;
-  if (several && isAdmin()) card.appendChild(el("p", "hint", "A contest has one round. Choose the one to keep before changing anything else."));
+  if (several && isAdmin()) card.appendChild(el("p", "hint", "Choose the one round to keep."));
+  let first = null;
   for (const round of contest.rounds) {
-    const row = el("div", "stack");
-    const top = el("div", "row");
-    top.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
+    const key = contestKey(round.round_id, round.judge);
+    const cached = contestViews.get(key);
+    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge);
+    const data = cached && cached.data;
+    first = first || data;
+    const top = roundLine(round, data);
     if (isAdmin()) {
-      const id = contestKey(round.round_id, round.judge) + ":" + contest.name;
+      top.appendChild(el("span", "grow"));
+      const id = key + ":" + contest.name;
       const asked = keepingRound === id;
-      const drop = el("button", "btn sm", !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
+      const drop = el("button", "btn sm" + (asked ? " danger" : ""), !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
       drop.type = "button";
       drop.dataset.key = "round:" + id;
       drop.addEventListener("click", () => {
@@ -1442,13 +1481,25 @@ function contestCard(contest) {
       });
       top.appendChild(drop);
     }
-    row.appendChild(top);
-    row.appendChild(contestPanel(round.round_id, round.judge));
-    card.appendChild(row);
+    card.appendChild(top);
   }
+  card.appendChild(contestTiles(members, first));
+  if (members.length) {
+    const list = el("ul", "chiplist");
+    for (const s of members) {
+      const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
+      item.appendChild(statusPill(s));
+      list.appendChild(item);
+    }
+    card.appendChild(list);
+  } else {
+    card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
+  }
+  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
     const judge = el("select", "input");
+    judge.setAttribute("aria-label", "Judge");
     for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
     const id = el("input", "input");
     id.type = "number";
@@ -1465,6 +1516,19 @@ function contestCard(contest) {
     });
     card.appendChild(form);
   }
+  const known = profiles.find((p) => p.id === contest.default_profile_id);
+  if (isAdmin()) {
+    const pick = el("select", "input");
+    pick.setAttribute("aria-label", "Default profile");
+    pick.appendChild(new Option("No default profile", ""));
+    for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
+    pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
+    card.appendChild(pick);
+  } else if (contest.default_profile_id) {
+    card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
+  }
+  // Only to a current admin: a demoted user keeps the cached listing until the next load.
+  if (isAdmin() && contest.admin_password) card.appendChild(adminLogin(contest));
   return card;
 }
 
@@ -1492,7 +1556,7 @@ function drawContests() {
   if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
   box.replaceChildren(...contests.map(contestCard));
   document.getElementById("contest-form").hidden = !isAdmin();
-  document.getElementById("contests-card").hidden = !contests.length && !isAdmin();
+  document.getElementById("contests-empty").hidden = contests.length > 0 || isAdmin();
 }
 
 document.getElementById("contest-form").addEventListener("submit", async (event) => {

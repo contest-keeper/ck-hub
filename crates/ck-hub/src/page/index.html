@@ -184,24 +184,23 @@
     <p class="ck-sr" id="cmd-status" role="status"></p>
   </section>
   <section id="view-contests" class="ck-stack" hidden>
-    <section class="ck-panel" id="contests-card" aria-labelledby="contests-h">
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="contests-h">Contests</h2><p class="ck-hint">A stick belongs to the contest named in its Contest field. Set its judge round to see what the people signed in on a stick submitted, including what no stick reported.</p></div></div>
+    <div class="ck-stack" id="contests-card">
       <div id="contests" class="ck-stack"></div>
+      <p class="ck-muted" id="contests-empty" hidden>No contests yet.</p>
       <form class="hub-inline" id="contest-form" hidden>
         <label for="contest-name" class="ck-sr">New contest name</label>
         <input class="ck-input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
         <button class="ck-btn ck-btn--primary" type="submit"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>Add contest</button>
       </form>
       <p class="ck-hint" id="contest-msg" role="status"></p>
-    </section>
+    </div>
   </section>
   <section id="view-profiles" class="ck-stack" hidden>
-    <section class="ck-panel" id="profiles-card" aria-labelledby="profiles-h" hidden>
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="profiles-h">Profiles</h2><p class="ck-hint">These are the settings that Keeper Forge writes to a stick. You may select one as the default for a contest on the Contests page. The Wi-Fi password and wallpaper are kept unchanged; to change them, use Keeper Forge.</p></div></div>
-      <p class="ck-muted" id="profiles-empty" hidden>No profiles have been created yet. Please create one in Keeper Forge.</p>
+    <div class="ck-stack" id="profiles-card" hidden>
+      <p class="ck-muted" id="profiles-empty" hidden>No profiles yet. Create one in Keeper Forge.</p>
       <div id="profiles" class="ck-stack"></div>
       <p class="ck-hint" id="profile-msg" role="status"></p>
-    </section>
+    </div>
   </section>
   <section id="view-people" class="ck-stack" hidden>
     <p id="people-denied" class="ck-muted" hidden>Only an owner or administrator can view the members of an organization.</p>

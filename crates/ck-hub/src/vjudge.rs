@@ -11,7 +11,7 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use crate::codeforces::{CodeforcesError, Judge, STATUS_PAGE};
-use crate::judge::JudgeSubmission;
+use crate::judge::{JudgeSubmission, RoundWindow};
 use crate::submissions::is_handle;
 use crate::watcher::Page;
 
@@ -76,6 +76,8 @@ struct Ranking {
     id: u64,
     /// Milliseconds since 1970.
     begin: i64,
+    /// How long the contest runs, in milliseconds. Not every ranking says.
+    length: Option<i64>,
     #[serde(default)]
     participants: HashMap<String, Participant>,
     /// `[user id, problem index, accepted, seconds from begin, ...]`.
@@ -121,6 +123,21 @@ fn parse_ranking(body: &str, contest_id: u64) -> Result<Vec<JudgeSubmission>, Co
             })
         })
         .collect())
+}
+
+/// When the contest of a public ranking starts and ends.
+///
+/// # Errors
+/// [`CodeforcesError::Malformed`] when the body is not the ranking of this contest.
+fn parse_round(body: &str, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+    let ranking: Ranking = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    if ranking.id != contest_id {
+        return Err(CodeforcesError::Malformed("another contest".to_owned()));
+    }
+    Ok(ranking
+        .length
+        .and_then(|length| RoundWindow::from_seconds(ranking.begin / 1000, length / 1000)))
 }
 
 /// Handles are put in a query as they are only when they are plain; anything else is encoded.
@@ -299,6 +316,13 @@ impl Judge for Client {
     ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
         self.status_of(contest_id, handle, STATUS_PAGE)
     }
+
+    fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        parse_round(
+            &self.get(&format!("{}/contest/rank/single/{contest_id}", self.base))?,
+            contest_id,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -312,6 +336,17 @@ mod tests {
          "contestId":null,"contestNum":null,"oj":"CSES","probNum":"1094"},
         {"runId":74476990,"time":9223372036854775807,"userName":"x","contestId":871412,"contestNum":"A"}
     ],"recordsTotal":9999999}"#;
+
+    #[test]
+    fn reads_when_a_ranking_says_the_contest_runs() {
+        let body = r#"{"id":7,"begin":1795789024000,"length":18000000,"participants":{},"submissions":[]}"#;
+        let round = parse_round(body, 7).expect("parsed").expect("a window");
+        assert_eq!(round.start.unix_timestamp(), 1_795_789_024);
+        assert_eq!(round.end.unix_timestamp(), 1_795_807_024);
+        let short = r#"{"id":7,"begin":1795789024000}"#;
+        assert_eq!(parse_round(short, 7).expect("parsed"), None);
+        assert!(parse_round(body, 8).is_err(), "another contest is refused");
+    }
 
     #[test]
     fn reads_contest_rows_with_the_judges_time_and_skips_the_rest() {

@@ -20,7 +20,7 @@ use crate::credentials::CredentialScope;
 use crate::download::Download;
 use crate::follow::Follows;
 use crate::images::ImageSource;
-use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
+use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
 use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
@@ -185,6 +185,12 @@ pub struct LastHeartbeat {
 /// Per judge, contest and handle: when the judge was asked and what it said.
 type JudgedCache = HashMap<(JudgeKind, u64, String), (OffsetDateTime, Vec<JudgeSubmission>)>;
 
+/// When a contest runs, as the judge last said, and when it was asked.
+type RoundCache = HashMap<(JudgeKind, u64), (OffsetDateTime, Option<RoundWindow>)>;
+
+/// A contest's start and end rarely change, so the judge is asked about them this seldom.
+const ROUND_FOR: Duration = Duration::minutes(10);
+
 pub struct Hub {
     pub(crate) registry: Mutex<Registry>,
     pub(crate) store: Arc<dyn Store>,
@@ -229,6 +235,8 @@ pub struct Hub {
     pub(crate) follows: Follows,
     /// What the judge answered lately, so a page that refreshes does not ask again each time.
     judged: Mutex<JudgedCache>,
+    /// When each contest runs; a judge that does not answer is remembered too, for as long.
+    rounds: Mutex<RoundCache>,
     /// Starts and stops the judge watchers of the contests' rounds, when the Hub runs them.
     pub(crate) watchers: Option<Arc<crate::rounds::Watchers>>,
 }
@@ -285,6 +293,7 @@ impl Hub {
             follows: Follows::default(),
             ingress_secret: None,
             judged: Mutex::new(HashMap::new()),
+            rounds: Mutex::new(HashMap::new()),
             watchers: None,
             sign_rates: Mutex::new(HashMap::new()),
             config_key: None,
@@ -914,7 +923,27 @@ impl Hub {
         }
         let mut view = contest::view(contest_id, &judged, &events, &people);
         view.site = kind.site();
+        view.round = self.round_of(kind, contest_id);
         Ok(view)
+    }
+
+    /// When the judge says the contest runs. Nothing when it cannot be asked or does not say: the
+    /// page then leaves the times out instead of failing.
+    fn round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
+        let judge = self.judges.get(&kind)?;
+        let now = (self.clock)();
+        let key = (kind, contest_id);
+        if let Ok(cache) = self.rounds.lock()
+            && let Some((at, round)) = cache.get(&key)
+            && now - *at < ROUND_FOR
+        {
+            return *round;
+        }
+        let round = judge.round_of(contest_id).ok().flatten();
+        if let Ok(mut cache) = self.rounds.lock() {
+            cache.insert(key, (now, round));
+        }
+        round
     }
 
     pub(crate) fn stick_entries(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
