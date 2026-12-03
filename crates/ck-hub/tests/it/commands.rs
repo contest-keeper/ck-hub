@@ -156,6 +156,17 @@ async fn heartbeat_with(
     screen_unlock: bool,
     screenshot: bool,
 ) -> Vec<SignedCommand> {
+    heartbeat_caps(app, stick, token, seq, (screen_unlock, screenshot, false)).await
+}
+
+/// A heartbeat that advertises (screen unlock, screenshot, recording control).
+async fn heartbeat_caps(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    seq: u64,
+    (screen_unlock, screenshot, recording_control): (bool, bool, bool),
+) -> Vec<SignedCommand> {
     let body = serde_json::to_vec(&Heartbeat {
         stick_id: StickId::parse(stick).expect("id"),
         boot_id: "boot-1".to_owned(),
@@ -173,6 +184,7 @@ async fn heartbeat_with(
         },
         screen_unlock,
         screenshot,
+        recording_control,
         config_trust: None,
     })
     .expect("json");
@@ -950,4 +962,166 @@ async fn only_admins_send_messages_and_the_text_and_list_are_checked() {
     }
     let (status, _) = post_messages(&s.app, &admin, &body("hi", &["stick-a"])).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+async fn post_batch(app: &Router, cookie: &str, body: &Value) -> (StatusCode, Value) {
+    let request = Request::post("/api/v1/orgs/default/batches")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    call(app, request).await
+}
+
+fn item<'a>(batch: &'a Value, stick: &str, action: &str) -> &'a Value {
+    batch["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|i| i["stick_id"] == stick && i["action"] == action)
+        .unwrap_or_else(|| panic!("no {action} item for {stick} in {batch}"))
+}
+
+#[tokio::test]
+async fn a_batch_queues_in_order_and_skips_offline_and_incapable_sticks_with_a_reason() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    // A can control recording; B is online but an old agent; neither has been seen yet.
+    let (status, none) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "contest": "Spring", "actions": [{ "type": "lock_screen" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{none}");
+    assert_eq!(
+        (none["targets"].as_u64(), none["queued"].as_u64()),
+        (Some(2), Some(0))
+    );
+    assert_eq!(
+        item(&none, "stick-a", "lock_screen")["reason"],
+        "The stick is offline."
+    );
+
+    heartbeat_caps(&s.app, "stick-a", TOKEN_A, 1, (false, false, true)).await;
+    heartbeat_caps(&s.app, "stick-b", TOKEN_B, 1, (false, false, false)).await;
+    let body = json!({
+        "contest": "Spring",
+        "actions": [{ "type": "start_recording" }, { "type": "screenshot" }, { "type": "lock_screen" }],
+    });
+    let (status, batch) = post_batch(&s.app, &admin, &body).await;
+    assert_eq!(status, StatusCode::OK, "{batch}");
+    assert_eq!(batch["targets"], 2);
+    assert_eq!(batch["queued"], 3, "{batch}");
+    assert_eq!(batch["skipped"], 3, "{batch}");
+    assert_eq!(
+        item(&batch, "stick-a", "start_recording")["status"],
+        "queued"
+    );
+    assert_eq!(item(&batch, "stick-a", "screenshot")["status"], "skipped");
+    assert!(
+        item(&batch, "stick-a", "screenshot")["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("support for screenshots")
+    );
+    assert_eq!(item(&batch, "stick-b", "lock_screen")["status"], "queued");
+    assert!(
+        item(&batch, "stick-b", "start_recording")["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("recording control")
+    );
+
+    // The commands are the ordinary ones: A gets only its two, never an action it lacks.
+    let reply = heartbeat_caps(&s.app, "stick-a", TOKEN_A, 2, (false, false, true)).await;
+    assert!(
+        matches!(reply.as_slice(), [one, two]
+            if one.command.action == Action::StartRecording && two.command.action == Action::LockScreen),
+        "{reply:?}"
+    );
+    let id = item(&batch, "stick-a", "start_recording")["command_id"]
+        .as_str()
+        .expect("id");
+    assert_eq!(
+        ack(&s.app, "stick-a", TOKEN_A, id, "ok").await,
+        StatusCode::OK
+    );
+    let commands = history(&s.app, &admin, "stick-a").await;
+    assert!(
+        commands
+            .as_array()
+            .expect("commands")
+            .iter()
+            .any(|c| c["id"] == id && c["state"] == "done")
+    );
+
+    // A stick that went quiet is skipped again.
+    *s.now.lock().expect("clock") += Duration::seconds(120);
+    let (_, late) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "stick_ids": ["stick-a"], "actions": [{ "type": "start_recording" }] }),
+    )
+    .await;
+    assert_eq!(late["skipped"], 1, "{late}");
+}
+
+#[tokio::test]
+async fn a_batch_needs_an_admin_a_clear_target_and_a_confirmed_count_for_what_ends_something() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    heartbeat_caps(&s.app, "stick-a", TOKEN_A, 1, (true, true, true)).await;
+    heartbeat_caps(&s.app, "stick-b", TOKEN_B, 1, (true, true, true)).await;
+    let lock = json!([{ "type": "lock_screen" }]);
+
+    let (status, _) = post_batch(
+        &s.app,
+        &viewer,
+        &json!({ "contest": "Spring", "actions": lock }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for bad in [
+        json!({ "actions": lock }),
+        json!({ "contest": "Spring", "stick_ids": ["stick-a"], "actions": lock }),
+        json!({ "contest": "Nowhere", "actions": lock }),
+        json!({ "contest": "Spring", "actions": [] }),
+        json!({ "contest": "Spring", "actions": [{ "type": "lock_screen" }, { "type": "lock_screen" }] }),
+        json!({ "contest": "Spring", "actions": [{ "type": "wipe" }] }),
+        json!({ "contest": "Spring", "actions": lock, "surprise": 1 }),
+    ] {
+        let (status, answer) = post_batch(&s.app, &admin, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} -> {answer}");
+    }
+
+    for (name, action) in [
+        ("shutdown", json!({ "type": "shutdown" })),
+        ("unlock", json!({ "type": "unlock_screen" })),
+        ("stop", json!({ "type": "stop_recording" })),
+    ] {
+        let body = json!({ "contest": "Spring", "actions": [action] });
+        let (status, answer) = post_batch(&s.app, &admin, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .expect("error")
+                .contains("2 sticks")
+        );
+        let mut wrong = body.clone();
+        wrong["confirm"] = json!(1);
+        let (status, _) = post_batch(&s.app, &admin, &wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    }
+    let (status, ok) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "contest": "Spring", "actions": [{ "type": "shutdown" }], "confirm": 2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ok}");
+    assert_eq!(ok["queued"], 2);
 }

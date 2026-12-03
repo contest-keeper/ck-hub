@@ -530,7 +530,7 @@ dependencies = [
 [[package]]
 name = "ck-crypto"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=aa9083ff07ee3ffd3728f7db797e2b3092881ba8#aa9083ff07ee3ffd3728f7db797e2b3092881ba8"
+source = "git+https://github.com/contest-keeper/ck-protocol?branch=feature%2Fbatch-actions-ck-protocol#baca608b859daecacbc40d218d0e1920e2c5b0e5"
 dependencies = [
  "base64 0.23.1",
  "ck-protocol",
@@ -582,7 +582,7 @@ dependencies = [
 [[package]]
 name = "ck-protocol"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=aa9083ff07ee3ffd3728f7db797e2b3092881ba8#aa9083ff07ee3ffd3728f7db797e2b3092881ba8"
+source = "git+https://github.com/contest-keeper/ck-protocol?branch=feature%2Fbatch-actions-ck-protocol#baca608b859daecacbc40d218d0e1920e2c5b0e5"
 dependencies = [
  "serde",
  "serde_json",

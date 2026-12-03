@@ -37,16 +37,30 @@ pub const HISTORY_LIMIT: u32 = 50;
 pub(crate) struct Features {
     pub screen_unlock: bool,
     pub screenshot: bool,
+    pub recording_control: bool,
 }
 
 impl Features {
     /// Whether the stick can run `action`. An older agent would discard a whole reply holding an
     /// action it does not know.
     fn allow(self, action: &Action) -> bool {
+        self.missing(action).is_none()
+    }
+
+    /// Why the stick cannot run `action`, or `None` when it can. Shared by the single send and the
+    /// batch runner, so both say the same thing.
+    pub(crate) fn missing(self, action: &Action) -> Option<&'static str> {
         match action {
-            Action::UnlockScreen => self.screen_unlock,
-            Action::Screenshot => self.screenshot,
-            _ => true,
+            Action::UnlockScreen if !self.screen_unlock => {
+                Some("This stick has not reported support for unlocking the screen.")
+            }
+            Action::Screenshot if !self.screenshot => {
+                Some("This stick has not reported support for screenshots.")
+            }
+            Action::StartRecording | Action::StopRecording if !self.recording_control => {
+                Some("This stick has not reported support for recording control.")
+            }
+            _ => None,
         }
     }
 }
@@ -171,6 +185,8 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
         Action::Screenshot => "screenshot",
+        Action::StartRecording => "start_recording",
+        Action::StopRecording => "stop_recording",
         _ => "other",
     }
 }
@@ -229,21 +245,21 @@ impl Hub {
         {
             return Err(CommandError::NotFound);
         }
-        if matches!(action, Action::UnlockScreen | Action::Screenshot) {
+        if matches!(
+            action,
+            Action::UnlockScreen
+                | Action::Screenshot
+                | Action::StartRecording
+                | Action::StopRecording
+        ) {
             let seen = self.store.last_heartbeat(organization, &id)?;
             let features = seen.map_or_else(Features::default, |seen| Features {
                 screen_unlock: seen.heartbeat.screen_unlock,
                 screenshot: seen.heartbeat.screenshot,
+                recording_control: seen.heartbeat.recording_control,
             });
-            if !features.allow(&action) {
-                return Err(CommandError::BadRequest(
-                    if matches!(action, Action::Screenshot) {
-                        "This stick has not reported support for screenshots."
-                    } else {
-                        "This stick has not reported support for unlocking the screen."
-                    }
-                    .to_owned(),
-                ));
+            if let Some(why) = features.missing(&action) {
+                return Err(CommandError::BadRequest(why.to_owned()));
             }
         }
         let lifetime = lifetime_seconds.unwrap_or(DEFAULT_LIFETIME_SECONDS);

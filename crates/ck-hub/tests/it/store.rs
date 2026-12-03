@@ -47,6 +47,7 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         },
         screen_unlock: false,
         screenshot: false,
+        recording_control: false,
         config_trust: None,
     }
 }

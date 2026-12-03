@@ -186,6 +186,10 @@ pub struct LastHeartbeat {
     pub screen_unlock: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub screenshot: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recording_control: bool,
+    /// The recording mode in the stick's settings: off, snapshots, low or standard.
+    pub recording_mode: &'static str,
     pub recorder: String,
     /// How many heartbeats were accepted from this stick since the Hub started.
     pub heartbeats: u64,
@@ -443,6 +447,7 @@ impl Hub {
         let features = Features {
             screen_unlock: heartbeat.screen_unlock,
             screenshot: heartbeat.screenshot,
+            recording_control: heartbeat.recording_control,
         };
         let boot = heartbeat.boot_id.clone();
         if let Some(top) = self
@@ -1027,6 +1032,8 @@ impl Hub {
                 image_version: s.heartbeat.image_version.clone(),
                 screen_unlock: s.heartbeat.screen_unlock,
                 screenshot: s.heartbeat.screenshot,
+                recording_control: s.heartbeat.recording_control,
+                recording_mode: s.heartbeat.recording.mode.as_str(),
                 recorder: recorder_text(s.heartbeat.recording.state).to_owned(),
                 heartbeats: s.count,
             });
