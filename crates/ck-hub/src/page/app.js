@@ -1660,7 +1660,9 @@ function sitesEditor(target, sites) {
     add.type = "button";
     add.dataset.key = "site-add:" + key;
     add.addEventListener("click", () => openSiteDialog((name) => void changeSites(key, { ...target, add: [name] }), true));
-    box.appendChild(add);
+    const row = el("div", "row");
+    row.appendChild(add);
+    box.appendChild(row);
   }
   if (siteErrors.has(key)) {
     const error = el("p", "hint", siteErrors.get(key));
