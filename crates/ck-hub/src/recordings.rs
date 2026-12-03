@@ -849,7 +849,7 @@ impl Hub {
         let file = screenshot_file(command_id);
         let Some(recording) = self
             .store
-            .recordings_of(organization, &stick, LIST_LIMIT)?
+            .recordings_of(organization, &stick, u32::MAX)?
             .into_iter()
             .find(|r| r.file == file)
             .filter(|r| {

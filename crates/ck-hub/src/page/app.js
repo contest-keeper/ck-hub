@@ -590,15 +590,15 @@ async function fetchCommands(stick) {
   render();
 }
 
-async function sendCommand(stick, draft) {
+async function sendCommand(stick, draft, type = draft.action) {
   draft.busy = true;
   render();
-  const action = draft.action === "message" ? { type: "message", text: draft.text.trim() } : { type: draft.action };
+  const action = type === "message" ? { type, text: draft.text.trim() } : { type };
   const result = await call("POST", commandPath(stick), { action });
   draft.busy = false;
   if (result.ok) {
-    draft.action = null;
-    draft.text = "";
+    if (type === draft.action) draft.action = null;
+    if (type === "message") draft.text = "";
     draft.note = "The command has been sent. The stick will receive it with its next heartbeat." +
       (action.type === "screenshot" ? " The picture is listed under Commands once it has arrived." : "");
     draft.bad = false;
@@ -688,7 +688,7 @@ function commandPanel(stick) {
     bar.appendChild(button);
   }
   if (stick.last?.screenshot === true) {
-    const shot = act("Screenshot", "screenshot", () => { draft.action = "screenshot"; draft.note = ""; void sendCommand(stick, draft); });
+    const shot = act("Screenshot", "screenshot", () => { draft.note = ""; void sendCommand(stick, draft, "screenshot"); });
     shot.disabled = draft.busy || !stick.online;
     if (!stick.online) shot.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(shot);

@@ -812,3 +812,30 @@ async fn a_screenshot_is_shown_to_members_once_it_has_arrived_as_a_jpeg() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn an_old_screenshot_is_found_among_many_newer_recordings() {
+    let s = setup();
+    heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let shot = json!({ "action": { "type": "screenshot" } });
+    let id = send(&s.app, &admin, "stick-a", &shot).await.1["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let jpeg = b"\xFF\xD8\xFF\xE0 a small picture".to_vec();
+    let (_, _, done) = upload_picture(&s.app, &format!("screenshot-{id}.jpg"), &jpeg).await;
+    assert_eq!(done, Some(StatusCode::OK));
+    // More newer files than the 500 a listing of recordings shows.
+    for n in 0..501 {
+        // The Hub limits how fast a stick starts uploads.
+        if n % 100 == 0 {
+            *s.now.lock().expect("clock") += Duration::seconds(61);
+        }
+        let (started, put, done) = upload_picture(&s.app, &format!("later-{n}.jpg"), &jpeg).await;
+        assert_eq!(done, Some(StatusCode::OK), "{n}: {started} {put:?}");
+    }
+    let (status, _, body) = screenshot_of(&s.app, Some(&admin), &id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, jpeg);
+}
