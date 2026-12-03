@@ -93,15 +93,27 @@ fn looks_like(kind: &str, data: &[u8]) -> bool {
 }
 
 /// A RIFF file holding a whole WEBP picture: the length it declares is there, and its first chunk is
-/// an image one (`VP8 `, `VP8L` or `VP8X`).
+/// an image one (`VP8 `, `VP8L` or `VP8X`), is not empty and fits in that length.
 fn looks_like_webp(data: &[u8]) -> bool {
-    let Some((head, rest)) = data.split_first_chunk::<8>() else {
+    let Some((head, _)) = data.split_first_chunk::<20>() else {
         return false;
     };
-    let declared = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    let size = |at: usize| {
+        u64::from(u32::from_le_bytes([
+            head[at],
+            head[at + 1],
+            head[at + 2],
+            head[at + 3],
+        ]))
+    };
+    let (declared, chunk) = (size(4), size(16));
     head.starts_with(b"RIFF")
-        && rest.starts_with(b"WEBPVP8")
-        && usize::try_from(declared).is_ok_and(|length| length >= 12 && length <= rest.len())
+        && head[8..12] == *b"WEBP"
+        && matches!(&head[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+        && chunk > 0
+        // The declared length counts `WEBP` and the chunk's own 8 bytes before its payload.
+        && declared >= 12 + chunk
+        && declared <= data.len() as u64 - 8
 }
 
 fn unavailable(error: &StoreError) -> ProfileError {
