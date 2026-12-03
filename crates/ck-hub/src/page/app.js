@@ -1362,17 +1362,15 @@ function adminLogin(contest) {
   const copy = el("button", "btn sm", "Copy password");
   copy.type = "button";
   copy.dataset.key = "pw-copy:" + key;
-  copy.addEventListener("click", () => {
+  copy.addEventListener("click", async () => {
     const say = (text) => { document.getElementById("contest-msg").textContent = text; };
     // No clipboard on a page that is not a secure context: writeText is then missing or throws.
-    (async () => {
-      try {
-        await navigator.clipboard.writeText(contest.admin_password);
-        say("The password was copied.");
-      } catch (error) {
-        say("The password could not be copied. Please show it and type it.");
-      }
-    })();
+    try {
+      await navigator.clipboard.writeText(contest.admin_password);
+      say("The password was copied.");
+    } catch (error) {
+      say("The password could not be copied. Please show it and type it.");
+    }
   });
   row.append(reveal, copy);
   return row;
