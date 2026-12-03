@@ -383,15 +383,22 @@ impl Hub {
                 .record_command_ack(organization, stick, &ack, now)?;
         }
         open.retain(|command| features.allow(&command.signed.command.action));
-        // Only the newest site list is sent: each one replaces the whole list.
-        let newest = open
-            .iter()
-            .rfind(|c| matches!(c.signed.command.action, Action::SetAllowedSites { .. }))
-            .map(|c| c.id().to_owned());
-        open.retain(|c| {
-            !matches!(c.signed.command.action, Action::SetAllowedSites { .. })
-                || newest.as_deref() == Some(c.id())
-        });
+        // A list that was replaced stays open until it expires; sending it would bring back sites
+        // that were taken away. So only the list the stick should have now goes out, once.
+        let is_list =
+            |c: &StoredCommand| matches!(c.signed.command.action, Action::SetAllowedSites { .. });
+        if open.iter().any(is_list) {
+            // Not knowing the list holds back only the lists, never the other commands.
+            let wanted = self
+                .expected_sites(organization, stick)
+                .inspect_err(|error| tracing::error!("the allowed sites were not read: {error}"))
+                .ok();
+            let current = open
+                .iter()
+                .rfind(|c| matches!(&c.signed.command.action, Action::SetAllowedSites { sites } if Some(sites) == wanted.as_ref()))
+                .map(|c| c.id().to_owned());
+            open.retain(|c| !is_list(c) || current.as_deref() == Some(c.id()));
+        }
         let fresh: Vec<String> = open
             .iter()
             .filter(|c| c.state == CommandState::Queued)

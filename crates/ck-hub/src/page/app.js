@@ -1631,16 +1631,26 @@ async function loadSites() {
   }
 }
 
-async function changeSites(key, change) {
-  const result = await call("POST", sitesUrl(), change);
-  if (result.ok) siteErrors.delete(key);
-  else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
+// `asked` is the organization the change was made in: another one may have been selected since.
+async function changeSites(asked, key, change) {
+  if (asked !== org) {
+    notice("The sites were not changed because another organization was selected.", false);
+    return;
+  }
+  try {
+    const result = await call("POST", sitesUrl(), change);
+    if (result.ok) siteErrors.delete(key);
+    else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
+  } catch (error) {
+    siteErrors.set(key, "The Hub could not be reached, so the change may not have been saved.");
+  }
   await refresh();
 }
 
 // The list of one contest or stick (`target` is {contest} or {stick}), editable by an admin.
 function sitesEditor(target, sites) {
-  const key = org + ":" + JSON.stringify(target);
+  const asked = org;
+  const key = asked + ":" + JSON.stringify(target);
   const box = el("div", "stack");
   const list = el("ul", "chiplist");
   for (const site of sites) {
@@ -1650,7 +1660,7 @@ function sitesEditor(target, sites) {
       drop.type = "button";
       drop.dataset.key = "site-drop:" + key + site;
       drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => void changeSites(key, { ...target, remove: [site] }));
+      drop.addEventListener("click", () => void changeSites(asked, key, { ...target, remove: [site] }));
       item.appendChild(drop);
     }
     list.appendChild(item);
@@ -1661,7 +1671,7 @@ function sitesEditor(target, sites) {
     const add = el("button", "btn sm", "Add a site");
     add.type = "button";
     add.dataset.key = "site-add:" + key;
-    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(key, { ...target, add: [name] }), true));
+    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(asked, key, { ...target, add: [name] }), true));
     const row = el("div", "row");
     row.appendChild(add);
     box.appendChild(row);

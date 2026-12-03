@@ -1413,3 +1413,37 @@ async fn a_change_that_would_put_a_stick_over_the_limit_is_refused() {
         .expect("request");
     assert_eq!(call(&s.app, request).await.1["contests"], json!({}));
 }
+
+/// A list that was replaced is still open for a while; it must never reach the stick again.
+#[tokio::test]
+async fn a_replaced_list_is_not_sent_again() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let change =
+        |add: &str, remove: &str| json!({ "contest": "Spring", "add": [add], "remove": [remove] });
+    change_sites(&s.app, &admin, change("a.org", "")).await;
+    let (old, _) = only_list(&applied(&s, 1, &[]).await);
+    *s.now.lock().expect("clock") += Duration::seconds(1);
+    change_sites(&s.app, &admin, change("b.org", "a.org")).await;
+    let (new, sites) = only_list(&applied(&s, 2, &[]).await);
+    assert_eq!(sites, names(&["b.org"]));
+    assert_ne!(new, old);
+    assert!(
+        ack(&s.app, "stick-a", TOKEN_A, &new, "ok")
+            .await
+            .is_success()
+    );
+    assert_eq!(applied(&s, 3, &["b.org"]).await, Vec::new());
+    // Back to nothing before the stick took the next list: that one must not go out either.
+    *s.now.lock().expect("clock") += Duration::seconds(1);
+    change_sites(&s.app, &admin, change("c.org", "")).await;
+    only_list(&applied(&s, 4, &["b.org"]).await);
+    change_sites(
+        &s.app,
+        &admin,
+        json!({ "contest": "Spring", "remove": ["c.org"] }),
+    )
+    .await;
+    assert_eq!(applied(&s, 5, &["b.org"]).await.iter().filter(|c| matches!(&c.command.action, Action::SetAllowedSites { sites } if sites.contains(&"c.org".to_owned()))).count(), 0);
+}

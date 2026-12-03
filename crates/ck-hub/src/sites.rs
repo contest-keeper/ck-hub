@@ -173,6 +173,26 @@ impl Hub {
         Ok(kept)
     }
 
+    /// What the stick should have now: its contest's list and its own.
+    pub(crate) fn expected_sites(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Vec<String>, StoreError> {
+        let contest = self
+            .stick_record(organization, stick)?
+            .map(|record| record.contest)
+            .unwrap_or_default();
+        Ok(union(
+            &self
+                .store
+                .site_list(organization, &SiteScope::Contest(contest))?,
+            &self
+                .store
+                .site_list(organization, &SiteScope::Stick(stick.to_string()))?,
+        ))
+    }
+
     /// Queues the stick's list when a live heartbeat reported another one. Only called for a stick
     /// that reported a hash at all: an older one drops the whole reply holding the command.
     pub(crate) fn sync_allowed_sites(
@@ -181,18 +201,7 @@ impl Hub {
         stick: &StickId,
         reported: &str,
     ) -> Result<(), StoreError> {
-        let contest = self
-            .stick_record(organization, stick)?
-            .map(|record| record.contest)
-            .unwrap_or_default();
-        let sites = union(
-            &self
-                .store
-                .site_list(organization, &SiteScope::Contest(contest))?,
-            &self
-                .store
-                .site_list(organization, &SiteScope::Stick(stick.to_string()))?,
-        );
+        let sites = self.expected_sites(organization, stick)?;
         if reported.eq_ignore_ascii_case(&allowed_sites_sha256(&sites)) {
             return Ok(());
         }
