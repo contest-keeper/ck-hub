@@ -43,6 +43,7 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/orgs/o/sticks/s/archive"),
     ("POST", "/api/v1/orgs/o/sticks/s/commands"),
     ("POST", "/api/v1/orgs/o/messages"),
+    ("POST", "/api/v1/orgs/o/batches"),
     ("DELETE", "/api/v1/orgs/o/sticks/s/credential"),
     ("POST", "/api/v1/orgs/o/sticks/s/restore"),
     ("POST", "/api/v1/password-reset"),

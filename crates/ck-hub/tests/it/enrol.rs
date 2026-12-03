@@ -258,6 +258,7 @@ async fn heartbeat(app: &Router, stick: &str, token: &str) -> StatusCode {
         },
         screen_unlock: false,
         screenshot: false,
+        recording_control: false,
         config_trust: None,
     })
     .expect("json");
