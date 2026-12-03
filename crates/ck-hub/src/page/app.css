@@ -593,3 +593,7 @@ a.card b { font-size: 24px; }
 :root[data-look="classic"] .ck-crumbs [aria-current], :root[data-look="classic"] .ck-live { color: var(--k-desk-text); }
 
 #notif-menu { max-height: 70vh; overflow-y: auto; }
+
+/* One X, top right, closes a dialog (Esc too); the content leaves room for it. */
+.hub-dialog-x { position: absolute; top: 10px; right: 10px; z-index: 1; }
+.hub-dialog-x + * { padding-right: 36px; }

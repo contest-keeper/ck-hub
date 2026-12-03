@@ -1205,7 +1205,6 @@ function openSiteDialog(done) {
   siteDialog.showModal();
   document.getElementById("site-input").focus();
 }
-document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
 document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
 closeOnBackdrop(siteDialog);
 siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
@@ -1568,7 +1567,7 @@ function drawSticks() {
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
   document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
   document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
-    ? "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report."
+    ? "No sticks yet. Create them in Keeper Forge."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
       counts.offline ? counts.offline + " offline" : "",
@@ -1646,7 +1645,7 @@ function drawSticks() {
   drawBulk(shown, visible);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report.";
+  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -1675,13 +1674,6 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const DESCS = {
-  overview: "An overview of your organization. Open a page for details.",
-  contests: "Add the judge rounds of a contest and select the profile its sticks start from.",
-  profiles: "Stick profiles saved from Keeper Forge, and the contest each one belongs to.",
-  people: "Members, pending invitations and new invites for your organization.",
-  downloads: "Download Keeper Forge for your computer and the Linux images it writes to sticks.",
-};
 const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
@@ -1891,9 +1883,6 @@ function show(next) {
   document.getElementById("crumb-org").textContent = orgName;
   document.getElementById("crumb-page").textContent = TITLES[next];
   document.getElementById("page-title").textContent = TITLES[next];
-  document.getElementById("page-desc").textContent = next === "sticks"
-    ? "Every contest stick for " + orgName + ", with its live status."
-    : DESCS[next] || "";
   document.getElementById("live").hidden = next !== "sticks";
   document.getElementById("page-actions").hidden = next !== "sticks";
   document.title = TITLES[next] + " · Keeper Hub";
