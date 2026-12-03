@@ -1087,7 +1087,8 @@ function seenMessages() {
 // Called with the time of the newest message of the thread as it was shown.
 function markSeen(stick, at) {
   const seen = seenMessages();
-  if (!at || seen[stick.stick_id] === at) return;
+  // Another tab may have read further already: the marker only moves forward.
+  if (!at || (seen[stick.stick_id] && Date.parse(seen[stick.stick_id]) >= Date.parse(at))) return;
   seen[stick.stick_id] = at;
   seenFallback = seen;
   try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (error) { /* kept until the page closes */ }
