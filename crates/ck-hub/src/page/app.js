@@ -1404,7 +1404,9 @@ function contestCard(contest) {
       drop.addEventListener("click", () => {
         if (several && !asked) { keepingRound = id; render(); return; }
         keepingRound = null;
-        void saveContest(contest.name, (c) => c && ({ ...c, rounds: several ? [round] : [] }));
+        // The list may have changed while this save waited: never act on a round that is gone.
+        const same = (r) => r.judge === round.judge && r.round_id === round.round_id;
+        void saveContest(contest.name, (c) => c?.rounds.some(same) ? { ...c, rounds: c.rounds.filter((r) => same(r) === several) } : null);
       });
       top.appendChild(drop);
     }
@@ -1427,7 +1429,7 @@ function contestCard(contest) {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const added = { judge: judge.value, round_id: Number(id.value) };
-      void saveContest(contest.name, (c) => c && ({ ...c, rounds: [added] }));
+      void saveContest(contest.name, (c) => c && !c.rounds.length ? { ...c, rounds: [added] } : null);
     });
     card.appendChild(form);
   }
