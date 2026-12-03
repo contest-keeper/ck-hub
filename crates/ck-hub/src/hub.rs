@@ -1,7 +1,7 @@
 //! What the Hub knows about the sticks, and the rules for accepting a heartbeat.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -888,8 +888,8 @@ impl Hub {
         submissions::view_of(kind, stored, ask, now)
     }
 
-    /// Every submission of one contest of a judge the Hub has kept, with the stick that reported
-    /// it and whether the time agrees.
+    /// The submissions of one contest of a judge the Hub has kept, by the people seen on the
+    /// organization's sticks, with the stick that reported each and whether the time agrees.
     pub fn contest_submissions(
         &self,
         organization: &str,
@@ -905,7 +905,14 @@ impl Hub {
             .into_iter()
             .filter(|event| event.judge == kind && event.contest_id == contest_id && event.accepted)
             .collect();
-        let mut view = contest::view(contest_id, &judged, &events);
+        // shortcut: reads every stick's events, as the stick list does; keep the handles apart
+        // when an organization's events no longer fit that.
+        let mut people = HashSet::new();
+        for entry in self.stick_entries(organization)? {
+            let stored = self.store.events(organization, &entry.stick_id)?;
+            people.extend(submissions::people_of(kind, &stored));
+        }
+        let mut view = contest::view(contest_id, &judged, &events, &people);
         view.site = kind.site();
         Ok(view)
     }

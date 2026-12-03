@@ -55,7 +55,7 @@ function contestPanel(contest, kind = "codeforces") {
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
-  box.appendChild(el("p", "", data.submissions.length + " on " + judgeName(kind) + ", " + data.matched + " reported by a stick, " + data.suspect + " suspect."));
+  box.appendChild(el("p", "", data.submissions.length + " on " + judgeName(kind) + " by people signed in on a stick, " + data.matched + " reported by one, " + data.suspect + " suspect."));
   const only = data.suspect > 0 && !showEvery.has(key);
   const label = el("label", "check", " Only suspect");
   const check = el("input");
@@ -324,6 +324,15 @@ function proofTable(head, rows) {
   return scroll;
 }
 
+// The id of a submit as the stick read it, or the judge's for a submit matched without one. A
+// Codeforces submission has no page without its contest.
+function stickSubmissionId(s, kind, site) {
+  const id = s.submission_id || s.judge_id;
+  if (!id) return "—";
+  if (kind === "codeforces" && !s.contest_id) return "#" + id;
+  return submissionLink(s.contest_id, id, kind, site);
+}
+
 // Codeforces' programTypeId for the usual contest languages; any other id is shown as it came.
 const CODEFORCES_LANGUAGES = { 31: "Python 3", 36: "Java 8", 43: "GNU GCC C11", 54: "GNU G++17", 70: "PyPy 3", 73: "GNU G++20", 87: "Java 21", 89: "GNU G++20", 91: "GNU G++23" };
 const languageName = (language, kind) => (kind === "codeforces" && CODEFORCES_LANGUAGES[language]) || language;
@@ -345,15 +354,17 @@ function proofSection(box, data) {
 
   if (data.submissions.length) {
     box.appendChild(el("h4", "", "Reported by the stick"));
-    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Language", "Source", "On " + name],
+    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Language", "Source", "On " + name],
       data.submissions.map((s) => [[
         new Date(s.received_at).toLocaleTimeString(),
         handleLink(s.handle, kind, data.site),
         contestLink(s.contest_id, data.site),
         s.problem || "—",
+        // The id the stick read, shown also while the judge has not been seen to have it.
+        stickSubmissionId(s, kind, data.site),
         languageName(s.language, kind) || "—",
         s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
-        !s.accepted ? "refused by the site" : s.on_judge ? (s.judge_id || s.submission_id ? submissionLink(s.contest_id, s.judge_id || s.submission_id, kind, data.site) : "found") : s.not_on_judge ? "NOT on " + name : "not found yet",
+        !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
       ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
   }
   if (data.judge.length) {

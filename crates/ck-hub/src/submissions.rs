@@ -417,6 +417,14 @@ fn compared(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>)
     (handles, contests)
 }
 
+/// Everyone who signed in, or submitted, on a stick with these events on this judge, in lower case.
+pub(crate) fn people_of(kind: JudgeKind, all: &[StoredEvent]) -> impl Iterator<Item = String> {
+    who_and_where(&of_judge(kind, all))
+        .0
+        .into_iter()
+        .map(|(handle, _)| handle.to_lowercase())
+}
+
 /// Every (handle, contest) of `kind` the comparison of this stick asks a judge about, so the
 /// follower asks about the same ones.
 pub(crate) fn pairs_of(kind: JudgeKind, all: &[StoredEvent]) -> Vec<(String, u64)> {

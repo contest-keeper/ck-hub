@@ -1,10 +1,11 @@
-//! Every judge submission of one contest, each with the stick that explains it.
+//! The judge submissions of one contest by the people seen on the organization's sticks, each with
+//! the stick that explains it.
 //!
 //! The same comparison as the page of one stick, but across all sticks of the organization: a judge
 //! submission is a suspect when no stick reported it, or when a stick did but its time is not the
 //! judge's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
@@ -54,9 +55,16 @@ pub struct ContestRow {
 }
 
 /// `judge` and `events` are those of one contest, `events` without the submits the stick saw
-/// refused.
+/// refused. `people` are the handles, in lower case, seen on the organization's sticks: anyone
+/// else's submission is neither shown nor counted. It is only left out here, not forgotten, so it
+/// appears once its author signs in on a stick, however late that is told.
 #[must_use]
-pub fn view(contest_id: u64, judge: &[JudgeSubmission], events: &[SubmitEvent]) -> ContestView {
+pub(crate) fn view(
+    contest_id: u64,
+    judge: &[JudgeSubmission],
+    events: &[SubmitEvent],
+    people: &HashSet<String>,
+) -> ContestView {
     let judge = &without_ranking_repeats(judge.to_vec())[..];
     let verdicts = match_submissions(judge, events, WINDOW);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
@@ -67,6 +75,15 @@ pub fn view(contest_id: u64, judge: &[JudgeSubmission], events: &[SubmitEvent]) 
             Verdict::Matched(key) => by_key.get(key).copied(),
             Verdict::Unmatched => None,
         };
+        // A matched row stays whatever its names say: a team's row need not name who signed in.
+        if explained.is_none()
+            && !submission
+                .handles
+                .iter()
+                .any(|handle| people.contains(&handle.to_lowercase()))
+        {
+            continue;
+        }
         let gap = explained.map(|event| event.at - submission.submitted_at);
         let time_gap_s = gap.map(Duration::whole_seconds);
         // An id that matches does not excuse a time that does not: both are checked, on the whole
@@ -147,7 +164,12 @@ mod tests {
             event("s2", "bob", 103, None),
             event("s3", "dan", 600, Some(4)),
         ];
-        let view = view(1, &submissions, &events);
+        // "cy" signed in on a stick; "eve" never did.
+        let people = ["ana", "bob", "cy", "dan"].map(str::to_owned).into();
+        let mut everyone = submissions.to_vec();
+        everyone.push(judge(5, "eve", 400));
+        let view = view(1, &everyone, &events, &people);
+        assert_eq!(view.submissions.len(), 4, "a stranger's row is not shown");
 
         let row = |id: u64| {
             view.submissions
@@ -173,7 +195,7 @@ mod tests {
     fn a_gap_of_half_a_second_over_the_window_is_off_though_it_shows_as_the_window() {
         let mut seen = event("s1", "ana", 130, Some(1));
         seen.at += Duration::milliseconds(500);
-        let view = view(1, &[judge(1, "ana", 100)], &[seen]);
+        let view = view(1, &[judge(1, "ana", 100)], &[seen], &HashSet::new());
         assert_eq!(view.submissions[0].time_gap_s, Some(30));
         assert!(view.submissions[0].time_off);
     }
