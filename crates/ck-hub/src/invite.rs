@@ -41,6 +41,8 @@ pub enum MemberError {
     NotFound,
     /// An organization always keeps one owner.
     LastOwner,
+    /// Another owner has to change it.
+    OwnRole,
     Unavailable,
 }
 
@@ -353,7 +355,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Changes a member's role. Owners only, and an owner may change anyone, themselves included.
+    /// Changes another member's role. Owners only.
     pub fn set_member_role(
         &self,
         session: &str,
@@ -375,6 +377,11 @@ impl Hub {
             .ok_or(MemberError::NotFound)?;
         if target.role == role {
             return Ok(());
+        }
+        // Nobody changes their own role: an owner cannot drop their rights by a slip, and a session
+        // someone else got hold of cannot reshape the account it belongs to.
+        if target.user_id == access.account.id {
+            return Err(MemberError::OwnRole);
         }
         match self
             .store

@@ -1961,7 +1961,8 @@ function drawPeople(goto) {
       const own = member.email === myEmail;
       if (own) { text.appendChild(document.createTextNode(" ")); text.appendChild(el("span", "pill new", "You")); }
       row.appendChild(text);
-      if (myRole === "owner") {
+      // Nobody changes their own role.
+      if (myRole === "owner" && !own) {
         const change = async (role) => {
           confirmingRole = null;
           // One change at a time per member: two in flight could commit in the wrong order.
@@ -1984,7 +1985,7 @@ function drawPeople(goto) {
           const role = confirmingRole.role;
           const ask = el("div", "cmd-confirm");
           const qId = "role-q-" + member.user_id;
-          const question = el("p", "bad", role === "owner" ? "Make " + member.email + " an owner?" : "Lower your own role to " + role + "? You cannot undo this yourself.");
+          const question = el("p", "bad", "Make " + member.email + " an owner?");
           question.id = qId;
           ask.appendChild(question);
           const buttons = el("div", "cmd-bar");
@@ -2005,7 +2006,7 @@ function drawPeople(goto) {
           pick.setAttribute("aria-label", "Role of " + member.email);
           for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
           pick.addEventListener("change", () => {
-            if (pick.value === "owner" || own) { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople("people:r-no-" + member.user_id); }
+            if (pick.value === "owner") { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople("people:r-no-" + member.user_id); }
             else void change(pick.value);
           });
           row.appendChild(pick);

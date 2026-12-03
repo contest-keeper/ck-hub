@@ -2180,8 +2180,8 @@ fn last_owner_contract(store: Arc<dyn Store>) {
             "round {round}: the other is told it is the last owner"
         );
 
-        // Two owners lowering themselves, or one lowering and one leaving, so both calls reach the
-        // store (an owner lowered by the other may be refused before it): one stays.
+        // Two owners lowering each other, or one lowering the other while leaving: one owner stays
+        // (the second call may be refused before it reaches the store).
         for removal in [false, true] {
             let slug = format!("race{removal}{tag}");
             hub.create_organization(&slug, "Org", &a).expect("org");
@@ -2199,8 +2199,12 @@ fn last_owner_contract(store: Arc<dyn Store>) {
                         }
                     })
                 };
-                let first = act(sessions[0].clone(), a_id.clone(), false);
-                let second = act(sessions[1].clone(), b_id.clone(), removal);
+                let first = act(sessions[0].clone(), b_id.clone(), false);
+                let second = act(
+                    sessions[usize::from(!removal)].clone(),
+                    a_id.clone(),
+                    removal,
+                );
                 vec![first.join().expect("a"), second.join().expect("b")]
             });
             assert_eq!(
@@ -2208,11 +2212,7 @@ fn last_owner_contract(store: Arc<dyn Store>) {
                 1,
                 "round {round}, removal {removal}: exactly one succeeds"
             );
-            assert!(
-                answers.contains(&Err(ck_hub::MemberError::LastOwner)),
-                "round {round}, removal {removal}: the other is told it is the last owner"
-            );
-            let stayed = &sessions[usize::from(answers[0].is_ok())];
+            let stayed = &sessions[usize::from(answers[0].is_err())];
             let owners = hub
                 .members_of(stayed, &slug)
                 .expect("members")

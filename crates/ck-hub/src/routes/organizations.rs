@@ -34,6 +34,10 @@ pub(super) fn member_denied(error: &MemberError) -> Response {
             StatusCode::CONFLICT,
             "An organization must keep at least one owner.",
         ),
+        MemberError::OwnRole => error_text(
+            StatusCode::FORBIDDEN,
+            "Nobody can change their own role. Ask another owner.",
+        ),
         MemberError::Unavailable => denied(denied_for(&AccessError::Unavailable)),
     }
 }

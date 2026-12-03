@@ -328,14 +328,14 @@ fn only_owners_change_roles_and_a_lowered_admin_loses_admin_rights_at_once() {
         s.hub.invitations_of(&admin, SLUG),
         Err(MemberError::Forbidden)
     );
-    // Unchanged is fine; the last owner cannot be lowered; a second owner can hand over.
+    // Unchanged is fine; nobody changes their own role; a second owner can lower the first.
     assert_eq!(
         s.hub.set_member_role(&owner, SLUG, &admin_id, Role::Viewer),
         Ok(())
     );
     assert_eq!(
         s.hub.set_member_role(&owner, SLUG, &owner_id, Role::Admin),
-        Err(MemberError::LastOwner)
+        Err(MemberError::OwnRole)
     );
     assert_eq!(
         s.hub.set_member_role(&owner, SLUG, &viewer_id, Role::Owner),
@@ -343,6 +343,11 @@ fn only_owners_change_roles_and_a_lowered_admin_loses_admin_rights_at_once() {
     );
     assert_eq!(
         s.hub.set_member_role(&owner, SLUG, &owner_id, Role::Admin),
+        Err(MemberError::OwnRole),
+        "also with a second owner"
+    );
+    assert_eq!(
+        s.hub.set_member_role(&viewer, SLUG, &owner_id, Role::Admin),
         Ok(())
     );
     assert_eq!(
