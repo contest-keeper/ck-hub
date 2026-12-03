@@ -1346,6 +1346,9 @@ function drawProfiles() {
   }));
 }
 
+// The "Keep only this round" button that waits for its confirmation.
+let keepingRound = null;
+
 function contestCard(contest) {
   const card = el("div", "card well stack");
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
@@ -1385,21 +1388,31 @@ function contestCard(contest) {
     }
   }
   card.appendChild(list);
+  // A contest has one round. One stored with more keeps them until an admin chooses which stays.
+  const several = contest.rounds.length > 1;
+  if (several && isAdmin()) card.appendChild(el("p", "hint", "A contest has one round. Choose the one to keep before changing anything else."));
   for (const round of contest.rounds) {
     const row = el("div", "stack");
     const top = el("div", "row");
     top.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
     if (isAdmin()) {
-      const drop = el("button", "btn sm", "Remove round");
+      const id = contestKey(round.round_id, round.judge) + ":" + contest.name;
+      const asked = keepingRound === id;
+      const drop = el("button", "btn sm", !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
       drop.type = "button";
-      drop.addEventListener("click", () => saveContest(contest.name, (c) => c && ({ ...c, rounds: c.rounds.filter((r) => !(r.judge === round.judge && r.round_id === round.round_id)) })));
+      drop.dataset.key = "round:" + id;
+      drop.addEventListener("click", () => {
+        if (several && !asked) { keepingRound = id; render(); return; }
+        keepingRound = null;
+        void saveContest(contest.name, (c) => c && ({ ...c, rounds: several ? [round] : [] }));
+      });
       top.appendChild(drop);
     }
     row.appendChild(top);
     row.appendChild(contestPanel(round.round_id, round.judge));
     card.appendChild(row);
   }
-  if (isAdmin()) {
+  if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
     const judge = el("select", "input");
     for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
@@ -1409,12 +1422,12 @@ function contestCard(contest) {
     id.required = true;
     id.placeholder = "Round number";
     id.setAttribute("aria-label", "Round number");
-    const add = el("button", "btn sm", "Add round");
+    const add = el("button", "btn sm", "Set round");
     form.append(judge, id, add);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const added = { judge: judge.value, round_id: Number(id.value) };
-      void saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
+      void saveContest(contest.name, (c) => c && ({ ...c, rounds: [added] }));
     });
     card.appendChild(form);
   }

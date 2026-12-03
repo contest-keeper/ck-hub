@@ -1,4 +1,4 @@
-//! Contests of an organization: name, default profile and judge rounds.
+//! Contests of an organization: name, default profile and judge round.
 
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
@@ -7,7 +7,7 @@ use super::{
 use crate::contests::ContestError;
 use crate::store::Round;
 
-/// A contest is a name, a profile id and at most 50 rounds.
+/// A contest is a name, a profile id and at most one round.
 pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
 
 #[derive(serde::Deserialize)]
