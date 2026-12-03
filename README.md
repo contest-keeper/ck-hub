@@ -52,7 +52,7 @@ Work in progress. It works today:
 cargo run -p ck-hub -- --registry ck-registry.json --log hub.log
 ```
 
-Open `http://127.0.0.1:8088`. Without `--cosmos-endpoint` the data is kept in memory and lost when the Hub
+Open `http://127.0.0.1:8088`. Without `--cosmos-endpoint` (or `CK_COSMOS_ENDPOINT`) the data is kept in memory and lost when the Hub
 stops, and no account exists, so nobody can sign in: [accounts](docs/accounts.md) need a database.
 `--registry` is the file `ck-forge` writes; it holds every stick's secret, so keep it private.
 `cargo run -p ck-hub -- --help` lists every flag; the main ones are explained in
