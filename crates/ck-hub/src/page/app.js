@@ -562,7 +562,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown" };
+const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -677,8 +677,10 @@ function commandPanel(stick) {
   const supportsUnlock = stick.last?.screen_unlock === true;
   if (!supportsUnlock && draft.action === "unlock_screen") draft.action = null;
   const bar = el("div", "cmd-bar");
-  for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["shutdown", "Shut down"]]) {
+  const supportsRecording = stick.last?.recording_control === true;
+  for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["start_recording", "Start recording"], ["stop_recording", "Stop recording"], ["shutdown", "Shut down"]]) {
     if (action === "unlock_screen" && !supportsUnlock) continue;
+    if (action.endsWith("_recording") && !supportsRecording) continue;
     const button = act(label, action, () => {
       draft.action = action;
       draft.archiving = false;
@@ -722,6 +724,8 @@ function commandPanel(stick) {
       lock_screen: "Lock the screen of ",
       unlock_screen: "Unlock the screen of ",
       shutdown: "Shut down ",
+      start_recording: "Start the screen recording of ",
+      stop_recording: "Stop the screen recording of ",
     }[draft.action];
     const question = el("p", draft.action === "shutdown" ? "bad" : "", what + name + "?" +
       (draft.action === "shutdown" ? " The contestant will lose any unsaved work." : ""));
@@ -904,7 +908,7 @@ function facts(stick) {
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
-  add("Screen recording", last ? last.recorder : "—");
+  add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   const disk = stick.hardware;
   if (disk) {
@@ -1334,8 +1338,218 @@ function drawMessages() {
   box.appendChild(main);
 }
 
+// Actions: one or more actions for the chosen sticks. Each becomes the ordinary command of a stick, so the
+// progress is read from those commands; the Hub says why a stick was skipped (offline, or no support).
+const BATCH_ACTIONS = [
+  ["start_recording", "Start recording", "recording_control"],
+  ["stop_recording", "Stop recording", "recording_control"],
+  ["screenshot", "Screenshot", "screenshot"],
+  ["lock_screen", "Lock screen", null],
+  ["unlock_screen", "Unlock screen", "screen_unlock"],
+  ["message", "Message", null],
+  ["shutdown", "Shut down", null],
+];
+// Ending something: the person confirms the number of sticks first (the Hub checks it too).
+const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
+const batch = { picked: new Set(), query: "", contest: "", actions: new Set(), text: "", asking: false, busy: false, note: "", bad: false, result: null, states: new Map(), timer: null };
+
+const batchSticks = () => sticks.filter((s) => !isInactive(s));
+const batchTargets = () => batchSticks().filter((s) => batch.picked.has(s.stick_id));
+
+async function runBatch() {
+  const targets = batchTargets();
+  const actions = BATCH_ACTIONS.map(([type]) => type).filter((type) => batch.actions.has(type))
+    .map((type) => (type === "message" ? { type, text: batch.text.trim() } : { type }));
+  batch.busy = true;
+  batch.asking = false;
+  render();
+  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/batches", { stick_ids: targets.map((s) => s.stick_id), actions, confirm: targets.length });
+  batch.busy = false;
+  if (result.ok) {
+    batch.result = result.data;
+    batch.states = new Map();
+    batch.note = "";
+    batch.bad = false;
+    void pollBatch();
+  } else {
+    batch.note = (result.data && result.data.error) || "The actions could not be sent (HTTP " + result.status + ").";
+    batch.bad = true;
+  }
+  render();
+}
+
+const BATCH_DONE = new Set(["done", "failed", "refused", "expired"]);
+const batchOpen = (result) => result.items.some((i) => i.command_id && !BATCH_DONE.has(batch.states.get(i.command_id)));
+
+// Reads the commands of the batch every few seconds until each is settled; a stick answers at its heartbeat.
+async function pollBatch() {
+  clearTimeout(batch.timer);
+  const asked = batch.result;
+  if (!asked) return;
+  for (const item of asked.items.filter((i) => i.command_id && !BATCH_DONE.has(batch.states.get(i.command_id)))) {
+    try {
+      const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/commands/" + encodeURIComponent(item.command_id), { cache: "no-store" });
+      if (response.ok) batch.states.set(item.command_id, (await response.json()).state);
+    } catch (error) { /* tried again at the next round */ }
+    if (batch.result !== asked) return;
+  }
+  render();
+  if (batchOpen(asked)) batch.timer = setTimeout(pollBatch, 4000);
+}
+
+function batchStatus(item) {
+  if (item.status === "skipped") return "Skipped";
+  const state = batch.states.get(item.command_id) || "queued";
+  return { queued: "Queued", delivered: "Sent", done: "Done", failed: "Failed", refused: "Refused", expired: "Expired" }[state] || state;
+}
+
+function batchSide(active) {
+  const side = el("div", "msg-side");
+  const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (contestNames.length) {
+    const pick = el("select", "input");
+    pick.dataset.key = "batch-contest";
+    pick.setAttribute("aria-label", "Contest");
+    pick.appendChild(new Option("All contests", "", false, batch.contest === ""));
+    for (const name of contestNames) pick.appendChild(new Option(name, name, false, batch.contest === name));
+    pick.addEventListener("change", () => { batch.contest = pick.value; render(); });
+    side.appendChild(pick);
+  }
+  const search = el("input", "input");
+  search.type = "search";
+  search.value = batch.query;
+  search.dataset.key = "batch-search";
+  search.setAttribute("aria-label", "Search sticks");
+  search.placeholder = "Search";
+  search.addEventListener("input", () => { batch.query = search.value; render(); });
+  side.appendChild(search);
+  const needle = batch.query.trim().toLowerCase();
+  const shown = active.filter((s) => (!batch.contest || s.contest === batch.contest) &&
+    (!needle || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(needle)))
+    .sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  const all = el("label", "check", " Select all");
+  const allBox = el("input");
+  allBox.type = "checkbox";
+  allBox.checked = shown.length > 0 && shown.every((s) => batch.picked.has(s.stick_id));
+  allBox.dataset.key = "batch-all";
+  allBox.addEventListener("change", () => {
+    for (const s of shown) if (allBox.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id);
+    render();
+  });
+  all.prepend(allBox);
+  side.appendChild(all);
+  const list = el("div", "msg-list");
+  for (const s of shown) {
+    const row = el("label", "msg-row");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = batch.picked.has(s.stick_id);
+    check.dataset.key = "batch-check:" + s.stick_id;
+    check.addEventListener("change", () => { if (check.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id); render(); });
+    row.appendChild(check);
+    const mode = s.last ? " · recording " + s.last.recorder + " (" + s.last.recording_mode + ")" : "";
+    row.appendChild(el("span", "msg-pick", teamName(s) + (s.machine_number ? " · " + s.machine_number : "") + " · " + (s.online ? "online" : "offline") + mode));
+    list.appendChild(row);
+  }
+  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  side.appendChild(list);
+  return side;
+}
+
+function batchResult(result) {
+  const box = el("div", "stack");
+  const count = (...words) => result.items.filter((i) => words.includes(batchStatus(i))).length;
+  box.appendChild(el("p", "hint", result.targets + " sticks: " + count("Done") + " done, " + count("Skipped") + " skipped, " +
+    count("Failed", "Refused", "Expired") + " not done, " + count("Queued", "Sent") + " waiting."));
+  const table = el("table", "tbl");
+  const body = el("tbody");
+  for (const item of result.items) {
+    const row = el("tr");
+    row.appendChild(el("td", "", item.name));
+    row.appendChild(el("td", "", ACTION_NAMES[item.action] || item.action));
+    row.appendChild(el("td", "", batchStatus(item)));
+    row.appendChild(el("td", "muted", item.reason || ""));
+    body.appendChild(row);
+  }
+  table.appendChild(body);
+  box.appendChild(table);
+  return box;
+}
+
+function batchConfirm(targets) {
+  const ask = el("div", "cmd-confirm");
+  const names = BATCH_ACTIONS.filter(([type]) => batch.actions.has(type)).map(([, label]) => label.toLowerCase()).join(", ");
+  const question = el("p", "bad", "Run " + names + " on " + targets.length + (targets.length === 1 ? " stick?" : " sticks?") + " This cannot be undone.");
+  question.id = "batch-question";
+  ask.appendChild(question);
+  const buttons = el("div", "cmd-bar");
+  const yes = el("button", "btn sm danger", "Run on " + targets.length);
+  yes.type = "button";
+  yes.dataset.key = "batch-confirm";
+  yes.setAttribute("aria-describedby", "batch-question");
+  yes.addEventListener("click", () => void runBatch());
+  const no = el("button", "btn sm", "Cancel");
+  no.type = "button";
+  no.dataset.key = "batch-cancel";
+  no.addEventListener("click", () => { batch.asking = false; render("batch-run"); });
+  buttons.append(yes, no);
+  ask.appendChild(buttons);
+  return ask;
+}
+
+function drawActions() {
+  const box = document.getElementById("actions");
+  if (document.getElementById("view-actions").hidden) return;
+  box.replaceChildren();
+  const active = batchSticks();
+  for (const id of [...batch.picked]) if (!active.some((s) => s.stick_id === id)) batch.picked.delete(id);
+  box.appendChild(batchSide(active));
+
+  const main = el("div", "msg-main");
+  box.appendChild(main);
+  if (!isAdmin()) {
+    main.appendChild(el("p", "muted", "Only an administrator or owner can run actions."));
+    return;
+  }
+  const targets = batchTargets();
+  main.appendChild(el("h2", "", targets.length + (targets.length === 1 ? " stick" : " sticks") + " selected"));
+  const ready = () => !batch.busy && targets.length > 0 && batch.actions.size > 0 && (!batch.actions.has("message") || batch.text.trim() !== "");
+  const needsConfirm = [...batch.actions].some((type) => BATCH_CONFIRM.has(type));
+  const run = el("button", "btn pri", needsConfirm ? "Run…" : "Run");
+  for (const [type, label, flag] of BATCH_ACTIONS) {
+    const row = el("label", "check");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = batch.actions.has(type);
+    check.dataset.key = "batch-action:" + type;
+    check.addEventListener("change", () => { if (check.checked) batch.actions.add(type); else batch.actions.delete(type); batch.asking = false; render(); });
+    row.appendChild(check);
+    const able = flag ? targets.filter((s) => s.last && s.last[flag] === true).length : targets.length;
+    row.appendChild(document.createTextNode(" " + label + (flag && targets.length ? " (" + able + " of " + targets.length + " support it)" : "")));
+    main.appendChild(row);
+  }
+  if (batch.actions.has("message")) {
+    const text = el("textarea");
+    text.maxLength = 500;
+    text.rows = 3;
+    text.value = batch.text;
+    text.dataset.key = "batch-text";
+    text.setAttribute("aria-label", "Message");
+    text.addEventListener("input", () => { batch.text = text.value; run.disabled = !ready(); });
+    main.appendChild(text);
+  }
+  run.type = "button";
+  run.dataset.key = "batch-run";
+  run.disabled = !ready();
+  run.addEventListener("click", () => { if (needsConfirm) { batch.asking = true; render("batch-confirm"); } else void runBatch(); });
+  main.appendChild(run);
+  if (batch.asking && needsConfirm) main.appendChild(batchConfirm(targets));
+  if (batch.note) main.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
+  if (batch.result) main.appendChild(batchResult(batch.result));
+}
+
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -2045,13 +2259,14 @@ function currentPage() {
   if (location.pathname === "/people") return "people";
   if (location.pathname === "/sticks") return "sticks";
   if (location.pathname === "/messages") return "messages";
+  if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
   if (location.pathname === "/profiles") return "profiles";
   return "overview";
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "messages", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "messages", "actions", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -2062,7 +2277,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", messages: "Messages", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed shows its own name capitalised.
@@ -2257,12 +2472,12 @@ function show(next) {
   frame.classList.toggle("ck-frame--centered", !inApp);
   document.getElementById("login-center").hidden = next !== "login";
   document.getElementById("forge-center").hidden = next !== "forge";
-  for (const name of ["overview", "sticks", "messages", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
+  for (const name of ["overview", "sticks", "messages", "actions", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["messages", "nav-messages"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -2971,7 +3186,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/messages", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -3258,7 +3473,7 @@ notifBtn.addEventListener("click", () => {
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
-const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
+const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
 function searchAll(text) {
   const q = text.trim().toLowerCase();
   if (!q) return [];

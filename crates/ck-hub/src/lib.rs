@@ -4,6 +4,7 @@
 mod accounts;
 mod acs_mail;
 mod activity;
+mod batch;
 mod codeforces;
 mod commands;
 mod contest;
