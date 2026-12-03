@@ -12,6 +12,16 @@ use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of a picture";
+/// A whole 1x1 lossless WEBP picture.
+const WEBP: &[u8] =
+    b"RIFF\x1a\0\0\0WEBPVP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0f\x44\x44\xff\x03";
+/// The same picture in the extended format, after an odd-sized colour profile and an empty
+/// unknown chunk.
+const WEBP_EXTENDED: &[u8] =
+    b"RIFF\x3e\0\0\0WEBPVP8X\x0a\0\0\0 \0\0\0\0\0\0\0\0\0ICCP\x01\0\0\0x\0cust\0\0\0\0VP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0fDD\xff\x03";
+/// A 1x1 animation of two frames.
+const WEBP_ANIMATED: &[u8] =
+    b"RIFF\x84\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANIM\x06\0\0\0\0\0\0\0\0\0ANMF\x26\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x02VP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0fDD\xff\x03ANMF\x2a\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0VP8L\x11\0\0\0\x2f\0\0\0\0\x07\xd0\xff\xfe\xf7\xbf\xff\x81\x88\xe8\x7f\0\0";
 
 struct Setup {
     app: Router,
@@ -292,7 +302,7 @@ async fn it_needs_a_session_and_the_admin_role() {
 }
 
 #[tokio::test]
-async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
+async fn wallpaper_names_must_be_plain_picture_names() {
     let s = setup().await;
     for name in [
         "../wall.png",
@@ -310,9 +320,11 @@ async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
         let answer = put(&s, &s.ana, "p-1", profile("x", picture(name, PNG))).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name:?}");
     }
-    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg"] {
+    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg", "x.webp"] {
         let bytes: &[u8] = if name.ends_with("png") || name.ends_with("PNG") {
             PNG
+        } else if name.ends_with("webp") {
+            WEBP
         } else {
             b"\xff\xd8\xffdata"
         };
@@ -336,6 +348,43 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
     )
     .await;
     assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    // A RIFF file that is not a WEBP picture, such as a sound.
+    let sound = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.webp", b"RIFF\x04\0\0\0WAVEdata")),
+    )
+    .await;
+    assert_eq!(sound.status, StatusCode::BAD_REQUEST);
+    // A WEBP file that was cut short.
+    let cut = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.webp", b"RIFF\xff\0\0\0WEBPVP8Ldata")),
+    )
+    .await;
+    assert_eq!(cut.status, StatusCode::BAD_REQUEST);
+    for bytes in [WEBP_EXTENDED, WEBP_ANIMATED] {
+        let whole = put(&s, &s.ana, "p-2", profile("x", picture("wall.webp", bytes))).await;
+        assert_eq!(whole.status, StatusCode::NO_CONTENT, "{bytes:?}");
+    }
+    // No picture chunk, an empty one, or one that runs past the declared length.
+    for bytes in [
+        &b"RIFF\x10\0\0\0WEBPVP8Q\x04\0\0\0data"[..],
+        b"RIFF\x0c\0\0\0WEBPVP8L\0\0\0\0",
+        b"RIFF\x10\0\0\0WEBPVP8L\x05\0\0\0data",
+        // A picture of odd length without its padding byte.
+        b"RIFF\x11\0\0\0WEBPVP8L\x05\0\0\0data!",
+        // An extended header with no picture after it.
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        // An animation frame with its 16-byte header and no picture.
+        b"RIFF\x2e\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANMF\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    ] {
+        let bad = put(&s, &s.ana, "p-1", profile("x", picture("wall.webp", bytes))).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    }
     let broken = put(
         &s,
         &s.ana,

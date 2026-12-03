@@ -47,6 +47,7 @@ pub(crate) fn content_type(name: &str) -> Option<&'static str> {
     match extension.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
         _ => None,
     }
 }
@@ -79,15 +80,64 @@ fn check_wallpaper_name(name: &str) -> Result<&'static str, ProfileError> {
     }
     match content_type(name) {
         Some(kind) => Ok(kind),
-        None => invalid("must end in .png, .jpg or .jpeg"),
+        None => invalid("must end in .png, .jpg, .jpeg or .webp"),
     }
 }
 
 fn looks_like(kind: &str, data: &[u8]) -> bool {
     match kind {
         "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/webp" => looks_like_webp(data),
         _ => data.starts_with(&[0xff, 0xd8, 0xff]),
     }
+}
+
+/// A RIFF file holding a whole WEBP picture: the length it declares is there and a picture is in it,
+/// either as the first chunk or, after the `VP8X` header of the extended format, directly or in an
+/// animation frame (`ANMF`). Nothing is decoded.
+fn looks_like_webp(data: &[u8]) -> bool {
+    let Some((head, rest)) = data.split_first_chunk::<12>() else {
+        return false;
+    };
+    let declared = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    let body = usize::try_from(declared)
+        .ok()
+        .and_then(|length| rest.get(..length.checked_sub(4)?));
+    let Some(body) = body else {
+        return false;
+    };
+    if !head.starts_with(b"RIFF") || head[8..] != *b"WEBP" {
+        return false;
+    }
+    let mut chunks = riff_chunks(body);
+    match chunks.next() {
+        Some((b"VP8 " | b"VP8L", picture)) => !picture.is_empty(),
+        Some((b"VP8X", header)) if !header.is_empty() => chunks
+            .find(|(name, _)| matches!(*name, b"VP8 " | b"VP8L" | b"ANMF"))
+            .is_some_and(|(name, payload)| match name {
+                // The picture of a frame follows 16 bytes of position, size and duration.
+                b"ANMF" => payload.get(16..).is_some_and(|frame| {
+                    riff_chunks(frame)
+                        .find(|(name, _)| matches!(*name, b"VP8 " | b"VP8L"))
+                        .is_some_and(|(_, picture)| !picture.is_empty())
+                }),
+                _ => !payload.is_empty(),
+            }),
+        _ => false,
+    }
+}
+
+/// The name and payload of each RIFF chunk, up to the end or the first one that does not fit.
+fn riff_chunks(mut data: &[u8]) -> impl Iterator<Item = (&[u8; 4], &[u8])> {
+    std::iter::from_fn(move || {
+        let (name, rest) = data.split_first_chunk::<4>()?;
+        let (size, rest) = rest.split_first_chunk::<4>()?;
+        let size = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        let payload = rest.get(..size)?;
+        // A chunk of odd length is followed by one padding byte; without it the file was cut short.
+        data = rest.get(size.checked_add(size % 2)?..)?;
+        Some((name, payload))
+    })
 }
 
 fn unavailable(error: &StoreError) -> ProfileError {
