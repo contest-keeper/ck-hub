@@ -1547,6 +1547,44 @@ function drawOverview() {
   ];
   if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
   document.getElementById("overview-tiles").replaceChildren(...tiles);
+  drawOverviewContests(live);
+  drawOverviewActivity();
+}
+
+// One line for each contest: when its round runs, and how many of its sticks are online.
+function drawOverviewContests(live) {
+  const box = document.getElementById("overview-contests");
+  if (!contests.length) { box.replaceChildren(); return; }
+  const rows = contests.map((contest) => {
+    const members = live.filter((s) => s.contest === contest.name);
+    const round = contest.rounds[0];
+    const cached = round && contestViews.get(contestKey(round.round_id, round.judge));
+    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge);
+    const window = cached && cached.data && cached.data.round;
+    const row = el("a", "card well row");
+    row.href = "/contests";
+    row.appendChild(el("b", "", contest.name));
+    if (window) {
+      const [text, tone] = roundState(window, Date.now());
+      row.appendChild(el("span", "pill " + tone, text));
+      row.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT)));
+    }
+    row.appendChild(el("span", "grow"));
+    row.appendChild(el("span", "muted", members.filter((s) => s.online).length + " of " + members.length + " online"));
+    return row;
+  });
+  box.replaceChildren(el("h2", "ck-h2", "Contests"), ...rows);
+}
+
+// The latest things done in the organization, for admins, who are the ones the Hub tells.
+function drawOverviewActivity() {
+  const box = document.getElementById("overview-activity");
+  if (!isAdmin() || !activity.length) { box.replaceChildren(); return; }
+  const list = el("ul", "ck-list");
+  for (const entry of [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
+    list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
+  }
+  box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
 }
 
 function drawContests() {
