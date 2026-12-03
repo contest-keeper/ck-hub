@@ -165,7 +165,19 @@ async fn heartbeat_caps(
     stick: &str,
     token: &str,
     seq: u64,
+    caps: (bool, bool, bool),
+) -> Vec<SignedCommand> {
+    heartbeat_reporting(app, stick, token, seq, caps, None).await
+}
+
+/// [`heartbeat_caps`] from a stick that also reports the hash of the allowed sites it has applied.
+async fn heartbeat_reporting(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    seq: u64,
     (screen_unlock, screenshot, recording_control): (bool, bool, bool),
+    allowed_sites_sha256: Option<String>,
 ) -> Vec<SignedCommand> {
     let body = serde_json::to_vec(&Heartbeat {
         stick_id: StickId::parse(stick).expect("id"),
@@ -185,6 +197,7 @@ async fn heartbeat_caps(
         screen_unlock,
         screenshot,
         recording_control,
+        allowed_sites_sha256,
         config_trust: None,
     })
     .expect("json");
@@ -202,6 +215,17 @@ async fn heartbeat_caps(
 
 /// An ack event from a stick, the first of its boot.
 async fn ack(app: &Router, stick: &str, token: &str, command_id: &str, result: &str) -> StatusCode {
+    ack_in(app, "boot-ack", stick, token, command_id, result).await
+}
+
+async fn ack_in(
+    app: &Router,
+    boot: &str,
+    stick: &str,
+    token: &str,
+    command_id: &str,
+    result: &str,
+) -> StatusCode {
     let payload = serde_json::to_value(CommandAck {
         command_id: command_id.to_owned(),
         result: serde_json::from_value(json!(result)).expect("a result"),
@@ -210,7 +234,7 @@ async fn ack(app: &Router, stick: &str, token: &str, command_id: &str, result: &
     .expect("json");
     let body = Event {
         stick_id: StickId::parse(stick).expect("id"),
-        boot_id: "boot-ack".to_owned(),
+        boot_id: boot.to_owned(),
         seq: 1,
         prev_hash: FIRST_PREV_HASH.to_owned(),
         sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
@@ -1179,4 +1203,247 @@ async fn a_batch_needs_an_admin_a_clear_target_and_a_confirmed_count_for_what_en
     .await;
     assert_eq!(status, StatusCode::OK, "{ok}");
     assert_eq!(ok["queued"], 2);
+}
+
+async fn change_sites(app: &Router, cookie: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::post("/api/v1/orgs/default/allowed-sites")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    call(app, request).await
+}
+
+async fn make_contest(app: &Router, cookie: &str, method: &str) {
+    let request = Request::builder()
+        .method(method)
+        .uri("/api/v1/orgs/default/contests/Spring")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"default_profile_id":null,"rounds":[]}"#))
+        .expect("request");
+    assert_eq!(call(app, request).await.0, StatusCode::NO_CONTENT);
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|site| (*site).to_owned()).collect()
+}
+
+/// A heartbeat of stick a that reports having applied `list`.
+async fn applied(s: &Setup, seq: u64, list: &[&str]) -> Vec<SignedCommand> {
+    let hash = ck_protocol::allowed_sites_sha256(&names(list));
+    heartbeat_reporting(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        seq,
+        (false, false, false),
+        Some(hash),
+    )
+    .await
+}
+
+fn only_list(commands: &[SignedCommand]) -> (String, Vec<String>) {
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    let Action::SetAllowedSites { sites } = &commands[0].command.action else {
+        panic!("not a site list: {commands:?}");
+    };
+    (commands[0].command.id.clone(), sites.clone())
+}
+
+/// The lists reach a stick that can take them, once, and one that cannot never gets the command.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One stick's story, in order.
+async fn allowed_sites_follow_the_contest_and_the_stick() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let add = json!({ "contest": "Spring", "add": ["b.example.org"] });
+    assert_eq!(
+        change_sites(&s.app, &viewer, add.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    for (bad, status) in [
+        (
+            json!({ "contest": "Spring", "add": ["ok.example.org", "*.com"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "contest": "Autumn", "add": ["a.org"] }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({ "stick": "stick-z", "add": ["a.org"] }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            change_sites(&s.app, &admin, bad.clone()).await.0,
+            status,
+            "{bad}"
+        );
+    }
+    // Nothing to send while there is no list.
+    assert_eq!(applied(&s, 1, &[]).await, Vec::new());
+    assert_eq!(change_sites(&s.app, &admin, add).await.0, StatusCode::OK);
+
+    // A stick that reports no hash cannot read the command.
+    assert_eq!(heartbeat(&s.app, "stick-b", TOKEN_B, 1).await, Vec::new());
+    assert_eq!(history(&s.app, &admin, "stick-b").await, json!([]));
+    // Nor does one that lost the support while a command waited, e.g. booted from an older image.
+    let none = Some(ck_protocol::allowed_sites_sha256(&[]));
+    let sent =
+        heartbeat_reporting(&s.app, "stick-b", TOKEN_B, 2, (false, false, false), none).await;
+    assert_eq!(only_list(&sent).1, names(&["b.example.org"]));
+    assert_eq!(heartbeat(&s.app, "stick-b", TOKEN_B, 3).await, Vec::new());
+    assert_eq!(
+        history(&s.app, &admin, "stick-b").await[0]["state"],
+        "failed"
+    );
+
+    let own = json!({ "stick": "stick-a", "add": ["a.example.org", "b.example.org"] });
+    assert_eq!(change_sites(&s.app, &admin, own).await.0, StatusCode::OK);
+    let both = ["a.example.org", "b.example.org"];
+    let (first, sites) = only_list(&applied(&s, 2, &[]).await);
+    assert_eq!(sites, names(&both));
+    // Still open: the same command again, not a second one.
+    assert_eq!(only_list(&applied(&s, 3, &[]).await).0, first);
+    assert_eq!(
+        history(&s.app, &admin, "stick-a")
+            .await
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    // It takes none of the places of what people send.
+    for n in 0..10 {
+        let (status, answer) = send(&s.app, &admin, "stick-a", &message("hi")).await;
+        assert_eq!(status, StatusCode::CREATED, "{n}: {answer}");
+    }
+    assert!(
+        ack(&s.app, "stick-a", TOKEN_A, &first, "ok")
+            .await
+            .is_success()
+    );
+    assert!(
+        applied(&s, 4, &both)
+            .await
+            .iter()
+            .all(|c| c.command.id != first)
+    );
+    let log = activity(&s.app, &admin, "GET").await.1.to_string();
+    assert!(
+        log.contains("allowed b.example.org for the contest Spring"),
+        "{log}"
+    );
+    assert!(!log.contains("set allowed sites command"), "{log}");
+
+    // By hand it is refused.
+    let manual = json!({ "action": { "type": "set_allowed_sites", "sites": [] } });
+    assert_eq!(
+        send(&s.app, &admin, "stick-a", &manual).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Removing the last site sends the empty list.
+    *s.now.lock().expect("clock") += Duration::hours(2);
+    let admin = cookie(&s.app, "admin@example.org").await;
+    for scope in [
+        json!({ "contest": "Spring" }),
+        json!({ "stick": "stick-a" }),
+    ] {
+        let mut change = scope;
+        change["remove"] = json!(both);
+        assert_eq!(change_sites(&s.app, &admin, change).await.0, StatusCode::OK);
+    }
+    let (cleared, sites) = only_list(&applied(&s, 5, &both).await);
+    assert_eq!(sites, Vec::<String>::new());
+
+    // A stick that fails to apply it is not sent it again with every heartbeat.
+    assert!(
+        ack_in(&s.app, "boot-ack-2", "stick-a", TOKEN_A, &cleared, "failed")
+            .await
+            .is_success()
+    );
+    assert_eq!(applied(&s, 6, &both).await, Vec::new());
+    *s.now.lock().expect("clock") += Duration::minutes(6);
+    assert_ne!(only_list(&applied(&s, 7, &both).await).0, cleared);
+    let log = activity(&s.app, &admin, "GET").await.1.to_string();
+    assert!(!log.contains("set allowed sites command"), "{log}");
+}
+
+#[tokio::test]
+async fn a_change_that_would_put_a_stick_over_the_limit_is_refused() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let many = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|n| format!("{prefix}{n}.example.org"))
+            .collect()
+    };
+    let own = json!({ "stick": "stick-b", "add": many("own", 60) });
+    assert_eq!(change_sites(&s.app, &admin, own).await.0, StatusCode::OK);
+    let (status, answer) = change_sites(
+        &s.app,
+        &admin,
+        json!({ "contest": "Spring", "add": many("c", 141) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Team B")),
+        "{answer}"
+    );
+    let fits = json!({ "contest": "Spring", "add": many("c", 140) });
+    assert_eq!(change_sites(&s.app, &admin, fits).await.0, StatusCode::OK);
+    let one_more = json!({ "stick": "stick-b", "add": ["last.example.org"] });
+    assert_eq!(
+        change_sites(&s.app, &admin, one_more).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // A deleted contest takes its list with it.
+    make_contest(&s.app, &admin, "DELETE").await;
+    let request = Request::get("/api/v1/orgs/default/allowed-sites")
+        .header("cookie", &admin)
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(call(&s.app, request).await.1["contests"], json!({}));
+}
+
+/// A list that was replaced is still open for a while; it must never reach the stick again.
+#[tokio::test]
+async fn a_replaced_list_is_not_sent_again() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let change =
+        |add: &str, remove: &str| json!({ "contest": "Spring", "add": [add], "remove": [remove] });
+    change_sites(&s.app, &admin, change("a.org", "")).await;
+    let (old, _) = only_list(&applied(&s, 1, &[]).await);
+    *s.now.lock().expect("clock") += Duration::seconds(1);
+    change_sites(&s.app, &admin, change("b.org", "a.org")).await;
+    let (new, sites) = only_list(&applied(&s, 2, &[]).await);
+    assert_eq!(sites, names(&["b.org"]));
+    assert_ne!(new, old);
+    assert!(
+        ack(&s.app, "stick-a", TOKEN_A, &new, "ok")
+            .await
+            .is_success()
+    );
+    assert_eq!(applied(&s, 3, &["b.org"]).await, Vec::new());
+    // Back to nothing before the stick took the next list: that one must not go out either.
+    *s.now.lock().expect("clock") += Duration::seconds(1);
+    change_sites(&s.app, &admin, change("c.org", "")).await;
+    only_list(&applied(&s, 4, &["b.org"]).await);
+    change_sites(
+        &s.app,
+        &admin,
+        json!({ "contest": "Spring", "remove": ["c.org"] }),
+    )
+    .await;
+    assert_eq!(applied(&s, 5, &["b.org"]).await.iter().filter(|c| matches!(&c.command.action, Action::SetAllowedSites { sites } if sites.contains(&"c.org".to_owned()))).count(), 0);
 }

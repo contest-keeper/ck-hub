@@ -270,7 +270,8 @@
     <form id="site-form" method="dialog">
       <div class="ck-dialog-body ck-stack">
         <div class="hub-split"><h2 class="ck-h2" id="site-title">Add a site</h2><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-x" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="hub-split"><p class="ck-muted site-line">Type the site address, like <b>example.com</b>.</p><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg></button></div>
+        <p class="ck-muted" id="site-exact-line" hidden><b>example.com</b> allows that name only; <b>*.example.com</b> allows it and every name below it.</p>
+        <div class="hub-split"><p class="ck-muted site-line" id="site-line">Type the site address, like <b>example.com</b>.</p><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg></button></div>
         <p class="ck-muted" id="site-help" hidden>Enter the address as it appears in your browser, for example <b>www.example.com/page</b>. Only the site name is kept (without the web prefix, "www." or the path), for example <b>example.com</b>. This allows the site and all of its pages.</p>
         <label for="site-input" class="ck-sr">Site</label>
         <input class="ck-input" id="site-input" autocomplete="off" required>

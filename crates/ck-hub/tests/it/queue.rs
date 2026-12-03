@@ -89,6 +89,7 @@ fn heartbeat(seq: u64) -> Vec<u8> {
         screen_unlock: false,
         screenshot: false,
         recording_control: false,
+        allowed_sites_sha256: None,
         config_trust: None,
     })
     .expect("json")
@@ -209,6 +210,29 @@ fn a_gap_the_queue_fills_stops_being_a_warning() {
         view.notes[0].contains("was unavailable. 1 reports"),
         "{:?}",
         view.notes
+    );
+}
+
+/// A stick whose queue is full drops reports and leaves a gap in the sequence. Replayed events are
+/// only marked as queued, so the gap has to be found when the list is read.
+#[test]
+fn reports_a_stick_dropped_are_said_once_with_how_many() {
+    let (_dir, hub, store) = hub_at(SENT);
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let bodies = chain(9);
+    for seq in [1, 2, 5, 6, 9] {
+        let body = &bodies[seq - 1];
+        hub.replay_event(Some("stick-a"), Some(&signature(body)), body, at(SENT))
+            .expect("kept");
+    }
+    assert_eq!(
+        hub.sticks(&org).expect("sticks")[0].warnings,
+        [
+            "Reports lost: 4 report(s) from this stick are missing from the Hub, the first before event 5 of boot boot-1."
+        ]
     );
 }
 

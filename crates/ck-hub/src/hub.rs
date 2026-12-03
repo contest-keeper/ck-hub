@@ -27,6 +27,7 @@ use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
 use crate::registry::Registry;
+use crate::sites::sites_state;
 use crate::store::{BootSpan, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
@@ -120,6 +121,11 @@ pub struct StickView {
     /// The disk this stick was written to, when Forge reported it.
     pub hardware: Option<HardwareView>,
     pub last: Option<LastHeartbeat>,
+    /// The extra sites the stick should have: its contest's and its own.
+    pub allowed_sites: Vec<String>,
+    /// `applied`, `pending` or `unsupported`, once the stick has sent a heartbeat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sites_state: Option<&'static str>,
     /// Events received from this stick since the Hub started.
     pub events: usize,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -206,6 +212,15 @@ type RoundCache = HashMap<(JudgeKind, u64), (OffsetDateTime, Option<RoundWindow>
 /// A contest's start and end rarely change, so the judge is asked about them this seldom.
 const ROUND_FOR: Duration = Duration::minutes(10);
 
+/// A heartbeat that was taken in.
+struct Checked {
+    seq: u64,
+    organization: String,
+    id: StickId,
+    features: Features,
+    sites_sha256: Option<String>,
+}
+
 pub struct Hub {
     pub(crate) registry: Mutex<Registry>,
     pub(crate) store: Arc<dyn Store>,
@@ -254,6 +269,8 @@ pub struct Hub {
     rounds: Mutex<RoundCache>,
     /// Starts and stops the judge watchers of the contests' rounds, when the Hub runs them.
     pub(crate) watchers: Option<Arc<crate::rounds::Watchers>>,
+    /// One change of the allowed sites at a time.
+    pub(crate) site_changes: Mutex<()>,
 }
 
 impl Hub {
@@ -310,6 +327,7 @@ impl Hub {
             judged: Mutex::new(HashMap::new()),
             rounds: Mutex::new(HashMap::new()),
             watchers: None,
+            site_changes: Mutex::new(()),
             sign_rates: Mutex::new(HashMap::new()),
             config_key: None,
             secrets: None,
@@ -391,10 +409,22 @@ impl Hub {
         let result = self.check(stick_header, signature, body, None);
         let logged = result
             .as_ref()
-            .map(|(seq, _, _, _)| *seq)
+            .map(|checked| checked.seq)
             .map_err(Clone::clone);
         self.record(&logged, "accepted", "sequence not newer", stick_header);
-        let (seq, organization, id, features) = result?;
+        let Checked {
+            seq,
+            organization,
+            id,
+            features,
+            sites_sha256,
+        } = result?;
+        // Before the reply is put together, so a changed list goes out with it.
+        if let Some(reported) = sites_sha256
+            && let Err(error) = self.sync_allowed_sites(&organization, &id, &reported)
+        {
+            tracing::error!("the allowed sites were not queued: {error}");
+        }
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
         let commands = self
@@ -418,7 +448,7 @@ impl Hub {
     ) -> Result<u64, Rejection> {
         let result = self
             .check(stick_header, signature, body, Some(received_at))
-            .map(|(seq, _, _, _)| seq);
+            .map(|checked| checked.seq);
         self.record(&result, "accepted", "sequence not newer", stick_header);
         result
     }
@@ -430,7 +460,7 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
         queued_at: Option<OffsetDateTime>,
-    ) -> Result<(u64, String, StickId, Features), Rejection> {
+    ) -> Result<Checked, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let (organization, id, _) =
             self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
@@ -450,7 +480,9 @@ impl Hub {
             screen_unlock: heartbeat.screen_unlock,
             screenshot: heartbeat.screenshot,
             recording_control: heartbeat.recording_control,
+            allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
         };
+        let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
         let boot = heartbeat.boot_id.clone();
         if let Some(top) = self
             .store
@@ -466,7 +498,13 @@ impl Hub {
                 "sequence {seq} is not newer than {top}"
             )));
         }
-        Ok((seq, organization, id, features))
+        Ok(Checked {
+            seq,
+            organization,
+            id,
+            features,
+            sites_sha256,
+        })
     }
 
     /// The lock that keeps messages of one stick in order. Another stick may share it; that only
@@ -596,6 +634,22 @@ impl Hub {
             Some(entry) if organization == self.default_org_id()? => Some(entry),
             _ => None,
         })
+    }
+
+    /// The stick as the organization knows it, the registry file first, as in the stick list.
+    pub(crate) fn stick_record(
+        &self,
+        organization: &str,
+        id: &StickId,
+    ) -> Result<Option<Stick>, StoreError> {
+        if let Some(entry) = self.registry_entry(organization, id)? {
+            return Ok(Some(entry));
+        }
+        Ok(self
+            .store
+            .stick(id)?
+            .filter(|(owner, _)| owner == organization)
+            .map(|(_, stick)| stick))
     }
 
     /// What the activity log calls a stick: its team, or its id.
@@ -1011,6 +1065,7 @@ impl Hub {
         let entries = self.stick_entries(organization)?;
         let hardware = self.store.hardware(organization)?;
         let expected = self.store.expected_configs(organization)?;
+        let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization), Vec::new());
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
@@ -1024,6 +1079,10 @@ impl Hub {
                 .find(|(id, _)| *id == entry.stick_id)
                 .map(|(_, sha256)| sha256.as_str());
             let submission_problems = kept.problems(&stored, now);
+            let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
+            let sites_state = seen
+                .as_ref()
+                .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -1066,6 +1125,8 @@ impl Hub {
                         last_written_at: row.last_written_at,
                     }),
                 last,
+                allowed_sites,
+                sites_state,
                 events: stored.len(),
                 last_event_at: stored.last().map(|s| s.received_at),
                 current_user: users_of_boot(&stored, boot.as_deref()).pop(),
@@ -1436,6 +1497,7 @@ fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
         .map(|item| ((item.event.boot_id.as_str(), item.event.seq), &item.event))
         .collect();
     let mut found = Vec::new();
+    let (mut lost, mut first_gap) = (0, None);
     for item in stored.iter().filter(|item| item.integrity.is_some()) {
         let event = &item.event;
         let boot = event.boot_id.as_str();
@@ -1443,9 +1505,26 @@ fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
             .range((boot, 0)..(boot, event.seq))
             .next_back()
             .map(|(_, event)| *event);
-        if let Some(problem) = chain_problem(event, previous) {
+        let gap = event.seq.saturating_sub(previous.map_or(0, |p| p.seq) + 1);
+        if gap > 0 {
+            lost += gap;
+            first_gap.get_or_insert((boot, event.seq));
+        }
+        // A gap after an earlier event is told once for the whole stick, below.
+        if let Some(problem) = chain_problem(event, previous)
+            && !(gap > 0 && previous.is_some())
+        {
             found.push(format!("event {} of boot {boot}: {problem}", event.seq));
         }
+    }
+    if let Some((boot, seq)) = first_gap {
+        // First, so a long list of other problems does not hide it.
+        found.insert(
+            0,
+            format!(
+                "Reports lost: {lost} report(s) from this stick are missing from the Hub, the first before event {seq} of boot {boot}."
+            ),
+        );
     }
     found
 }

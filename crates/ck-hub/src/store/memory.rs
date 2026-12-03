@@ -5,8 +5,8 @@ use super::{
     EnrolledStick, Event, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission,
     Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering,
     Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, RoleChange,
-    SeenHeartbeat, Stick, StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent,
-    SubmitEvent, Token, TokenPurpose, User, Wallpaper, settled, submit_event,
+    SeenHeartbeat, SiteScope, Stick, StickHardware, StickId, Store, StoreError, StoredCommand,
+    StoredEvent, SubmitEvent, Token, TokenPurpose, User, Wallpaper, settled, submit_event,
 };
 
 /// A profile and when it was last saved.
@@ -39,6 +39,7 @@ pub struct MemoryStore {
     profiles: Mutex<HashMap<(String, String), KeptProfile>>,
     contests: Mutex<HashMap<(String, String), Contest>>,
     contest_passwords: Mutex<HashMap<(String, String), String>>,
+    site_lists: Mutex<HashMap<(String, SiteScope), Vec<String>>>,
     commands: Mutex<Vec<(String, StoredCommand)>>,
     activity: Mutex<Vec<(String, Activity)>>,
     /// Per code hash: the organization, what it was minted for and whether it is used.
@@ -1061,6 +1062,10 @@ impl Store for MemoryStore {
             contest: String::new(),
             machine_number: None,
         };
+        self.site_lists
+            .lock()
+            .expect("sites lock")
+            .remove(&(organization.to_owned(), SiteScope::Stick(id.to_string())));
         codes.retain(|_, kept| {
             !(kept.organization == organization
                 && kept.code.stick_id.as_ref() == Some(id)
@@ -1347,6 +1352,37 @@ impl Store for MemoryStore {
             .iter()
             .find(|(owner, c)| owner == organization && c.id() == id)
             .map(|(_, c)| c.clone()))
+    }
+
+    fn put_site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+        sites: &[String],
+    ) -> Result<(), StoreError> {
+        let key = (organization.to_owned(), scope.clone());
+        let mut lists = self.site_lists.lock().expect("sites lock");
+        if sites.is_empty() {
+            lists.remove(&key);
+        } else {
+            lists.insert(key, sites.to_vec());
+        }
+        Ok(())
+    }
+
+    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError> {
+        let lists = self.site_lists.lock().expect("sites lock");
+        let key = (organization.to_owned(), scope.clone());
+        Ok(lists.get(&key).cloned().unwrap_or_default())
+    }
+
+    fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError> {
+        let lists = self.site_lists.lock().expect("sites lock");
+        Ok(lists
+            .iter()
+            .filter(|((owner, _), _)| owner == organization)
+            .map(|((_, scope), sites)| (scope.clone(), sites.clone()))
+            .collect())
     }
 
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {

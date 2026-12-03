@@ -18,6 +18,7 @@ use crate::commands::{CommandState, StoredCommand, settled};
 use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
 use crate::recordings::Recording;
+use crate::sites::SiteScope;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the store failed: {0}")]
@@ -605,6 +606,21 @@ pub trait Store: Send + Sync {
         name: &str,
         fresh: &str,
     ) -> Result<String, StoreError>;
+
+    /// Keeps the allowed sites of a contest or stick of the organization, replacing what was kept.
+    /// An empty list removes it. Deleting a stick removes its list.
+    fn put_site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+        sites: &[String],
+    ) -> Result<(), StoreError>;
+
+    /// The kept list of one contest or stick; empty when there is none.
+    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError>;
+
+    /// Every kept list of the organization.
+    fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
 
     /// Keeps an entry of the organization's activity log.
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;

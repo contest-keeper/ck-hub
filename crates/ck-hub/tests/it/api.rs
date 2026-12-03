@@ -156,6 +156,7 @@ fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
         screen_unlock: false,
         screenshot: false,
         recording_control: false,
+        allowed_sites_sha256: None,
         config_trust: None,
     };
     serde_json::to_vec(&heartbeat).expect("json")

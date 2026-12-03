@@ -10,6 +10,7 @@ mod docs;
 mod identity;
 mod org_data;
 mod recordings;
+mod sites;
 mod sticks;
 
 use std::future::Future;
@@ -31,6 +32,7 @@ use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent};
 use crate::recordings::Recording;
+use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization,
     Profile, ProfileSummary, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store,
@@ -910,6 +912,23 @@ impl Store for CosmosStore {
         fresh: &str,
     ) -> Result<String, StoreError> {
         self.x_contest_password(organization, name, fresh)
+    }
+
+    fn put_site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+        sites: &[String],
+    ) -> Result<(), StoreError> {
+        self.x_put_site_list(organization, scope, sites)
+    }
+
+    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError> {
+        self.x_site_list(organization, scope)
+    }
+
+    fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError> {
+        self.x_site_lists(organization)
     }
 
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {

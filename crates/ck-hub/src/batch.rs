@@ -238,6 +238,7 @@ mod tests {
             screen_unlock: true,
             screenshot: true,
             recording_control: true,
+            allowed_sites: false,
         };
         assert!(all.missing(&Action::StartRecording).is_none());
     }
