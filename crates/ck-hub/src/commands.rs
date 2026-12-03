@@ -205,6 +205,20 @@ impl Hub {
         action: Action,
         lifetime_seconds: Option<i64>,
     ) -> Result<CommandView, CommandError> {
+        self.queue_command_for(organization, sender, stick, action, lifetime_seconds, true)
+    }
+
+    /// [`Hub::send_command`]; `limited` says whether this one counts against the sender's commands
+    /// per minute. A message to many sticks counts once, where the caller did it.
+    pub(crate) fn queue_command_for(
+        &self,
+        organization: &str,
+        sender: &Account,
+        stick: &str,
+        action: Action,
+        lifetime_seconds: Option<i64>,
+        limited: bool,
+    ) -> Result<CommandView, CommandError> {
         let id = StickId::parse(stick).map_err(|_| CommandError::NotFound)?;
         let Some((owner, token, scope)) = self.stick_secret(&id)? else {
             return Err(CommandError::NotFound);
@@ -250,7 +264,9 @@ impl Hub {
         command
             .check(&id, Timestamp::from(now))
             .map_err(|refusal| CommandError::BadRequest(refusal.to_string()))?;
-        self.command_rate_limit(&sender.id, now)?;
+        if limited {
+            self.command_rate_limit(&sender.id, now)?;
+        }
         let open = self.store.pending_commands(organization, &id, now)?;
         if open.len() >= MAX_OPEN_PER_STICK {
             return Err(CommandError::TooManyOpen);
@@ -371,7 +387,11 @@ impl Hub {
         }
     }
 
-    fn command_rate_limit(&self, user: &str, now: OffsetDateTime) -> Result<(), CommandError> {
+    pub(crate) fn command_rate_limit(
+        &self,
+        user: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), CommandError> {
         let mut rates = self.command_rates.lock().expect("command rates lock");
         let (since, count) = rates.entry(user.to_owned()).or_insert((now, 0));
         if (now - *since).whole_seconds() >= 60 {

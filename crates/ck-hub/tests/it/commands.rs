@@ -839,3 +839,115 @@ async fn an_old_screenshot_is_found_among_many_newer_recordings() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, jpeg);
 }
+
+async fn post_messages(app: &Router, cookie: &str, body: &Value) -> (StatusCode, Value) {
+    let request = Request::post("/api/v1/orgs/default/messages")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    call(app, request).await
+}
+
+async fn thread(app: &Router, cookie: &str, stick: &str) -> (StatusCode, Value) {
+    let request = Request::get(format!("/api/v1/orgs/default/sticks/{stick}/messages"))
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    call(app, request).await
+}
+
+#[tokio::test]
+async fn a_thread_holds_what_the_stick_wrote_and_what_was_sent_to_it() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let sent = stick_event(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        EventKind::Message,
+        json!({ "text": "Is the printer working?" }),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    *s.now.lock().expect("clock") += Duration::seconds(5);
+    let (status, answer) = post_messages(
+        &s.app,
+        &admin,
+        &json!({ "text": "Yes.\nAsk the proctor.", "stick_ids": ["stick-a", "stick-a", "stick-b", "nope"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["sent"], 2);
+    assert_eq!(answer["skipped"][0]["stick_id"], "nope");
+
+    let (status, list) = thread(&s.app, &viewer, "stick-a").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let list = list.as_array().expect("thread");
+    assert_eq!(list.len(), 2, "the repeated id sent one message");
+    assert_eq!(list[0]["from"], "stick");
+    assert_eq!(list[0]["text"], "Is the printer working?");
+    assert_eq!(list[1]["from"], "organizer");
+    assert_eq!(list[1]["by"], "admin@example.org");
+    assert_eq!(list[1]["state"], "queued");
+    assert_eq!(
+        thread(&s.app, &viewer, "stick-b")
+            .await
+            .1
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        thread(&s.app, &viewer, "x/y").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (_, sticks) = call(&s.app, request).await;
+    let at = |id: &str| {
+        sticks
+            .as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .map(|stick| stick["last_message_at"].clone())
+    };
+    assert!(at("stick-a").is_some_and(|v| v.is_string()));
+    assert_eq!(at("stick-b"), Some(Value::Null));
+}
+
+#[tokio::test]
+async fn only_admins_send_messages_and_the_text_and_list_are_checked() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let body = |text: &str, ids: &[&str]| json!({ "text": text, "stick_ids": ids });
+    let (status, _) = post_messages(&s.app, &viewer, &body("hi", &["stick-a"])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for bad in [
+        body("", &["stick-a"]),
+        body("a\u{1b}", &["stick-a"]),
+        body(&"x".repeat(501), &["stick-a"]),
+        body("hi", &[]),
+        json!({ "text": "hi" }),
+    ] {
+        let (status, answer) = post_messages(&s.app, &admin, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    let many: Vec<String> = (0..1001).map(|n| format!("stick-{n}")).collect();
+    let (status, _) =
+        post_messages(&s.app, &admin, &json!({ "text": "hi", "stick_ids": many })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A message to many sticks is one send; the limit is on sends.
+    for _ in 0..20 {
+        let (status, _) = post_messages(&s.app, &admin, &body("hi", &["stick-a", "stick-b"])).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _) = post_messages(&s.app, &admin, &body("hi", &["stick-a"])).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
