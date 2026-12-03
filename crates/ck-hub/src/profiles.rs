@@ -47,6 +47,7 @@ pub(crate) fn content_type(name: &str) -> Option<&'static str> {
     match extension.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
         _ => None,
     }
 }
@@ -79,13 +80,14 @@ fn check_wallpaper_name(name: &str) -> Result<&'static str, ProfileError> {
     }
     match content_type(name) {
         Some(kind) => Ok(kind),
-        None => invalid("must end in .png, .jpg or .jpeg"),
+        None => invalid("must end in .png, .jpg, .jpeg or .webp"),
     }
 }
 
 fn looks_like(kind: &str, data: &[u8]) -> bool {
     match kind {
         "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()),
         _ => data.starts_with(&[0xff, 0xd8, 0xff]),
     }
 }

@@ -292,7 +292,7 @@ async fn it_needs_a_session_and_the_admin_role() {
 }
 
 #[tokio::test]
-async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
+async fn wallpaper_names_must_be_plain_picture_names() {
     let s = setup().await;
     for name in [
         "../wall.png",
@@ -310,9 +310,11 @@ async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
         let answer = put(&s, &s.ana, "p-1", profile("x", picture(name, PNG))).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name:?}");
     }
-    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg"] {
+    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg", "x.webp"] {
         let bytes: &[u8] = if name.ends_with("png") || name.ends_with("PNG") {
             PNG
+        } else if name.ends_with("webp") {
+            b"RIFF   WEBPdata"
         } else {
             b"\xff\xd8\xffdata"
         };
@@ -336,6 +338,15 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
     )
     .await;
     assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    // A RIFF file that is not a WEBP picture, such as a sound.
+    let sound = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.webp", b"RIFF   WAVEdata")),
+    )
+    .await;
+    assert_eq!(sound.status, StatusCode::BAD_REQUEST);
     let broken = put(
         &s,
         &s.ana,
