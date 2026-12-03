@@ -34,10 +34,13 @@ pub const HISTORY_LIMIT: u32 = 50;
 
 /// What the last heartbeat of a stick says it can do. A command it cannot run is never sent.
 #[derive(Debug, Clone, Copy, Default)]
+// Each is one capability a heartbeat reports, independent of the others.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Features {
     pub screen_unlock: bool,
     pub screenshot: bool,
     pub recording_control: bool,
+    pub allowed_sites: bool,
 }
 
 impl Features {
@@ -59,6 +62,9 @@ impl Features {
             }
             Action::StartRecording | Action::StopRecording if !self.recording_control => {
                 Some("This stick has not reported support for recording control.")
+            }
+            Action::SetAllowedSites { .. } if !self.allowed_sites => {
+                Some("This stick has not reported support for allowed sites.")
             }
             _ => None,
         }
@@ -187,6 +193,7 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::Screenshot => "screenshot",
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
+        Action::SetAllowedSites { .. } => "set_allowed_sites",
         _ => "other",
     }
 }
@@ -235,6 +242,14 @@ impl Hub {
         lifetime_seconds: Option<i64>,
         limited: bool,
     ) -> Result<CommandView, CommandError> {
+        // The Hub sends this one itself from the kept lists; one sent by hand would be undone at the
+        // next heartbeat, and a stick that does not know it would drop the whole reply.
+        if matches!(action, Action::SetAllowedSites { .. }) {
+            return Err(CommandError::BadRequest(
+                "Allowed sites are set on the contest or the stick, not sent as a command."
+                    .to_owned(),
+            ));
+        }
         let id = StickId::parse(stick).map_err(|_| CommandError::NotFound)?;
         let Some((owner, token, scope)) = self.stick_secret(&id)? else {
             return Err(CommandError::NotFound);
@@ -257,6 +272,7 @@ impl Hub {
                 screen_unlock: seen.heartbeat.screen_unlock,
                 screenshot: seen.heartbeat.screenshot,
                 recording_control: seen.heartbeat.recording_control,
+                allowed_sites: seen.heartbeat.allowed_sites_sha256.is_some(),
             });
             if let Some(why) = features.missing(&action) {
                 return Err(CommandError::BadRequest(why.to_owned()));
@@ -284,7 +300,12 @@ impl Hub {
             self.command_rate_limit(&sender.id, now)?;
         }
         let open = self.store.pending_commands(organization, &id, now)?;
-        if open.len() >= MAX_OPEN_PER_STICK {
+        // The Hub's own site lists take no place from what people send.
+        let waiting = open
+            .iter()
+            .filter(|c| !matches!(c.signed.command.action, Action::SetAllowedSites { .. }))
+            .count();
+        if waiting >= MAX_OPEN_PER_STICK {
             return Err(CommandError::TooManyOpen);
         }
         let signed = ck_crypto::sign_command(&token, command);
@@ -362,6 +383,15 @@ impl Hub {
                 .record_command_ack(organization, stick, &ack, now)?;
         }
         open.retain(|command| features.allow(&command.signed.command.action));
+        // Only the newest site list is sent: each one replaces the whole list.
+        let newest = open
+            .iter()
+            .rfind(|c| matches!(c.signed.command.action, Action::SetAllowedSites { .. }))
+            .map(|c| c.id().to_owned());
+        open.retain(|c| {
+            !matches!(c.signed.command.action, Action::SetAllowedSites { .. })
+                || newest.as_deref() == Some(c.id())
+        });
         let fresh: Vec<String> = open
             .iter()
             .filter(|c| c.state == CommandState::Queued)
@@ -392,6 +422,10 @@ impl Hub {
             .record_command_ack(organization, stick, &ack, received_at);
         if matches!(settled_now, Ok(true))
             && let Ok(Some(command)) = self.store.command(organization, &ack.command_id)
+            // One change reaches every stick of a contest: only the ones that did not take it are
+            // worth a line, or they push the line saying who changed what off the page.
+            && !(matches!(command.signed.command.action, Action::SetAllowedSites { .. })
+                && ack.result == AckResult::Ok)
         {
             let what = format!(
                 "the {} command to {}: {}",

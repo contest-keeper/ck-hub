@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, RoleChange, Store,
+    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, RoleChange, SiteScope, Store,
     TokenPurpose,
 };
 use ck_protocol::{
@@ -48,6 +48,7 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         screen_unlock: false,
         screenshot: false,
         recording_control: false,
+        allowed_sites_sha256: None,
         config_trust: None,
     }
 }
@@ -1160,6 +1161,42 @@ fn recordings_contract(store: &dyn Store) {
     assert_eq!(store.recording(&one.id, &first.id).expect("read"), None);
 }
 
+fn allowed_sites_contract(store: &dyn Store) {
+    let id = unique();
+    let make = |name: &str| {
+        store
+            .ensure_organization(&format!("{id}-{name}"), name)
+            .expect("organization")
+            .id
+    };
+    let (one, two) = (make("sites-one"), make("sites-two"));
+    // The same text as a contest name and as a stick id is two lists.
+    let contest = SiteScope::Contest(format!("{id} / ? #"));
+    let stick = SiteScope::Stick(format!("{id} / ? #"));
+    let list = vec!["a.example.org".to_owned(), "b.example.org".to_owned()];
+    store.put_site_list(&one, &contest, &list).expect("write");
+    store
+        .put_site_list(&one, &stick, &list[..1])
+        .expect("write");
+    assert_eq!(store.site_list(&one, &contest).expect("read"), list);
+    assert_eq!(store.site_list(&one, &stick).expect("read"), list[..1]);
+    assert_eq!(
+        store.site_list(&two, &contest).expect("read"),
+        Vec::<String>::new()
+    );
+    assert_eq!(store.site_lists(&one).expect("read").len(), 2);
+    assert_eq!(store.site_lists(&two).expect("read"), []);
+    store
+        .put_site_list(&one, &contest, &list[1..])
+        .expect("replace");
+    assert_eq!(store.site_list(&one, &contest).expect("read"), list[1..]);
+    store.put_site_list(&one, &contest, &[]).expect("remove");
+    store
+        .put_site_list(&one, &contest, &[])
+        .expect("remove again");
+    assert_eq!(store.site_lists(&one).expect("read").len(), 1);
+}
+
 fn activity_contract(store: &dyn Store) {
     let (one, two) = (unique(), unique());
     let entry = |id: &str, at: i64| ck_hub::Activity {
@@ -2025,6 +2062,15 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
     assert!(store.add_stick(&org, stick(&b_id)).expect("write"));
 
     // Everything a stick reports and is sent.
+    for id in [&a, &b] {
+        store
+            .put_site_list(
+                &org,
+                &SiteScope::Stick(id.clone()),
+                &["a.example.org".to_owned()],
+            )
+            .expect("write");
+    }
     store
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
         .expect("write");
@@ -2154,6 +2200,13 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
+    assert_eq!(
+        store.site_lists(&org).expect("read"),
+        [(
+            SiteScope::Stick(b.clone()),
+            vec!["a.example.org".to_owned()]
+        )]
+    );
     if with_commands {
         assert_eq!(
             store.commands_of(&org, &a_id, 10).expect("read"),
@@ -2387,6 +2440,7 @@ fn the_memory_store_keeps_its_contract() {
     recoverable_enrolment_contract(&MemoryStore::default());
     concurrent_heartbeats(&MemoryStore::default());
     activity_contract(&MemoryStore::default());
+    allowed_sites_contract(&MemoryStore::default());
     commands_contract(&MemoryStore::default());
     recordings_contract(&MemoryStore::default());
     profiles_contract(&MemoryStore::default());
@@ -2461,6 +2515,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     big_wallpaper_contract(&store, &format!("{id}-wall"));
     contests_contract(&store);
     activity_contract(&store);
+    allowed_sites_contract(&store);
     judge_contract(&store);
     heartbeats_and_events_are_kept_apart(
         &store,

@@ -43,6 +43,7 @@ mod organizations;
 mod profiles;
 mod recordings;
 mod reports;
+mod sites;
 mod sticks;
 
 use accounts::{
@@ -76,6 +77,7 @@ use recordings::{
     view_recording, view_screenshot,
 };
 use reports::{event, heartbeat};
+use sites::{MAX_SITES_BODY_BYTES, allowed_sites_of, change_sites_in};
 use sticks::{
     MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, network_of,
     register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
@@ -234,6 +236,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/submissions",
             get(contest_submissions_of),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/allowed-sites",
+            get(allowed_sites_of)
+                .post(change_sites_in)
+                .layer(DefaultBodyLimit::max(MAX_SITES_BODY_BYTES)),
         )
         // `{contest}` above is a judge's round number; here it is the contest's name.
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))

@@ -172,6 +172,7 @@ function fixFor(warning) {
   if (/do not agree with the judge/.test(warning)) return "Open the details to see which submissions did not come from this stick or are missing from the judge.";
   if (/^Settings refused/.test(warning)) return "If the settings are incorrect, please create this stick again in Keeper Forge.";
   if (/^Settings changed/.test(warning)) return "The stick may have been edited. If no change was expected, please create it again in Keeper Forge.";
+  if (/^Reports lost/.test(warning)) return "If Keeper Hub or the network was down, wait: reports still queued clear this warning when they arrive. If it stays, they are lost (a stick that cannot send drops new reports once its queue is full), so do not treat this stick's activity as complete. Check its recordings or ask the team.";
   return "Open the details for more information.";
 }
 
@@ -562,7 +563,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -620,6 +621,7 @@ async function sendCommand(stick, draft, type = draft.action) {
 function commandText(command) {
   const action = command.action || {};
   if (action.type === "message") return "Message: " + action.text;
+  if (action.type === "set_allowed_sites") return action.sites.length ? "Allowed sites: " + action.sites.join(", ") : "Allowed sites: none";
   return ACTION_NAMES[action.type] || String(action.type);
 }
 
@@ -1065,6 +1067,7 @@ function detailPanel(stick) {
       panel.appendChild(note);
     }
     panel.appendChild(facts(stick));
+    if (!isInactive(stick)) panel.appendChild(stickSites(stick));
     panel.appendChild(commandPanel(stick));
   }
   panel.id = "detail-panel";
@@ -1607,6 +1610,87 @@ function saveContest(name, change) {
   return contestSaves;
 }
 
+// Extra allowed sites: a list per contest and per stick, kept by the Hub, which sends each stick both
+// together. `siteLists` holds what was set; a stick's `allowed_sites` is what it should have.
+let siteLists = { contests: {}, sticks: {} };
+const siteErrors = new Map();
+const sitesUrl = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/allowed-sites";
+const SITE_STATES = { applied: ["Sites applied", "on"], pending: ["Sites pending", "new"], unsupported: ["Sites not supported", "off"] };
+
+async function loadSites() {
+  const asked = org;
+  try {
+    const response = await fetch(sitesUrl(), { cache: "no-store" });
+    if (!response.ok) return;
+    const lists = await response.json();
+    if (asked === org) siteLists = lists;
+  } catch (error) {
+    // The list shown stays; the next refresh asks again.
+  }
+}
+
+async function changeSites(key, change) {
+  const result = await call("POST", sitesUrl(), change);
+  if (result.ok) siteErrors.delete(key);
+  else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
+  await refresh();
+}
+
+// The list of one contest or stick (`target` is {contest} or {stick}), editable by an admin.
+function sitesEditor(target, sites) {
+  const key = org + ":" + JSON.stringify(target);
+  const box = el("div", "stack");
+  const list = el("ul", "chiplist");
+  for (const site of sites) {
+    const item = el("li", "", site);
+    if (isAdmin()) {
+      const drop = el("button", "btn sm", "Remove");
+      drop.type = "button";
+      drop.dataset.key = "site-drop:" + key + site;
+      drop.setAttribute("aria-label", "Remove " + site);
+      drop.addEventListener("click", () => void changeSites(key, { ...target, remove: [site] }));
+      item.appendChild(drop);
+    }
+    list.appendChild(item);
+  }
+  if (!sites.length) list.appendChild(el("li", "", "None"));
+  box.appendChild(list);
+  if (isAdmin()) {
+    const add = el("button", "btn sm", "Add a site");
+    add.type = "button";
+    add.dataset.key = "site-add:" + key;
+    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(key, { ...target, add: [name] }), true));
+    box.appendChild(add);
+  }
+  if (siteErrors.has(key)) {
+    const error = el("p", "hint", siteErrors.get(key));
+    error.setAttribute("role", "alert");
+    box.appendChild(error);
+  }
+  return box;
+}
+
+// Whether the stick has the list it should. Nothing to say when there is no list and nothing to undo.
+function sitesPill(stick) {
+  if (!stick.sites_state || (!stick.allowed_sites.length && stick.sites_state !== "pending")) return null;
+  const [text, tone] = SITE_STATES[stick.sites_state];
+  return el("span", "pill " + tone, text);
+}
+
+function stickSites(stick) {
+  const box = el("div", "stack");
+  const head = el("div", "row");
+  head.appendChild(el("h3", "", "Extra allowed sites"));
+  const pill = sitesPill(stick);
+  if (pill) head.appendChild(pill);
+  box.appendChild(head);
+  box.appendChild(el("p", "muted", stick.allowed_sites.length ? "This stick should allow: " + stick.allowed_sites.join(", ") : "No extra sites for this stick or its contest."));
+  if (stick.allowed_sites.length && stick.sites_state === "unsupported") box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take the list. Create the stick again with a newer image."));
+  box.appendChild(el("p", "muted", "Only for this stick:"));
+  box.appendChild(sitesEditor({ stick: stick.stick_id }, siteLists.sticks[stick.stick_id] || []));
+  return box;
+}
+
 // Profiles: seen and edited here; made in Keeper Forge. Only admins can read them.
 let profiles = [];
 let editingProfile = null;
@@ -1678,8 +1762,15 @@ function siteList(sites) {
 const siteDialog = document.getElementById("site-dialog");
 let siteDone = null;
 let siteReturn = null;
-function openSiteDialog(done) {
+let siteExact = false;
+// `exact` keeps the entry as typed, for the Hub to check: an extra allowed site may be "*.example.com",
+// and "www.example.com" and "example.com" are two different entries there.
+function openSiteDialog(done, exact = false) {
   siteDone = done;
+  siteExact = exact;
+  document.getElementById("site-line").hidden = exact;
+  document.getElementById("site-exact-line").hidden = !exact;
+  document.getElementById("site-info").hidden = exact;
   siteReturn = document.activeElement;
   document.getElementById("site-help").hidden = true;
   document.getElementById("site-info").setAttribute("aria-expanded", "false");
@@ -1698,8 +1789,9 @@ document.getElementById("site-info").addEventListener("click", (event) => {
 });
 document.getElementById("site-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const name = siteName(document.getElementById("site-input").value);
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
+  const typed = document.getElementById("site-input").value;
+  const name = siteExact ? typed.trim().toLowerCase() : siteName(typed);
+  if (!siteExact && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
     document.getElementById("site-msg").textContent = "This does not appear to be a valid site name. Please use a format such as example.com.";
     return;
   }
@@ -1973,12 +2065,16 @@ function contestCard(contest) {
     for (const s of members) {
       const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
       item.appendChild(statusPill(s));
+      const pill = sitesPill(s);
+      if (pill) item.appendChild(pill);
       list.appendChild(item);
     }
     card.appendChild(list);
   } else {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
+  card.appendChild(el("h4", "", "Extra allowed sites for every stick of the contest"));
+  card.appendChild(sitesEditor({ contest: contest.name }, siteLists.contests[contest.name] || []));
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
@@ -2836,6 +2932,8 @@ async function refresh() {
       sticksLoaded = false;
       activity = [];
       contests = [];
+      siteLists = { contests: {}, sticks: {} };
+      siteErrors.clear();
       profiles = [];
       contestsLoaded = false;
       drawTools();
@@ -2961,6 +3059,9 @@ async function refresh() {
       // An organization switched meanwhile has its own load to make.
       if (asked === org) contestsLoaded = loaded;
     }
+    // Every time, not once like the contests: another admin may be changing them during the round.
+    await loadSites();
+    if (myGen !== navGen) return;
     refreshFailed = false;
     render();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
@@ -2982,6 +3083,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   activity = [];
   confirmingClear = false;
   contests = [];
+  siteLists = { contests: {}, sticks: {} };
   profiles = [];
   editingProfile = null;
   contestsLoaded = false;

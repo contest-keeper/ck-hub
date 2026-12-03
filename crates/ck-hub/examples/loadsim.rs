@@ -205,6 +205,7 @@ fn stick(
                 screen_unlock: false,
                 screenshot: false,
                 recording_control: false,
+                allowed_sites_sha256: None,
                 config_trust: None,
             })
             .expect("json");

@@ -4,6 +4,7 @@
 
 use crate::forge::new_code;
 use crate::hub::Hub;
+use crate::sites::SiteScope;
 use crate::store::{Contest, Round, StoreError};
 
 const MAX_NAME_LENGTH: usize = 200;
@@ -85,6 +86,9 @@ impl Hub {
     }
 
     pub fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        // First, so a failed delete cannot leave sites a new contest of this name would inherit.
+        self.store
+            .put_site_list(organization, &SiteScope::Contest(name.to_owned()), &[])?;
         let deleted = self.store.delete_contest(organization, name)?;
         if let Some(watchers) = &self.watchers {
             watchers.sync(organization)?;
