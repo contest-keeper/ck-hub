@@ -1406,7 +1406,7 @@ function contestCard(contest) {
         keepingRound = null;
         // The list may have changed while this save waited: never act on a round that is gone.
         const same = (r) => r.judge === round.judge && r.round_id === round.round_id;
-        void saveContest(contest.name, (c) => c?.rounds.some(same) ? { ...c, rounds: c.rounds.filter((r) => same(r) === several) } : null);
+        void saveContest(contest.name, (c) => c?.rounds.some(same) ? { ...c, rounds: several ? [round] : c.rounds.filter((r) => !same(r)) } : null);
       });
       top.appendChild(drop);
     }
