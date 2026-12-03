@@ -128,6 +128,8 @@ pub struct StickView {
     pub current_user: Option<String>,
     /// The team name typed on the stick, when it sent one.
     pub reported_team: Option<String>,
+    /// The contestant's name typed on the stick with the team name, when it sent one.
+    pub reported_person: Option<String>,
     /// When the contestant last wrote to the organizers; the page marks a thread unread by it.
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_message_at: Option<OffsetDateTime>,
@@ -1068,6 +1070,7 @@ impl Hub {
                 last_event_at: stored.last().map(|s| s.received_at),
                 current_user: users_of_boot(&stored, boot.as_deref()).pop(),
                 reported_team: reported_team(&stored),
+                reported_person: reported_person(&stored),
                 last_message_at: last_message_at(&stored),
                 network_requests,
                 blocked_requests,
@@ -1168,9 +1171,42 @@ fn payload_is_valid(event: &Event) -> bool {
         EventKind::Message => {
             serde_json::from_value::<StickMessage>(payload).is_ok_and(|m| m.is_valid())
         }
-        EventKind::Team => serde_json::from_value::<TeamName>(payload).is_ok_and(|t| t.is_valid()),
+        EventKind::Team => {
+            person_of(&payload).is_ok()
+                && serde_json::from_value::<TeamName>(payload).is_ok_and(|t| t.is_valid())
+        }
         _ => true,
     }
+}
+
+/// The longest team or person name, as the protocol's team rule has it.
+const MAX_PERSON_LENGTH: usize = 64;
+
+/// The `person` a team event may carry next to `team`. It is not in the protocol type yet, so it
+/// is read from the payload: absent or empty is no name, and one with a control character or past
+/// the length is refused, so nothing the stick sends is shown unchecked.
+fn person_of(payload: &serde_json::Value) -> Result<Option<String>, ()> {
+    match payload.get("person") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(name)) => {
+            let name = name.trim();
+            if name.chars().count() > MAX_PERSON_LENGTH || name.chars().any(char::is_control) {
+                Err(())
+            } else {
+                Ok((!name.is_empty()).then(|| name.to_owned()))
+            }
+        }
+        Some(_) => Err(()),
+    }
+}
+
+/// The contestant's name the stick last sent with its team name. One that fails the check is never shown.
+fn reported_person(stored: &[StoredEvent]) -> Option<String> {
+    stored
+        .iter()
+        .rev()
+        .filter(|s| s.event.kind == EventKind::Team)
+        .find_map(|s| person_of(&s.event.payload).ok().flatten())
 }
 
 /// The team name the stick last sent. A name that fails the protocol's check is never shown.
