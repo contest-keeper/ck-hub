@@ -71,7 +71,7 @@ use profiles::{
 };
 use recordings::{
     complete_upload, download_recordings, put_chunk, recordings_of, start_upload, upload_status,
-    view_recording,
+    view_recording, view_screenshot,
 };
 use reports::{event, heartbeat};
 use sticks::{
@@ -202,6 +202,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/recordings/{recording_id}/view",
             get(view_recording),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/commands/{command_id}/screenshot",
+            get(view_screenshot),
         )
         .route("/api/v1/config-signing-key", get(config_signing_key))
         .route(

@@ -7,7 +7,8 @@ use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ck_protocol::{
-    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, SignedCommand, StickId, Token,
+    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, SignedCommand, StickId,
+    StickMessage, TeamName, Token,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,6 +16,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::accounts::{Accounts, PasswordCost};
 use crate::codeforces::{CodeforcesError, Judge};
+use crate::commands::Features;
 use crate::contest::{self, ContestView};
 use crate::credentials::CredentialScope;
 use crate::download::Download;
@@ -124,6 +126,8 @@ pub struct StickView {
     pub last_event_at: Option<OffsetDateTime>,
     /// Who logged in last during the stick's latest boot, if anyone did.
     pub current_user: Option<String>,
+    /// The team name typed on the stick, when it sent one.
+    pub reported_team: Option<String>,
     /// What the stick's proxy carried, and how much of it was refused as a site not allowed.
     pub network_requests: usize,
     pub blocked_requests: usize,
@@ -177,6 +181,8 @@ pub struct LastHeartbeat {
     pub image_version: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub screen_unlock: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub screenshot: bool,
     pub recorder: String,
     /// How many heartbeats were accepted from this stick since the Hub started.
     pub heartbeats: u64,
@@ -379,11 +385,11 @@ impl Hub {
             .map(|(seq, _, _, _)| *seq)
             .map_err(Clone::clone);
         self.record(&logged, "accepted", "sequence not newer", stick_header);
-        let (seq, organization, id, screen_unlock) = result?;
+        let (seq, organization, id, features) = result?;
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
         let commands = self
-            .commands_for_reply(&organization, &id, screen_unlock)
+            .commands_for_reply(&organization, &id, features)
             .unwrap_or_default();
         Ok((seq, commands))
     }
@@ -415,7 +421,7 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
         queued_at: Option<OffsetDateTime>,
-    ) -> Result<(u64, String, StickId, bool), Rejection> {
+    ) -> Result<(u64, String, StickId, Features), Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let (organization, id, _) =
             self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
@@ -431,7 +437,10 @@ impl Hub {
 
         let _one_at_a_time = self.write_lock(&id);
         let seq = heartbeat.seq;
-        let screen_unlock = heartbeat.screen_unlock;
+        let features = Features {
+            screen_unlock: heartbeat.screen_unlock,
+            screenshot: heartbeat.screenshot,
+        };
         let boot = heartbeat.boot_id.clone();
         if let Some(top) = self
             .store
@@ -447,7 +456,7 @@ impl Hub {
                 "sequence {seq} is not newer than {top}"
             )));
         }
-        Ok((seq, organization, id, screen_unlock))
+        Ok((seq, organization, id, features))
     }
 
     /// The lock that keeps messages of one stick in order. Another stick may share it; that only
@@ -734,6 +743,11 @@ impl Hub {
         if event.stick_id != id {
             return Err(Rejection::BadRequest("the event is for another stick"));
         }
+        // What the Hub shows to organizers is checked here once more: the stick checked it, but a
+        // signed event only proves who sent it, not that it is well formed.
+        if !payload_is_valid(&event) {
+            return Err(Rejection::BadRequest("the event is not valid"));
+        }
         if scope.is_some_and(|scope| {
             // Once the window has closed, the grace is only for what happened inside it.
             let late = !scope.accepts_at(received_at, Duration::ZERO)
@@ -1009,6 +1023,7 @@ impl Hub {
                 hostname: s.heartbeat.hostname.clone(),
                 image_version: s.heartbeat.image_version.clone(),
                 screen_unlock: s.heartbeat.screen_unlock,
+                screenshot: s.heartbeat.screenshot,
                 recorder: recorder_text(s.heartbeat.recording.state).to_owned(),
                 heartbeats: s.count,
             });
@@ -1042,6 +1057,7 @@ impl Hub {
                 events: stored.len(),
                 last_event_at: stored.last().map(|s| s.received_at),
                 current_user: users_of_boot(&stored, boot.as_deref()).pop(),
+                reported_team: reported_team(&stored),
                 network_requests,
                 blocked_requests,
                 submissions: stored.iter().filter(|s| taken(s)).count(),
@@ -1131,6 +1147,31 @@ fn users_of_boot(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
         }
     }
     users
+}
+
+/// Whether the payload of a message or team event has the shape the protocol fixes. Other kinds
+/// are not checked here.
+fn payload_is_valid(event: &Event) -> bool {
+    let payload = event.payload.clone();
+    match event.kind {
+        EventKind::Message => {
+            serde_json::from_value::<StickMessage>(payload).is_ok_and(|m| m.is_valid())
+        }
+        EventKind::Team => serde_json::from_value::<TeamName>(payload).is_ok_and(|t| t.is_valid()),
+        _ => true,
+    }
+}
+
+/// The team name the stick last sent. A name that fails the protocol's check is never shown.
+fn reported_team(stored: &[StoredEvent]) -> Option<String> {
+    stored
+        .iter()
+        .rev()
+        .filter(|s| s.event.kind == EventKind::Team)
+        .find_map(|s| {
+            let name: TeamName = serde_json::from_value(s.event.payload.clone()).ok()?;
+            name.is_valid().then_some(name.team)
+        })
 }
 
 /// A submission the judge took. One the stick saw refused, for example while the site asked for a

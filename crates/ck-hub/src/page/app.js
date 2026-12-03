@@ -148,7 +148,8 @@ function el(tag, className, text) {
 }
 
 function cell(row, text, className) {
-  const td = el("td", className, text);
+  const td = el("td", className, text instanceof Node ? "" : text);
+  if (text instanceof Node) td.appendChild(text);
   row.appendChild(td);
   return td;
 }
@@ -557,7 +558,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", shutdown: "Shutdown" };
+const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -588,16 +589,17 @@ async function fetchCommands(stick) {
   render();
 }
 
-async function sendCommand(stick, draft) {
+async function sendCommand(stick, draft, type = draft.action) {
   draft.busy = true;
   render();
-  const action = draft.action === "message" ? { type: "message", text: draft.text.trim() } : { type: draft.action };
+  const action = type === "message" ? { type, text: draft.text.trim() } : { type };
   const result = await call("POST", commandPath(stick), { action });
   draft.busy = false;
   if (result.ok) {
-    draft.action = null;
-    draft.text = "";
-    draft.note = "The command has been sent. The stick will receive it with its next heartbeat.";
+    if (type === draft.action) draft.action = null;
+    if (type === "message") draft.text = "";
+    draft.note = "The command has been sent. The stick will receive it with its next heartbeat." +
+      (action.type === "screenshot" ? " The picture is listed under Commands once it has arrived." : "");
     draft.bad = false;
     commandLists.delete(stick.stick_id);
   } else {
@@ -684,6 +686,12 @@ function commandPanel(stick) {
     if (!stick.online) button.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(button);
   }
+  if (stick.last?.screenshot === true) {
+    const shot = act("Screenshot", "screenshot", () => { draft.note = ""; void sendCommand(stick, draft, "screenshot"); });
+    shot.disabled = draft.busy || !stick.online;
+    if (!stick.online) shot.setAttribute("aria-describedby", "cmd-off");
+    bar.appendChild(shot);
+  }
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
   if (!stick.online) {
@@ -768,7 +776,7 @@ function commandHistory(stick) {
       new Date(c.created_at).toLocaleTimeString(),
       commandText(c),
       c.sent_by,
-      commandState(c),
+      c.action?.type === "screenshot" && c.state === "done" ? link("View picture", "/api/v1/orgs/" + encodeURIComponent(org) + "/commands/" + encodeURIComponent(c.id) + "/screenshot") : commandState(c),
     ], c.state === "refused" || c.state === "failed" ? "refused" : ""])));
   return box;
 }
@@ -886,6 +894,7 @@ function facts(stick) {
   };
   add("Contest", stick.contest);
   add("Site", stick.site);
+  if (stick.reported_team) add("Team on the stick", stick.reported_team);
   add("Logged in as", stick.current_user || "No one is currently signed in");
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
