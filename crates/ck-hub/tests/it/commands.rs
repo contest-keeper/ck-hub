@@ -687,6 +687,61 @@ async fn messages_and_team_names_are_checked_and_the_team_is_shown() {
     assert_eq!(named("stick-b"), Some(Value::Null));
 }
 
+#[tokio::test]
+async fn the_person_of_a_team_event_is_checked_and_shown() {
+    let s = setup();
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let named = |team: &str, person: Value| json!({ "team": team, "person": person });
+    // A person with a control character, past the length or not text is refused, as a team is.
+    for bad in [
+        json!(
+            "Ana
+Pop"
+        ),
+        json!("x".repeat(65)),
+        json!(7),
+    ] {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, EventKind::Team, named("T", bad)).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST);
+    }
+    // An older stick sends no person at all.
+    let sent = stick_event(
+        &s.app,
+        "stick-b",
+        TOKEN_B,
+        EventKind::Team,
+        json!({ "team": "Old" }),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let sent = stick_event(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        EventKind::Team,
+        named("Team Test", json!(" Ana Pop ")),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (status, list) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let field = |id: &str, name: &str| {
+        list.as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .map(|stick| stick[name].clone())
+    };
+    assert_eq!(field("stick-a", "reported_team"), Some(json!("Team Test")));
+    assert_eq!(field("stick-a", "reported_person"), Some(json!("Ana Pop")));
+    assert_eq!(field("stick-b", "reported_team"), Some(json!("Old")));
+    assert_eq!(field("stick-b", "reported_person"), Some(Value::Null));
+}
+
 /// Uploads `data` as a snapshot named `file`; returns the status of the start, of the one chunk and
 /// of the completion (the later ones are `None` when an earlier step was refused).
 async fn upload_picture(
