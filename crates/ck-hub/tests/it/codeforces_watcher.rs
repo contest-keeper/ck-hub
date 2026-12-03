@@ -94,7 +94,7 @@ fn keeps_every_page_until_the_last_short_one() {
         .judge_submissions(&org, "codeforces", 1900)
         .expect("read")
         .iter()
-        .map(|s| s.submission_id)
+        .filter_map(|s| s.submission_id)
         .collect();
     assert_eq!(ids, vec![1, 2, 3, 4]);
 }

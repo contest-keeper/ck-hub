@@ -1,6 +1,6 @@
 //! Decides which judge submissions came from a stick.
 //!
-//! First by submission id, then, for events that did not read an id, by handle, problem and time. A stick event explains at most one
+//! First by submission id, then, when the event or the judge's row has none, by handle, problem and time. A stick event explains at most one
 //! judge submission, so one submit cannot cover two.
 
 use time::Duration;
@@ -29,7 +29,8 @@ pub fn match_submissions(
     for (i, submission) in judge.iter().enumerate() {
         for (e, event) in events.iter().enumerate() {
             if !claimed[e]
-                && event.submission_id == Some(submission.submission_id)
+                && submission.submission_id.is_some()
+                && event.submission_id == submission.submission_id
                 && event.contest_id == submission.contest_id
             {
                 claimed[e] = true;
@@ -40,7 +41,8 @@ pub fn match_submissions(
     }
 
     // The rest by handle, problem and time, oldest submission first, closest event first. An event
-    // that names a submission is for that one only: another submission close in time is not it.
+    // that names a submission is for that one only: another submission close in time is not it. A
+    // row without an id (a ranking's) cannot be told by id, so any event may be it.
     let mut rest: Vec<usize> = (0..judge.len())
         .filter(|i| verdicts[*i] == Verdict::Unmatched)
         .collect();
@@ -50,7 +52,7 @@ pub fn match_submissions(
         let mut best: Option<(usize, Duration)> = None;
         for (e, event) in events.iter().enumerate() {
             if claimed[e]
-                || event.submission_id.is_some()
+                || (event.submission_id.is_some() && submission.submission_id.is_some())
                 || event.contest_id != submission.contest_id
                 || event.problem_index != submission.problem_index
                 || !submission
@@ -85,7 +87,7 @@ mod tests {
 
     fn judge(id: u64, handle: &str, problem: &str, seconds: i64) -> JudgeSubmission {
         JudgeSubmission {
-            submission_id: id,
+            submission_id: Some(id),
             contest_id: 1,
             handles: vec![handle.to_owned()],
             problem_index: problem.to_owned(),
@@ -141,6 +143,14 @@ mod tests {
             WINDOW,
         );
         assert_eq!(verdicts, vec![Verdict::Unmatched]);
+    }
+
+    #[test]
+    fn a_row_without_an_id_takes_an_event_that_has_one_by_time() {
+        let mut ranked = judge(0, "a", "A", 0);
+        ranked.submission_id = None;
+        let verdicts = match_submissions(&[ranked], &[event(1, "a", "A", 2, Some(7))], WINDOW);
+        assert_eq!(verdicts, vec![key(1)]);
     }
 
     #[test]

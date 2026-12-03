@@ -73,7 +73,7 @@ pub fn parse_status(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError>
                 CodeforcesError::Malformed("a submission time is out of range".to_owned())
             })?;
         submissions.push(JudgeSubmission {
-            submission_id: row.id,
+            submission_id: Some(row.id),
             contest_id: row.contest_id,
             handles: row.author.members.into_iter().map(|m| m.handle).collect(),
             problem_index: row.problem.index,
@@ -293,7 +293,7 @@ mod tests {
     fn reads_submissions_newest_first() {
         let submissions = parse_status(BODY).expect("parsed");
         assert_eq!(submissions.len(), 2);
-        assert_eq!(submissions[0].submission_id, 20);
+        assert_eq!(submissions[0].submission_id, Some(20));
         assert_eq!(submissions[0].handles, vec!["tourist", "petr"]);
         assert_eq!(submissions[0].problem_index, "B");
         assert_eq!(submissions[1].submitted_at.unix_timestamp(), 1_800_000_000);
