@@ -80,7 +80,7 @@ function contestPanel(contest, kind = "codeforces") {
       new Date(s.submitted_at).toLocaleTimeString(),
       handleLink(s.handles[0], kind, data.site),
       s.problem,
-      submissionLink(data.contest_id, s.submission_id, kind, data.site),
+      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
       s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick",
       s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
     ], s.suspect ? "refused" : "ok"])));
@@ -333,7 +333,7 @@ function proofSection(box, data) {
   const name = judgeName(kind);
   const who = data.handles.length ? " by " + data.handles.join(", ") : "";
   const problems = data.suspect + data.not_on_judge;
-  const pending = data.submissions.filter((s) => s.accepted && !s.judge_id && !s.not_on_judge).length;
+  const pending = data.submissions.filter((s) => s.accepted && !s.on_judge && !s.not_on_judge).length;
   const details = [
     data.suspect ? data.suspect + " suspect" : "",
     data.not_on_judge ? data.not_on_judge + " missing on " + name : "",
@@ -353,8 +353,8 @@ function proofSection(box, data) {
         s.problem || "—",
         languageName(s.language, kind) || "—",
         s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
-        !s.accepted ? "refused by the site" : s.judge_id ? submissionLink(s.contest_id, s.judge_id, kind, data.site) : s.not_on_judge ? "NOT on " + name : "not found yet",
-      ], !s.accepted ? "" : s.judge_id ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
+        !s.accepted ? "refused by the site" : s.on_judge ? (s.judge_id || s.submission_id ? submissionLink(s.contest_id, s.judge_id || s.submission_id, kind, data.site) : "found") : s.not_on_judge ? "NOT on " + name : "not found yet",
+      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
   }
   if (data.judge.length) {
     box.appendChild(el("h4", "", "Seen on " + name));
@@ -364,7 +364,7 @@ function proofSection(box, data) {
         handleLink(j.handles[0], kind, data.site),
         contestLink(j.contest_id, data.site),
         j.problem,
-        submissionLink(j.contest_id, j.submission_id, kind, data.site),
+        j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
         j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick",
       ], j.suspect ? "refused" : "ok"])));
   }

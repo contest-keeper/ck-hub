@@ -97,7 +97,7 @@ fn keeps_every_page_under_vjudge_and_asks_for_the_contest_newest_first() {
     let kept = store
         .judge_submissions(&org, "vjudge", 871_412)
         .expect("read");
-    let ids: Vec<u64> = kept.iter().map(|s| s.submission_id).collect();
+    let ids: Vec<u64> = kept.iter().filter_map(|s| s.submission_id).collect();
     assert_eq!(ids, vec![1, 2, 3, 4]);
     assert_eq!(kept[0].submitted_at.unix_timestamp(), 1_800_000_000);
     assert_eq!(kept[0].problem_index, "C");
@@ -231,7 +231,7 @@ impl Pages for FailsOnce {
     fn page(&self, _: u64, from: u64, _: u64) -> Result<Page, CodeforcesError> {
         let rows = |ids: [u64; 2]| {
             ids.map(|id| JudgeSubmission {
-                submission_id: id,
+                submission_id: Some(id),
                 contest_id: 1,
                 handles: vec!["a".to_owned()],
                 problem_index: "A".to_owned(),
@@ -314,5 +314,63 @@ fn after_a_failed_page_a_backfill_reads_what_the_next_poll_would_skip() {
             .expect("read")
             .len(),
         4
+    );
+}
+
+#[test]
+fn a_contest_the_status_list_does_not_show_is_read_from_its_ranking_once_per_half_minute() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("connection");
+            let mut line = String::new();
+            BufReader::new(&stream)
+                .read_line(&mut line)
+                .expect("request line");
+            // The shapes of both lists, with made-up people.
+            let body = if line.contains("/contest/rank/single/900001") {
+                r#"{"id":900001,"begin":1800000000000,"participants":{"7":{"name":"ana_x"},"8":{"name":"bob_y"}},
+                    "submissions":[[7,0,0,60,1.0,2.0],[8,1,1,90,2.0,2.0]]}"#
+            } else {
+                r#"{"data":[],"recordsTotal":9999999}"#
+            };
+            log.lock().expect("log").push(line);
+            write!(
+                stream,
+                "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("answer");
+        }
+    });
+    let store = MemoryStore::default();
+    let org = organization(&store);
+    let client = VjudgeClient::new(&base);
+    let poll = || {
+        poll_once(
+            &client,
+            &store,
+            &org,
+            JudgeKind::Vjudge,
+            900_001,
+            2,
+            Duration::ZERO,
+        )
+        .expect("polled")
+    };
+    assert_eq!(poll(), 2, "the whole ranking, though a page holds two");
+    assert_eq!(poll(), 0, "rows without an id are not kept twice");
+    let all = client.status(900_001, 1, 100).expect("read");
+    assert_eq!(all[0].handles, ["bob_y"], "newest first");
+    let mine = client.status_of(900_001, "Ana_X", 100).expect("read");
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].submission_id, None);
+    assert_eq!(
+        seen.lock().expect("log").len(),
+        2,
+        "one status and one ranking request"
     );
 }

@@ -8,12 +8,52 @@ use crate::store::StoredEvent;
 /// A submission as the judge reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JudgeSubmission {
-    pub submission_id: u64,
+    /// The judge's id of the submission; `None` for a row of a `VJudge` ranking, which has none.
+    pub submission_id: Option<u64>,
     pub contest_id: u64,
     /// Every member. A team submission has several; handles compare without regard to case.
     pub handles: Vec<String>,
     pub problem_index: String,
     pub submitted_at: OffsetDateTime,
+}
+
+/// How far apart the two `VJudge` lists may put one submission.
+const SAME_ROW: time::Duration = time::Duration::seconds(2);
+
+/// Leaves out the ranking rows that are a row with an id again: a contest whose status list opens
+/// after its ranking was kept would otherwise show each submission twice, one of them as a suspect.
+/// One row with an id takes away one ranking row, never more, so no submission is lost.
+#[must_use]
+pub fn without_ranking_repeats(mut rows: Vec<JudgeSubmission>) -> Vec<JudgeSubmission> {
+    let known: Vec<JudgeSubmission> = rows
+        .iter()
+        .filter(|s| s.submission_id.is_some())
+        .cloned()
+        .collect();
+    let mut taken = vec![false; known.len()];
+    rows.retain(|row| {
+        if row.submission_id.is_some() {
+            return true;
+        }
+        let same = known.iter().zip(&mut taken).find(|(other, taken)| {
+            !**taken
+                && other.contest_id == row.contest_id
+                && other.problem_index == row.problem_index
+                && (other.submitted_at - row.submitted_at).abs() <= SAME_ROW
+                && other
+                    .handles
+                    .iter()
+                    .any(|a| row.handles.iter().any(|b| a.eq_ignore_ascii_case(b)))
+        });
+        match same {
+            Some((_, taken)) => {
+                *taken = true;
+                false
+            }
+            None => true,
+        }
+    });
+    rows
 }
 
 /// A judge the Hub follows. Contest numbers repeat between judges, so everything that is kept or
@@ -162,6 +202,20 @@ mod tests {
                 payload,
             },
         }
+    }
+
+    #[test]
+    fn one_row_with_an_id_takes_away_one_ranking_row() {
+        let row = |id, seconds: i64| JudgeSubmission {
+            submission_id: id,
+            contest_id: 1,
+            handles: vec!["a".to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds)
+                .expect("time"),
+        };
+        let left = without_ranking_repeats(vec![row(None, 0), row(Some(5), 0), row(None, 2)]);
+        assert_eq!(left, [row(Some(5), 0), row(None, 2)]);
     }
 
     #[test]

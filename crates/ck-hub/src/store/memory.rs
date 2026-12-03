@@ -391,6 +391,8 @@ impl Store for MemoryStore {
                     && kind == judge
                     && old.contest_id == submission.contest_id
                     && old.submission_id == submission.submission_id
+                    // Without an id, only a row that says the same in everything is the same.
+                    && (submission.submission_id.is_some() || old == submission)
             });
             if !known {
                 kept.push((

@@ -785,7 +785,7 @@ impl Judge for FakeJudge {
                 .as_offset_date_time()
         };
         let row = |id, problem: &str, when: &str| ck_hub::JudgeSubmission {
-            submission_id: id,
+            submission_id: Some(id),
             contest_id: 2285,
             handles: vec!["Ana".to_owned()],
             problem_index: problem.to_owned(),
@@ -906,7 +906,7 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
             .as_offset_date_time()
     };
     let row = |id, handle: &str, when: &str| ck_hub::JudgeSubmission {
-        submission_id: id,
+        submission_id: Some(id),
         contest_id: 2285,
         handles: vec![handle.to_owned()],
         problem_index: "A".to_owned(),
@@ -980,7 +980,7 @@ async fn the_stick_list_marks_a_stick_whose_account_submitted_from_elsewhere() {
             .as_offset_date_time()
     };
     let row = |id, when: &str| ck_hub::JudgeSubmission {
-        submission_id: id,
+        submission_id: Some(id),
         contest_id: 2285,
         handles: vec!["ana".to_owned()],
         problem_index: "A".to_owned(),
@@ -1035,7 +1035,7 @@ async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from
             .as_offset_date_time()
     };
     let row = |id, handle: &str, when: &str| ck_hub::JudgeSubmission {
-        submission_id: id,
+        submission_id: Some(id),
         contest_id: 871_412,
         handles: vec![handle.to_owned()],
         problem_index: "C".to_owned(),
