@@ -87,9 +87,21 @@ fn check_wallpaper_name(name: &str) -> Result<&'static str, ProfileError> {
 fn looks_like(kind: &str, data: &[u8]) -> bool {
     match kind {
         "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()),
+        "image/webp" => looks_like_webp(data),
         _ => data.starts_with(&[0xff, 0xd8, 0xff]),
     }
+}
+
+/// A RIFF file holding a whole WEBP picture: the length it declares is there, and its first chunk is
+/// an image one (`VP8 `, `VP8L` or `VP8X`).
+fn looks_like_webp(data: &[u8]) -> bool {
+    let Some((head, rest)) = data.split_first_chunk::<8>() else {
+        return false;
+    };
+    let declared = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    head.starts_with(b"RIFF")
+        && rest.starts_with(b"WEBPVP8")
+        && usize::try_from(declared).is_ok_and(|length| length >= 12 && length <= rest.len())
 }
 
 fn unavailable(error: &StoreError) -> ProfileError {

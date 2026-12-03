@@ -314,7 +314,7 @@ async fn wallpaper_names_must_be_plain_picture_names() {
         let bytes: &[u8] = if name.ends_with("png") || name.ends_with("PNG") {
             PNG
         } else if name.ends_with("webp") {
-            b"RIFF   WEBPdata"
+            b"RIFF\x10\0\0\0WEBPVP8L\x04\0\0\0data"
         } else {
             b"\xff\xd8\xffdata"
         };
@@ -343,10 +343,19 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
         &s,
         &s.ana,
         "p-1",
-        profile("x", picture("wall.webp", b"RIFF   WAVEdata")),
+        profile("x", picture("wall.webp", b"RIFF\x04\0\0\0WAVEdata")),
     )
     .await;
     assert_eq!(sound.status, StatusCode::BAD_REQUEST);
+    // A WEBP file that was cut short.
+    let cut = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.webp", b"RIFF\xff\0\0\0WEBPVP8Ldata")),
+    )
+    .await;
+    assert_eq!(cut.status, StatusCode::BAD_REQUEST);
     let broken = put(
         &s,
         &s.ana,
