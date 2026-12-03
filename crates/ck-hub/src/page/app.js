@@ -1364,9 +1364,15 @@ function adminLogin(contest) {
   copy.dataset.key = "pw-copy:" + key;
   copy.addEventListener("click", () => {
     const say = (text) => { document.getElementById("contest-msg").textContent = text; };
-    const failed = () => say("The password could not be copied. Please show it and type it.");
     // No clipboard on a page that is not a secure context: writeText is then missing or throws.
-    try { navigator.clipboard.writeText(contest.admin_password).then(() => say("The password was copied."), failed); } catch (error) { failed(); }
+    (async () => {
+      try {
+        await navigator.clipboard.writeText(contest.admin_password);
+        say("The password was copied.");
+      } catch (error) {
+        say("The password could not be copied. Please show it and type it.");
+      }
+    })();
   });
   row.append(reveal, copy);
   return row;
@@ -1394,7 +1400,8 @@ function contestCard(contest) {
     head.appendChild(del);
   }
   card.appendChild(head);
-  if (contest.admin_password) card.appendChild(adminLogin(contest));
+  // Only to a current admin: a demoted user keeps the cached listing until the next load.
+  if (isAdmin() && contest.admin_password) card.appendChild(adminLogin(contest));
   const known = profiles.find((p) => p.id === contest.default_profile_id);
   if (isAdmin()) {
     const pick = el("select", "input");
