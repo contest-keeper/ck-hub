@@ -563,6 +563,27 @@ async fn contests_are_kept_per_organization_and_only_admins_change_them() {
     let forge = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
     assert_eq!(forge.json()[0]["default_for"], json!(["RCPC 2026"]));
     assert_eq!(listed.json()[0]["rounds"], rounds);
+    assert!(listed.json()[0].get("admin_password").is_none(), "viewers");
+    let mut passwords = Vec::new();
+    for _ in 0..2 {
+        let admins = send(
+            &s.app,
+            "GET",
+            "/api/v1/orgs/one/contests",
+            Some(&s.ana),
+            None,
+        )
+        .await;
+        passwords.push(admins.json()[0]["admin_password"].clone());
+    }
+    let password = passwords[0].as_str().expect("a password");
+    assert_eq!(password.len(), 8);
+    assert!(
+        password
+            .chars()
+            .all(|c| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(c))
+    );
+    assert_eq!(passwords[0], passwords[1], "it stays");
     let other = send(
         &s.app,
         "GET",

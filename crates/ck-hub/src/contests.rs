@@ -2,6 +2,7 @@
 //! round they follow. The Hub keeps and shows them; Keeper Forge reads the profile when it writes
 //! a stick.
 
+use crate::forge::new_code;
 use crate::hub::Hub;
 use crate::store::{Contest, Round, StoreError};
 
@@ -60,6 +61,8 @@ impl Hub {
         self.store
             .put_contest(organization, &contest)
             .map_err(|e| unavailable(&e))?;
+        self.admin_password(organization, name)
+            .map_err(|e| unavailable(&e))?;
         self.follow_rounds(organization)
     }
 
@@ -73,6 +76,12 @@ impl Hub {
 
     pub fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         self.store.contests(organization)
+    }
+
+    /// The password of the `admin` account on the contest's sticks, made on first need. It opens
+    /// those machines: never log it, and show it only to those who may write sticks.
+    pub fn admin_password(&self, organization: &str, name: &str) -> Result<String, StoreError> {
+        self.store.contest_password(organization, name, &new_code())
     }
 
     pub fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {

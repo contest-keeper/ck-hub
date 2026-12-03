@@ -944,13 +944,38 @@ fn contests_contract(store: &dyn Store) {
         "one per name, sorted without regard to case"
     );
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    let password = |org: &str, fresh: &str| store.contest_password(org, "Alpha", fresh);
+    assert_eq!(password(&one, "FIRST234").expect("write"), "FIRST234");
+    assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
+    assert_eq!(password(&two, "OTHER234").expect("write"), "OTHER234");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
     assert!(!store.delete_contest(&two, "Alpha").expect("write"));
     assert!(store.delete_contest(&one, "Alpha").expect("write"));
     assert!(!store.delete_contest(&one, "Alpha").expect("write"));
     assert_eq!(
+        password(&one, "SECOND23").expect("write"),
+        "SECOND23",
+        "the password goes with its contest"
+    );
+    assert_eq!(
         store.contests(&one).expect("read"),
         vec![contest("beta/2", None)]
     );
+    // The longest name whose contest id fits Cosmos DB (1022 of 1023 bytes): its password id must fit too.
+    let long = "界".repeat(169);
+    store
+        .put_contest(&one, &contest(&long, None))
+        .expect("write");
+    assert_eq!(
+        store
+            .contest_password(&one, &long, "LONGNAME")
+            .expect("write"),
+        "LONGNAME"
+    );
+    assert!(store.delete_contest(&one, &long).expect("write"));
 }
 
 /// A picture over Cosmos DB's 2 MB document limit (the Hub allows 5 MB) comes back whole, and a

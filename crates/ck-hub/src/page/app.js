@@ -1346,6 +1346,36 @@ function drawProfiles() {
   }));
 }
 
+// The contests whose admin password is on screen.
+const shownPasswords = new Set();
+
+// The password of the `admin` account on the contest's sticks. The Hub sends it only to admins.
+function adminLogin(contest) {
+  const key = org + ":" + contest.name;
+  const shown = shownPasswords.has(key);
+  const row = el("div", "row");
+  row.append(el("span", "muted", "Stick admin: admin"), el("span", "mono", shown ? contest.admin_password : "•".repeat(8)));
+  const reveal = el("button", "btn sm", shown ? "Hide password" : "Show password");
+  reveal.type = "button";
+  reveal.dataset.key = "pw-show:" + key;
+  reveal.addEventListener("click", () => { if (shown) shownPasswords.delete(key); else shownPasswords.add(key); render(); });
+  const copy = el("button", "btn sm", "Copy password");
+  copy.type = "button";
+  copy.dataset.key = "pw-copy:" + key;
+  copy.addEventListener("click", async () => {
+    const say = (text) => { document.getElementById("contest-msg").textContent = text; };
+    // No clipboard on a page that is not a secure context: writeText is then missing or throws.
+    try {
+      await navigator.clipboard.writeText(contest.admin_password);
+      say("The password was copied.");
+    } catch (error) {
+      say("The password could not be copied. Please show it and type it.");
+    }
+  });
+  row.append(reveal, copy);
+  return row;
+}
+
 // The "Keep only this round" button that waits for its confirmation.
 let keepingRound = null;
 
@@ -1361,12 +1391,15 @@ function contestCard(contest) {
     del.type = "button";
     del.addEventListener("click", async () => {
       await fetch(contestUrl(contest.name), { method: "DELETE" });
+      shownPasswords.delete(org + ":" + contest.name);
       await loadContests();
       render();
     });
     head.appendChild(del);
   }
   card.appendChild(head);
+  // Only to a current admin: a demoted user keeps the cached listing until the next load.
+  if (isAdmin() && contest.admin_password) card.appendChild(adminLogin(contest));
   const known = profiles.find((p) => p.id === contest.default_profile_id);
   if (isAdmin()) {
     const pick = el("select", "input");
@@ -2503,6 +2536,7 @@ document.getElementById("staff-form").addEventListener("submit", async (event) =
 });
 
 document.getElementById("logout").addEventListener("click", async () => {
+  shownPasswords.clear();
   try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
   navGen += 1;
   forgetNews();
@@ -2525,6 +2559,7 @@ async function openedFromMail() {
   }
   if (kind === "reset") {
     // The form only shows to someone who is logged out, so end this browser's session first.
+    shownPasswords.clear();
     try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
     resetToken = token;
     setMode("reset");

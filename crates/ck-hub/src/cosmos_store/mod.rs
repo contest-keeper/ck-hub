@@ -903,6 +903,15 @@ impl Store for CosmosStore {
         self.x_delete_contest(organization, name)
     }
 
+    fn contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError> {
+        self.x_contest_password(organization, name, fresh)
+    }
+
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
         self.x_queue_command(organization, command)
     }

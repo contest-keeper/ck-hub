@@ -5,7 +5,7 @@ use super::{
     denied, json, require_in, unavailable,
 };
 use crate::contests::ContestError;
-use crate::store::Round;
+use crate::store::{Contest, Round, StoreError};
 
 /// A contest is a name, a profile id and at most one round.
 pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
@@ -14,6 +14,32 @@ pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
 struct ContestInput {
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
+}
+
+/// A contest as listed. Not `Debug`, so the password cannot end up in a log.
+#[derive(serde::Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    contest: Contest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admin_password: Option<String>,
+}
+
+fn listed(hub: &Hub, organization: &str, role: Role) -> Result<Vec<Listed>, StoreError> {
+    // Only who may write sticks learns the password that opens them.
+    let writes_sticks = role.allows(Role::Admin);
+    hub.contests(organization)?
+        .into_iter()
+        .map(|contest| {
+            let admin_password = writes_sticks
+                .then(|| hub.admin_password(organization, &contest.name))
+                .transpose()?;
+            Ok(Listed {
+                contest,
+                admin_password,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn contests_of(
@@ -25,7 +51,9 @@ pub(super) async fn contests_of(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || hub.contests(&access.organization.id)).await {
+    match tokio::task::spawn_blocking(move || listed(&hub, &access.organization.id, access.role))
+        .await
+    {
         Ok(Ok(contests)) => {
             ([("cache-control", "private, no-store")], Json(contests)).into_response()
         }
@@ -94,7 +122,7 @@ pub(super) async fn remove_contest(
             let what = format!("deleted the contest {name}");
             hub.note(&access.organization.id, &access.account.email, what, None);
         }
-        Ok::<_, crate::store::StoreError>(deleted)
+        Ok::<_, StoreError>(deleted)
     })
     .await;
     match removed {

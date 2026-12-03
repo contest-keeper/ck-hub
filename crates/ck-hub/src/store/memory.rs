@@ -38,6 +38,7 @@ pub struct MemoryStore {
     expected_configs: Mutex<HashMap<(String, StickId), String>>,
     profiles: Mutex<HashMap<(String, String), KeptProfile>>,
     contests: Mutex<HashMap<(String, String), Contest>>,
+    contest_passwords: Mutex<HashMap<(String, String), String>>,
     commands: Mutex<Vec<(String, StoredCommand)>>,
     activity: Mutex<Vec<(String, Activity)>>,
     /// Per code hash: the organization, what it was minted for and whether it is used.
@@ -1217,12 +1218,31 @@ impl Store for MemoryStore {
     }
 
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        self.contest_passwords
+            .lock()
+            .expect("passwords lock")
+            .remove(&(organization.to_owned(), name.to_owned()));
         Ok(self
             .contests
             .lock()
             .expect("contests lock")
             .remove(&(organization.to_owned(), name.to_owned()))
             .is_some())
+    }
+
+    fn contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError> {
+        Ok(self
+            .contest_passwords
+            .lock()
+            .expect("passwords lock")
+            .entry((organization.to_owned(), name.to_owned()))
+            .or_insert_with(|| fresh.to_owned())
+            .clone())
     }
 
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
