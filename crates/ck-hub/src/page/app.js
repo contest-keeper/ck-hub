@@ -188,6 +188,8 @@ function issuesOf(stick) {
 
 // What the contestant typed on the stick wins over what Forge wrote when the stick was made, which is
 // often only "default team".
+// The team and, when the stick reported one, the person at it.
+const withPerson = (stick) => teamName(stick) + (stick.reported_person ? " (" + stick.reported_person + ")" : "");
 const teamName = (stick) => stick.reported_team || stick.team || "Stick " + stick.stick_id;
 
 // Problems first, then offline sticks, then the rest by machine number.
@@ -1186,10 +1188,12 @@ function threadLog(stick) {
 }
 
 // The Messages tab of a stick's popup: its conversation and a box to reply to it.
-const reply = { id: null, text: "", busy: false, note: "", bad: false };
+// One draft per stick, so a send still on its way never touches another stick's draft.
+const replies = new Map();
 function stickMessages(stick) {
   const panel = el("div", "stack");
-  if (reply.id !== stick.stick_id) Object.assign(reply, { id: stick.stick_id, text: "", busy: false, note: "", bad: false });
+  if (!replies.has(stick.stick_id)) replies.set(stick.stick_id, { text: "", busy: false, note: "", bad: false });
+  const reply = replies.get(stick.stick_id);
   panel.appendChild(threadLog(stick));
   if (!isAdmin()) {
     panel.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
@@ -1268,7 +1272,7 @@ function drawMessages() {
       pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id); render(); });
       row.appendChild(pick);
     }
-    const open = el("button", "msg-pick", teamName(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
+    const open = el("button", "msg-pick", withPerson(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
     open.type = "button";
     open.dataset.key = "msg-open:" + s.stick_id;
     if (s.stick_id === msg.open) open.setAttribute("aria-current", "true");
@@ -1997,7 +2001,7 @@ function drawSticks() {
     name.appendChild(pick);
     name.appendChild(document.createTextNode(" "));
     name.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
-    cell(row, teamName(stick));
+    cell(row, withPerson(stick));
     cell(row, stick.site || "—", stick.site ? "" : "ck-muted");
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
@@ -2606,6 +2610,7 @@ async function refresh() {
       autoAccepted.clear();
       // The unsent draft and the chosen sticks are not for the next account to see.
       Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
+      replies.clear();
       threads.clear();
       drawMyInvitations([]);
       downloadsLoaded = false;
