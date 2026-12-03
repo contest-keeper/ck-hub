@@ -92,28 +92,40 @@ fn looks_like(kind: &str, data: &[u8]) -> bool {
     }
 }
 
-/// A RIFF file holding a whole WEBP picture: the length it declares is there, and its first chunk is
-/// an image one (`VP8 `, `VP8L` or `VP8X`), is not empty and fits in that length.
+/// A RIFF file holding a whole WEBP picture: the length it declares is there, every chunk up to the
+/// picture fits in it, and there is a picture: `VP8 ` or `VP8L` first, or after the `VP8X` header
+/// of the extended format one of those or an animation frame (`ANMF`). Nothing is decoded.
 fn looks_like_webp(data: &[u8]) -> bool {
-    let Some((head, _)) = data.split_first_chunk::<20>() else {
+    let Some((head, rest)) = data.split_first_chunk::<12>() else {
         return false;
     };
-    let size = |at: usize| {
-        u64::from(u32::from_le_bytes([
-            head[at],
-            head[at + 1],
-            head[at + 2],
-            head[at + 3],
-        ]))
+    let declared = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    let chunks = usize::try_from(declared)
+        .ok()
+        .and_then(|length| rest.get(..length.checked_sub(4)?));
+    let Some(mut chunks) = chunks else {
+        return false;
     };
-    let (declared, chunk) = (size(4), size(16));
-    head.starts_with(b"RIFF")
-        && head[8..12] == *b"WEBP"
-        && matches!(&head[12..16], b"VP8 " | b"VP8L" | b"VP8X")
-        && chunk > 0
-        // The declared length counts `WEBP` and the chunk's own 8 bytes before its payload.
-        && declared >= 12 + chunk
-        && declared <= data.len() as u64 - 8
+    if !head.starts_with(b"RIFF") || head[8..] != *b"WEBP" {
+        return false;
+    }
+    let mut extended = false;
+    while let Some((&[a, b, c, d, e, f, g, h], body)) = chunks.split_first_chunk::<8>() {
+        let size = usize::try_from(u32::from_le_bytes([e, f, g, h])).unwrap_or(usize::MAX);
+        if size == 0 || size > body.len() {
+            return false;
+        }
+        match &[a, b, c, d] {
+            b"VP8 " | b"VP8L" => return true,
+            b"ANMF" if extended => return true,
+            b"VP8X" if !extended => extended = true,
+            _ if !extended => return false,
+            _ => {}
+        }
+        // A chunk of odd length is followed by one padding byte.
+        chunks = body.get(size + size % 2..).unwrap_or_default();
+    }
+    false
 }
 
 fn unavailable(error: &StoreError) -> ProfileError {

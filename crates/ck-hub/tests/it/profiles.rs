@@ -15,6 +15,9 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of a picture";
 /// A whole 1x1 lossless WEBP picture.
 const WEBP: &[u8] =
     b"RIFF\x1a\0\0\0WEBPVP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0f\x44\x44\xff\x03";
+/// The same picture in the extended format, with an odd-sized colour profile before it.
+const WEBP_EXTENDED: &[u8] =
+    b"RIFF6\0\0\0WEBPVP8X\x0a\0\0\0 \0\0\0\0\0\0\0\0\0ICCP\x01\0\0\0x\0VP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0fDD\xff\x03";
 
 struct Setup {
     app: Router,
@@ -359,11 +362,21 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
     )
     .await;
     assert_eq!(cut.status, StatusCode::BAD_REQUEST);
-    // A first chunk that is no picture, is empty, or runs past the declared length.
+    let extended = put(
+        &s,
+        &s.ana,
+        "p-2",
+        profile("x", picture("wall.webp", WEBP_EXTENDED)),
+    )
+    .await;
+    assert_eq!(extended.status, StatusCode::NO_CONTENT);
+    // No picture chunk, an empty one, or one that runs past the declared length.
     for bytes in [
         &b"RIFF\x10\0\0\0WEBPVP8Q\x04\0\0\0data"[..],
         b"RIFF\x0c\0\0\0WEBPVP8L\0\0\0\0",
         b"RIFF\x10\0\0\0WEBPVP8L\x05\0\0\0data",
+        // An extended header with no picture after it.
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0",
     ] {
         let bad = put(&s, &s.ana, "p-1", profile("x", picture("wall.webp", bytes))).await;
         assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{bytes:?}");
