@@ -278,7 +278,7 @@ impl Client {
 /// The ranking as the one page of a list: everything of `handle`, or of everyone for an empty one.
 /// `raw` is zero so the page counts as the last one.
 fn ranked(ranking: &[JudgeSubmission], handle: &str, from: u64) -> Page {
-    let rows = ranking
+    let mut rows: Vec<JudgeSubmission> = ranking
         .iter()
         .filter(|row| {
             from <= 1
@@ -286,6 +286,8 @@ fn ranked(ranking: &[JudgeSubmission], handle: &str, from: u64) -> Page {
         })
         .cloned()
         .collect();
+    // Newest first, like the status list.
+    rows.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
     Page { rows, raw: 0 }
 }
 

@@ -4,7 +4,7 @@
 //! the stick submitted in the contests the stick took part in. A judge submission that no stick
 //! event explains is a suspect: it was made from somewhere else with the same account.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ck_protocol::EventKind;
 use serde::Serialize;
@@ -285,6 +285,23 @@ fn stick_submissions(
     submissions
 }
 
+/// Whether a stick's submit points at this judge row: by its id, or, for a ranking row, which has
+/// none, by contest, person, problem and time.
+fn names(event: &SubmitEvent, row: &JudgeSubmission) -> bool {
+    match row.submission_id {
+        Some(id) => event.submission_id == Some(id),
+        None => {
+            event.contest_id == row.contest_id
+                && event.problem_index == row.problem_index
+                && (event.at - row.submitted_at).abs() <= WINDOW
+                && row
+                    .handles
+                    .iter()
+                    .any(|handle| handle.eq_ignore_ascii_case(&event.handle))
+        }
+    }
+}
+
 /// Asks the judge for each person in each contest. The note says why the answer is missing or
 /// incomplete, when it is.
 fn ask_judge(
@@ -292,7 +309,7 @@ fn ask_judge(
     ask: Option<&Ask>,
     handles: &[(String, OffsetDateTime)],
     contests: &[u64],
-    known_ids: &HashSet<u64>,
+    events: &[SubmitEvent],
 ) -> (Vec<JudgeSubmission>, Covered, Option<String>) {
     let mut covered = Covered::new();
     let mut note: Option<String> = None;
@@ -341,14 +358,15 @@ fn ask_judge(
                                 );
                             }
                             // Only what was submitted after the person logged in on this stick, and
-                            // what a stick submit names whatever its time, so a late login does not
-                            // hide the judge's own copy of it.
+                            // what a stick submit names (by id, or for a ranking row by problem and
+                            // time) so a late login or a wrong stick clock does not hide the
+                            // judge's own copy of it.
                             let bound = *since - Duration::seconds(120);
                             let wanted: Vec<JudgeSubmission> = mine
                                 .into_iter()
                                 .filter(|s| {
                                     s.submitted_at >= bound
-                                        || s.submission_id.is_some_and(|id| known_ids.contains(&id))
+                                        || events.iter().any(|event| names(event, s))
                                 })
                                 .cloned()
                                 .collect();
@@ -421,13 +439,14 @@ pub fn view_of(
     let stored = &mine[..];
     let (handles, contests) = compared(stored);
 
-    let known_ids: HashSet<u64> = stored
+    let all_events: Vec<SubmitEvent> = stored.iter().filter_map(submit_event).collect();
+    // A submission the stick saw refused cannot explain one on the judge.
+    let events: Vec<SubmitEvent> = all_events
         .iter()
-        .filter_map(submit_event)
         .filter(|event| event.accepted)
-        .filter_map(|event| event.submission_id)
+        .cloned()
         .collect();
-    let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &known_ids);
+    let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &events);
     judged.sort_by(|a, b| {
         (
             a.contest_id,
@@ -451,13 +470,6 @@ pub fn view_of(
             && (a.submission_id.is_some() || a == b)
     });
 
-    let all_events: Vec<SubmitEvent> = stored.iter().filter_map(submit_event).collect();
-    // A submission the stick saw refused cannot explain one on the judge.
-    let events: Vec<SubmitEvent> = all_events
-        .iter()
-        .filter(|event| event.accepted)
-        .cloned()
-        .collect();
     let verdicts = match_submissions(&judged, &events, WINDOW);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
         events.iter().map(|event| (&event.key, event)).collect();
@@ -718,6 +730,25 @@ mod tests {
         assert_eq!(seen.not_on_judge, 0, "a ranking leaves submissions out");
         assert_eq!(seen.suspect, 1, "the one at 900 s is on no stick");
         assert_eq!(seen.judge[1].stick_submission_id, Some(900));
+    }
+
+    #[test]
+    fn a_ranking_row_before_the_login_time_is_kept_when_a_submit_points_at_it() {
+        // The judge's clock puts the submit long before the stick's login time.
+        let mut sent = submit_with_id(2, 100, "A", Some(900));
+        sent.event.payload["judge_time_ms"] = json!((at(-1000).unix_timestamp()) * 1000);
+        let ranked = |problem: &str| JudgeSubmission {
+            submission_id: None,
+            ..judged(0, problem, -1000)
+        };
+        let ask = |_: u64, _: &str| Ok(vec![ranked("A"), ranked("B")]);
+        let seen = view(&[login(0), sent], Some(&ask), at(10_000));
+        assert!(seen.submissions[0].on_judge);
+        assert_eq!(
+            seen.judge.len(),
+            1,
+            "an unrelated earlier row stays left out"
+        );
     }
 
     #[test]

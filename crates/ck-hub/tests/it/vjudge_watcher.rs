@@ -363,6 +363,8 @@ fn a_contest_the_status_list_does_not_show_is_read_from_its_ranking_once_per_hal
     };
     assert_eq!(poll(), 2, "the whole ranking, though a page holds two");
     assert_eq!(poll(), 0, "rows without an id are not kept twice");
+    let all = client.status(900_001, 1, 100).expect("read");
+    assert_eq!(all[0].handles, ["bob_y"], "newest first");
     let mine = client.status_of(900_001, "Ana_X", 100).expect("read");
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].submission_id, None);
