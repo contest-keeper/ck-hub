@@ -32,6 +32,25 @@ pub const HISTORY_DAYS: i64 = 90;
 /// How many commands the history shows.
 pub const HISTORY_LIMIT: u32 = 50;
 
+/// What the last heartbeat of a stick says it can do. A command it cannot run is never sent.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Features {
+    pub screen_unlock: bool,
+    pub screenshot: bool,
+}
+
+impl Features {
+    /// Whether the stick can run `action`. An older agent would discard a whole reply holding an
+    /// action it does not know.
+    fn allow(self, action: &Action) -> bool {
+        match action {
+            Action::UnlockScreen => self.screen_unlock,
+            Action::Screenshot => self.screenshot,
+            _ => true,
+        }
+    }
+}
+
 /// Where a command is. `Queued` and `Delivered` become `expired` when `expires_at` passes without
 /// an ack; that is worked out when it is read, so nothing has to run at that moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +170,7 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::LockScreen => "lock_screen",
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
+        Action::Screenshot => "screenshot",
         _ => "other",
     }
 }
@@ -195,15 +215,22 @@ impl Hub {
         {
             return Err(CommandError::NotFound);
         }
-        if matches!(action, Action::UnlockScreen)
-            && !self
-                .store
-                .last_heartbeat(organization, &id)?
-                .is_some_and(|seen| seen.heartbeat.screen_unlock)
-        {
-            return Err(CommandError::BadRequest(
-                "This stick has not reported support for unlocking the screen.".to_owned(),
-            ));
+        if matches!(action, Action::UnlockScreen | Action::Screenshot) {
+            let seen = self.store.last_heartbeat(organization, &id)?;
+            let features = seen.map_or_else(Features::default, |seen| Features {
+                screen_unlock: seen.heartbeat.screen_unlock,
+                screenshot: seen.heartbeat.screenshot,
+            });
+            if !features.allow(&action) {
+                return Err(CommandError::BadRequest(
+                    if matches!(action, Action::Screenshot) {
+                        "This stick has not reported support for screenshots."
+                    } else {
+                        "This stick has not reported support for unlocking the screen."
+                    }
+                    .to_owned(),
+                ));
+            }
         }
         let lifetime = lifetime_seconds.unwrap_or(DEFAULT_LIFETIME_SECONDS);
         if !(MIN_LIFETIME_SECONDS..=MAX_LIFETIME_S).contains(&lifetime) {
@@ -284,27 +311,25 @@ impl Hub {
         &self,
         organization: &str,
         stick: &StickId,
-        screen_unlock: bool,
+        features: Features,
     ) -> Result<Vec<SignedCommand>, StoreError> {
         let now = (self.clock)();
         let mut open = self.store.pending_commands(organization, stick, now)?;
         // An older agent would discard the whole reply if it contained an unknown action. A command it
         // cannot run is closed as failed, so the sender sees it and it stops using up a place.
-        if !screen_unlock {
-            for command in open
-                .iter()
-                .filter(|c| matches!(c.signed.command.action, Action::UnlockScreen))
-            {
-                let ack = CommandAck {
-                    command_id: command.id().to_owned(),
-                    result: AckResult::Failed,
-                    refusal: None,
-                };
-                self.store
-                    .record_command_ack(organization, stick, &ack, now)?;
-            }
-            open.retain(|command| !matches!(command.signed.command.action, Action::UnlockScreen));
+        for command in open
+            .iter()
+            .filter(|c| !features.allow(&c.signed.command.action))
+        {
+            let ack = CommandAck {
+                command_id: command.id().to_owned(),
+                result: AckResult::Failed,
+                refusal: None,
+            };
+            self.store
+                .record_command_ack(organization, stick, &ack, now)?;
         }
+        open.retain(|command| features.allow(&command.signed.command.action));
         let fresh: Vec<String> = open
             .iter()
             .filter(|c| c.state == CommandState::Queued)

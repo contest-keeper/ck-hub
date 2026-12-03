@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Query;
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
+use axum::http::header::{
+    CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+};
 use serde::Deserialize;
 use tokio_stream::Stream;
 
@@ -321,6 +323,45 @@ pub(super) async fn view_recording(
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "The recording was not found." })),
+        )
+            .into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+/// The picture a stick took for a screenshot command. Only a member of the organization gets it,
+/// always as a JPEG, and a file that is not one is never sent.
+pub(super) async fn view_screenshot(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, command_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let opened = tokio::task::spawn_blocking(move || {
+        hub.open_screenshot(&access.organization.id, &command_id)
+    })
+    .await;
+    match opened {
+        Ok(Ok(Some((recording, mut reader)))) => (
+            [
+                (CONTENT_TYPE, recording.kind.content_type().to_owned()),
+                (CACHE_CONTROL, "private, no-store".to_owned()),
+                (CONTENT_SECURITY_POLICY, MEDIA_POLICY.to_owned()),
+                (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            ],
+            streamed(move |out| std::io::copy(&mut reader, out).map(|_| ())),
+        )
+            .into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The screenshot was not found." })),
         )
             .into_response(),
         Ok(Err(error)) => {

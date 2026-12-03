@@ -10,7 +10,7 @@ use std::time::Duration as StdDuration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ck_protocol::StickId;
+use ck_protocol::{Action, StickId, screenshot_file};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
@@ -44,6 +44,13 @@ pub const ABANDONED_DAYS: i64 = 3;
 
 /// Recordings listed for one stick.
 pub const LIST_LIMIT: u32 = 500;
+
+/// The largest picture a stick may upload. A screen picture is a few hundred kilobytes; the limit
+/// keeps a stick from filling the storage with a file that only claims to be one.
+pub const MAX_SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The first bytes of every JPEG file.
+const JPEG_START: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
 /// What a recording is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,7 +583,9 @@ impl Hub {
         if request.size == 0 {
             return Err(RecordingError::BadRequest("the file is empty"));
         }
-        if request.size > MAX_FILE_BYTES {
+        if request.size > MAX_FILE_BYTES
+            || (kind == Kind::Snapshot && request.size > MAX_SNAPSHOT_BYTES)
+        {
             return Err(RecordingError::TooBig);
         }
         // A store cannot keep it; refused here, the stick is told once instead of getting a 503
@@ -718,6 +727,10 @@ impl Hub {
                 "the chunk is not the size the file needs here",
             ));
         }
+        // A picture is served to browsers: what is not a JPEG is refused before it is kept.
+        if recording.kind == Kind::Snapshot && index == 0 && !bytes.starts_with(&JPEG_START) {
+            return Err(RecordingError::BadRequest("the picture is not a JPEG"));
+        }
         blobs
             .put_block(&recording.blob(&organization), &block_id(index), bytes)
             .map_err(|_| RecordingError::Unavailable)?;
@@ -808,6 +821,54 @@ impl Hub {
             .open(&recording.blob(organization))
             .map_err(|_| StoreError("the recording cannot be read from storage".to_owned()))?;
         Ok(Some((recording, reader)))
+    }
+
+    /// The picture a stick took for a screenshot command of the organization, ready to be read, or
+    /// `None` when the command is not one, the picture has not arrived or is not a picture the Hub
+    /// would keep.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the command or its recordings cannot be read, or the bytes cannot be
+    /// opened.
+    pub fn open_screenshot(
+        &self,
+        organization: &str,
+        command_id: &str,
+    ) -> Result<Option<OpenedRecording>, StoreError> {
+        let Some((blobs, _)) = self.recordings.as_ref() else {
+            return Ok(None);
+        };
+        let Some(command) = self
+            .store
+            .command(organization, command_id)?
+            .filter(|c| matches!(c.signed.command.action, Action::Screenshot))
+        else {
+            return Ok(None);
+        };
+        let stick = command.signed.command.stick_id;
+        let file = screenshot_file(command_id);
+        let Some(recording) = self
+            .store
+            .recordings_of(organization, &stick, LIST_LIMIT)?
+            .into_iter()
+            .find(|r| r.file == file)
+            .filter(|r| {
+                r.is_complete() && r.kind == Kind::Snapshot && r.size <= MAX_SNAPSHOT_BYTES
+            })
+        else {
+            return Ok(None);
+        };
+        let mut reader = blobs
+            .open(&recording.blob(organization))
+            .map_err(|_| StoreError("the picture cannot be read from storage".to_owned()))?;
+        // The upload checked this; checked again so a file that got into storage another way is
+        // never handed to a browser as a picture.
+        let mut start = [0; 3];
+        if reader.read_exact(&mut start).is_err() || start != JPEG_START {
+            return Ok(None);
+        }
+        let reader = std::io::Cursor::new(start).chain(reader);
+        Ok(Some((recording, Box::new(reader))))
     }
 
     /// Everything needed to write all the complete recordings of a stick into one zip, or `None`

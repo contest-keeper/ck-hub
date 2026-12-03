@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{
+    Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, MemoryStore, PasswordCost, Registry, Role, router,
+};
 use ck_protocol::{
     Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState,
     RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand, StickId, Token,
@@ -49,12 +51,12 @@ fn setup() -> Setup {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock).with_password_cost(
-        PasswordCost {
+    let hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock)
+        .with_password_cost(PasswordCost {
             memory_kib: 8,
             passes: 1,
-        },
-    );
+        })
+        .with_recordings(Arc::new(MemoryBlobs::default()), 30);
     for email in [
         "owner@example.org",
         "admin@example.org",
@@ -133,7 +135,7 @@ fn sign(token: &str, body: &[u8]) -> String {
 
 /// A heartbeat from a stick; returns the commands in the reply.
 async fn heartbeat(app: &Router, stick: &str, token: &str, seq: u64) -> Vec<SignedCommand> {
-    heartbeat_with_unlock(app, stick, token, seq, false).await
+    heartbeat_with(app, stick, token, seq, false, false).await
 }
 
 async fn heartbeat_with_unlock(
@@ -142,6 +144,17 @@ async fn heartbeat_with_unlock(
     token: &str,
     seq: u64,
     screen_unlock: bool,
+) -> Vec<SignedCommand> {
+    heartbeat_with(app, stick, token, seq, screen_unlock, false).await
+}
+
+async fn heartbeat_with(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    seq: u64,
+    screen_unlock: bool,
+    screenshot: bool,
 ) -> Vec<SignedCommand> {
     let body = serde_json::to_vec(&Heartbeat {
         stick_id: StickId::parse(stick).expect("id"),
@@ -159,6 +172,7 @@ async fn heartbeat_with_unlock(
             state: RecorderState::Recording,
         },
         screen_unlock,
+        screenshot,
         config_trust: None,
     })
     .expect("json");
@@ -563,4 +577,238 @@ async fn a_command_can_be_read_by_its_id_and_not_across_organizations() {
         .body(Body::empty())
         .expect("request");
     assert_eq!(call(&s.app, request).await.0, StatusCode::NOT_FOUND);
+}
+
+/// An event of any kind from a stick, the first of its boot.
+async fn stick_event(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    kind: EventKind,
+    payload: Value,
+) -> StatusCode {
+    let body = Event {
+        stick_id: StickId::parse(stick).expect("id"),
+        boot_id: "boot-kind".to_owned(),
+        seq: 1,
+        prev_hash: FIRST_PREV_HASH.to_owned(),
+        sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
+        kind,
+        payload,
+    }
+    .canonical_bytes();
+    let request = Request::post("/api/v1/events")
+        .header(STICK_HEADER, stick)
+        .header(SIGNATURE_HEADER, sign(token, &body))
+        .body(Body::from(body))
+        .expect("request");
+    call(app, request).await.0
+}
+
+#[tokio::test]
+async fn screenshot_reaches_only_a_stick_that_reports_support() {
+    let s = setup();
+    let shot = json!({ "action": { "type": "screenshot" } });
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let (status, answer) = send(&s.app, &admin, "stick-a", &shot).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .expect("error")
+            .contains("support for screenshots")
+    );
+
+    heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
+    let (status, queued) = send(&s.app, &admin, "stick-a", &shot).await;
+    assert_eq!(status, StatusCode::CREATED, "{queued}");
+    let id = queued["id"].as_str().expect("id");
+    let reply = heartbeat_with(&s.app, "stick-a", TOKEN_A, 2, false, true).await;
+    assert!(matches!(reply.as_slice(), [one] if one.command.action == Action::Screenshot));
+
+    // A stick that went back to an agent without it is not sent the command, and it is closed.
+    let (_, second) = send(&s.app, &admin, "stick-a", &shot).await;
+    let second = second["id"].as_str().expect("id");
+    assert_eq!(heartbeat(&s.app, "stick-a", TOKEN_A, 3).await.len(), 0);
+    let commands = history(&s.app, &admin, "stick-a").await;
+    let state = |wanted: &str| {
+        commands
+            .as_array()
+            .expect("commands")
+            .iter()
+            .find(|c| c["id"] == wanted)
+            .map(|c| c["state"].clone())
+    };
+    assert_eq!(state(second), Some(json!("failed")));
+    // The first one was delivered and not acknowledged, so it is closed the same way.
+    assert_eq!(state(id), Some(json!("failed")));
+}
+
+#[tokio::test]
+async fn messages_and_team_names_are_checked_and_the_team_is_shown() {
+    let s = setup();
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let team = |name: &str| json!({ "team": name });
+    for bad in [json!({}), team(""), team("a\nb"), team(&"x".repeat(65))] {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, EventKind::Team, bad).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST);
+    }
+    for bad in [
+        json!({}),
+        json!({ "text": "" }),
+        json!({ "text": "a\u{1b}" }),
+    ] {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, EventKind::Message, bad).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST);
+    }
+    let sent = stick_event(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        EventKind::Team,
+        team("Los Pollos"),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (status, list) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let named = |id: &str| {
+        list.as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .map(|stick| stick["reported_team"].clone())
+    };
+    assert_eq!(named("stick-a"), Some(json!("Los Pollos")));
+    assert_eq!(named("stick-b"), Some(Value::Null));
+}
+
+/// Uploads `data` as a snapshot named `file`; returns the status of the start, of the one chunk and
+/// of the completion (the later ones are `None` when an earlier step was refused).
+async fn upload_picture(
+    app: &Router,
+    file: &str,
+    data: &[u8],
+) -> (StatusCode, Option<StatusCode>, Option<StatusCode>) {
+    let digest = ck_crypto::sha256_hex(data);
+    let body = json!({ "file": file, "kind": "snapshot", "size": data.len(), "sha256": digest })
+        .to_string();
+    let request = Request::post("/api/v1/recordings")
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(TOKEN_A, body.as_bytes()))
+        .body(Body::from(body))
+        .expect("request");
+    let (started, json) = call(app, request).await;
+    if started != StatusCode::OK {
+        return (started, None, None);
+    }
+    let id = json["id"].as_str().expect("id");
+    let signed = format!("ck-recording-chunk\n{id}\n0\n{digest}");
+    let request = Request::put(format!("/api/v1/recordings/{id}/chunks/0"))
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(TOKEN_A, signed.as_bytes()))
+        .header("x-ck-chunk-sha256", &digest)
+        .body(Body::from(data.to_vec()))
+        .expect("request");
+    let put = call(app, request).await.0;
+    if put != StatusCode::OK {
+        return (started, Some(put), None);
+    }
+    let request = Request::post(format!("/api/v1/recordings/{id}/complete"))
+        .header(STICK_HEADER, "stick-a")
+        .header(
+            SIGNATURE_HEADER,
+            sign(TOKEN_A, format!("ck-recording-complete\n{id}").as_bytes()),
+        )
+        .body(Body::empty())
+        .expect("request");
+    (started, Some(put), Some(call(app, request).await.0))
+}
+
+async fn screenshot_of(
+    app: &Router,
+    cookie: Option<&str>,
+    command: &str,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut request = Request::get(format!(
+        "/api/v1/orgs/default/commands/{command}/screenshot"
+    ));
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let (parts, body) = response.into_parts();
+    (
+        parts.status,
+        parts.headers,
+        body.collect().await.expect("body").to_bytes().to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn a_screenshot_is_shown_to_members_once_it_has_arrived_as_a_jpeg() {
+    let s = setup();
+    heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let shot = json!({ "action": { "type": "screenshot" } });
+    let id = send(&s.app, &admin, "stick-a", &shot).await.1["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let other = send(&s.app, &admin, "stick-a", &message("hi")).await.1["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let name = |id: &str| format!("screenshot-{id}.jpg");
+    assert_eq!(
+        screenshot_of(&s.app, Some(&viewer), &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Not a JPEG, or too big for a picture: never kept.
+    let png = b"\x89PNG\r\n\x1a\n and some more bytes".to_vec();
+    let (_, put, _) = upload_picture(&s.app, "not-a-jpeg.jpg", &png).await;
+    assert_eq!(put, Some(StatusCode::BAD_REQUEST));
+    let big = vec![0; usize::try_from(MAX_SNAPSHOT_BYTES).expect("fits") + 1];
+    let (started, _, _) = upload_picture(&s.app, &name(&id), &big).await;
+    assert_eq!(started, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let jpeg = b"\xFF\xD8\xFF\xE0 a small picture".to_vec();
+    let (_, _, done) = upload_picture(&s.app, &name(&id), &jpeg).await;
+    assert_eq!(done, Some(StatusCode::OK));
+    let (status, headers, body) = screenshot_of(&s.app, Some(&viewer), &id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, jpeg);
+    assert_eq!(headers["content-type"], "image/jpeg");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .expect("text")
+            .contains("sandbox")
+    );
+
+    // No login, no picture; a command that is not a screenshot has none, even with a file of its name.
+    assert_eq!(
+        screenshot_of(&s.app, None, &id).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    upload_picture(&s.app, &name(&other), &jpeg).await;
+    assert_eq!(
+        screenshot_of(&s.app, Some(&viewer), &other).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        screenshot_of(&s.app, Some(&viewer), "nothing").await.0,
+        StatusCode::NOT_FOUND
+    );
 }
