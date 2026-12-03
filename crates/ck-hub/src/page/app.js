@@ -1405,7 +1405,7 @@ function batchStatus(item) {
 
 function batchSide(active) {
   const side = el("div", "msg-side");
-  const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort();
+  const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   if (contestNames.length) {
     const pick = el("select", "input");
     pick.dataset.key = "batch-contest";
