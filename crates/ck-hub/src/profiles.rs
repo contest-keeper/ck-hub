@@ -134,8 +134,8 @@ fn riff_chunks(mut data: &[u8]) -> impl Iterator<Item = (&[u8; 4], &[u8])> {
         let (size, rest) = rest.split_first_chunk::<4>()?;
         let size = usize::try_from(u32::from_le_bytes(*size)).ok()?;
         let payload = rest.get(..size)?;
-        // A chunk of odd length is followed by one padding byte.
-        data = rest.get(size + size % 2..).unwrap_or_default();
+        // A chunk of odd length is followed by one padding byte; without it the file was cut short.
+        data = rest.get(size.checked_add(size % 2)?..)?;
         Some((name, payload))
     })
 }

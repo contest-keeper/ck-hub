@@ -375,6 +375,8 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
         &b"RIFF\x10\0\0\0WEBPVP8Q\x04\0\0\0data"[..],
         b"RIFF\x0c\0\0\0WEBPVP8L\0\0\0\0",
         b"RIFF\x10\0\0\0WEBPVP8L\x05\0\0\0data",
+        // A picture of odd length without its padding byte.
+        b"RIFF\x11\0\0\0WEBPVP8L\x05\0\0\0data!",
         // An extended header with no picture after it.
         b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0",
         // An animation frame with its 16-byte header and no picture.
