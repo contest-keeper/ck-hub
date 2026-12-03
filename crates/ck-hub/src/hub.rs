@@ -1178,17 +1178,18 @@ fn reported_team(stored: &[StoredEvent]) -> Option<String> {
         })
 }
 
-/// When the stick last sent a message that passes the protocol's check.
+/// When the stick last sent a message that passes the protocol's check. A replayed message keeps
+/// the time it was received, so the latest time is taken, not the last one stored.
 fn last_message_at(stored: &[StoredEvent]) -> Option<OffsetDateTime> {
     stored
         .iter()
-        .rev()
-        .find(|s| {
+        .filter(|s| {
             s.event.kind == EventKind::Message
                 && serde_json::from_value::<StickMessage>(s.event.payload.clone())
                     .is_ok_and(|m| m.is_valid())
         })
         .map(|s| s.received_at)
+        .max()
 }
 
 /// A submission the judge took. One the stick saw refused, for example while the site asked for a

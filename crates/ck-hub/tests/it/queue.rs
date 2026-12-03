@@ -295,3 +295,43 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
     let stick = StickId::parse("stick-a").expect("id");
     assert_eq!(store.events(&org, &stick).expect("events").len(), 1);
 }
+
+#[test]
+fn the_last_message_time_is_the_latest_one_received_not_the_last_stored() {
+    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
+    let stick = StickId::parse("stick-a").expect("id");
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let first = event_after(1, FIRST_PREV_HASH);
+    let second = Event {
+        seq: 2,
+        prev_hash: ck_crypto::sha256_hex(&first.canonical_bytes()),
+        kind: EventKind::Message,
+        payload: serde_json::json!({ "text": "hello" }),
+        ..first.clone()
+    };
+    let third = Event {
+        seq: 3,
+        prev_hash: ck_crypto::sha256_hex(&second.canonical_bytes()),
+        ..second.clone()
+    };
+    // The later message is stored after the earlier one, but was received before it.
+    for (event, seconds) in [(first, 1), (second, 500), (third, 10)] {
+        let body = serde_json::to_vec(&event).expect("json");
+        hub.replay_event(
+            Some("stick-a"),
+            Some(&signature(&body)),
+            &body,
+            at(SENT) + Duration::seconds(seconds),
+        )
+        .expect("kept");
+    }
+    let view = &hub.sticks(&org).expect("sticks")[0];
+    assert_eq!(
+        view.last_message_at,
+        Some(at(SENT) + Duration::seconds(500))
+    );
+    assert_eq!(store.events(&org, &stick).expect("events").len(), 3);
+}

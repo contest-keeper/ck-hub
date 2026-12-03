@@ -1084,11 +1084,11 @@ function seenMessages() {
   try { return JSON.parse(localStorage.getItem(seenKey())) || seenFallback; } catch (error) { return seenFallback; }
 }
 
-function markSeen(stick) {
-  if (!stick.last_message_at) return;
+// Called with the time of the newest message of the thread as it was shown.
+function markSeen(stick, at) {
   const seen = seenMessages();
-  if (seen[stick.stick_id] === stick.last_message_at) return;
-  seen[stick.stick_id] = stick.last_message_at;
+  if (!at || seen[stick.stick_id] === at) return;
+  seen[stick.stick_id] = at;
   seenFallback = seen;
   try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (error) { /* kept until the page closes */ }
 }
@@ -1099,9 +1099,13 @@ function unreadMessages(stick) {
   return !seen || Date.parse(stick.last_message_at) > Date.parse(seen);
 }
 
+// Each request gets a number, and only the newest answer for a stick is kept.
+let threadAsks = 0;
+
 async function fetchThread(stick) {
   const before = threads.get(stick.stick_id);
-  threads.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
+  const ask = ++threadAsks;
+  threads.set(stick.stick_id, { at: Date.now(), ask, data: before ? before.data : null, failed: false });
   let data = before ? before.data : null;
   let failed = false;
   try {
@@ -1111,18 +1115,27 @@ async function fetchThread(stick) {
   } catch (error) {
     failed = true;
   }
-  threads.set(stick.stick_id, { at: Date.now(), data, failed });
+  if (threads.get(stick.stick_id)?.ask !== ask) return;
+  threads.set(stick.stick_id, { at: Date.now(), ask, data, failed });
   render();
 }
 
 async function sendMessage(ids) {
   msg.busy = true;
+  const sent = msg.text;
   render();
-  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: msg.text.trim(), stick_ids: ids });
+  let result = null;
+  try {
+    result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
+  } catch (error) { /* the Hub could not be reached; the draft stays */ }
   msg.busy = false;
-  if (result.ok) {
+  if (!result) {
+    msg.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
+    msg.bad = true;
+  } else if (result.ok) {
     const skipped = result.data.skipped.length;
-    msg.text = "";
+    // What was typed while the message was on its way is not lost.
+    if (msg.text === sent) msg.text = "";
     msg.bad = skipped > 0;
     msg.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
       (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
@@ -1146,7 +1159,6 @@ function drawMessages() {
   box.replaceChildren();
   const stick = active.find((s) => s.stick_id === msg.open) || null;
   if (!stick) msg.open = null;
-  if (stick) markSeen(stick);
 
   const side = el("div", "msg-side");
   const search = el("input", "input");
@@ -1155,9 +1167,10 @@ function drawMessages() {
   search.dataset.key = "msg-search";
   search.setAttribute("aria-label", "Search sticks");
   search.placeholder = "Search";
-  search.addEventListener("input", () => { msg.query = search.value.trim().toLowerCase(); render(); });
+  search.addEventListener("input", () => { msg.query = search.value; render(); });
   side.appendChild(search);
-  const shown = active.filter((s) => !msg.query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(msg.query))
+  const query = msg.query.trim().toLowerCase();
+  const shown = active.filter((s) => !query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query))
     .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
   if (isAdmin()) {
     const all = el("label", "check", " Select all");
@@ -1215,7 +1228,9 @@ function drawMessages() {
     } else if (!cached.data.length) {
       log.appendChild(el("p", "muted", "No messages yet."));
     }
-    for (const item of cached && cached.data ? cached.data : []) {
+    const shownItems = cached && cached.data ? cached.data : [];
+    markSeen(stick, shownItems.filter((item) => item.from === "stick").map((item) => item.at).pop());
+    for (const item of shownItems) {
       const bubble = el("div", "msg-bubble" + (item.from === "organizer" ? " mine" : ""), item.text);
       bubble.appendChild(el("small", "", [item.from === "organizer" ? item.by : "Contestant", new Date(item.at).toLocaleString(), item.state && item.state !== "done" ? item.state : ""].filter(Boolean).join(" · ")));
       log.appendChild(bubble);
@@ -2515,6 +2530,9 @@ async function refresh() {
       // The next account to sign in gets its own first automatic attempt.
       sessionEnds += 1;
       autoAccepted.clear();
+      // The unsent draft and the chosen sticks are not for the next account to see.
+      Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
+      threads.clear();
       drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
