@@ -8,12 +8,40 @@ use crate::store::StoredEvent;
 /// A submission as the judge reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JudgeSubmission {
-    pub submission_id: u64,
+    /// The judge's id of the submission; `None` for a row of a `VJudge` ranking, which has none.
+    pub submission_id: Option<u64>,
     pub contest_id: u64,
     /// Every member. A team submission has several; handles compare without regard to case.
     pub handles: Vec<String>,
     pub problem_index: String,
     pub submitted_at: OffsetDateTime,
+}
+
+/// How far apart the two `VJudge` lists may put one submission.
+const SAME_ROW: time::Duration = time::Duration::seconds(2);
+
+/// Leaves out the ranking rows that are a row with an id again: a contest whose status list opens
+/// after its ranking was kept would otherwise show each submission twice, one of them as a suspect.
+#[must_use]
+pub fn without_ranking_repeats(mut rows: Vec<JudgeSubmission>) -> Vec<JudgeSubmission> {
+    let known: Vec<JudgeSubmission> = rows
+        .iter()
+        .filter(|s| s.submission_id.is_some())
+        .cloned()
+        .collect();
+    rows.retain(|row| {
+        row.submission_id.is_some()
+            || !known.iter().any(|other| {
+                other.contest_id == row.contest_id
+                    && other.problem_index == row.problem_index
+                    && (other.submitted_at - row.submitted_at).abs() <= SAME_ROW
+                    && other
+                        .handles
+                        .iter()
+                        .any(|a| row.handles.iter().any(|b| a.eq_ignore_ascii_case(b)))
+            })
+    });
+    rows
 }
 
 /// A judge the Hub follows. Contest numbers repeat between judges, so everything that is kept or

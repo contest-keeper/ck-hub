@@ -22,7 +22,7 @@ impl Judge for Asked {
             .expect("asked")
             .push((contest_id, handle.to_owned()));
         Ok(vec![JudgeSubmission {
-            submission_id: 9,
+            submission_id: Some(9),
             contest_id,
             handles: vec![handle.to_owned()],
             problem_index: "B".to_owned(),

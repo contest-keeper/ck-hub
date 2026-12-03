@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
 
-use crate::judge::{EventKey, JudgeSubmission, SubmitEvent};
+use crate::judge::{EventKey, JudgeSubmission, SubmitEvent, without_ranking_repeats};
 use crate::matcher::{Verdict, match_submissions};
 use crate::submissions::WINDOW;
 
@@ -35,7 +35,10 @@ pub enum MatchedBy {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct ContestRow {
-    pub submission_id: u64,
+    /// The judge's id; `None` for a `VJudge` ranking row.
+    pub submission_id: Option<u64>,
+    /// The id the stick read for the submit that explains this row.
+    pub stick_submission_id: Option<u64>,
     pub problem: String,
     pub handles: Vec<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -54,6 +57,7 @@ pub struct ContestRow {
 /// refused.
 #[must_use]
 pub fn view(contest_id: u64, judge: &[JudgeSubmission], events: &[SubmitEvent]) -> ContestView {
+    let judge = &without_ranking_repeats(judge.to_vec())[..];
     let verdicts = match_submissions(judge, events, WINDOW);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
         events.iter().map(|event| (&event.key, event)).collect();
@@ -70,12 +74,15 @@ pub fn view(contest_id: u64, judge: &[JudgeSubmission], events: &[SubmitEvent]) 
         let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
         rows.push(ContestRow {
             submission_id: submission.submission_id,
+            stick_submission_id: explained.and_then(|event| event.submission_id),
             problem: submission.problem_index.clone(),
             handles: submission.handles.clone(),
             submitted_at: submission.submitted_at,
             stick_id: explained.map(|event| event.key.0.clone()),
             matched_by: explained.map(|event| {
-                if event.submission_id == Some(submission.submission_id) {
+                if submission.submission_id.is_some()
+                    && event.submission_id == submission.submission_id
+                {
                     MatchedBy::Id
                 } else {
                     MatchedBy::Time
@@ -106,7 +113,7 @@ mod tests {
 
     fn judge(id: u64, handle: &str, seconds: i64) -> JudgeSubmission {
         JudgeSubmission {
-            submission_id: id,
+            submission_id: Some(id),
             contest_id: 1,
             handles: vec![handle.to_owned()],
             problem_index: "A".to_owned(),
@@ -145,7 +152,7 @@ mod tests {
         let row = |id: u64| {
             view.submissions
                 .iter()
-                .find(|r| r.submission_id == id)
+                .find(|r| r.submission_id == Some(id))
                 .unwrap()
         };
         assert_eq!(row(1).matched_by, Some(MatchedBy::Id));
@@ -159,7 +166,7 @@ mod tests {
         assert!(row(4).time_off && row(4).suspect);
         assert_eq!(view.matched, 3);
         assert_eq!(view.suspect, 2);
-        assert_eq!(view.submissions[0].submission_id, 4, "newest first");
+        assert_eq!(view.submissions[0].submission_id, Some(4), "newest first");
     }
 
     #[test]

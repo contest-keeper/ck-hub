@@ -5,6 +5,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use time::OffsetDateTime;
 
 use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
@@ -59,11 +60,28 @@ struct SubmissionDoc {
     kind: String,
     judge: String,
     contest_id: u64,
-    submission_id: u64,
+    #[serde(default)]
+    submission_id: Option<u64>,
     handles: Vec<String>,
     problem_index: String,
     submitted_us: i64,
     received_us: i64,
+}
+
+/// Id `js:<judge>:<contest>:<submission id>`, or for a ranking row, which has none,
+/// `js:<judge>:<contest>:r<seconds>:<problem>:<handle>`. The ranking reader keeps only handles and
+/// problems that may be part of an id.
+fn judge_doc_id(judge: &str, submission: &JudgeSubmission) -> String {
+    let contest = submission.contest_id;
+    match submission.submission_id {
+        Some(id) => format!("js:{judge}:{contest}:{id}"),
+        None => format!(
+            "js:{judge}:{contest}:r{}:{}:{}",
+            submission.submitted_at.unix_timestamp(),
+            submission.problem_index,
+            submission.handles.join(",")
+        ),
+    }
 }
 
 fn profile_doc_id(id: &str) -> String {
@@ -277,12 +295,22 @@ impl CosmosStore {
         submissions: &[JudgeSubmission],
         received_at: OffsetDateTime,
     ) -> Result<usize, StoreError> {
+        // A ranking is read again whole at every poll: ask once which rows are kept, so each poll
+        // does not try to write every row.
+        let mut kept = HashSet::new();
+        if let Some(ranked) = submissions.iter().find(|s| s.submission_id.is_none()) {
+            kept.extend(
+                self.x_judge_submissions(organization, judge, ranked.contest_id)?
+                    .iter()
+                    .map(|s| judge_doc_id(judge, s)),
+            );
+        }
         let mut added = 0;
         for submission in submissions {
-            let id = format!(
-                "js:{judge}:{}:{}",
-                submission.contest_id, submission.submission_id
-            );
+            let id = judge_doc_id(judge, submission);
+            if kept.contains(&id) {
+                continue;
+            }
             let doc = SubmissionDoc {
                 id: id.clone(),
                 pk: organization.to_owned(),

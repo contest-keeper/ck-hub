@@ -12,7 +12,9 @@ use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
 use crate::codeforces::{CodeforcesError, STATUS_PAGE};
-use crate::judge::{EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
+use crate::judge::{
+    EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event, without_ranking_repeats,
+};
 use crate::matcher::{Verdict, match_submissions};
 use crate::store::StoredEvent;
 
@@ -56,6 +58,10 @@ pub struct SubmissionsView {
 }
 
 #[derive(Debug, Serialize, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the page reads"
+)]
 pub struct StickSubmission {
     #[serde(with = "time::serde::rfc3339")]
     pub received_at: OffsetDateTime,
@@ -69,7 +75,11 @@ pub struct StickSubmission {
     pub source_cut: bool,
     /// `false` when the stick saw the form refused, for example while the site asked for a check.
     pub accepted: bool,
-    /// The judge submission that is this one, when the judge has it.
+    /// The judge's id the stick read for this submit.
+    pub submission_id: Option<u64>,
+    /// The judge shows this submit.
+    pub on_judge: bool,
+    /// The judge's id of that row; `None` when it has none (a `VJudge` ranking).
     pub judge_id: Option<u64>,
     /// The judge was asked and does not show it, long enough after the submit.
     pub not_on_judge: bool,
@@ -77,7 +87,10 @@ pub struct StickSubmission {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct JudgeRow {
-    pub submission_id: u64,
+    /// The judge's id; `None` for a `VJudge` ranking row.
+    pub submission_id: Option<u64>,
+    /// The id the stick read for the submit that explains this row.
+    pub stick_submission_id: Option<u64>,
     pub contest_id: u64,
     pub problem: String,
     pub handles: Vec<String>,
@@ -123,6 +136,7 @@ fn contest_of_path(path: &str) -> Option<u64> {
 
 fn stick_submission(
     item: &StoredEvent,
+    on_judge: bool,
     judge_id: Option<u64>,
     not_on_judge: bool,
 ) -> StickSubmission {
@@ -138,6 +152,8 @@ fn stick_submission(
         source_bytes: payload.get("source_bytes").and_then(Value::as_u64),
         source_cut: payload.get("source_cut").and_then(Value::as_bool) == Some(true),
         accepted: payload.get("accepted").and_then(Value::as_bool) != Some(false),
+        submission_id: payload.get("submission_id").and_then(Value::as_u64),
+        on_judge,
         judge_id,
         not_on_judge,
     }
@@ -226,7 +242,7 @@ type Covered = HashMap<(u64, String), Coverage>;
 fn stick_submissions(
     stored: &[StoredEvent],
     events: &[SubmitEvent],
-    explained: &HashMap<EventKey, u64>,
+    explained: &HashMap<EventKey, Option<u64>>,
     asked: Option<Asked>,
 ) -> Vec<StickSubmission> {
     let mut submissions = Vec::new();
@@ -242,12 +258,12 @@ fn stick_submissions(
         // An event the Hub cannot read as a submit (no contest, say) is listed without a verdict.
         let Some(event) = events.iter().find(|event| event.key == key) else {
             if submit_event(item).is_none() {
-                submissions.push(stick_submission(item, None, false));
+                submissions.push(stick_submission(item, false, None, false));
             }
             continue;
         };
-        let judge_id = explained.get(&key).copied();
-        let not_on_judge = judge_id.is_none()
+        let found = explained.get(&key).copied();
+        let not_on_judge = found.is_none()
             && event.accepted
             && asked.is_some_and(|asked| {
                 asked.now - event.at > WINDOW + GRACE
@@ -259,7 +275,12 @@ fn stick_submissions(
                                 && covered.to - event.at >= WINDOW
                         })
             });
-        submissions.push(stick_submission(item, judge_id, not_on_judge));
+        submissions.push(stick_submission(
+            item,
+            found.is_some(),
+            found.flatten(),
+            not_on_judge,
+        ));
     }
     submissions
 }
@@ -296,13 +317,18 @@ fn ask_judge(
                 for (handle, since) in handles {
                     match ask(*contest, handle) {
                         Ok(found) => {
+                            let found = without_ranking_repeats(found);
                             let mine: Vec<&JudgeSubmission> = found
                                 .iter()
                                 .filter(|s| {
                                     s.handles.iter().any(|h| h.eq_ignore_ascii_case(handle))
                                 })
                                 .collect();
-                            if let Some(to) = mine.iter().map(|s| s.submitted_at).max() {
+                            // A ranking (rows without an id) leaves submissions out, compile
+                            // errors for one, so it never proves that one is missing.
+                            if mine.iter().all(|s| s.submission_id.is_some())
+                                && let Some(to) = mine.iter().map(|s| s.submitted_at).max()
+                            {
                                 // A full answer may have left older submissions out.
                                 let full =
                                     u64::try_from(mine.len()).is_ok_and(|n| n >= STATUS_PAGE);
@@ -321,7 +347,8 @@ fn ask_judge(
                             let wanted: Vec<JudgeSubmission> = mine
                                 .into_iter()
                                 .filter(|s| {
-                                    s.submitted_at >= bound || known_ids.contains(&s.submission_id)
+                                    s.submitted_at >= bound
+                                        || s.submission_id.is_some_and(|id| known_ids.contains(&id))
                                 })
                                 .cloned()
                                 .collect();
@@ -401,8 +428,28 @@ pub fn view_of(
         .filter_map(|event| event.submission_id)
         .collect();
     let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &known_ids);
-    judged.sort_by_key(|s| (s.contest_id, s.submission_id));
-    judged.dedup_by_key(|s| (s.contest_id, s.submission_id));
+    judged.sort_by(|a, b| {
+        (
+            a.contest_id,
+            a.submission_id,
+            a.submitted_at,
+            &a.problem_index,
+            &a.handles,
+        )
+            .cmp(&(
+                b.contest_id,
+                b.submission_id,
+                b.submitted_at,
+                &b.problem_index,
+                &b.handles,
+            ))
+    });
+    // Two rows without an id are one only when they say the same in everything.
+    judged.dedup_by(|a, b| {
+        a.contest_id == b.contest_id
+            && a.submission_id == b.submission_id
+            && (a.submission_id.is_some() || a == b)
+    });
 
     let all_events: Vec<SubmitEvent> = stored.iter().filter_map(submit_event).collect();
     // A submission the stick saw refused cannot explain one on the judge.
@@ -414,7 +461,7 @@ pub fn view_of(
     let verdicts = match_submissions(&judged, &events, WINDOW);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
         events.iter().map(|event| (&event.key, event)).collect();
-    let mut explained: HashMap<EventKey, u64> = HashMap::new();
+    let mut explained: HashMap<EventKey, Option<u64>> = HashMap::new();
     let mut rows: Vec<JudgeRow> = Vec::new();
     for (submission, verdict) in judged.iter().zip(&verdicts) {
         if let Verdict::Matched(key) = verdict {
@@ -433,6 +480,10 @@ pub fn view_of(
         let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
         rows.push(JudgeRow {
             submission_id: submission.submission_id,
+            stick_submission_id: match verdict {
+                Verdict::Matched(key) => by_key.get(key).and_then(|event| event.submission_id),
+                Verdict::Unmatched => None,
+            },
             contest_id: submission.contest_id,
             problem: submission.problem_index.clone(),
             handles: submission.handles.clone(),
@@ -523,7 +574,7 @@ mod tests {
 
     fn judged(id: u64, problem: &str, seconds: i64) -> JudgeSubmission {
         JudgeSubmission {
-            submission_id: id,
+            submission_id: Some(id),
             contest_id: 2285,
             handles: vec!["Ana".to_owned()],
             problem_index: problem.to_owned(),
@@ -554,9 +605,9 @@ mod tests {
             2,
             "what came before the login is not compared"
         );
-        assert_eq!(seen.judge[0].submission_id, 30);
+        assert_eq!(seen.judge[0].submission_id, Some(30));
         assert!(seen.judge[0].suspect);
-        assert_eq!(seen.judge[1].submission_id, 20);
+        assert_eq!(seen.judge[1].submission_id, Some(20));
         assert!(seen.judge[1].from_stick);
         assert_eq!(seen.suspect, 1);
         assert_eq!(seen.judge_note, None);
@@ -648,6 +699,28 @@ mod tests {
     }
 
     #[test]
+    fn a_ranking_row_confirms_a_submit_that_has_an_id_and_proves_no_absence() {
+        let stored = vec![
+            login(0),
+            submit_with_id(2, 100, "A", Some(900)),
+            submit_with_id(3, 200, "B", Some(901)),
+        ];
+        let ranked = |problem: &str, seconds| JudgeSubmission {
+            submission_id: None,
+            ..judged(0, problem, seconds)
+        };
+        let ask = |_: u64, _: &str| Ok(vec![ranked("A", 101), ranked("C", 900)]);
+        let seen = view(&stored, Some(&ask), at(10_000));
+        let a = &seen.submissions[1];
+        assert!(a.on_judge);
+        assert_eq!((a.submission_id, a.judge_id), (Some(900), None));
+        assert!(!seen.submissions[0].on_judge);
+        assert_eq!(seen.not_on_judge, 0, "a ranking leaves submissions out");
+        assert_eq!(seen.suspect, 1, "the one at 900 s is on no stick");
+        assert_eq!(seen.judge[1].stick_submission_id, Some(900));
+    }
+
+    #[test]
     fn a_full_page_may_have_left_older_submissions_out() {
         let stored = vec![login(0), submit_with_id(2, 100, "A", None)];
         let full = |_: u64, _: &str| {
@@ -720,7 +793,7 @@ mod tests {
         let ask = |contest: u64, handle: &str| {
             asked.borrow_mut().push((contest, handle.to_owned()));
             Ok(vec![JudgeSubmission {
-                submission_id: 77,
+                submission_id: Some(77),
                 contest_id: 2285,
                 handles: vec!["ana".to_owned()],
                 problem_index: "C".to_owned(),

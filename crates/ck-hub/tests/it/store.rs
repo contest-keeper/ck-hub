@@ -716,14 +716,14 @@ fn judge_contract(store: &dyn Store) {
     };
     let (org, other) = (make("judge"), make("elsewhere"));
     let first = ck_hub::JudgeSubmission {
-        submission_id: 10,
+        submission_id: Some(10),
         contest_id: 1900,
         handles: vec!["tourist".to_owned()],
         problem_index: "A".to_owned(),
         submitted_at: time(0),
     };
     let second = ck_hub::JudgeSubmission {
-        submission_id: 20,
+        submission_id: Some(20),
         submitted_at: time(60),
         ..first.clone()
     };
@@ -741,6 +741,25 @@ fn judge_contract(store: &dyn Store) {
         .add_judge_submissions(&org, "codeforces", std::slice::from_ref(&first), time(9))
         .expect("write");
     assert_eq!(again, 0, "a submission seen again changes nothing");
+    // A ranking row has no id: it is kept once, by what it says.
+    let ranked = ck_hub::JudgeSubmission {
+        submission_id: None,
+        contest_id: 1901,
+        ..first.clone()
+    };
+    let later = ck_hub::JudgeSubmission {
+        submitted_at: time(90),
+        ..ranked.clone()
+    };
+    let rows = [ranked.clone(), later.clone()];
+    for new in [2, 0] {
+        let added = store.add_judge_submissions(&org, "vjudge", &rows, time(5));
+        assert_eq!(added.expect("write"), new);
+    }
+    assert_eq!(
+        store.judge_submissions(&org, "vjudge", 1901).expect("read"),
+        vec![ranked, later]
+    );
 
     let kept = store
         .judge_submissions(&org, "codeforces", 1900)
