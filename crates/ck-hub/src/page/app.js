@@ -1151,8 +1151,8 @@ async function sendMessage(ids, state = msg, open = msg.open) {
     state.bad = true;
   } else if (result.ok) {
     const skipped = result.data.skipped.length;
-    // What was typed while the message was on its way is not lost.
-    if (state.text === sent) state.text = "";
+    // What was typed while the message was on its way is not lost, and a draft nobody received stays.
+    if (state.text === sent && result.data.sent > 0) state.text = "";
     state.bad = skipped > 0;
     state.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
       (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
