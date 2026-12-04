@@ -2,7 +2,7 @@
 
 use time::{Duration, OffsetDateTime};
 
-use crate::accounts::{MIN_PASSWORD_LENGTH, hash, token_hash, unavailable, valid_email};
+use crate::accounts::{MIN_PASSWORD_LENGTH, hash, login_key, token_hash, unavailable, valid_email};
 use crate::hub::Hub;
 use crate::letters::{self, Letter};
 use crate::store::{NewUser, StoreError, TokenPurpose, User};
@@ -168,7 +168,7 @@ impl Hub {
             .mark_email_verified(&user_id, now)
             .map_err(failed)?;
         if let Some(user) = self.store.user(&user_id).map_err(failed)? {
-            self.accounts.clear(&user.email.to_lowercase());
+            self.accounts.clear(&login_key(&user.email));
         }
         Ok(())
     }
