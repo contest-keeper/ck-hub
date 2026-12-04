@@ -1354,7 +1354,14 @@ const BATCH_ACTIONS = [
 ];
 // Ending something: the person confirms the number of sticks first (the Hub checks it too).
 const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
-const batch = { picked: new Set(), query: "", contest: "", actions: new Set(), text: "", asking: false, busy: false, note: "", bad: false, result: null, states: new Map(), timer: null };
+const emptyBatch = () => ({ picked: new Set(), query: "", contest: "", actions: new Set(), text: "", asking: false, busy: false, note: "", bad: false, result: null, states: new Map(), timer: null });
+const batch = emptyBatch();
+
+// A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
+function resetBatch() {
+  clearTimeout(batch.timer);
+  Object.assign(batch, emptyBatch());
+}
 
 const batchSticks = () => sticks.filter((s) => !isInactive(s));
 const batchTargets = () => batchSticks().filter((s) => batch.picked.has(s.stick_id));
@@ -1366,7 +1373,10 @@ async function runBatch() {
   batch.busy = true;
   batch.asking = false;
   render();
+  const states = batch.states;
   const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/batches", { stick_ids: targets.map((s) => s.stick_id), actions, confirm: targets.length });
+  // Reset while it was on its way: the answer is no longer for what is on the screen.
+  if (batch.states !== states) return;
   batch.busy = false;
   if (result.ok) {
     batch.result = result.data;
@@ -2940,6 +2950,7 @@ async function refresh() {
       Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
       replies.clear();
       threads.clear();
+      resetBatch();
       drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
@@ -3097,6 +3108,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   const picked = knownOrgs.find((o) => o.slug === event.target.value);
   if (!picked) return;
   org = picked.slug;
+  resetBatch();
   activity = [];
   confirmingClear = false;
   contests = [];
