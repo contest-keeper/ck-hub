@@ -118,6 +118,7 @@ The proxy also serves a public status page at `/status`.
 
 ## Security and privacy
 
+- Contact for privacy, security, legal matters and abuse: [support@contestkeeper.com](mailto:support@contestkeeper.com).
 - Passwords are stored only as Argon2id hashes, session tokens only as hashes. Run the Hub behind HTTPS.
 - Sticks sign what they send with their own secret. The database and the `--registry` file hold those
   secrets: keep both private.
