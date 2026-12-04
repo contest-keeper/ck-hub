@@ -2674,6 +2674,8 @@ function drawMyInvitations(invitations) {
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
         if (result.ok) {
           org = result.data.organization.slug;
+          // At once: a poll still running must not ask the new organization.
+          resetBatch();
           notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
         } else {
           notice((result.data && result.data.error) || "This invitation could not be accepted.", false);
@@ -2979,6 +2981,8 @@ async function refresh() {
       const result = await call("POST", "/api/v1/invitations/accept", { token });
       if (result.ok) {
         org = result.data.organization.slug;
+        // At once: a poll still running must not ask the new organization.
+        resetBatch();
         notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
       } else {
         notice((result.data && result.data.error) || "This invitation could not be accepted.", false);
@@ -3012,7 +3016,8 @@ async function refresh() {
     }
     knownOrgs = orgs;
     select.value = org || "";
-    if (org !== activityOrg) {
+    // The account too: another tab may have signed someone else in before this one saw a 401.
+    if (org !== activityOrg || account.email !== myEmail) {
       activity = [];
       activityOrg = org;
       confirmingClear = false;
