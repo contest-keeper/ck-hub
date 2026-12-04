@@ -530,7 +530,7 @@ dependencies = [
 [[package]]
 name = "ck-crypto"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=22e70a599c9e0d428d0099010ff8b3762b6b3bf3#22e70a599c9e0d428d0099010ff8b3762b6b3bf3"
+source = "git+https://github.com/contest-keeper/ck-protocol?branch=feature%2Fidentity-alerts-firewall#fbc453488e7300fc7c958c2850574fdafbb7cd3a"
 dependencies = [
  "base64 0.23.1",
  "ck-protocol",
@@ -582,7 +582,7 @@ dependencies = [
 [[package]]
 name = "ck-protocol"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=22e70a599c9e0d428d0099010ff8b3762b6b3bf3#22e70a599c9e0d428d0099010ff8b3762b6b3bf3"
+source = "git+https://github.com/contest-keeper/ck-protocol?branch=feature%2Fidentity-alerts-firewall#fbc453488e7300fc7c958c2850574fdafbb7cd3a"
 dependencies = [
  "serde",
  "serde_json",

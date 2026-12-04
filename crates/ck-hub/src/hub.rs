@@ -208,6 +208,8 @@ pub struct LastHeartbeat {
     /// The recording mode in the stick's settings: off, snapshots, low or standard.
     pub recording_mode: &'static str,
     pub recorder: String,
+    /// What the stick asks at startup (`none`, `name` or `team`), when it says.
+    pub identity_required: Option<ck_protocol::IdentityRequired>,
     /// How many heartbeats were accepted from this stick since the Hub started.
     pub heartbeats: u64,
 }
@@ -1202,6 +1204,7 @@ impl Hub {
                 recording_control: s.heartbeat.recording_control,
                 recording_mode: s.heartbeat.recording.mode.as_str(),
                 recorder: recorder_text(s.heartbeat.recording.state).to_owned(),
+                identity_required: s.heartbeat.identity_required,
                 heartbeats: s.count,
             });
             views.push(StickView {

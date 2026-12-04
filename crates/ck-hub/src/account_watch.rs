@@ -6,7 +6,7 @@
 //! one person. Activity is marked `contest_related` when it is about a contest the stick's
 //! contest follows, `None` when that cannot be told.
 
-use ck_protocol::EventKind;
+use ck_protocol::{AccountActivity, AccountActivityKind, ContestRelation, EventKind};
 use serde::Serialize;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -58,19 +58,10 @@ pub struct ActivityRow {
 pub fn accounts(stored: &[StoredEvent]) -> Vec<AccountView> {
     let mut found: Vec<AccountView> = Vec::new();
     for item in stored {
-        if !matches!(item.event.kind, EventKind::Login | EventKind::Submission) {
-            continue;
-        }
-        let payload = &item.event.payload;
-        let (Some(judge), Some(handle)) = (
-            JudgeKind::of_payload(payload),
-            ["username", "handle"]
-                .iter()
-                .find_map(|name| payload.get(*name).and_then(Value::as_str))
-                .filter(|handle| is_handle(handle)),
-        ) else {
+        let Some((judge, handle)) = who(item) else {
             continue;
         };
+        let handle = handle.as_str();
         let at = item.event.sent_at.as_offset_date_time();
         match found
             .iter_mut()
@@ -99,6 +90,26 @@ pub fn accounts(stored: &[StoredEvent]) -> Vec<AccountView> {
         }
     }
     found
+}
+
+/// The judge and account an event names: a login or submit, or an `account` event that says one.
+fn who(item: &StoredEvent) -> Option<(JudgeKind, String)> {
+    let payload = &item.event.payload;
+    let (judge, handle) = match item.event.kind {
+        EventKind::Login | EventKind::Submission => (
+            JudgeKind::of_payload(payload)?,
+            ["username", "handle"]
+                .iter()
+                .find_map(|name| payload.get(*name).and_then(Value::as_str))?
+                .to_owned(),
+        ),
+        EventKind::Account => {
+            let activity: AccountActivity = serde_json::from_value(payload.clone()).ok()?;
+            (JudgeKind::from_key(&activity.platform)?, activity.account?)
+        }
+        _ => return None,
+    };
+    is_handle(&handle).then_some((judge, handle))
 }
 
 /// Judges on which more than one account was used on this stick.
@@ -164,34 +175,73 @@ pub fn activity(
     accounts: &[AccountView],
     marked: &[(JudgeKind, u64)],
 ) -> Vec<ActivityRow> {
-    network::view(stored)
-        .entries
+    let related = |id: Option<u64>, judge, said: ContestRelation| match (said, id) {
+        (ContestRelation::Yes, _) => Some(true),
+        (ContestRelation::No, _) => Some(false),
+        // The stick could not tell: the Hub works it out when the page names a contest.
+        (ContestRelation::Unknown, Some(id)) if !marked.is_empty() => {
+            Some(marked.contains(&(judge, id)))
+        }
+        (_, _) => None,
+    };
+    let mut told: Vec<ActivityRow> = stored
         .iter()
-        .filter(|entry| !entry.blocked && entry.method == "GET")
-        .filter_map(|entry| {
-            let (judge, kind, contest_id) = classify(&entry.host, &entry.path)?;
-            let at = OffsetDateTime::from_unix_timestamp(entry.t).ok()?;
-            let contest_related = match (contest_id, marked.is_empty()) {
-                (Some(id), false) => Some(marked.contains(&(judge, id))),
-                _ => None,
+        .filter(|item| item.event.kind == EventKind::Account)
+        .filter_map(|item| {
+            let a: AccountActivity = serde_json::from_value(item.event.payload.clone()).ok()?;
+            let kind = match a.kind {
+                AccountActivityKind::ProblemOpened => ActivityKind::ProblemOpened,
+                AccountActivityKind::MessageOpened => ActivityKind::MessageOpened,
+                _ => return None,
             };
-            let handle = accounts
-                .iter()
-                .filter(|a| a.judge == judge && a.first_seen <= at)
-                .max_by_key(|a| a.first_seen)
-                .map(|a| a.handle.clone());
+            let judge = JudgeKind::from_key(&a.platform)?;
+            // The reference may be a problem like `2285A`: its leading digits are the contest.
+            let contest_id = a.reference.as_deref().and_then(|text| {
+                let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().ok()
+            });
             Some(ActivityRow {
-                at,
+                at: item.event.sent_at.as_offset_date_time(),
                 judge,
-                handle,
+                handle: a.account.filter(|handle| is_handle(handle)),
                 kind,
                 contest_id,
-                contest_related,
-                path: entry.path.clone(),
+                contest_related: related(contest_id, judge, a.contest_related),
+                path: a.reference.unwrap_or_default().chars().take(64).collect(),
             })
         })
-        .take(MAX_ACTIVITY)
-        .collect()
+        .collect();
+    told.extend(
+        network::view(stored)
+            .entries
+            .iter()
+            .filter(|entry| !entry.blocked && entry.method == "GET")
+            .filter_map(|entry| {
+                let (judge, kind, contest_id) = classify(&entry.host, &entry.path)?;
+                let at = OffsetDateTime::from_unix_timestamp(entry.t).ok()?;
+                let contest_related = match (contest_id, marked.is_empty()) {
+                    (Some(id), false) => Some(marked.contains(&(judge, id))),
+                    _ => None,
+                };
+                let handle = accounts
+                    .iter()
+                    .filter(|a| a.judge == judge && a.first_seen <= at)
+                    .max_by_key(|a| a.first_seen)
+                    .map(|a| a.handle.clone());
+                Some(ActivityRow {
+                    at,
+                    judge,
+                    handle,
+                    kind,
+                    contest_id,
+                    contest_related,
+                    path: entry.path.clone(),
+                })
+            }),
+    );
+    told.sort_by_key(|row| std::cmp::Reverse(row.at));
+    told.truncate(MAX_ACTIVITY);
+    told
 }
 
 /// Said when a judge is used that the stick's contest does not follow: an account on it has
@@ -441,6 +491,52 @@ mod tests {
                 .iter()
                 .all(|r| !r.suspect && r.in_contest.is_none())
         );
+    }
+
+    #[test]
+    fn account_events_name_accounts_and_activity() {
+        let account = |seq, seconds, payload| stored(seq, seconds, EventKind::Account, payload);
+        let events = [
+            account(
+                1,
+                0,
+                json!({"kind": "login", "platform": "vjudge", "account": "ana"}),
+            ),
+            account(
+                2,
+                10,
+                json!({"kind": "switch", "platform": "vjudge", "account": "bob"}),
+            ),
+            account(
+                3,
+                20,
+                json!({"kind": "problem_opened", "platform": "vjudge",
+                "reference": "7A", "contest_related": "no"}),
+            ),
+            account(
+                4,
+                30,
+                json!({"kind": "message_opened", "platform": "vjudge"}),
+            ),
+            account(
+                5,
+                40,
+                json!({"kind": "problem_opened", "platform": "codeforces",
+                "reference": "7B"}),
+            ),
+            // An account name that is no plain handle is not kept.
+            account(
+                6,
+                50,
+                json!({"kind": "login", "platform": "vjudge", "account": "a b"}),
+            ),
+        ];
+        let seen = accounts(&events);
+        assert_eq!(switched(&seen), [JudgeKind::Vjudge]);
+        let rows = activity(&events, &seen, &[(JudgeKind::Codeforces, 7)]);
+        let related: Vec<_> = rows.iter().rev().map(|r| r.contest_related).collect();
+        // The stick said no; none said for the message; the Hub works the last one out.
+        assert_eq!(related, [Some(false), None, Some(true)]);
     }
 
     #[test]
