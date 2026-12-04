@@ -1361,6 +1361,8 @@ const batch = emptyBatch();
 function resetBatch() {
   clearTimeout(batch.timer);
   Object.assign(batch, emptyBatch());
+  // The rows drawn from it too: the view may be shown again before anything redraws it.
+  document.getElementById("actions").replaceChildren();
 }
 
 const batchSticks = () => sticks.filter((s) => !isInactive(s));
@@ -3014,6 +3016,8 @@ async function refresh() {
       activity = [];
       activityOrg = org;
       confirmingClear = false;
+      // Also where the picker was not used: an invitation, or an organization that is gone.
+      resetBatch();
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
