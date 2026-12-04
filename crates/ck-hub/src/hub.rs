@@ -154,6 +154,8 @@ pub struct StickView {
     pub submission_problems: usize,
     /// The judge accounts used on this stick, per judge, oldest first.
     pub accounts: Vec<account_watch::AccountView>,
+    /// What the firewall flagged, newest first, with the picture taken then.
+    pub network_alerts: Vec<account_watch::AlertView>,
     /// More than one account was used on the same judge: a contestant must stay in one.
     pub account_switched: bool,
     /// Said when an account is used on a judge the stick's contest does not follow.
@@ -993,6 +995,26 @@ impl Hub {
         Ok(Some(view))
     }
 
+    /// What the firewall of a stick flagged. The stick's recordings are read only when there is an
+    /// alert, because the picture of each is looked up there.
+    fn alerts_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        stored: &[StoredEvent],
+    ) -> Result<Vec<account_watch::AlertView>, StoreError> {
+        let any = stored
+            .iter()
+            .any(|s| s.event.kind == EventKind::NetworkAlert);
+        let recordings = if any {
+            self.store
+                .recordings_of(organization, stick, crate::recordings::LIST_LIMIT)?
+        } else {
+            Vec::new()
+        };
+        Ok(account_watch::alerts(stored, &recordings))
+    }
+
     /// Everything the judge says each account of the stick submitted. A judge that cannot be asked
     /// leaves the list empty; the submissions view says why in its own note.
     fn history_for(
@@ -1247,6 +1269,7 @@ impl Hub {
                 submissions: stored.iter().filter(|s| taken(s)).count(),
                 last_submission: last_submission(&stored),
                 submission_problems,
+                network_alerts: self.alerts_of(organization, &entry.stick_id, &stored)?,
                 accounts: review.accounts,
                 account_switched: review.switched,
                 network_flag: review.network_flag,
@@ -1349,6 +1372,11 @@ fn payload_is_valid(event: &Event) -> bool {
             person_of(&payload).is_ok()
                 && serde_json::from_value::<TeamName>(payload).is_ok_and(|t| t.is_valid())
         }
+        EventKind::Name => {
+            serde_json::from_value::<ck_protocol::PersonName>(payload).is_ok_and(|n| n.is_valid())
+        }
+        EventKind::NetworkAlert => serde_json::from_value::<ck_protocol::NetworkAlert>(payload)
+            .is_ok_and(|a| !a.what.is_empty() && a.what.chars().count() <= 80),
         _ => true,
     }
 }
@@ -1376,11 +1404,22 @@ fn person_of(payload: &serde_json::Value) -> Result<Option<String>, ()> {
 
 /// The contestant's name the stick last sent with its team name. One that fails the check is never shown.
 fn reported_person(stored: &[StoredEvent]) -> Option<String> {
-    stored
+    let named = stored
         .iter()
         .rev()
-        .filter(|s| s.event.kind == EventKind::Team)
-        .find_map(|s| person_of(&s.event.payload).ok().flatten())
+        .filter(|s| s.event.kind == EventKind::Name)
+        .find_map(|s| {
+            let name: ck_protocol::PersonName =
+                serde_json::from_value(s.event.payload.clone()).ok()?;
+            name.is_valid().then_some(name.name)
+        });
+    named.or_else(|| {
+        stored
+            .iter()
+            .rev()
+            .filter(|s| s.event.kind == EventKind::Team)
+            .find_map(|s| person_of(&s.event.payload).ok().flatten())
+    })
 }
 
 /// The team name the stick last sent. A name that fails the protocol's check is never shown.
