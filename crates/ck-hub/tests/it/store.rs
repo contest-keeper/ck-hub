@@ -2517,6 +2517,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     activity_contract(&store);
     allowed_sites_contract(&store);
     judge_contract(&store);
+    organizations_are_kept_apart(&store);
     heartbeats_and_events_are_kept_apart(
         &store,
         &format!("{id}-one"),
