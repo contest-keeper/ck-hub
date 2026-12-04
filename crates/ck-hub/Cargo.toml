@@ -21,8 +21,8 @@ axum = "0.8.9"
 getrandom = "0.4.3"
 base64 = { version = "0.23.1", default-features = false, features = ["alloc", "std"] }
 time = { version = "0.3.47", default-features = false, features = ["std", "parsing", "formatting", "macros", "serde-well-known"] }
-ck-crypto = { git = "https://github.com/contest-keeper/ck-protocol", branch = "feature/identity-alerts-firewall", version = "0.1.0" }
-ck-protocol = { git = "https://github.com/contest-keeper/ck-protocol", branch = "feature/identity-alerts-firewall", version = "0.1.0" }
+ck-crypto = { git = "https://github.com/contest-keeper/ck-protocol", rev = "9638b7655977d2648e5b24025b501a553544849b", version = "0.1.0" }
+ck-protocol = { git = "https://github.com/contest-keeper/ck-protocol", rev = "9638b7655977d2648e5b24025b501a553544849b", version = "0.1.0" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 hmac = "0.13.0"
 azure_core = "1"

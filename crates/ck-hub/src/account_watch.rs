@@ -15,7 +15,7 @@ use crate::judge::{JudgeKind, JudgeSubmission};
 use crate::network;
 use crate::recordings::{Kind, Recording};
 use crate::store::StoredEvent;
-use crate::submissions::{Reason, is_handle};
+use crate::submissions::{Reason, happened_at, is_handle};
 
 /// The newest activity rows listed.
 const MAX_ACTIVITY: usize = 200;
@@ -104,16 +104,25 @@ pub struct ActivityRow {
     pub path: String,
 }
 
+/// Each time an account was used on a judge (a login, a submit or an `account` event), in the order stored. The time
+/// is the stick's, bounded as the comparison of submissions bounds it, so a stick with a wrong
+/// clock cannot move an account's first sight past the submissions it made.
+fn uses(stored: &[StoredEvent]) -> Vec<(OffsetDateTime, JudgeKind, String)> {
+    stored
+        .iter()
+        .filter_map(|item| {
+            let (judge, handle) = who(item)?;
+            Some((happened_at(item), judge, handle))
+        })
+        .collect()
+}
+
 /// Accounts seen in login and submit events, per judge, oldest first.
 #[must_use]
 pub fn accounts(stored: &[StoredEvent]) -> Vec<AccountView> {
     let mut found: Vec<AccountView> = Vec::new();
-    for item in stored {
-        let Some((judge, handle)) = who(item) else {
-            continue;
-        };
+    for (at, judge, handle) in uses(stored) {
         let handle = handle.as_str();
-        let at = item.event.sent_at.as_offset_date_time();
         match found
             .iter_mut()
             .find(|a| a.judge == judge && a.handle.eq_ignore_ascii_case(handle))
@@ -221,11 +230,8 @@ fn classify(host: &str, path: &str) -> Option<(JudgeKind, ActivityKind, Option<u
 /// Problems and messages opened on the judges, newest first. `marked` are the (judge, contest)
 /// pairs of the stick's contest; with none, nothing is told as related or not.
 #[must_use]
-pub fn activity(
-    stored: &[StoredEvent],
-    accounts: &[AccountView],
-    marked: &[(JudgeKind, u64)],
-) -> Vec<ActivityRow> {
+pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<ActivityRow> {
+    let used = uses(stored);
     let related = |id: Option<u64>, judge, said: ContestRelation| match (said, id) {
         (ContestRelation::Yes, _) => Some(true),
         (ContestRelation::No, _) => Some(false),
@@ -246,15 +252,27 @@ pub fn activity(
                 _ => return None,
             };
             let judge = JudgeKind::from_key(&a.platform)?;
+            let at = happened_at(item);
+            // The account the event names, else the one used last before it.
+            let handle = a
+                .account
+                .clone()
+                .filter(|handle| is_handle(handle))
+                .or_else(|| {
+                    used.iter()
+                        .filter(|(when, j, _)| *j == judge && *when <= at)
+                        .max_by_key(|(when, ..)| *when)
+                        .map(|(.., handle)| handle.clone())
+                });
             // The reference may be a problem like `2285A`: its leading digits are the contest.
             let contest_id = a.reference.as_deref().and_then(|text| {
                 let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
                 digits.parse().ok()
             });
             Some(ActivityRow {
-                at: item.event.sent_at.as_offset_date_time(),
+                at,
                 judge,
-                handle: a.account.filter(|handle| is_handle(handle)),
+                handle,
                 kind,
                 contest_id,
                 contest_related: related(contest_id, judge, a.contest_related),
@@ -274,11 +292,12 @@ pub fn activity(
                     (Some(id), false) => Some(marked.contains(&(judge, id))),
                     _ => None,
                 };
-                let handle = accounts
+                // The account used last before the page, so going back to an earlier account counts.
+                let handle = used
                     .iter()
-                    .filter(|a| a.judge == judge && a.first_seen <= at)
-                    .max_by_key(|a| a.first_seen)
-                    .map(|a| a.handle.clone());
+                    .filter(|(when, j, _)| *j == judge && *when <= at)
+                    .max_by_key(|(when, ..)| *when)
+                    .map(|(.., handle)| handle.clone());
                 Some(ActivityRow {
                     at,
                     judge,
@@ -488,8 +507,7 @@ mod tests {
             page(4, 30, "codeforces.com", "/usertalk"),
             page(5, 40, "codeforces.com", "/contest/7/standings"),
         ];
-        let seen = accounts(&events);
-        let rows = activity(&events, &seen, &[(JudgeKind::Codeforces, 7)]);
+        let rows = activity(&events, &[(JudgeKind::Codeforces, 7)]);
         let by = |kind, related| {
             rows.iter()
                 .filter(|r| r.kind == kind && r.contest_related == related)
@@ -502,7 +520,7 @@ mod tests {
         assert_eq!(rows[0].handle.as_deref(), Some("ana"));
         // With no contest known, nothing is called related or not.
         assert!(
-            activity(&events, &seen, &[])
+            activity(&events, &[])
                 .iter()
                 .all(|r| r.contest_related.is_none())
         );
@@ -545,6 +563,23 @@ mod tests {
     }
 
     #[test]
+    fn a_future_dated_login_does_not_hide_a_submission_and_going_back_to_an_account_counts() {
+        // The stick's clock says 11:00 for a login that arrived at 10:00.
+        let mut early = login(1, 0, "codeforces", "ana");
+        early.event.sent_at = at(3600).into();
+        assert!(accounts(&[early])[0].first_seen <= at(0));
+
+        let events = [
+            login(1, 0, "codeforces", "ana"),
+            login(2, 10, "codeforces", "bob"),
+            login(3, 20, "codeforces", "ana"),
+            page(4, 30, "codeforces.com", "/contest/7/problem/A"),
+        ];
+        let rows = activity(&events, &[]);
+        assert_eq!(rows[0].handle.as_deref(), Some("ana"));
+    }
+
+    #[test]
     fn account_events_name_accounts_and_activity() {
         let account = |seq, seconds, payload| stored(seq, seconds, EventKind::Account, payload);
         let events = [
@@ -584,7 +619,7 @@ mod tests {
         ];
         let seen = accounts(&events);
         assert_eq!(switched(&seen), [JudgeKind::Vjudge]);
-        let rows = activity(&events, &seen, &[(JudgeKind::Codeforces, 7)]);
+        let rows = activity(&events, &[(JudgeKind::Codeforces, 7)]);
         let related: Vec<_> = rows.iter().rev().map(|r| r.contest_related).collect();
         // The stick said no; none said for the message; the Hub works the last one out.
         assert_eq!(related, [Some(false), None, Some(true)]);

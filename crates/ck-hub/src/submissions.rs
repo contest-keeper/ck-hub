@@ -61,6 +61,8 @@ pub struct SubmissionsView {
     /// Everything the accounts used on the stick submitted on this judge, in any contest, newest
     /// first. Set by the Hub; empty when the judge gives no history.
     pub history: Vec<crate::account_watch::HistoryRow>,
+    /// Said when the judge could not give the history of some account: the list may be short.
+    pub history_note: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -210,7 +212,7 @@ fn stick_submission(
 
 /// When what an event tells happened: the stick's time, so a report held through an outage does not
 /// move the moment to its arrival, but never later than that arrival.
-fn happened_at(item: &StoredEvent) -> OffsetDateTime {
+pub(crate) fn happened_at(item: &StoredEvent) -> OffsetDateTime {
     item.event
         .sent_at
         .as_offset_date_time()
@@ -589,6 +591,7 @@ pub fn view_of(
         vjudge: None,
         activity: Vec::new(),
         history: Vec::new(),
+        history_note: None,
         submissions,
         judge: rows,
         suspect,
