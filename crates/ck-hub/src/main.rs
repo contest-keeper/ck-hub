@@ -18,10 +18,13 @@ use ck_hub::{Inbox, Ingress, ingress_router, link_base};
 use clap::{Args, Parser, Subcommand};
 use time::OffsetDateTime;
 
+/// The released version. release-please raises `version.txt`, not the version in `Cargo.toml`.
+const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
+
 #[derive(Parser)]
 #[command(
     name = "ck-hub",
-    version,
+    version = VERSION,
     about = "The Contest Keeper server",
     args_conflicts_with_subcommands = true
 )]
@@ -762,7 +765,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
-    tracing::info!("listening on {}", args.listen);
+    tracing::info!("ck-hub {VERSION} listening on {}", args.listen);
     axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
