@@ -82,7 +82,7 @@ function contestPanel(contest, kind = "codeforces") {
       s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
       s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick" + (s.detail ? ". " + s.detail : ""),
       s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
-    ], s.suspect ? "refused" : "ok"])));
+    ], s.suspect ? "refused" : "ok"]), "contest:" + key));
   if (listed.length > shown.length) {
     box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
       contestRows.set(key, shown.length + ROW_STEP);
@@ -264,7 +264,9 @@ function paged(key, rows, build) {
       b.type = "button";
       b.disabled = off;
       b.dataset.key = "tp:" + key + ":" + label;
-      b.addEventListener("click", () => { tablePages.set(key, to); render(); });
+      // A button that goes disabled cannot keep the focus: hand it to its partner.
+      const stays = to > 0 && to < pages - 1;
+      b.addEventListener("click", () => { tablePages.set(key, to); render("tp:" + key + ":" + (stays ? label : label === "Next" ? "Previous" : "Next")); });
       return b;
     };
     bar.append(go("Previous", at - 1, at === 0), el("span", "muted", "Page " + (at + 1) + " of " + pages + " (" + rows.length + " rows)"), go("Next", at + 1, at >= pages - 1));
@@ -338,8 +340,8 @@ function submissionLink(contest, id, kind, site) {
   return link("#" + id, site + (kind === "vjudge" ? "/solution/" + id : "/contest/" + contest + "/submission/" + id));
 }
 
-function proofTable(head, rows) {
-  return paged(head.join("|") + ":" + selected, rows, (part) => plainProofTable(head, part));
+function proofTable(head, rows, id) {
+  return paged(head.join("|") + ":" + selected + ":" + (id || ""), rows, (part) => plainProofTable(head, part));
 }
 
 function plainProofTable(head, rows) {
@@ -402,7 +404,7 @@ function proofSection(box, data) {
         languageName(s.language, kind) || "—",
         s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
         !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
-      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
+      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"]), "reported:" + name));
   }
   if (data.judge.length) {
     box.appendChild(el("h4", "", "Seen on " + name));
@@ -414,7 +416,7 @@ function proofSection(box, data) {
         j.problem,
         j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
         j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
-      ], j.suspect ? "refused" : "ok"])));
+      ], j.suspect ? "refused" : "ok"]), "seen:" + name));
   }
   if (data.history && data.history.length) {
     box.appendChild(el("h4", "", "Full history on " + name));
@@ -426,7 +428,7 @@ function proofSection(box, data) {
         h.problem || "—",
         h.submission_id ? (h.contest_id || kind === "vjudge" ? submissionLink(h.contest_id, h.submission_id, kind, data.site) : "#" + h.submission_id) : "—",
         h.suspect ? "SUSPECT: " + (h.detail || "another contest") : h.in_contest ? "this contest" : "—",
-      ], h.suspect ? "refused" : ""])));
+      ], h.suspect ? "refused" : ""]), "history:" + name));
   }
   if (data.activity && data.activity.length) {
     box.appendChild(el("h4", "", "Other activity on " + name));
@@ -437,7 +439,7 @@ function proofSection(box, data) {
         a.kind === "message_opened" ? "Opened a message" : "Opened a problem",
         a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : "unknown",
         a.path || "—",
-      ], a.contest_related === false ? "refused" : ""])));
+      ], a.contest_related === false ? "refused" : ""]), "activity:" + name));
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
 }
@@ -998,8 +1000,8 @@ function facts(stick) {
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
-  // Set from Keeper Forge; a stick that does not report it runs an older Keeper OS.
-  add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported (older Keeper OS)") : "—");
+  // Set from Keeper Forge; absent until the stick and the Hub report it.
+  add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   const disk = stick.hardware;
