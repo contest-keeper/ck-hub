@@ -1,0 +1,476 @@
+//! Which judge accounts were used on a stick, and what was done with them besides submitting:
+//! problems and messages opened. All of it is read from events the stick already sends (logins,
+//! submits and the network log), so no new event kind is needed.
+//!
+//! An account is a suspect when a second one is used on the same judge: a contestant logs in as
+//! one person. Activity is marked `contest_related` when it is about a contest the stick's
+//! contest follows, `None` when that cannot be told.
+
+use ck_protocol::EventKind;
+use serde::Serialize;
+use serde_json::Value;
+use time::OffsetDateTime;
+
+use crate::judge::{JudgeKind, JudgeSubmission};
+use crate::network;
+use crate::store::StoredEvent;
+use crate::submissions::{Reason, happened_at, is_handle};
+
+/// The newest activity rows listed.
+const MAX_ACTIVITY: usize = 200;
+const MAX_HISTORY: usize = 500;
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AccountView {
+    pub judge: JudgeKind,
+    pub handle: String,
+    /// The latest account used on this judge.
+    pub current: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub first_seen: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_seen: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    ProblemOpened,
+    MessageOpened,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ActivityRow {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    pub judge: JudgeKind,
+    /// The account in use on that judge at the time, when one was known.
+    pub handle: Option<String>,
+    pub kind: ActivityKind,
+    pub contest_id: Option<u64>,
+    /// `None` when no contest is known to compare with, or the page names none.
+    pub contest_related: Option<bool>,
+    pub path: String,
+}
+
+/// Each time an account was used on a judge (a login or a submit), in the order stored. The time
+/// is the stick's, bounded as the comparison of submissions bounds it, so a stick with a wrong
+/// clock cannot move an account's first sight past the submissions it made.
+fn uses(stored: &[StoredEvent]) -> Vec<(OffsetDateTime, JudgeKind, String)> {
+    stored
+        .iter()
+        .filter(|item| matches!(item.event.kind, EventKind::Login | EventKind::Submission))
+        .filter_map(|item| {
+            let payload = &item.event.payload;
+            let handle = ["username", "handle"]
+                .iter()
+                .find_map(|name| payload.get(*name).and_then(Value::as_str))
+                .filter(|handle| is_handle(handle))?;
+            Some((
+                happened_at(item),
+                JudgeKind::of_payload(payload)?,
+                handle.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Accounts seen in login and submit events, per judge, oldest first.
+#[must_use]
+pub fn accounts(stored: &[StoredEvent]) -> Vec<AccountView> {
+    let mut found: Vec<AccountView> = Vec::new();
+    for (at, judge, handle) in uses(stored) {
+        let handle = handle.as_str();
+        match found
+            .iter_mut()
+            .find(|a| a.judge == judge && a.handle.eq_ignore_ascii_case(handle))
+        {
+            Some(known) => {
+                known.first_seen = known.first_seen.min(at);
+                known.last_seen = known.last_seen.max(at);
+            }
+            None => found.push(AccountView {
+                judge,
+                handle: handle.to_owned(),
+                current: false,
+                first_seen: at,
+                last_seen: at,
+            }),
+        }
+    }
+    for judge in JudgeKind::ALL {
+        if let Some(latest) = found
+            .iter_mut()
+            .filter(|a| a.judge == judge)
+            .max_by_key(|a| a.last_seen)
+        {
+            latest.current = true;
+        }
+    }
+    found
+}
+
+/// Judges on which more than one account was used on this stick.
+#[must_use]
+pub fn switched(accounts: &[AccountView]) -> Vec<JudgeKind> {
+    JudgeKind::ALL
+        .into_iter()
+        .filter(|judge| accounts.iter().filter(|a| a.judge == *judge).count() > 1)
+        .collect()
+}
+
+/// The judge a host belongs to, and what the path of a page on it is about.
+fn classify(host: &str, path: &str) -> Option<(JudgeKind, ActivityKind, Option<u64>)> {
+    let number = |rest: &str| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    let on = |name: &str| host == name || host.ends_with(&format!(".{name}"));
+    if on("codeforces.com") {
+        for prefix in ["/contest/", "/gym/"] {
+            if let Some(rest) = path.strip_prefix(prefix)
+                && let Some((id, tail)) = rest.split_once('/')
+                && tail.starts_with("problem/")
+            {
+                return Some((
+                    JudgeKind::Codeforces,
+                    ActivityKind::ProblemOpened,
+                    number(id),
+                ));
+            }
+        }
+        if let Some(rest) = path.strip_prefix("/problemset/problem/") {
+            return Some((
+                JudgeKind::Codeforces,
+                ActivityKind::ProblemOpened,
+                number(rest),
+            ));
+        }
+        if ["/usertalk", "/talks", "/messages"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+        {
+            return Some((JudgeKind::Codeforces, ActivityKind::MessageOpened, None));
+        }
+    } else if on("vjudge.net") {
+        // shortcut: the contest of a VJudge problem is in the page's fragment, which a browser
+        // never sends, so only its own `/problem/` pages and messages are told.
+        if path.starts_with("/problem/") {
+            return Some((JudgeKind::Vjudge, ActivityKind::ProblemOpened, None));
+        }
+        if path.starts_with("/message") {
+            return Some((JudgeKind::Vjudge, ActivityKind::MessageOpened, None));
+        }
+    }
+    None
+}
+
+/// Problems and messages opened on the judges, newest first. `marked` are the (judge, contest)
+/// pairs of the stick's contest; with none, nothing is told as related or not.
+#[must_use]
+pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<ActivityRow> {
+    let used = uses(stored);
+    network::view(stored)
+        .entries
+        .iter()
+        .filter(|entry| !entry.blocked && entry.method == "GET")
+        .filter_map(|entry| {
+            let (judge, kind, contest_id) = classify(&entry.host, &entry.path)?;
+            let at = OffsetDateTime::from_unix_timestamp(entry.t).ok()?;
+            let contest_related = match (contest_id, marked.is_empty()) {
+                (Some(id), false) => Some(marked.contains(&(judge, id))),
+                _ => None,
+            };
+            // The account used last before the page, so going back to an earlier account counts.
+            let handle = used
+                .iter()
+                .filter(|(when, j, _)| *j == judge && *when <= at)
+                .max_by_key(|(when, ..)| *when)
+                .map(|(.., handle)| handle.clone());
+            Some(ActivityRow {
+                at,
+                judge,
+                handle,
+                kind,
+                contest_id,
+                contest_related,
+                path: entry.path.clone(),
+            })
+        })
+        .take(MAX_ACTIVITY)
+        .collect()
+}
+
+/// Said when a judge is used that the stick's contest does not follow: an account on it has
+/// nothing to do there, so the network is worth a look.
+#[must_use]
+pub fn network_flag(accounts: &[AccountView], marked: &[(JudgeKind, u64)]) -> Option<String> {
+    if marked.is_empty() {
+        return None;
+    }
+    let judge = JudgeKind::ALL.into_iter().find(|judge| {
+        accounts.iter().any(|a| a.judge == *judge) && !marked.iter().any(|(j, _)| j == judge)
+    })?;
+    Some(format!(
+        "Someone is logged in on {} but this contest is not on {}: check what this network is used for.",
+        judge.label(),
+        judge.label()
+    ))
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct HistoryRow {
+    pub judge: JudgeKind,
+    pub handle: String,
+    pub submission_id: Option<u64>,
+    /// `None` for a submission outside any contest (practice).
+    pub contest_id: Option<u64>,
+    pub problem: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub submitted_at: OffsetDateTime,
+    /// In a contest of the stick's contest; `None` when no contest is known to compare with.
+    pub in_contest: Option<bool>,
+    pub suspect: bool,
+    pub reason: Option<Reason>,
+    pub detail: Option<String>,
+}
+
+/// Slack before an account's first sight on the stick, for the clocks of the stick and the judge.
+const HISTORY_SLACK: time::Duration = time::Duration::seconds(120);
+
+/// Everything the judge says `account` submitted, newest first. A submission outside the stick's
+/// contest is a suspect when it was made after the account first showed on the stick: older ones
+/// are the person's own past and only listed.
+#[must_use]
+pub fn history(
+    account: &AccountView,
+    rows: &[JudgeSubmission],
+    marked: &[(JudgeKind, u64)],
+) -> Vec<HistoryRow> {
+    let mut found: Vec<HistoryRow> = rows
+        .iter()
+        .filter(|row| {
+            row.handles
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&account.handle))
+        })
+        .map(|row| {
+            let in_contest =
+                (!marked.is_empty()).then(|| marked.contains(&(account.judge, row.contest_id)));
+            let suspect =
+                in_contest == Some(false) && row.submitted_at >= account.first_seen - HISTORY_SLACK;
+            HistoryRow {
+                judge: account.judge,
+                handle: account.handle.clone(),
+                submission_id: row.submission_id,
+                contest_id: (row.contest_id != 0).then_some(row.contest_id),
+                problem: row.problem_index.clone(),
+                submitted_at: row.submitted_at,
+                in_contest,
+                suspect,
+                reason: suspect.then_some(Reason::OtherContest),
+                detail: suspect.then(|| match row.contest_id {
+                    0 => "Submitted outside any contest while this account was used on the stick."
+                        .to_owned(),
+                    id => format!("Submitted in contest {id}, which is not this stick's contest."),
+                }),
+            }
+        })
+        .collect();
+    found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
+    found.truncate(MAX_HISTORY);
+    found
+}
+
+/// What the list of sticks shows about the accounts of one.
+pub struct Review {
+    pub accounts: Vec<AccountView>,
+    pub switched: bool,
+    pub network_flag: Option<String>,
+    /// The warnings for an organizer: the flag, and a line for each judge that has two accounts.
+    pub warnings: Vec<String>,
+}
+
+#[must_use]
+pub fn review(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Review {
+    let accounts = accounts(stored);
+    let twice = switched(&accounts);
+    let network_flag = network_flag(&accounts, marked);
+    let warnings = twice
+        .iter()
+        .map(|judge| {
+            format!(
+                "More than one {} account was used on this stick.",
+                judge.label()
+            )
+        })
+        .chain(network_flag.clone())
+        .collect();
+    Review {
+        accounts,
+        switched: !twice.is_empty(),
+        network_flag,
+        warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ck_protocol::{Event, FIRST_PREV_HASH, StickId};
+    use serde_json::json;
+
+    use super::*;
+
+    fn at(seconds: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).expect("time")
+    }
+
+    fn stored(seq: u64, seconds: i64, kind: EventKind, payload: Value) -> StoredEvent {
+        StoredEvent {
+            received_at: at(seconds),
+            integrity: None,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq,
+                prev_hash: FIRST_PREV_HASH.to_owned(),
+                sent_at: at(seconds).into(),
+                kind,
+                payload,
+            },
+        }
+    }
+
+    fn login(seq: u64, seconds: i64, platform: &str, user: &str) -> StoredEvent {
+        stored(
+            seq,
+            seconds,
+            EventKind::Login,
+            json!({"platform": platform, "username": user}),
+        )
+    }
+
+    fn page(seq: u64, seconds: i64, host: &str, path: &str) -> StoredEvent {
+        stored(
+            seq,
+            seconds,
+            EventKind::Network,
+            json!({"entries": [{"t": 1_800_000_000 + seconds, "method": "GET", "host": host,
+                   "path": path, "status": 200, "result": "TCP_MISS", "type": "text/html"}]}),
+        )
+    }
+
+    #[test]
+    fn a_second_account_on_one_judge_is_a_switch_but_two_judges_are_not() {
+        let events = [
+            login(1, 0, "codeforces", "ana"),
+            login(2, 10, "vjudge", "ana2"),
+            login(3, 20, "codeforces", "bob"),
+        ];
+        let seen = accounts(&events);
+        assert_eq!(switched(&seen), [JudgeKind::Codeforces]);
+        let current: Vec<_> = seen
+            .iter()
+            .filter(|a| a.current)
+            .map(|a| &a.handle[..])
+            .collect();
+        assert_eq!(current, ["ana2", "bob"]);
+        // The same account in another case is the same account.
+        assert_eq!(
+            switched(&accounts(&[
+                login(1, 0, "codeforces", "Ana"),
+                login(2, 5, "codeforces", "ana")
+            ])),
+            []
+        );
+    }
+
+    #[test]
+    fn opened_problems_and_messages_are_marked_by_contest() {
+        let events = [
+            login(1, 0, "codeforces", "ana"),
+            page(2, 10, "codeforces.com", "/contest/7/problem/A"),
+            page(3, 20, "codeforces.com", "/contest/8/problem/B"),
+            page(4, 30, "codeforces.com", "/usertalk"),
+            page(5, 40, "codeforces.com", "/contest/7/standings"),
+        ];
+        let rows = activity(&events, &[(JudgeKind::Codeforces, 7)]);
+        let by = |kind, related| {
+            rows.iter()
+                .filter(|r| r.kind == kind && r.contest_related == related)
+                .count()
+        };
+        assert_eq!(rows.len(), 3, "a standings page is not activity");
+        assert_eq!(by(ActivityKind::ProblemOpened, Some(true)), 1);
+        assert_eq!(by(ActivityKind::ProblemOpened, Some(false)), 1);
+        assert_eq!(by(ActivityKind::MessageOpened, None), 1);
+        assert_eq!(rows[0].handle.as_deref(), Some("ana"));
+        // With no contest known, nothing is called related or not.
+        assert!(
+            activity(&events, &[])
+                .iter()
+                .all(|r| r.contest_related.is_none())
+        );
+    }
+
+    #[test]
+    fn a_submission_in_another_contest_after_the_login_is_a_suspect() {
+        let account = &accounts(&[login(1, 0, "codeforces", "ana")])[0];
+        let row = |id, contest, seconds| JudgeSubmission {
+            submission_id: Some(id),
+            contest_id: contest,
+            handles: vec!["Ana".to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: at(seconds),
+        };
+        let marked = [(JudgeKind::Codeforces, 7)];
+        let rows = [
+            row(1, 7, 50),
+            row(2, 8, 60),
+            row(3, 8, -5000),
+            row(4, 0, 70),
+        ];
+        let found = history(account, &rows, &marked);
+        let by_id = |id| {
+            found
+                .iter()
+                .find(|r| r.submission_id == Some(id))
+                .expect("row")
+        };
+        assert!(!by_id(1).suspect && by_id(1).in_contest == Some(true));
+        assert!(by_id(2).suspect && by_id(2).reason == Some(Reason::OtherContest));
+        assert!(!by_id(3).suspect, "older than the login: listed only");
+        assert!(by_id(4).suspect && by_id(4).contest_id.is_none());
+        assert_eq!(found[0].submission_id, Some(4), "newest first");
+        assert!(
+            history(account, &rows, &[])
+                .iter()
+                .all(|r| !r.suspect && r.in_contest.is_none())
+        );
+    }
+
+    #[test]
+    fn a_future_dated_login_does_not_hide_a_submission_and_going_back_to_an_account_counts() {
+        // The stick's clock says 11:00 for a login that arrived at 10:00.
+        let mut early = login(1, 0, "codeforces", "ana");
+        early.event.sent_at = at(3600).into();
+        assert!(accounts(&[early])[0].first_seen <= at(0));
+
+        let events = [
+            login(1, 0, "codeforces", "ana"),
+            login(2, 10, "codeforces", "bob"),
+            login(3, 20, "codeforces", "ana"),
+            page(4, 30, "codeforces.com", "/contest/7/problem/A"),
+        ];
+        let rows = activity(&events, &[]);
+        assert_eq!(rows[0].handle.as_deref(), Some("ana"));
+    }
+
+    #[test]
+    fn a_judge_the_contest_does_not_follow_flags_the_network() {
+        let seen = accounts(&[login(1, 0, "vjudge", "ana")]);
+        assert!(network_flag(&seen, &[(JudgeKind::Codeforces, 7)]).is_some());
+        assert!(network_flag(&seen, &[(JudgeKind::Vjudge, 7)]).is_none());
+        assert!(network_flag(&seen, &[]).is_none(), "no contest, no claim");
+    }
+}

@@ -32,6 +32,8 @@ struct Answer {
 #[serde(rename_all = "camelCase")]
 struct Row {
     id: u64,
+    /// Absent for a submission outside any contest (a user's own history); that is contest 0.
+    #[serde(default)]
     contest_id: u64,
     creation_time_seconds: i64,
     problem: Problem,
@@ -233,6 +235,22 @@ impl Client {
         ])
     }
 
+    /// Everything one person submitted, in any contest, newest first. One call: the newest
+    /// [`HISTORY_ROWS`] are read.
+    ///
+    /// # Errors
+    /// The same as [`Client::status`].
+    pub fn history(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        parse_status(&self.call(
+            "user.status",
+            &[
+                ("handle", handle.to_owned()),
+                ("from", "1".to_owned()),
+                ("count", HISTORY_ROWS.to_string()),
+            ],
+        )?)
+    }
+
     fn contest_status(
         &self,
         params: &[(&str, String)],
@@ -291,6 +309,9 @@ impl Client {
 
 /// How many submissions one call to the judge returns. A full answer may have left older ones out.
 pub(crate) const STATUS_PAGE: u64 = 100;
+/// How many of a person's newest submissions, in any contest, are read.
+// shortcut: one call, so a person with more is cut off at the oldest; page when that matters.
+pub(crate) const HISTORY_ROWS: u64 = 1000;
 
 /// Where the submissions of a person in a contest come from. The Codeforces client is the real one;
 /// tests use a fake.
@@ -313,6 +334,17 @@ pub trait Judge: Send + Sync {
     fn round_of(&self, _contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         Ok(None)
     }
+
+    /// Everything `handle` submitted anywhere, newest first; a submission outside any contest has
+    /// contest 0. The default says the judge cannot tell.
+    ///
+    /// # Errors
+    /// The judge cannot be asked, does not answer as expected, or has no such list.
+    fn history_of(&self, _handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        Err(CodeforcesError::Request(
+            "the judge gives no history".to_owned(),
+        ))
+    }
 }
 
 impl Judge for Client {
@@ -326,6 +358,10 @@ impl Judge for Client {
 
     fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         self.round(contest_id)
+    }
+
+    fn history_of(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        self.history(handle)
     }
 }
 
@@ -353,6 +389,20 @@ mod tests {
         {"id":10,"contestId":1900,"creationTimeSeconds":1800000000,
          "problem":{"contestId":1900,"index":"A","name":"y"},
          "author":{"members":[{"handle":"petr"}]}}]}"#;
+
+    #[test]
+    fn a_submission_without_a_contest_is_contest_zero_and_does_not_spoil_the_rest() {
+        let body = r#"{"status":"OK","result":[
+            {"id":2,"creationTimeSeconds":1800000100,"problem":{"index":"A"},
+             "author":{"members":[{"handle":"ana"}]}},
+            {"id":1,"contestId":7,"creationTimeSeconds":1800000000,"problem":{"index":"B"},
+             "author":{"members":[{"handle":"ana"}]}}]}"#;
+        let rows = parse_status(body).expect("parsed");
+        assert_eq!(
+            rows.iter().map(|r| r.contest_id).collect::<Vec<_>>(),
+            [0, 7]
+        );
+    }
 
     #[test]
     fn reads_submissions_newest_first() {

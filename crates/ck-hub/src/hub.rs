@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
 
+use crate::account_watch;
 use crate::accounts::{Accounts, PasswordCost};
 use crate::codeforces::{CodeforcesError, Judge};
 use crate::commands::{Features, HISTORY_DAYS};
@@ -30,7 +31,7 @@ use crate::recordings::Blobs;
 use crate::registry::Registry;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
 use crate::sites::sites_state;
-use crate::store::{BootSpan, Stick, Store, StoreError, StoredEvent};
+use crate::store::{BootSpan, Contest, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
 /// A stick that has sent nothing for longer than this is shown as offline.
@@ -151,6 +152,12 @@ pub struct StickView {
     /// show, ones on the judge the stick did not report, a time or a code that differs. Worked out
     /// from what the Hub keeps, never by asking the judge, so the list stays quick.
     pub submission_problems: usize,
+    /// The judge accounts used on this stick, per judge, oldest first.
+    pub accounts: Vec<account_watch::AccountView>,
+    /// More than one account was used on the same judge: a contestant must stay in one.
+    pub account_switched: bool,
+    /// Said when an account is used on a judge the stick's contest does not follow.
+    pub network_flag: Option<String>,
     /// Things an organizer should look at: a chain problem, two users on one stick.
     pub warnings: Vec<String>,
     /// Things worth knowing that ask nothing of anyone, like reports that waited out an outage.
@@ -968,7 +975,95 @@ impl Hub {
         let vjudge = self.submissions_for(organization, JudgeKind::Vjudge, &stored, now);
         view.vjudge = (!vjudge.handles.is_empty() || !vjudge.submissions.is_empty())
             .then(|| Box::new(vjudge));
+        let contest = self
+            .stick_entries(organization)?
+            .into_iter()
+            .find(|entry| entry.stick_id == id)
+            .map(|entry| entry.contest)
+            .unwrap_or_default();
+        let marked = marked_of(&self.contests(organization)?, &contest);
+        let seen = account_watch::accounts(&stored);
+        view.activity = account_watch::activity(&stored, &marked);
+        let contests = self.contests(organization)?;
+        let target = HistoryOf {
+            organization,
+            accounts: &seen,
+            marked: &marked,
+            now,
+        };
+        let rounds = |kind| rounds_of(&contests, kind);
+        (view.history, view.history_note) = self.history_for(
+            &target,
+            JudgeKind::Codeforces,
+            &rounds(JudgeKind::Codeforces),
+        );
+        if let Some(vjudge) = view.vjudge.as_mut() {
+            (vjudge.history, vjudge.history_note) =
+                self.history_for(&target, JudgeKind::Vjudge, &rounds(JudgeKind::Vjudge));
+        }
         Ok(Some(view))
+    }
+
+    /// Everything the judge says each account of the stick submitted. A judge that cannot be asked
+    /// leaves the list empty; the submissions view says why in its own note.
+    ///
+    /// What the judge lists is joined with what the watcher kept of the contests followed on this
+    /// judge, because a judge may not list a person's contest submissions (`VJudge` lists only
+    /// the ones outside any contest). The note says when some account's list could not be read.
+    fn history_for(
+        &self,
+        target: &HistoryOf,
+        kind: JudgeKind,
+        rounds: &[u64],
+    ) -> (Vec<account_watch::HistoryRow>, Option<String>) {
+        let Some(judge) = self.judges.get(&kind) else {
+            return (Vec::new(), None);
+        };
+        let (mut found, mut failed) = (Vec::new(), 0);
+        for account in target.accounts.iter().filter(|a| a.judge == kind) {
+            // Contest numbers are never this large, so the key cannot meet a contest's.
+            let key = (kind, u64::MAX, account.handle.to_lowercase());
+            let cached = self.judged.lock().ok().and_then(|cache| {
+                let (at, rows) = cache.get(&key)?;
+                (target.now - *at < Duration::seconds(60)).then(|| rows.clone())
+            });
+            let fetched = cached.or_else(|| {
+                let rows = judge
+                    .history_of(&account.handle)
+                    .inspect_err(|error| tracing::warn!(%error, "no history from the judge"))
+                    .ok()?;
+                if let Ok(mut cache) = self.judged.lock() {
+                    cache.insert(key, (target.now, rows.clone()));
+                }
+                Some(rows)
+            });
+            let mut rows = fetched.unwrap_or_else(|| {
+                failed += 1;
+                Vec::new()
+            });
+            for round in rounds {
+                rows.extend(
+                    self.store
+                        .judge_submissions(target.organization, kind.key(), *round)
+                        .unwrap_or_default(),
+                );
+            }
+            // The same submission may come from both: the judge's id tells it.
+            let mut seen_ids = HashSet::new();
+            rows.retain(|row| {
+                row.submission_id
+                    .is_none_or(|id| seen_ids.insert((row.contest_id, id)))
+            });
+            found.extend(account_watch::history(account, &rows, target.marked));
+        }
+        found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
+        let note = (failed > 0).then(|| {
+            format!(
+                "{} could not give the history of {failed} account(s): the list may be incomplete.",
+                kind.label()
+            )
+        });
+        (found, note)
     }
 
     fn submissions_for(
@@ -1112,6 +1207,7 @@ impl Hub {
         let expected = self.store.expected_configs(organization)?;
         let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization), Vec::new());
+        let contests = self.contests(organization)?;
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
             let stored = self.store.events(organization, &entry.stick_id)?;
@@ -1124,6 +1220,7 @@ impl Hub {
                 .find(|(id, _)| *id == entry.stick_id)
                 .map(|(_, sha256)| sha256.as_str());
             let submission_problems = kept.problems(&stored, now);
+            let review = account_watch::review(&stored, &marked_of(&contests, &entry.contest));
             let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
             let sites_state = seen
                 .as_ref()
@@ -1183,6 +1280,9 @@ impl Hub {
                 submissions: stored.iter().filter(|s| taken(s)).count(),
                 last_submission: last_submission(&stored),
                 submission_problems,
+                accounts: review.accounts,
+                account_switched: review.switched,
+                network_flag: review.network_flag,
                 notes: outage_note(&stored)
                     .into_iter()
                     .chain(late_note(&stored))
@@ -1190,6 +1290,7 @@ impl Hub {
                 warnings: {
                     let mut found = warnings(&stored, boot.as_deref());
                     found.extend(problem_warning(submission_problems));
+                    found.extend(review.warnings);
                     found.extend(self.two_places(organization, &entry.stick_id, now)?);
                     found.extend(config_warning(wrote, reported.as_deref()));
                     found.extend(trust_warning(trust));
@@ -1432,6 +1533,33 @@ impl<'a> KeptJudge<'a> {
             })
             .sum()
     }
+}
+
+/// What a history is asked for: whose, in which organization, and what counts as the stick's own.
+struct HistoryOf<'a> {
+    organization: &'a str,
+    accounts: &'a [account_watch::AccountView],
+    marked: &'a [(JudgeKind, u64)],
+    now: OffsetDateTime,
+}
+
+/// Every round of the organization's contests that is on this judge.
+fn rounds_of(contests: &[Contest], kind: JudgeKind) -> Vec<u64> {
+    contests
+        .iter()
+        .flat_map(|contest| &contest.rounds)
+        .filter(|round| round.judge == kind)
+        .map(|round| round.round_id)
+        .collect()
+}
+
+/// The (judge, round) pairs of the contest a stick belongs to.
+pub(crate) fn marked_of(contests: &[Contest], name: &str) -> Vec<(JudgeKind, u64)> {
+    contests
+        .iter()
+        .filter(|contest| contest.name == name)
+        .flat_map(|contest| contest.rounds.iter().map(|r| (r.judge, r.round_id)))
+        .collect()
 }
 
 fn problem_warning(problems: usize) -> Option<String> {

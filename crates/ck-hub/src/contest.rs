@@ -12,7 +12,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::judge::{EventKey, JudgeSubmission, RoundWindow, SubmitEvent, without_ranking_repeats};
 use crate::matcher::{Verdict, match_submissions};
-use crate::submissions::WINDOW;
+use crate::submissions::{Reason, WINDOW};
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct ContestView {
@@ -54,6 +54,8 @@ pub struct ContestRow {
     /// A stick reported it, but its time is further from the judge's than the window.
     pub time_off: bool,
     pub suspect: bool,
+    pub reason: Option<Reason>,
+    pub detail: Option<String>,
 }
 
 /// `judge` and `events` are those of one contest, `events` without the submits the stick saw
@@ -91,6 +93,7 @@ pub(crate) fn view(
         // An id that matches does not excuse a time that does not: both are checked, on the whole
         // duration, as the matcher does, not on the seconds shown.
         let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
+        let (reason, detail) = Reason::of(explained.is_some(), time_off, time_gap_s);
         rows.push(ContestRow {
             submission_id: submission.submission_id,
             stick_submission_id: explained.and_then(|event| event.submission_id),
@@ -110,6 +113,8 @@ pub(crate) fn view(
             time_gap_s,
             time_off,
             suspect: explained.is_none() || time_off,
+            reason,
+            detail,
         });
     }
     rows.sort_by_key(|row| std::cmp::Reverse((row.submitted_at, row.submission_id)));
@@ -187,8 +192,11 @@ mod tests {
         assert!(!row(2).suspect);
         assert_eq!(row(3).stick_id, None);
         assert!(row(3).suspect);
+        assert_eq!(row(3).reason, Some(Reason::NotReported));
+        assert_eq!(row(1).reason, None);
         assert_eq!(row(4).matched_by, Some(MatchedBy::Id));
         assert!(row(4).time_off && row(4).suspect);
+        assert_eq!(row(4).reason, Some(Reason::TimeOff));
         assert_eq!(view.matched, 3);
         assert_eq!(view.suspect, 2);
         assert_eq!(view.submissions[0].submission_id, Some(4), "newest first");
