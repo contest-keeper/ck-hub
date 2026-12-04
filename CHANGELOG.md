@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.2](https://github.com/contest-keeper/ck-hub/compare/v0.4.1...v0.4.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* look for old counts at most once a second ([#224](https://github.com/contest-keeper/ck-hub/issues/224)) ([e647639](https://github.com/contest-keeper/ck-hub/commit/e6476391cdb837593f4cdf9b2dcb9f6e43ea4ea9))
+
+## [0.4.1](https://github.com/contest-keeper/ck-hub/compare/v0.4.0...v0.4.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* forget a batch on logout and organization change ([#220](https://github.com/contest-keeper/ck-hub/issues/220)) ([7945663](https://github.com/contest-keeper/ck-hub/commit/79456630d365a6a3aea3895ed5508f2e4f547940))
+* keep login counters apart and bound the source counters ([#218](https://github.com/contest-keeper/ck-hub/issues/218)) ([7525ca5](https://github.com/contest-keeper/ck-hub/commit/7525ca565065425a8f77d904abc0ca2a8355f578))
+* keep new sources limited when the counters are full ([#222](https://github.com/contest-keeper/ck-hub/issues/222)) ([785ce99](https://github.com/contest-keeper/ck-hub/commit/785ce9919559384d3bfcf2f5df67af10c2556a6d))
+* keep the progress of a partly failed send and every message of a thread ([#219](https://github.com/contest-keeper/ck-hub/issues/219)) ([ada6724](https://github.com/contest-keeper/ck-hub/commit/ada67240ef37c4fc01aef1b6839f8e409c94580c))
+
 ## [0.4.0](https://github.com/contest-keeper/ck-hub/compare/v0.3.3...v0.4.0) (2026-12-04)
 
 
