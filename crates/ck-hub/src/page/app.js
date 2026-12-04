@@ -249,7 +249,35 @@ async function fetchHistory(stick) {
   render();
 }
 
-function table(head, rows) {
+// Tables never scroll: a long one is cut into pages, and the page number is kept across redraws.
+const TABLE_ROWS = 10;
+const tablePages = new Map();
+function paged(key, rows, build) {
+  const pages = Math.max(1, Math.ceil(rows.length / TABLE_ROWS));
+  const at = Math.min(tablePages.get(key) || 0, pages - 1);
+  const box = el("div", "tablebox");
+  box.appendChild(build(rows.slice(at * TABLE_ROWS, (at + 1) * TABLE_ROWS)));
+  if (pages > 1) {
+    const bar = el("div", "row");
+    const go = (label, to, off) => {
+      const b = el("button", "btn sm", label);
+      b.type = "button";
+      b.disabled = off;
+      b.dataset.key = "tp:" + key + ":" + label;
+      b.addEventListener("click", () => { tablePages.set(key, to); render(); });
+      return b;
+    };
+    bar.append(go("Previous", at - 1, at === 0), el("span", "muted", "Page " + (at + 1) + " of " + pages + " (" + rows.length + " rows)"), go("Next", at + 1, at >= pages - 1));
+    box.appendChild(bar);
+  }
+  return box;
+}
+
+function table(head, rows, id) {
+  return paged(head.join("|") + ":" + selected + ":" + (id || ""), rows, (part) => plainTable(head, part));
+}
+
+function plainTable(head, rows) {
   const scroll = el("div", "ck-table-wrap");
   const grid = el("table", "ck-table");
   const top = el("tr");
@@ -311,6 +339,10 @@ function submissionLink(contest, id, kind, site) {
 }
 
 function proofTable(head, rows) {
+  return paged(head.join("|") + ":" + selected, rows, (part) => plainProofTable(head, part));
+}
+
+function plainProofTable(head, rows) {
   const scroll = el("div", "scroll");
   const grid = el("table");
   const top = el("tr");
@@ -542,7 +574,7 @@ function networkPanel(stick) {
           e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
           e.blocked ? "Refused" : "Allowed (" + e.status + ")",
           bytesText(e.bytes),
-        ], e.blocked ? "refused" : ""])));
+        ], e.blocked ? "refused" : ""]), site.name));
     } else {
       group.appendChild(el("p", "hint", refusedOnly ? "No requests were refused among the most recent ones." : "No recent requests are listed for this site."));
     }
@@ -642,6 +674,9 @@ function act(label, key, onClick, className) {
 }
 
 // Actions on one stick. Commands need the stick online; the reason is said, not only shown by a grey button.
+// The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
+const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
+
 function commandPanel(stick) {
   const box = el("div", "stack");
   const name = teamName(stick) + " " + (stick.machine_number ?? "");
@@ -683,6 +718,8 @@ function commandPanel(stick) {
   for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["start_recording", "Start recording"], ["stop_recording", "Stop recording"], ["shutdown", "Shut down"]]) {
     if (action === "unlock_screen" && !supportsUnlock) continue;
     if (action.endsWith("_recording") && !supportsRecording) continue;
+    // One toggle: it offers the opposite of the state the stick reports.
+    if (action === recordingToggleHidden(stick)) continue;
     const button = act(label, action, () => {
       draft.action = action;
       draft.archiving = false;
@@ -903,13 +940,15 @@ function facts(stick) {
     list.appendChild(pair);
   };
   add("Contest", stick.contest);
-  add("Site", stick.site);
+  if (stick.site) add("Room", stick.site);
   if (stick.reported_team) add("Team", stick.reported_team);
   if (stick.reported_person) add("Person", stick.reported_person);
   add("Logged in as", stick.current_user || "No one is currently signed in");
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
+  // Set from Keeper Forge; a stick that does not report it runs an older Keeper OS.
+  add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported (older Keeper OS)") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   const disk = stick.hardware;
@@ -943,6 +982,7 @@ async function changeStick(stick, method, suffix, body, done) {
   }
 }
 
+const ICON_MAIL = "M3 5h18v14H3zM3 7l9 6 9-6";
 const ICON_WARN = "M12 3 2 20h20L12 3zM12 10v4M12 17.5v.5";
 
 function icon(path) {
@@ -1040,7 +1080,10 @@ function detailPanel(stick) {
   if (activeTab === "submissions") {
     panel = proofPanel(stick);
   } else if (activeTab === "network") {
-    panel = networkPanel(stick);
+    // The firewall settings sit with the traffic they govern, and show even before any traffic is reported.
+    panel = el("div", "stack");
+    if (!isInactive(stick)) panel.appendChild(stickSites(stick));
+    panel.appendChild(networkPanel(stick));
   } else if (activeTab === "recordings") {
     panel = recordingPanel(stick);
   } else if (activeTab === "commands") {
@@ -1067,7 +1110,6 @@ function detailPanel(stick) {
       panel.appendChild(note);
     }
     panel.appendChild(facts(stick));
-    if (!isInactive(stick)) panel.appendChild(stickSites(stick));
     panel.appendChild(commandPanel(stick));
   }
   panel.id = "detail-panel";
@@ -1706,7 +1748,7 @@ function sitesPill(stick) {
 function stickSites(stick) {
   const box = el("div", "stack");
   const head = el("div", "row");
-  head.appendChild(el("h3", "", "Extra allowed sites"));
+  head.appendChild(el("h3", "", "Firewall: extra allowed sites"));
   const pill = sitesPill(stick);
   if (pill) head.appendChild(pill);
   box.appendChild(head);
@@ -2325,7 +2367,9 @@ function drawSticks() {
       box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); render(); });
       check.appendChild(box);
     }
-    cell(row, "").appendChild(statusPill(stick));
+    const pill = statusPill(stick);
+    pill.title = stateOf(stick);
+    cell(row, "").appendChild(pill);
     const name = cell(row, "");
     const pick = el("button", "ck-th-btn hub-rowbtn", stick.machine_number ? "Machine " + stick.machine_number : "Stick");
     pick.type = "button";
@@ -2335,20 +2379,18 @@ function drawSticks() {
     // The whole row opens the details; the button stays for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     name.appendChild(pick);
-    name.appendChild(document.createTextNode(" "));
-    name.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
     cell(row, withPerson(stick));
-    cell(row, stick.site || "—", stick.site ? "" : "ck-muted");
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
-    const state = cell(row, stateOf(stick), "ck-muted");
+    const state = cell(row, "", "ck-td-num");
     if (!isInactive(stick)) {
-      const talk = el("button", "ck-th-btn hub-rowbtn", "Messages");
+      const talk = el("button", "ck-th-btn hub-rowbtn", "");
+      talk.appendChild(icon(ICON_MAIL));
+      talk.title = "Messages";
       talk.type = "button";
       talk.dataset.key = "talk:" + stick.stick_id;
       talk.setAttribute("aria-label", "Messages of " + teamName(stick));
       talk.addEventListener("click", (event) => { event.stopPropagation(); navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)); });
-      state.appendChild(document.createTextNode(" "));
       state.appendChild(talk);
       if (unreadMessages(stick)) {
         const dot = el("span", "msg-unread");
@@ -3745,7 +3787,6 @@ function drawBoard(shown) {
       card.type = "button";
       const top = el("span", "hub-split");
       top.appendChild(el("span", "hub-strong", stick.machine_number ? "Machine " + stick.machine_number : "Stick"));
-      top.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
       if (unreadMessages(stick)) {
         const dot = el("span", "msg-unread");
         dot.setAttribute("role", "img");
@@ -3754,7 +3795,7 @@ function drawBoard(shown) {
       }
       card.appendChild(top);
       card.appendChild(el("span", "", teamName(stick)));
-      card.appendChild(el("span", "ck-hint", [stick.site, stateOf(stick), stick.last ? ago(stick.last.seconds_ago) : ""].filter(Boolean).join(" · ")));
+      card.appendChild(el("span", "ck-hint", [stateOf(stick), stick.last ? ago(stick.last.seconds_ago) : ""].filter(Boolean).join(" · ")));
       card.addEventListener("click", () => selectStick(stick.stick_id));
       column.appendChild(card);
     }
@@ -3838,9 +3879,9 @@ document.getElementById("density").addEventListener("click", (event) => {
 document.getElementById("act-refresh").addEventListener("click", () => refresh());
 document.getElementById("act-export").addEventListener("click", () => {
   const cellText = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
-  const lines = [["Machine", "Stick", "Team", "Room", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
+  const lines = [["Machine", "Stick", "Team", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
   for (const stick of sticks.filter(matches)) {
-    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.site, stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(cellText).join(","));
+    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(cellText).join(","));
   }
   const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
   const link = document.createElement("a");
