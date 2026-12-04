@@ -3,7 +3,7 @@
 //! one organization" true.
 
 use azure_data_cosmos::TransactionalBatch;
-use azure_data_cosmos::options::{BatchReplaceOptions, Precondition};
+use azure_data_cosmos::options::{BatchDeleteOptions, BatchReplaceOptions, Precondition};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -520,6 +520,25 @@ impl CosmosStore {
             &[("@before", micros(before).into())],
         )?;
         for user in stale {
+            // Read again and deleted only as read: an address confirmed since the query keeps its
+            // account. The account and its address go in one batch, so no address stays taken.
+            let Some((now, etag)) = self.read::<UserDoc>(GLOBAL, &user.id)? else {
+                continue;
+            };
+            if now.verified_us.is_some() {
+                continue;
+            }
+            let unchanged =
+                BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
+            let mut batch =
+                TransactionalBatch::new(GLOBAL.to_owned()).delete_item(user.id, Some(unchanged));
+            let email = format!("email:{}", lower(&user.email));
+            if self.read::<EmailDoc>(GLOBAL, &email)?.is_some() {
+                batch = batch.delete_item(email, None);
+            }
+            if !self.commit(batch)? {
+                continue;
+            }
             self.x_delete_sessions_of(&user.user_id)?;
             let tokens: Vec<TokenDoc> = self.query_docs(
                 GLOBAL,
@@ -535,8 +554,6 @@ impl CosmosStore {
                     &format!("tokof:{}:{}", user.user_id, purpose.as_str()),
                 )?;
             }
-            self.delete_doc(GLOBAL, &user.id)?;
-            self.delete_doc(GLOBAL, &format!("email:{}", lower(&user.email)))?;
         }
         Ok(())
     }
