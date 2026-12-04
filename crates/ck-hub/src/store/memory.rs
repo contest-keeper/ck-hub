@@ -41,6 +41,9 @@ pub struct MemoryStore {
     contest_passwords: Mutex<HashMap<(String, String), String>>,
     site_lists: Mutex<HashMap<(String, SiteScope), Vec<String>>>,
     commands: Mutex<Vec<(String, StoredCommand)>>,
+    /// Lets a test make the store fail once this many commands are held.
+    #[cfg(test)]
+    pub(crate) command_room: Mutex<Option<usize>>,
     activity: Mutex<Vec<(String, Activity)>>,
     /// Per code hash: the organization, what it was minted for and whether it is used.
     enrolment_codes: Mutex<HashMap<String, KeptCode>>,
@@ -1251,6 +1254,12 @@ impl Store for MemoryStore {
     }
 
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if let Some(room) = *self.command_room.lock().expect("room")
+            && self.commands.lock().expect("commands lock").len() >= room
+        {
+            return Err(StoreError("the test store is full".to_owned()));
+        }
         self.commands
             .lock()
             .expect("commands lock")
@@ -1340,6 +1349,18 @@ impl Store for MemoryStore {
             .map(|(_, c)| c.clone())
             .collect();
         all.sort_by_key(|c| std::cmp::Reverse(c.created_at));
+        all.truncate(limit as usize);
+        Ok(all)
+    }
+
+    fn messages_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError> {
+        let mut all = self.commands_of(organization, stick, u32::MAX)?;
+        all.retain(|c| matches!(c.signed.command.action, ck_protocol::Action::Message { .. }));
         all.truncate(limit as usize);
         Ok(all)
     }

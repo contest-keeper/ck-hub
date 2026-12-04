@@ -1409,6 +1409,15 @@ fn commands_contract(store: &dyn Store) {
         store.commands_of(&one.id, &stick, 1).expect("read").len(),
         1
     );
+    // A newer command of another kind takes no place among the messages.
+    let mut lock = command("lock", 12, 20);
+    lock.signed.command.action = Action::LockScreen;
+    store.queue_command(&one.id, lock).expect("write");
+    let messages = store.messages_of(&one.id, &stick, 1).expect("read");
+    assert_eq!(
+        messages.iter().map(StoredCommand::id).collect::<Vec<_>>(),
+        [format!("{id}b")]
+    );
     assert_eq!(
         store.commands_of(&two.id, &stick, 10).expect("read"),
         Vec::new()

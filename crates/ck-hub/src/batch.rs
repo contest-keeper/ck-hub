@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::accounts::Account;
 use crate::commands::{CommandError, action_type};
 use crate::hub::{Hub, ONLINE_WINDOW_SECONDS};
-use crate::messages::MAX_RECIPIENTS;
+use crate::messages::{MAX_RECIPIENTS, NOT_CONFIRMED};
 
 /// Actions in one batch.
 pub const MAX_ACTIONS: usize = 5;
@@ -101,7 +101,10 @@ impl Hub {
         }
         let now = (self.clock)();
         self.command_rate_limit(&sender.id, now)?;
-        let mut items = Vec::new();
+        let mut items: Vec<BatchItem> = Vec::new();
+        // Once something is queued, a store failure must not hide it: a 503 would invite sending
+        // the whole batch again. The rest is listed as skipped instead, and nothing more is tried.
+        let mut down = false;
         for id in &ids {
             let name = self.stick_name(organization, id);
             let item = |action: &Action, command: Result<String, String>| {
@@ -118,11 +121,29 @@ impl Hub {
                     command_id,
                 }
             };
-            if let Some(why) = self.cannot_receive(organization, id)? {
+            let why_not = if down {
+                Some(NOT_CONFIRMED.to_owned())
+            } else {
+                match self.cannot_receive(organization, id) {
+                    Err(CommandError::Store(error))
+                        if items.iter().any(|i| i.status == "queued") =>
+                    {
+                        tracing::error!("a batch stopped part way: {error}");
+                        down = true;
+                        Some(NOT_CONFIRMED.to_owned())
+                    }
+                    other => other?,
+                }
+            };
+            if let Some(why) = why_not {
                 items.extend(actions.iter().map(|action| item(action, Err(why.clone()))));
                 continue;
             }
             for action in actions {
+                if down {
+                    items.push(item(action, Err(NOT_CONFIRMED.to_owned())));
+                    continue;
+                }
                 // The capability is checked inside the single send, so a stick that does not
                 // advertise it is never sent the command.
                 match self.queue_command_for(
@@ -134,7 +155,14 @@ impl Hub {
                     false,
                 ) {
                     Ok(command) => items.push(item(action, Ok(command.id))),
-                    Err(CommandError::Store(error)) => return Err(CommandError::Store(error)),
+                    Err(CommandError::Store(error)) => {
+                        if !items.iter().any(|i| i.status == "queued") {
+                            return Err(CommandError::Store(error));
+                        }
+                        tracing::error!("a batch stopped part way: {error}");
+                        down = true;
+                        items.push(item(action, Err(NOT_CONFIRMED.to_owned())));
+                    }
                     Err(error) => items.push(item(action, Err(error.to_string()))),
                 }
             }
@@ -219,6 +247,99 @@ mod tests {
         assert!(!needs_confirmation(&Action::Screenshot));
         assert!(!needs_confirmation(&Action::StartRecording));
         assert!(!needs_confirmation(&Action::Message { text: "x".into() }));
+    }
+
+    #[test]
+    fn a_store_failure_part_way_keeps_what_was_queued() {
+        use crate::store::Store;
+        use ck_protocol::{Heartbeat, RecorderState, RecorderStatus, RecordingMode};
+
+        let store = std::sync::Arc::new(crate::MemoryStore::default());
+        let org = store
+            .ensure_organization("default", "Default")
+            .expect("write")
+            .id;
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let file = dir.path().join("registry.json");
+        let stick = |id: &str| {
+            format!(
+                r#"{{"stick_id":"{id}","token":"t-{id}","team":"{id}","site":"s","contest":"c","image":"x.img","created_at":"2026-11-10T15:22:00","machine_number":1}}"#
+            )
+        };
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"sticks":[{},{}]}}"#,
+                stick("stick-a"),
+                stick("stick-b")
+            ),
+        )
+        .expect("registry");
+        let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let hub = Hub::new(
+            crate::Registry::open(file).expect("open"),
+            store.clone(),
+            None,
+            Box::new(move || now),
+        );
+        for id in ["stick-a", "stick-b"] {
+            let heartbeat = Heartbeat {
+                stick_id: StickId::parse(id).expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq: 1,
+                sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
+                uptime_s: 1,
+                hostname: "h".to_owned(),
+                image_version: "v".to_owned(),
+                config_sha256: "0".repeat(64),
+                team: id.to_owned(),
+                site: "s".to_owned(),
+                recording: RecorderStatus {
+                    mode: RecordingMode::Low,
+                    state: RecorderState::Recording,
+                },
+                screen_unlock: false,
+                screenshot: false,
+                recording_control: false,
+                allowed_sites_sha256: None,
+                config_trust: None,
+            };
+            store.record_heartbeat(&org, heartbeat, now).expect("write");
+        }
+        let sender = Account {
+            id: "u".to_owned(),
+            email: "o@example.org".to_owned(),
+            staff: false,
+        };
+        let sticks = ["stick-a".to_owned(), "stick-b".to_owned()];
+        let targets = Targets::Sticks(sticks.to_vec());
+        let lock = [Action::LockScreen];
+
+        // Nothing queued yet: the failure is the answer, as before.
+        *store.command_room.lock().expect("room") = Some(0);
+        assert!(matches!(
+            hub.run_batch(&org, &sender, &targets, &lock, None, None),
+            Err(CommandError::Store(_))
+        ));
+        assert!(matches!(
+            hub.send_message(&org, &sender, &sticks, "hello"),
+            Err(CommandError::Store(_))
+        ));
+
+        *store.command_room.lock().expect("room") = Some(1);
+        let batch = hub
+            .run_batch(&org, &sender, &targets, &lock, None, None)
+            .expect("partial");
+        assert_eq!((batch.queued, batch.skipped), (1, 1));
+        assert!(batch.items[0].command_id.is_some());
+        assert_eq!(batch.items[1].reason.as_deref(), Some(NOT_CONFIRMED));
+
+        *store.command_room.lock().expect("room") = Some(2);
+        let sent = hub
+            .send_message(&org, &sender, &sticks, "hello")
+            .expect("partial");
+        assert_eq!(sent.sent, 1);
+        assert_eq!(sent.skipped[0].stick_id, "stick-b");
     }
 
     #[test]

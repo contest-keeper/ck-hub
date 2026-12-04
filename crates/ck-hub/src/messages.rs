@@ -41,6 +41,10 @@ pub struct Skipped {
     pub error: String,
 }
 
+/// Why a stick is listed as skipped after the store failed part way. A write that failed may still
+/// have been made, so it does not claim the stick got nothing.
+pub(crate) const NOT_CONFIRMED: &str = "The Hub could not confirm that this was saved. Please check the stick before sending it again.";
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Sent {
     pub sent: usize,
@@ -79,7 +83,7 @@ impl Hub {
                 })
             })
             .collect();
-        for command in self.store.commands_of(organization, &id, THREAD_LIMIT)? {
+        for command in self.store.messages_of(organization, &id, THREAD_LIMIT)? {
             if let Action::Message { text } = &command.signed.command.action {
                 items.push(ThreadItem {
                     from: "organizer",
@@ -126,7 +130,15 @@ impl Hub {
         let mut sent = 0;
         let mut skipped = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut down = false;
         for stick in sticks.iter().filter(|stick| seen.insert(stick.as_str())) {
+            if down {
+                skipped.push(Skipped {
+                    stick_id: stick.clone(),
+                    error: NOT_CONFIRMED.to_owned(),
+                });
+                continue;
+            }
             let action = Action::Message {
                 text: text.to_owned(),
             };
@@ -139,6 +151,15 @@ impl Hub {
                 false,
             ) {
                 Ok(_) => sent += 1,
+                // As in a batch: once a message is queued, the answer must say so.
+                Err(CommandError::Store(error)) if sent > 0 => {
+                    tracing::error!("a message send stopped part way: {error}");
+                    down = true;
+                    skipped.push(Skipped {
+                        stick_id: stick.clone(),
+                        error: NOT_CONFIRMED.to_owned(),
+                    });
+                }
                 Err(CommandError::Store(error)) => return Err(CommandError::Store(error)),
                 Err(error) => skipped.push(Skipped {
                     stick_id: stick.clone(),

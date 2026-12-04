@@ -155,12 +155,13 @@ impl CosmosStore {
         organization: &str,
         stick: &StickId,
         limit: u32,
+        also: &'static str,
     ) -> Result<Vec<StoredCommand>, StoreError> {
         self.query_docs::<CommandDoc>(
             organization,
             &format!(
                 "SELECT TOP {limit} * FROM c WHERE c.pk = @pk AND c.kind = 'command' \
-                 AND c.stick = @stick ORDER BY c.ord DESC"
+                 AND c.stick = @stick {also} ORDER BY c.ord DESC"
             ),
             &[
                 ("@pk", organization.into()),
