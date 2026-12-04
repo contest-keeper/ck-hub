@@ -25,6 +25,8 @@ pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
 /// Keys held at once before a new source is no longer remembered; far above what real use makes.
 const MAX_COUNTERS: usize = 20_000;
+/// How many times the allowance of one source all sources that are not remembered share.
+const SHARED_ALLOWANCES: u32 = 10;
 /// Mails sent to one address in [`MAIL_WINDOW_SECONDS`], and to all addresses in
 /// [`MAIL_ALL_WINDOW_SECONDS`]. Over the limit nothing is sent, and nothing says so.
 pub const MAX_MAILS_PER_ADDRESS: u32 = 3;
@@ -222,21 +224,24 @@ impl Accounts {
         window: i64,
     ) -> bool {
         let mut failures = self.failures.lock().expect("failures lock");
-        if Self::over(&failures, key, now, max, window) {
-            return false;
-        }
+        let (mut key, mut max) = (key.to_owned(), max);
         // Stops a flood from many addresses from growing the map, and the sweep of it under the
-        // lock, without end. Such a source is let through uncounted rather than refused, so the
-        // flood cannot shut others out; the global caps still hold. Only source starts: a global
-        // cap or a failure that went uncounted would be lifted.
-        if key.starts_with("src-") && failures.len() >= MAX_COUNTERS && !failures.contains_key(key)
+        // lock, without end. New sources then share one count for each kind of request: still
+        // limited, and one kind cannot use up another's. Only source starts: a global cap and a
+        // failure keep their own count.
+        if key.starts_with("src-") && failures.len() >= MAX_COUNTERS && !failures.contains_key(&key)
         {
             failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
             if failures.len() >= MAX_COUNTERS {
-                return true;
+                let kind = key.split(':').next().unwrap_or_default();
+                key = format!("full-{kind}");
+                max = max.saturating_mul(SHARED_ALLOWANCES);
             }
         }
-        Self::record(&mut failures, key, now, window);
+        if Self::over(&failures, &key, now, max, window) {
+            return false;
+        }
+        Self::record(&mut failures, &key, now, window);
         true
     }
 
@@ -680,15 +685,22 @@ mod tests {
                     .count_if_under(&format!("src-x:{i}"), at, 1, 60)
             );
         }
-        // A new source is let through but not remembered; a known one keeps its limit.
-        assert!(hub.accounts.count_if_under("src-x:new", at, 1, 60));
-        assert_eq!(remembered(&hub), MAX_COUNTERS);
+        // New sources are not remembered and share one allowance; a known one keeps its own.
+        for i in 0..SHARED_ALLOWANCES {
+            assert!(
+                hub.accounts
+                    .count_if_under(&format!("src-x:new{i}"), at, 1, 60)
+            );
+        }
+        assert!(!hub.accounts.count_if_under("src-x:more", at, 1, 60));
+        assert!(hub.accounts.count_if_under("src-y:more", at, 1, 60));
+        assert_eq!(remembered(&hub), MAX_COUNTERS + 2);
         assert!(!hub.accounts.count_if_under("src-x:0", at, 1, 60));
         // Global caps and failures are counted all the same.
         assert!(hub.accounts.count_if_under("pair-start:*", at, 1, 60));
         assert!(!hub.accounts.count_if_under("pair-start:*", at, 1, 60));
         hub.accounts.count("failure", at, 60);
-        assert_eq!(remembered(&hub), MAX_COUNTERS + 2);
+        assert_eq!(remembered(&hub), MAX_COUNTERS + 4);
         let later = at + Duration::seconds(61);
         assert!(hub.accounts.count_if_under("src-x:new", later, 1, 60));
         assert_eq!(remembered(&hub), 1);
