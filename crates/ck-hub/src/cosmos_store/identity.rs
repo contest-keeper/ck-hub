@@ -532,28 +532,31 @@ impl CosmosStore {
                 BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
             let mut batch =
                 TransactionalBatch::new(GLOBAL.to_owned()).delete_item(user.id, Some(unchanged));
+            // Everything that must not outlive the account goes in the same batch, so a failure
+            // leaves the account to be found again. Sessions need no such care: an unconfirmed
+            // account cannot sign in, and a session ends by itself.
             let email = format!("email:{}", lower(&user.email));
             if self.read::<EmailDoc>(GLOBAL, &email)?.is_some() {
                 batch = batch.delete_item(email, None);
             }
-            if !self.commit(batch)? {
-                continue;
-            }
-            self.x_delete_sessions_of(&user.user_id)?;
             let tokens: Vec<TokenDoc> = self.query_docs(
                 GLOBAL,
                 "SELECT * FROM c WHERE c.kind = 'tok' AND c.user_id = @user",
                 &[("@user", user.user_id.as_str().into())],
             )?;
             for token in tokens {
-                self.delete_doc(GLOBAL, &token.id)?;
+                batch = batch.delete_item(token.id, None);
             }
             for purpose in [TokenPurpose::Verify, TokenPurpose::Reset] {
-                self.delete_doc(
-                    GLOBAL,
-                    &format!("tokof:{}:{}", user.user_id, purpose.as_str()),
-                )?;
+                let current = format!("tokof:{}:{}", user.user_id, purpose.as_str());
+                if self.read::<TokenOfDoc>(GLOBAL, &current)?.is_some() {
+                    batch = batch.delete_item(current, None);
+                }
             }
+            if !self.commit(batch)? {
+                continue;
+            }
+            self.x_delete_sessions_of(&user.user_id)?;
         }
         Ok(())
     }
