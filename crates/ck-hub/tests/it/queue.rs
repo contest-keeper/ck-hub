@@ -90,6 +90,7 @@ fn heartbeat(seq: u64) -> Vec<u8> {
         screenshot: false,
         recording_control: false,
         allowed_sites_sha256: None,
+        identity_required: None,
         config_trust: None,
     })
     .expect("json")

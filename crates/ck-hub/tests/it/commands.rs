@@ -198,6 +198,7 @@ async fn heartbeat_reporting(
         screenshot,
         recording_control,
         allowed_sites_sha256,
+        identity_required: None,
         config_trust: None,
     })
     .expect("json");

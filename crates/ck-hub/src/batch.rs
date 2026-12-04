@@ -307,6 +307,7 @@ mod tests {
                 screenshot: false,
                 recording_control: false,
                 allowed_sites_sha256: None,
+                identity_required: None,
                 config_trust: None,
             };
             store.record_heartbeat(&org, heartbeat, now).expect("write");

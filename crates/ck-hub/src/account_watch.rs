@@ -6,7 +6,7 @@
 //! one person. Activity is marked `contest_related` when it is about a contest the stick's
 //! contest follows, `None` when that cannot be told.
 
-use ck_protocol::EventKind;
+use ck_protocol::{AccountActivity, AccountActivityKind, ContestRelation, EventKind};
 use serde::Serialize;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -53,24 +53,15 @@ pub struct ActivityRow {
     pub path: String,
 }
 
-/// Each time an account was used on a judge (a login or a submit), in the order stored. The time
+/// Each time an account was used on a judge (a login, a submit or an `account` event), in the order stored. The time
 /// is the stick's, bounded as the comparison of submissions bounds it, so a stick with a wrong
 /// clock cannot move an account's first sight past the submissions it made.
 fn uses(stored: &[StoredEvent]) -> Vec<(OffsetDateTime, JudgeKind, String)> {
     stored
         .iter()
-        .filter(|item| matches!(item.event.kind, EventKind::Login | EventKind::Submission))
         .filter_map(|item| {
-            let payload = &item.event.payload;
-            let handle = ["username", "handle"]
-                .iter()
-                .find_map(|name| payload.get(*name).and_then(Value::as_str))
-                .filter(|handle| is_handle(handle))?;
-            Some((
-                happened_at(item),
-                JudgeKind::of_payload(payload)?,
-                handle.to_owned(),
-            ))
+            let (judge, handle) = who(item)?;
+            Some((happened_at(item), judge, handle))
         })
         .collect()
 }
@@ -108,6 +99,26 @@ pub fn accounts(stored: &[StoredEvent]) -> Vec<AccountView> {
         }
     }
     found
+}
+
+/// The judge and account an event names: a login or submit, or an `account` event that says one.
+fn who(item: &StoredEvent) -> Option<(JudgeKind, String)> {
+    let payload = &item.event.payload;
+    let (judge, handle) = match item.event.kind {
+        EventKind::Login | EventKind::Submission => (
+            JudgeKind::of_payload(payload)?,
+            ["username", "handle"]
+                .iter()
+                .find_map(|name| payload.get(*name).and_then(Value::as_str))?
+                .to_owned(),
+        ),
+        EventKind::Account => {
+            let activity: AccountActivity = serde_json::from_value(payload.clone()).ok()?;
+            (JudgeKind::from_key(&activity.platform)?, activity.account?)
+        }
+        _ => return None,
+    };
+    is_handle(&handle).then_some((judge, handle))
 }
 
 /// Judges on which more than one account was used on this stick.
@@ -170,35 +181,86 @@ fn classify(host: &str, path: &str) -> Option<(JudgeKind, ActivityKind, Option<u
 #[must_use]
 pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<ActivityRow> {
     let used = uses(stored);
-    network::view(stored)
-        .entries
+    let related = |id: Option<u64>, judge, said: ContestRelation| match (said, id) {
+        (ContestRelation::Yes, _) => Some(true),
+        (ContestRelation::No, _) => Some(false),
+        // The stick could not tell: the Hub works it out when the page names a contest.
+        (ContestRelation::Unknown, Some(id)) if !marked.is_empty() => {
+            Some(marked.contains(&(judge, id)))
+        }
+        (_, _) => None,
+    };
+    let mut told: Vec<ActivityRow> = stored
         .iter()
-        .filter(|entry| !entry.blocked && entry.method == "GET")
-        .filter_map(|entry| {
-            let (judge, kind, contest_id) = classify(&entry.host, &entry.path)?;
-            let at = OffsetDateTime::from_unix_timestamp(entry.t).ok()?;
-            let contest_related = match (contest_id, marked.is_empty()) {
-                (Some(id), false) => Some(marked.contains(&(judge, id))),
-                _ => None,
+        .filter(|item| item.event.kind == EventKind::Account)
+        .filter_map(|item| {
+            let a: AccountActivity = serde_json::from_value(item.event.payload.clone()).ok()?;
+            let kind = match a.kind {
+                AccountActivityKind::ProblemOpened => ActivityKind::ProblemOpened,
+                AccountActivityKind::MessageOpened => ActivityKind::MessageOpened,
+                _ => return None,
             };
-            // The account used last before the page, so going back to an earlier account counts.
-            let handle = used
-                .iter()
-                .filter(|(when, j, _)| *j == judge && *when <= at)
-                .max_by_key(|(when, ..)| *when)
-                .map(|(.., handle)| handle.clone());
+            let judge = JudgeKind::from_key(&a.platform)?;
+            let at = happened_at(item);
+            // The account the event names, else the one used last before it.
+            let handle = a
+                .account
+                .clone()
+                .filter(|handle| is_handle(handle))
+                .or_else(|| {
+                    used.iter()
+                        .filter(|(when, j, _)| *j == judge && *when <= at)
+                        .max_by_key(|(when, ..)| *when)
+                        .map(|(.., handle)| handle.clone())
+                });
+            // The reference may be a problem like `2285A`: its leading digits are the contest.
+            let contest_id = a.reference.as_deref().and_then(|text| {
+                let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().ok()
+            });
             Some(ActivityRow {
                 at,
                 judge,
                 handle,
                 kind,
                 contest_id,
-                contest_related,
-                path: entry.path.clone(),
+                contest_related: related(contest_id, judge, a.contest_related),
+                path: a.reference.unwrap_or_default().chars().take(64).collect(),
             })
         })
-        .take(MAX_ACTIVITY)
-        .collect()
+        .collect();
+    told.extend(
+        network::view(stored)
+            .entries
+            .iter()
+            .filter(|entry| !entry.blocked && entry.method == "GET")
+            .filter_map(|entry| {
+                let (judge, kind, contest_id) = classify(&entry.host, &entry.path)?;
+                let at = OffsetDateTime::from_unix_timestamp(entry.t).ok()?;
+                let contest_related = match (contest_id, marked.is_empty()) {
+                    (Some(id), false) => Some(marked.contains(&(judge, id))),
+                    _ => None,
+                };
+                // The account used last before the page, so going back to an earlier account counts.
+                let handle = used
+                    .iter()
+                    .filter(|(when, j, _)| *j == judge && *when <= at)
+                    .max_by_key(|(when, ..)| *when)
+                    .map(|(.., handle)| handle.clone());
+                Some(ActivityRow {
+                    at,
+                    judge,
+                    handle,
+                    kind,
+                    contest_id,
+                    contest_related,
+                    path: entry.path.clone(),
+                })
+            }),
+    );
+    told.sort_by_key(|row| std::cmp::Reverse(row.at));
+    told.truncate(MAX_ACTIVITY);
+    told
 }
 
 /// Said when a judge is used that the stick's contest does not follow: an account on it has
@@ -464,6 +526,52 @@ mod tests {
         ];
         let rows = activity(&events, &[]);
         assert_eq!(rows[0].handle.as_deref(), Some("ana"));
+    }
+
+    #[test]
+    fn account_events_name_accounts_and_activity() {
+        let account = |seq, seconds, payload| stored(seq, seconds, EventKind::Account, payload);
+        let events = [
+            account(
+                1,
+                0,
+                json!({"kind": "login", "platform": "vjudge", "account": "ana"}),
+            ),
+            account(
+                2,
+                10,
+                json!({"kind": "switch", "platform": "vjudge", "account": "bob"}),
+            ),
+            account(
+                3,
+                20,
+                json!({"kind": "problem_opened", "platform": "vjudge",
+                "reference": "7A", "contest_related": "no"}),
+            ),
+            account(
+                4,
+                30,
+                json!({"kind": "message_opened", "platform": "vjudge"}),
+            ),
+            account(
+                5,
+                40,
+                json!({"kind": "problem_opened", "platform": "codeforces",
+                "reference": "7B"}),
+            ),
+            // An account name that is no plain handle is not kept.
+            account(
+                6,
+                50,
+                json!({"kind": "login", "platform": "vjudge", "account": "a b"}),
+            ),
+        ];
+        let seen = accounts(&events);
+        assert_eq!(switched(&seen), [JudgeKind::Vjudge]);
+        let rows = activity(&events, &[(JudgeKind::Codeforces, 7)]);
+        let related: Vec<_> = rows.iter().rev().map(|r| r.contest_related).collect();
+        // The stick said no; none said for the message; the Hub works the last one out.
+        assert_eq!(related, [Some(false), None, Some(true)]);
     }
 
     #[test]
