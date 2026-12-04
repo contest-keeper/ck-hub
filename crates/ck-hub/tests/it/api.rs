@@ -1406,6 +1406,10 @@ async fn every_answer_forbids_framing_and_outside_resources() {
         .oneshot(Request::get("/").body(Body::empty()).expect("request"))
         .await
         .expect("response");
+    assert_eq!(
+        response.headers()["strict-transport-security"],
+        "max-age=31536000"
+    );
     let policy = response.headers()["content-security-policy"]
         .to_str()
         .expect("text");

@@ -58,6 +58,20 @@ fn the_program_starts_without_a_database_and_answers() {
     }
 }
 
+/// The program says which release it is: the one release-please wrote, so a deployment can be checked.
+#[test]
+fn the_program_reports_the_released_version() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ck-hub"))
+        .arg("--version")
+        .output()
+        .expect("run the program");
+    let released = include_str!("../../../../version.txt").trim();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("ck-hub {released}")
+    );
+}
+
 /// The Azure key is read from the environment only. Without it the program must stop at once, say
 /// where the key belongs, and never print a key it was given.
 #[test]
