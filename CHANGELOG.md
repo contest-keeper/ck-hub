@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.4.0](https://github.com/contest-keeper/ck-hub/compare/v0.3.3...v0.4.0) (2026-12-04)
+
+
+### Features
+
+* accept webp wallpapers in contest profiles ([#189](https://github.com/contest-keeper/ck-hub/issues/189)) ([0093964](https://github.com/contest-keeper/ck-hub/commit/0093964f480678bea6494acecbce855c77666d16))
+* add a messages tab to the stick popup and show stick names ([#200](https://github.com/contest-keeper/ck-hub/issues/200)) ([eacaf6f](https://github.com/contest-keeper/ck-hub/commit/eacaf6f464fca2e8ed6af96213763df4d62d35df))
+* add messages view with a thread per stick ([#199](https://github.com/contest-keeper/ck-hub/issues/199)) ([b5e038c](https://github.com/contest-keeper/ck-hub/commit/b5e038ce19e9b71d6e85d75589e7a7b08daf0664))
+* add screenshot command and team name from the stick ([#196](https://github.com/contest-keeper/ck-hub/issues/196)) ([d7c541d](https://github.com/contest-keeper/ck-hub/commit/d7c541d2e35752dc01efb2a75b1c69d0031cf0ad))
+* close hub dialogs with one x and drop page descriptions ([#195](https://github.com/contest-keeper/ck-hub/issues/195)) ([a4d52c1](https://github.com/contest-keeper/ck-hub/commit/a4d52c16736a5f5278e13adcecb08587b84dd8ce))
+* give each contest a stick admin password ([#194](https://github.com/contest-keeper/ck-hub/issues/194)) ([e615564](https://github.com/contest-keeper/ck-hub/commit/e61556414a2f1ebda02630ce46dd83aa0bb4734f))
+* let owners change a member's role ([#184](https://github.com/contest-keeper/ck-hub/issues/184)) ([22a5b6f](https://github.com/contest-keeper/ck-hub/commit/22a5b6f1b2771b19c26a383c45ef3b75e1461e90))
+* link the privacy notice and the terms from the hub page ([#214](https://github.com/contest-keeper/ck-hub/issues/214)) ([982c3ba](https://github.com/contest-keeper/ck-hub/commit/982c3ba3ae7e9c8b9acb59fa1dfbc05479f68252))
+* list contests and recent activity on the overview ([#198](https://github.com/contest-keeper/ck-hub/issues/198)) ([5460f35](https://github.com/contest-keeper/ck-hub/commit/5460f35d36776b07b3ba952cce8846c3ce72a956))
+* manage allowed sites from the hub and flag lost reports ([#203](https://github.com/contest-keeper/ck-hub/issues/203)) ([13fbd75](https://github.com/contest-keeper/ck-hub/commit/13fbd751c4944bc67b8384a16319e13def58aea8))
+* polish hub design tokens, shell and pages ([31a55de](https://github.com/contest-keeper/ck-hub/commit/31a55de02b2efada2951732bb83368c1a7d89d82))
+* run batches of actions on sticks and control recording ([#202](https://github.com/contest-keeper/ck-hub/issues/202)) ([85aa383](https://github.com/contest-keeper/ck-hub/commit/85aa3831df4744a67cb8c68ef89aeca5f856f5ac))
+* send bilingual text and html mail and tell of a changed password ([#206](https://github.com/contest-keeper/ck-hub/issues/206)) ([26ecede](https://github.com/contest-keeper/ck-hub/commit/26ecede33941f539040b5875a6d56ac72c14afb7))
+* show captured submission ids and only signed-in people ([#192](https://github.com/contest-keeper/ck-hub/issues/192)) ([2ef4aa1](https://github.com/contest-keeper/ck-hub/commit/2ef4aa1bb851ac2eb9dd53ae77afa5250d118f28))
+* show round start and end and redesign contests and profiles ([#197](https://github.com/contest-keeper/ck-hub/issues/197)) ([26c57ca](https://github.com/contest-keeper/ck-hub/commit/26c57cafaa0575aaa81e175c71789c24d8b2fa75))
+* tell organizers when a stick's reports arrived late ([#188](https://github.com/contest-keeper/ck-hub/issues/188)) ([ce0bf18](https://github.com/contest-keeper/ck-hub/commit/ce0bf18f84b7ea5b0479fd835334e27ddb40c2fd))
+
+
+### Bug Fixes
+
+* bump ck-protocol to 0.8.0 ([#216](https://github.com/contest-keeper/ck-hub/issues/216)) ([98ece52](https://github.com/contest-keeper/ck-hub/commit/98ece5290eaa987ce71fb61d259b7c1a4afb4292))
+* count a late login from when it happened, not when it arrived ([#185](https://github.com/contest-keeper/ck-hub/issues/185)) ([3124e05](https://github.com/contest-keeper/ck-hub/commit/3124e05d60fa39b6588eca68de77b3b49bf12d55))
+* let a contest have at most one round ([#193](https://github.com/contest-keeper/ck-hub/issues/193)) ([f7aa934](https://github.com/contest-keeper/ck-hub/commit/f7aa934e8a716078c469f8b0579263754ebe0c60))
+* let nobody change their own role ([#191](https://github.com/contest-keeper/ck-hub/issues/191)) ([751a494](https://github.com/contest-keeper/ck-hub/commit/751a49488d7e38cfcf145346abd451c08059e931))
+* limit how much mail strangers can ask for ([#210](https://github.com/contest-keeper/ck-hub/issues/210)) ([d1303f6](https://github.com/contest-keeper/ck-hub/commit/d1303f638bd6c2cfa8235eaecb9507cfc12d50dd))
+* read a hidden vjudge contest from its public ranking ([#190](https://github.com/contest-keeper/ck-hub/issues/190)) ([f7c95f3](https://github.com/contest-keeper/ck-hub/commit/f7c95f3e22fb11480380fe835973b598161d83cb))
+* remove expired data every hour, not only when new data arrives ([#207](https://github.com/contest-keeper/ck-hub/issues/207)) ([3916aec](https://github.com/contest-keeper/ck-hub/commit/3916aec313e8497e2d3913ee0557a8313b629a7f))
+* report the released version ([#209](https://github.com/contest-keeper/ck-hub/issues/209)) ([8e87d7d](https://github.com/contest-keeper/ck-hub/commit/8e87d7d7f0e9a9cb384490cad699640a3b37ea72))
+* take events held through an outage for a day after the contest window ([#186](https://github.com/contest-keeper/ck-hub/issues/186)) ([0911d6e](https://github.com/contest-keeper/ck-hub/commit/0911d6e272ddd487da939288af5a2363eda48fbf))
+* tell browsers to use https only ([#211](https://github.com/contest-keeper/ck-hub/issues/211)) ([d277739](https://github.com/contest-keeper/ck-hub/commit/d277739efe1d427f60832dce58652333848fb6a9))
+
 ## [0.3.3](https://github.com/contest-keeper/ck-hub/compare/v0.3.2...v0.3.3) (2026-12-02)
 
 
