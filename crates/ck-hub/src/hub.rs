@@ -985,51 +985,87 @@ impl Hub {
             .unwrap_or_default();
         let marked = marked_of(&self.contests(organization)?, &contest);
         let seen = account_watch::accounts(&stored);
-        view.activity = account_watch::activity(&stored, &seen, &marked);
-        view.history = self.history_for(JudgeKind::Codeforces, &seen, &marked, now);
+        view.activity = account_watch::activity(&stored, &marked);
+        let contests = self.contests(organization)?;
+        let target = HistoryOf {
+            organization,
+            accounts: &seen,
+            marked: &marked,
+            now,
+        };
+        let rounds = |kind| rounds_of(&contests, kind);
+        (view.history, view.history_note) = self.history_for(
+            &target,
+            JudgeKind::Codeforces,
+            &rounds(JudgeKind::Codeforces),
+        );
         if let Some(vjudge) = view.vjudge.as_mut() {
-            vjudge.history = self.history_for(JudgeKind::Vjudge, &seen, &marked, now);
+            (vjudge.history, vjudge.history_note) =
+                self.history_for(&target, JudgeKind::Vjudge, &rounds(JudgeKind::Vjudge));
         }
         Ok(Some(view))
     }
 
     /// Everything the judge says each account of the stick submitted. A judge that cannot be asked
     /// leaves the list empty; the submissions view says why in its own note.
+    ///
+    /// What the judge lists is joined with what the watcher kept of the contests followed on this
+    /// judge, because a judge may not list a person's contest submissions (`VJudge` lists only
+    /// the ones outside any contest). The note says when some account's list could not be read.
     fn history_for(
         &self,
+        target: &HistoryOf,
         kind: JudgeKind,
-        accounts: &[account_watch::AccountView],
-        marked: &[(JudgeKind, u64)],
-        now: OffsetDateTime,
-    ) -> Vec<account_watch::HistoryRow> {
+        rounds: &[u64],
+    ) -> (Vec<account_watch::HistoryRow>, Option<String>) {
         let Some(judge) = self.judges.get(&kind) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
-        let mut found: Vec<_> = accounts
-            .iter()
-            .filter(|account| account.judge == kind)
-            .flat_map(|account| {
-                // Contest numbers are never this large, so the key cannot meet a contest's.
-                let key = (kind, u64::MAX, account.handle.to_lowercase());
-                let cached = self.judged.lock().ok().and_then(|cache| {
-                    let (at, rows) = cache.get(&key)?;
-                    (now - *at < Duration::seconds(60)).then(|| rows.clone())
-                });
-                let rows = cached.or_else(|| {
-                    let rows = judge
-                        .history_of(&account.handle)
-                        .inspect_err(|error| tracing::warn!(%error, "no history from the judge"))
-                        .ok()?;
-                    if let Ok(mut cache) = self.judged.lock() {
-                        cache.insert(key, (now, rows.clone()));
-                    }
-                    Some(rows)
-                });
-                account_watch::history(account, &rows.unwrap_or_default(), marked)
-            })
-            .collect();
+        let (mut found, mut failed) = (Vec::new(), 0);
+        for account in target.accounts.iter().filter(|a| a.judge == kind) {
+            // Contest numbers are never this large, so the key cannot meet a contest's.
+            let key = (kind, u64::MAX, account.handle.to_lowercase());
+            let cached = self.judged.lock().ok().and_then(|cache| {
+                let (at, rows) = cache.get(&key)?;
+                (target.now - *at < Duration::seconds(60)).then(|| rows.clone())
+            });
+            let fetched = cached.or_else(|| {
+                let rows = judge
+                    .history_of(&account.handle)
+                    .inspect_err(|error| tracing::warn!(%error, "no history from the judge"))
+                    .ok()?;
+                if let Ok(mut cache) = self.judged.lock() {
+                    cache.insert(key, (target.now, rows.clone()));
+                }
+                Some(rows)
+            });
+            let mut rows = fetched.unwrap_or_else(|| {
+                failed += 1;
+                Vec::new()
+            });
+            for round in rounds {
+                rows.extend(
+                    self.store
+                        .judge_submissions(target.organization, kind.key(), *round)
+                        .unwrap_or_default(),
+                );
+            }
+            // The same submission may come from both: the judge's id tells it.
+            let mut seen_ids = HashSet::new();
+            rows.retain(|row| {
+                row.submission_id
+                    .is_none_or(|id| seen_ids.insert((row.contest_id, id)))
+            });
+            found.extend(account_watch::history(account, &rows, target.marked));
+        }
         found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
-        found
+        let note = (failed > 0).then(|| {
+            format!(
+                "{} could not give the history of {failed} account(s): the list may be incomplete.",
+                kind.label()
+            )
+        });
+        (found, note)
     }
 
     fn submissions_for(
@@ -1500,6 +1536,24 @@ impl<'a> KeptJudge<'a> {
             })
             .sum()
     }
+}
+
+/// What a history is asked for: whose, in which organization, and what counts as the stick's own.
+struct HistoryOf<'a> {
+    organization: &'a str,
+    accounts: &'a [account_watch::AccountView],
+    marked: &'a [(JudgeKind, u64)],
+    now: OffsetDateTime,
+}
+
+/// Every round of the organization's contests that is on this judge.
+fn rounds_of(contests: &[Contest], kind: JudgeKind) -> Vec<u64> {
+    contests
+        .iter()
+        .flat_map(|contest| &contest.rounds)
+        .filter(|round| round.judge == kind)
+        .map(|round| round.round_id)
+        .collect()
 }
 
 /// The (judge, round) pairs of the contest a stick belongs to.
