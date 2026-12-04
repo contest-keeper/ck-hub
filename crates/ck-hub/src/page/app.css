@@ -504,6 +504,7 @@ a.card b { font-size: 24px; }
 .hub-signedout-tools { display: flex; justify-content: flex-end; padding: 8px 12px; }
 .hub-signedout-tools[hidden] { display: none; }
 .hub-narrow { max-width: 24rem; }
+.hub-legal { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem 1rem; font-size: .8rem; }
 .hub-split { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .hub-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .hub-pair { align-items: center; text-align: center; gap: 0.25rem; }
@@ -705,3 +706,4 @@ a.card b { font-size: 24px; }
 .msg-bubble small { display: block; color: var(--muted); }
 .msg-main textarea { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r); background: var(--field); color: inherit; font: inherit; box-shadow: inset 0 0 0 1px var(--ctl); }
 @media (max-width: 800px) { .msg-layout { grid-template-columns: 1fr; } }
+@media (min-width: 600px) { .ck-frame[data-rail="collapsed"] .ck-sidebar-footer .hub-legal { display: none; } }

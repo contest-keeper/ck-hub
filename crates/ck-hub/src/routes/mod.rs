@@ -335,8 +335,31 @@ async fn security_headers(mut response: Response) -> Response {
     response
 }
 
-async fn page() -> impl IntoResponse {
-    ([(CACHE_CONTROL, "no-store")], Html(PAGE))
+async fn page(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
+    let legal = legal_nav(hub.legal_url.as_deref());
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Html(PAGE.replace("<!--legal-links-->", &legal)),
+    )
+}
+
+/// The links to the privacy notice and the terms, or nothing while they are not published.
+fn legal_nav(base: Option<&str>) -> String {
+    let Some(base) = base else {
+        return String::new();
+    };
+    // `link_base` refuses quotes and angle brackets, which leaves `&` to escape.
+    let base = base.replace('&', "&amp;");
+    let link = |page: &str, label: &str| {
+        format!(
+            "<a class=\"ck-link\" href=\"{base}/{page}/\" target=\"_blank\" rel=\"noopener\">{label}</a>"
+        )
+    };
+    format!(
+        "<nav class=\"hub-legal\" aria-label=\"Legal\">{}{}</nav>",
+        link("privacy", "Privacy notice"),
+        link("terms", "Terms")
+    )
 }
 
 /// An address the Hub does not know. A person who opened a page gets a page; the API and every

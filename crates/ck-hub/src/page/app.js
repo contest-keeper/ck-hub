@@ -2671,6 +2671,9 @@ function drawMyInvitations(invitations) {
       await refresh();
     });
     row.appendChild(accept);
+    // Only there when the Hub has an address for the privacy notice and the terms.
+    const legal = document.querySelector(".hub-legal");
+    if (legal) row.appendChild(legal.cloneNode(true));
     box.appendChild(row);
   }
 }

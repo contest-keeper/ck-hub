@@ -127,8 +127,8 @@ struct ServeArgs {
     #[arg(long, env = "CK_PUBLIC_URL")]
     public_url: Option<String>,
     /// The address the privacy notice and the terms are published under, such as
-    /// <https://example.org/legal>: mail links to `/privacy/` and `/terms/` below it. Without it,
-    /// mail has no such links
+    /// <https://example.org/legal>: the page and mail link to `/privacy/` and `/terms/`
+    /// below it. Without it, there are no such links
     #[arg(long, env = "CK_LEGAL_URL")]
     legal_url: Option<String>,
     /// Where replies to the Hub's mail go; the mail's footer names it too. Empty for none
@@ -663,7 +663,9 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         .map(|url| link_base(url, true).map_err(|e| format!("--legal-url (or CK_LEGAL_URL): {e}")))
         .transpose()?;
     if mailer.is_some() && legal_url.is_none() {
-        tracing::warn!("mail has no links to a privacy notice and terms: set CK_LEGAL_URL");
+        tracing::warn!(
+            "the page and mail have no links to a privacy notice and terms: set CK_LEGAL_URL"
+        );
     }
     let reply_to = reply_to(&args.mail_reply_to)?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
