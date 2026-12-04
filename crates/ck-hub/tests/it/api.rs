@@ -1886,4 +1886,5 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("last.identity_required"));
     assert!(script.contains("stick.account_switched") && script.contains("data.activity"));
     assert!(script.contains("data.history"));
+    assert!(script.contains("stick.network_alerts"));
 }

@@ -700,6 +700,31 @@ function act(label, key, onClick, className) {
 // The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
 const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
 
+// Something odd the firewall caught, with the picture the stick took then. Stop recording sits beside it.
+function networkAlerts(stick) {
+  const box = el("div", "stack");
+  const alerts = stick.network_alerts || [];
+  if (!alerts.length) return box;
+  box.appendChild(el("h3", "", "Network alerts"));
+  const picture = (a) => {
+    if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
+    const img = el("img", "thumb");
+    img.src = "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(a.recording_id) + "/view";
+    img.alt = "Screen when " + a.what + " was flagged";
+    img.loading = "lazy";
+    return img;
+  };
+  box.appendChild(proofTable(["Time", "Host", "Picture"],
+    alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, picture(a)], "refused"])));
+  if (isAdmin() && stick.last?.recording_control === true && stick.last.recorder !== "off") {
+    const draft = draftOf(stick);
+    const stop = act("Stop recording", "alert-stop", () => void sendCommand(stick, draft, "stop_recording"));
+    stop.disabled = draft.busy || !stick.online;
+    box.appendChild(stop);
+  }
+  return box;
+}
+
 function commandPanel(stick) {
   const box = el("div", "stack");
   const name = teamName(stick) + " " + (stick.machine_number ?? "");
@@ -1109,6 +1134,7 @@ function detailPanel(stick) {
     // The firewall settings sit with the traffic they govern, and show even before any traffic is reported.
     panel = el("div", "stack");
     if (!isInactive(stick)) panel.appendChild(stickSites(stick));
+    panel.appendChild(networkAlerts(stick));
     panel.appendChild(networkPanel(stick));
   } else if (activeTab === "recordings") {
     panel = recordingPanel(stick);
