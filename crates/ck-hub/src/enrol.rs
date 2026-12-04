@@ -29,7 +29,7 @@ pub const MAX_FAILED_PER_MINUTE: u32 = 30;
 
 /// Codes made and used long ago are removed when a new one is made. Kept past [`MAX_LIFETIME_MINUTES`]
 /// so a live code is never pruned early.
-const KEEP_DAYS: i64 = 31;
+pub(crate) const KEEP_DAYS: i64 = 31;
 
 /// Time after the first claim in which the same proof recovers a lost acknowledgement.
 pub(crate) const CLAIM_RECOVERY: Duration = Duration::hours(1);

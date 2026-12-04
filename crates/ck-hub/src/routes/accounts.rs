@@ -1,7 +1,8 @@
 //! Sign-up, login, logout, password reset and the Keeper Forge connection.
 
 use crate::source::{
-    FORGE_WINDOW_SECONDS, LOGIN_WINDOW_SECONDS, MAX_FORGE_STARTS, MAX_LOGIN_FAILURES, Source,
+    ACCOUNT_WINDOW_SECONDS, FORGE_WINDOW_SECONDS, LOGIN_WINDOW_SECONDS, MAX_ACCOUNT_REQUESTS,
+    MAX_FORGE_STARTS, MAX_LOGIN_FAILURES, Source,
 };
 use axum::Extension;
 
@@ -129,10 +130,32 @@ pub(super) fn accepted_mail(text: &str) -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "status": text }))).into_response()
 }
 
+/// Counts a sign-up or reset request of `source`; false once it has had its share.
+fn may_ask_for_mail(hub: &Hub, source: &Source) -> bool {
+    hub.source_take(
+        "account-mail",
+        source,
+        MAX_ACCOUNT_REQUESTS,
+        ACCOUNT_WINDOW_SECONDS,
+    )
+}
+
+fn too_many_requests() -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({ "error": "Too many requests have been received from this address. Please try again in an hour." })),
+    )
+        .into_response()
+}
+
 pub(super) async fn sign_up(
     State(hub): State<Arc<Hub>>,
+    Extension(source): Extension<Source>,
     Json(body): Json<RegisterBody>,
 ) -> Response {
+    if !may_ask_for_mail(&hub, &source) {
+        return too_many_requests();
+    }
     let Ok(_permit) = HASHING.acquire().await else {
         return unavailable();
     };
@@ -161,8 +184,12 @@ pub(super) async fn verify_email(
 
 pub(super) async fn password_reset(
     State(hub): State<Arc<Hub>>,
+    Extension(source): Extension<Source>,
     Json(body): Json<EmailBody>,
 ) -> Response {
+    if !may_ask_for_mail(&hub, &source) {
+        return too_many_requests();
+    }
     match tokio::task::spawn_blocking(move || hub.request_password_reset(&body.email)).await {
         Ok(Ok(())) => accepted_mail("If an account exists for this address, a link has been sent."),
         Ok(Err(SignupError::MailNotSetUp)) => no_mail(),

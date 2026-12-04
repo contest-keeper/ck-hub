@@ -1406,6 +1406,10 @@ async fn every_answer_forbids_framing_and_outside_resources() {
         .oneshot(Request::get("/").body(Body::empty()).expect("request"))
         .await
         .expect("response");
+    assert_eq!(
+        response.headers()["strict-transport-security"],
+        "max-age=31536000"
+    );
     let policy = response.headers()["content-security-policy"]
         .to_str()
         .expect("text");
@@ -1832,5 +1836,33 @@ async fn the_menus_close_only_on_clicks_outside_the_classes_the_page_has() {
                 || html.contains(&format!(" {class}\"")),
             "the page has no element of class {class}"
         );
+    }
+}
+
+/// The page links to the privacy notice and the terms only once their address is set: before that
+/// the links would lead nowhere.
+#[tokio::test]
+async fn the_page_links_to_the_legal_texts_only_when_their_address_is_set() {
+    for (legal, count) in [(None, 0), (Some("https://www.example/legal/"), 2)] {
+        let mut hub = Hub::new(
+            Registry::empty(),
+            Arc::new(MemoryStore::default()),
+            None,
+            Box::new(OffsetDateTime::now_utc),
+        );
+        if let Some(legal) = legal {
+            hub = hub.with_legal_url(legal);
+        }
+        let response = router(Arc::new(hub))
+            .oneshot(Request::get("/").body(Body::empty()).expect("request"))
+            .await
+            .expect("answer");
+        let body = response.into_body().collect().await.expect("body");
+        let page = String::from_utf8(body.to_bytes().to_vec()).expect("text");
+        for slug in ["privacy", "terms"] {
+            let href = format!("href=\"https://www.example/legal/{slug}/\"");
+            assert_eq!(page.matches(&href).count(), count, "{slug}");
+        }
+        assert!(!page.contains("<!--legal-links-->"));
     }
 }
