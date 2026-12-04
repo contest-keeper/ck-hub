@@ -1973,3 +1973,30 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
     assert_eq!(seen["history"][2]["in_contest"], true);
     assert_eq!(seen["history_note"], serde_json::Value::Null);
 }
+
+#[tokio::test]
+async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
+    let setup = setup_with(Some(Arc::new(DownJudge)));
+    send_kind(
+        &setup.app,
+        1,
+        EventKind::Login,
+        serde_json::json!({"platform": "codeforces", "username": "ana"}),
+    )
+    .await;
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/sticks/stick-a/submissions")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(seen["history"].as_array().expect("history").len(), 0);
+    assert!(
+        seen["history_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("1 account")),
+        "{seen}"
+    );
+}
