@@ -23,7 +23,7 @@ pub const MAX_FAILED_LOGINS_ALL: u32 = 60;
 pub const ALL_LOCKOUT_SECONDS: i64 = 60;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
-/// Keys counted at once before a new source is no longer taken; far above what real use makes.
+/// Keys held at once before a new source is no longer remembered; far above what real use makes.
 const MAX_COUNTERS: usize = 20_000;
 /// Mails sent to one address in [`MAIL_WINDOW_SECONDS`], and to all addresses in
 /// [`MAIL_ALL_WINDOW_SECONDS`]. Over the limit nothing is sent, and nothing says so.
@@ -213,8 +213,7 @@ impl Accounts {
     }
 
     /// Counts one event for `key` when it is still under `max`, in one step so that parallel
-    /// callers cannot all pass the check before any of them counts. False when over the limit,
-    /// and for a new key when [`MAX_COUNTERS`] are held already.
+    /// callers cannot all pass the check before any of them counts. False when over the limit.
     pub(crate) fn count_if_under(
         &self,
         key: &str,
@@ -227,11 +226,14 @@ impl Accounts {
             return false;
         }
         // Stops a flood from many addresses from growing the map, and the sweep of it under the
-        // lock, without end. Only here: a failure that cannot be counted would lift a lockout.
-        if failures.len() >= MAX_COUNTERS && !failures.contains_key(key) {
+        // lock, without end. Such a source is let through uncounted rather than refused, so the
+        // flood cannot shut others out; the global caps still hold. Only source starts: a global
+        // cap or a failure that went uncounted would be lifted.
+        if key.starts_with("src-") && failures.len() >= MAX_COUNTERS && !failures.contains_key(key)
+        {
             failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
             if failures.len() >= MAX_COUNTERS {
-                return false;
+                return true;
             }
         }
         Self::record(&mut failures, key, now, window);
@@ -673,14 +675,23 @@ mod tests {
         let hub = hub(Arc::clone(&now));
         let at = *now.lock().expect("clock");
         for i in 0..MAX_COUNTERS {
-            assert!(hub.accounts.count_if_under(&i.to_string(), at, 3, 60));
+            assert!(
+                hub.accounts
+                    .count_if_under(&format!("src-x:{i}"), at, 1, 60)
+            );
         }
-        assert!(!hub.accounts.count_if_under("new", at, 3, 60));
-        assert!(hub.accounts.count_if_under("0", at, 3, 60));
+        // A new source is let through but not remembered; a known one keeps its limit.
+        assert!(hub.accounts.count_if_under("src-x:new", at, 1, 60));
+        assert_eq!(remembered(&hub), MAX_COUNTERS);
+        assert!(!hub.accounts.count_if_under("src-x:0", at, 1, 60));
+        // Global caps and failures are counted all the same.
+        assert!(hub.accounts.count_if_under("pair-start:*", at, 1, 60));
+        assert!(!hub.accounts.count_if_under("pair-start:*", at, 1, 60));
         hub.accounts.count("failure", at, 60);
-        assert_eq!(remembered(&hub), MAX_COUNTERS + 1);
+        assert_eq!(remembered(&hub), MAX_COUNTERS + 2);
         let later = at + Duration::seconds(61);
-        assert!(hub.accounts.count_if_under("new", later, 3, 60));
+        assert!(hub.accounts.count_if_under("src-x:new", later, 1, 60));
+        assert_eq!(remembered(&hub), 1);
     }
 
     #[test]
