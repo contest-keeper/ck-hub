@@ -56,6 +56,8 @@ fn a_mail_is_posted_signed_with_the_key_and_the_right_fields() {
             to: "ana@example.org".into(),
             subject: "Confirm".into(),
             body: "Open the link.".into(),
+            html: "<p>Open the link.</p>".into(),
+            reply_to: Some("support@example.org".into()),
         })
         .expect("queued");
 
@@ -100,6 +102,9 @@ fn a_mail_is_posted_signed_with_the_key_and_the_right_fields() {
     assert_eq!(json["recipients"]["to"][0]["address"], "ana@example.org");
     assert_eq!(json["content"]["subject"], "Confirm");
     assert_eq!(json["content"]["plainText"], "Open the link.");
+    assert_eq!(json["content"]["html"], "<p>Open the link.</p>");
+    assert_eq!(json["userEngagementTrackingDisabled"], true);
+    assert_eq!(json["replyTo"][0]["address"], "support@example.org");
 }
 
 #[test]
@@ -131,6 +136,8 @@ fn an_unreachable_azure_does_not_fail_or_slow_the_caller() {
             to: "ana@example.org".into(),
             subject: "Hello".into(),
             body: "Text".into(),
+            html: "<p>Text</p>".into(),
+            reply_to: None,
         })
         .expect("queued");
     assert!(started.elapsed() < Duration::from_secs(1));

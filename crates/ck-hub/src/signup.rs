@@ -4,7 +4,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::accounts::{MIN_PASSWORD_LENGTH, hash, token_hash, unavailable, valid_email};
 use crate::hub::Hub;
-use crate::mail::Mail;
+use crate::letters::{self, Letter};
 use crate::store::{NewUser, StoreError, TokenPurpose, User};
 
 pub const VERIFY_LIFETIME_HOURS: i64 = 24;
@@ -28,34 +28,6 @@ pub enum TokenError {
     PasswordTooShort,
     Unavailable,
 }
-
-/// What differs between the two mails that carry a token.
-struct Letter {
-    purpose: TokenPurpose,
-    lifetime: Duration,
-    subject: &'static str,
-    text: &'static str,
-    /// The word before `=` in the link: the page reads it from the address.
-    marker: &'static str,
-}
-
-const VERIFY: Letter = Letter {
-    purpose: TokenPurpose::Verify,
-    lifetime: Duration::hours(VERIFY_LIFETIME_HOURS),
-    subject: "Confirm your Keeper Hub email",
-    text: "Please open this link to confirm your email address. It can be used once and is valid for one day.",
-    marker: "verify",
-};
-
-const RESET: Letter = Letter {
-    purpose: TokenPurpose::Reset,
-    lifetime: Duration::minutes(RESET_LIFETIME_MINUTES),
-    subject: "Reset your Keeper Hub password",
-    text: "Please open this link to choose a new password. It can be used once and is valid for \
-           one hour. If you did not request it, you may ignore this email; no changes will be \
-           made.",
-    marker: "reset",
-};
 
 fn store_failed(error: &StoreError) {
     unavailable(error);
@@ -111,7 +83,7 @@ impl Hub {
             },
         };
         if user.email_verified_at.is_none() {
-            self.mail_token(&user, &VERIFY, now)
+            self.mail_token(&user, TokenPurpose::Verify, now)
         } else {
             self.mail_notice(&user, now);
             Ok(())
@@ -151,7 +123,7 @@ impl Hub {
             SignupError::Unavailable
         })?;
         match user {
-            Some(user) => self.mail_token(&user, &RESET, (self.clock)()),
+            Some(user) => self.mail_token(&user, TokenPurpose::Reset, (self.clock)()),
             None => Ok(()),
         }
     }
@@ -183,7 +155,15 @@ impl Hub {
         self.store
             .set_password_hash(&user_id, &password_hash)
             .map_err(failed)?;
-        self.store.delete_sessions_of(&user_id).map_err(failed)?;
+        // Sessions end first; the notice goes out even when that fails, and is not counted against
+        // the mail limit, so a reset someone else made does not go unnoticed.
+        let ended = self.store.delete_sessions_of(&user_id);
+        if self.mailer.is_some()
+            && let Ok(Some(user)) = self.store.user(&user_id)
+        {
+            self.send(&user.email, &Letter::PasswordChanged { at: now });
+        }
+        ended.map_err(failed)?;
         self.store
             .mark_email_verified(&user_id, now)
             .map_err(failed)?;
@@ -193,31 +173,18 @@ impl Hub {
         Ok(())
     }
 
-    pub(crate) fn base_url(&self) -> &str {
-        self.mailer.as_ref().map_or("", |(_, base)| base.as_str())
-    }
-
     /// For someone who tried to sign up with an address that already has an account.
     fn mail_notice(&self, user: &User, now: OffsetDateTime) {
         if !self.accounts.mail_allowed(&user.email, now) {
             return;
         }
-        self.send(Mail {
-            to: user.email.clone(),
-            subject: "You already have a Keeper Hub account".to_owned(),
-            body: format!(
-                "Someone, possibly you, tried to sign up with this address. An account already \
-                 exists: please log in at {}/. If you have forgotten your password, select \
-                 \"Forgot password\" there. If this was not you, you may ignore this email.",
-                self.base_url()
-            ),
-        });
+        self.send(&user.email, &Letter::AlreadyRegistered);
     }
 
     fn mail_token(
         &self,
         user: &User,
-        letter: &Letter,
+        purpose: TokenPurpose,
         now: OffsetDateTime,
     ) -> Result<(), SignupError> {
         // Over the limit nothing is sent and nothing says so.
@@ -226,35 +193,37 @@ impl Hub {
         }
         let token = ck_crypto::generate_stick_token();
         let token = token.expose();
+        let (lifetime, letter) = match purpose {
+            TokenPurpose::Verify => (
+                Duration::hours(VERIFY_LIFETIME_HOURS),
+                Letter::Verify { token },
+            ),
+            TokenPurpose::Reset => (
+                Duration::minutes(RESET_LIFETIME_MINUTES),
+                Letter::Reset { token },
+            ),
+        };
         self.store
-            .put_email_token(
-                &token_hash(token),
-                &user.id,
-                letter.purpose,
-                now + letter.lifetime,
-            )
+            .put_email_token(&token_hash(token), &user.id, purpose, now + lifetime)
             .map_err(|error| {
                 store_failed(&error);
                 SignupError::Unavailable
             })?;
-        self.send(Mail {
-            to: user.email.clone(),
-            subject: letter.subject.to_owned(),
-            body: format!(
-                "{}\n\n{}/#{}={token}\n",
-                letter.text,
-                self.base_url(),
-                letter.marker
-            ),
-        });
+        self.send(&user.email, &letter);
         Ok(())
     }
 
     /// A mail that cannot be sent is logged, not reported to the caller: the answer must not
     /// depend on it.
-    pub(crate) fn send(&self, mail: Mail) {
-        if let Some((mailer, _)) = &self.mailer
-            && let Err(error) = mailer.send(mail)
+    pub(crate) fn send(&self, to: &str, letter: &Letter) {
+        if let Some((mailer, hub)) = &self.mailer
+            && let Err(error) = mailer.send(letters::write(
+                letter,
+                to,
+                hub,
+                self.legal_url.as_deref(),
+                self.support.as_deref(),
+            ))
         {
             tracing::error!("cannot send mail: {error}");
         }

@@ -4,7 +4,7 @@ use time::Duration;
 
 use crate::accounts::{AccessError, Account, token_hash, unavailable, valid_email, valid_slug};
 use crate::hub::Hub;
-use crate::mail::Mail;
+use crate::letters::Letter;
 use crate::store::{
     Invitation, Member, Membership, Organization, Removal, Role, RoleChange, StoreError,
 };
@@ -122,16 +122,13 @@ impl Hub {
             return Ok(());
         }
         if is_member {
-            self.send(Mail {
-                to: email.to_owned(),
-                subject: format!("You are already in {}", access.organization.name),
-                body: format!(
-                    "Someone invited this address to {} on Keeper Hub, but it is already a \
-                     member. Please log in at {}/.",
-                    access.organization.name,
-                    self.base_url()
-                ),
-            });
+            self.send(
+                email,
+                &Letter::AlreadyMember {
+                    organization: &access.organization.name,
+                    inviter: &access.account.email,
+                },
+            );
             return Ok(());
         }
         self.store
@@ -151,20 +148,15 @@ impl Hub {
             .map_err(store_failed)?;
         let what = format!("invited {email} as {}", role.as_str());
         self.note(&access.organization.id, &access.account.email, what, None);
-        self.send(Mail {
-            to: email.to_owned(),
-            subject: format!("Join {} on Keeper Hub", access.organization.name),
-            body: format!(
-                "{} invited you to {} on Keeper Hub as {}. Open the link while logged in with \
-                 this address (make an account first if you have none). It works once, for {} \
-                 days.\n\n{}/#invite={token}\n",
-                access.account.email,
-                access.organization.name,
-                role.as_str(),
-                INVITATION_LIFETIME_DAYS,
-                self.base_url()
-            ),
-        });
+        self.send(
+            email,
+            &Letter::Invitation {
+                organization: &access.organization.name,
+                inviter: Some(&access.account.email),
+                role,
+                token,
+            },
+        );
         Ok(())
     }
 
@@ -493,18 +485,15 @@ impl Hub {
             )
             .map_err(store_failed)?;
         // Staff are trusted, so this mail is not counted against the per-address limit.
-        self.send(Mail {
-            to: owner_email.to_owned(),
-            subject: format!("Join {} on Keeper Hub", organization.name),
-            body: format!(
-                "You have been invited to be the owner of {} on Keeper Hub. Please open the link \
-                 while logged in with this address (create an account first if you do not have \
-                 one). The link can be used once and is valid for {} days.\n\n{}/#invite={token}\n",
-                organization.name,
-                INVITATION_LIFETIME_DAYS,
-                self.base_url()
-            ),
-        });
+        self.send(
+            owner_email,
+            &Letter::Invitation {
+                organization: &organization.name,
+                inviter: None,
+                role: Role::Owner,
+                token,
+            },
+        );
         Ok(organization)
     }
 
