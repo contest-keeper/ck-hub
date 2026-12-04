@@ -4,6 +4,7 @@
 mod accounts;
 mod acs_mail;
 mod activity;
+mod batch;
 mod codeforces;
 mod commands;
 mod contest;
@@ -22,8 +23,10 @@ mod inbox;
 mod ingress;
 mod invite;
 mod judge;
+mod letters;
 mod mail;
 mod matcher;
+mod messages;
 mod network;
 mod profiles;
 mod recordings;
@@ -34,6 +37,7 @@ mod routes;
 mod secrets;
 mod signing;
 mod signup;
+mod sites;
 mod source;
 mod status;
 mod store;
@@ -78,15 +82,17 @@ pub use inbox::Inbox;
 pub use ingress::{Ingress, ingress_router};
 pub use invite::{AcceptError, INVITATION_LIFETIME_DAYS, InviteError, MemberError, StaffError};
 pub use judge::{EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
+pub use letters::link_base;
 pub use mail::{ConsoleMailer, Mail, MailError, Mailer, MemoryMailer, token_after};
 pub use matcher::{Verdict, match_submissions};
+pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
 pub use profiles::{
     MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
 };
 pub use recordings::{
     ABANDONED_DAYS, AzureBlobs, BlobError, Blobs, CHUNK_BYTES, DEFAULT_RETENTION_DAYS, Kind,
-    MAX_CHUNKS_PER_MINUTE, MAX_FILE_BYTES, MAX_RETENTION_DAYS, MAX_STICK_BYTES, MemoryBlobs,
-    Recording, RecordingError, RecordingView, UploadStatus, block_id,
+    MAX_CHUNKS_PER_MINUTE, MAX_FILE_BYTES, MAX_RETENTION_DAYS, MAX_SNAPSHOT_BYTES, MAX_STICK_BYTES,
+    MemoryBlobs, Recording, RecordingError, RecordingView, UploadStatus, block_id,
 };
 pub use register::{NewStick, RegisterError, Registered, register_sticks};
 pub use registry::{Registry, RegistryError};
@@ -98,9 +104,10 @@ pub use signup::{
     RESET_LIFETIME_MINUTES, SignupError, TokenError, UNVERIFIED_LIFETIME_HOURS,
     VERIFY_LIFETIME_HOURS,
 };
+pub use sites::{SiteChangeError, SiteLists, SiteScope};
 pub use store::{
     BootSpan, Contest, Hardware, Invitation, Member, Membership, MemoryStore, NewProfile, NewUser,
-    Organization, Profile, ProfileSummary, Removal, Role, Round, SeenHeartbeat, Stick,
+    Organization, Profile, ProfileSummary, Removal, Role, RoleChange, Round, SeenHeartbeat, Stick,
     StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};

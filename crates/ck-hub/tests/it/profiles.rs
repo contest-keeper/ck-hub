@@ -12,6 +12,16 @@ use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of a picture";
+/// A whole 1x1 lossless WEBP picture.
+const WEBP: &[u8] =
+    b"RIFF\x1a\0\0\0WEBPVP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0f\x44\x44\xff\x03";
+/// The same picture in the extended format, after an odd-sized colour profile and an empty
+/// unknown chunk.
+const WEBP_EXTENDED: &[u8] =
+    b"RIFF\x3e\0\0\0WEBPVP8X\x0a\0\0\0 \0\0\0\0\0\0\0\0\0ICCP\x01\0\0\0x\0cust\0\0\0\0VP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0fDD\xff\x03";
+/// A 1x1 animation of two frames.
+const WEBP_ANIMATED: &[u8] =
+    b"RIFF\x84\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANIM\x06\0\0\0\0\0\0\0\0\0ANMF\x26\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x02VP8L\x0e\0\0\0\x2f\0\0\0\0\x07\x10\x11\xfd\x0fDD\xff\x03ANMF\x2a\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0VP8L\x11\0\0\0\x2f\0\0\0\0\x07\xd0\xff\xfe\xf7\xbf\xff\x81\x88\xe8\x7f\0\0";
 
 struct Setup {
     app: Router,
@@ -292,7 +302,7 @@ async fn it_needs_a_session_and_the_admin_role() {
 }
 
 #[tokio::test]
-async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
+async fn wallpaper_names_must_be_plain_picture_names() {
     let s = setup().await;
     for name in [
         "../wall.png",
@@ -310,9 +320,11 @@ async fn wallpaper_names_must_be_plain_png_or_jpeg_names() {
         let answer = put(&s, &s.ana, "p-1", profile("x", picture(name, PNG))).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name:?}");
     }
-    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg"] {
+    for name in ["wall.png", "WALL.PNG", "a b.jpeg", "x.jpg", "x.webp"] {
         let bytes: &[u8] = if name.ends_with("png") || name.ends_with("PNG") {
             PNG
+        } else if name.ends_with("webp") {
+            WEBP
         } else {
             b"\xff\xd8\xffdata"
         };
@@ -336,6 +348,43 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
     )
     .await;
     assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    // A RIFF file that is not a WEBP picture, such as a sound.
+    let sound = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.webp", b"RIFF\x04\0\0\0WAVEdata")),
+    )
+    .await;
+    assert_eq!(sound.status, StatusCode::BAD_REQUEST);
+    // A WEBP file that was cut short.
+    let cut = put(
+        &s,
+        &s.ana,
+        "p-1",
+        profile("x", picture("wall.webp", b"RIFF\xff\0\0\0WEBPVP8Ldata")),
+    )
+    .await;
+    assert_eq!(cut.status, StatusCode::BAD_REQUEST);
+    for bytes in [WEBP_EXTENDED, WEBP_ANIMATED] {
+        let whole = put(&s, &s.ana, "p-2", profile("x", picture("wall.webp", bytes))).await;
+        assert_eq!(whole.status, StatusCode::NO_CONTENT, "{bytes:?}");
+    }
+    // No picture chunk, an empty one, or one that runs past the declared length.
+    for bytes in [
+        &b"RIFF\x10\0\0\0WEBPVP8Q\x04\0\0\0data"[..],
+        b"RIFF\x0c\0\0\0WEBPVP8L\0\0\0\0",
+        b"RIFF\x10\0\0\0WEBPVP8L\x05\0\0\0data",
+        // A picture of odd length without its padding byte.
+        b"RIFF\x11\0\0\0WEBPVP8L\x05\0\0\0data!",
+        // An extended header with no picture after it.
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        // An animation frame with its 16-byte header and no picture.
+        b"RIFF\x2e\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANMF\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    ] {
+        let bad = put(&s, &s.ana, "p-1", profile("x", picture("wall.webp", bytes))).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    }
     let broken = put(
         &s,
         &s.ana,
@@ -466,12 +515,11 @@ async fn without_a_key_the_hub_keeps_no_wifi_password() {
 #[tokio::test]
 async fn contests_are_kept_per_organization_and_only_admins_change_them() {
     let s = setup().await;
-    let rounds =
-        json!([{ "judge": "codeforces", "round_id": 1234 }, { "judge": "vjudge", "round_id": 9 }]);
+    let rounds = json!([{ "judge": "codeforces", "round_id": 1234 }]);
     let url = "/api/v1/orgs/one/contests/RCPC%202026";
     let body = json!({ "default_profile_id": "p-1", "rounds": rounds });
 
-    // A profile that does not exist is refused; so are repeats and an unknown judge.
+    // A profile that does not exist is refused; so are a second round and an unknown judge.
     let put_as = |cookie: &str, body: Value| {
         let cookie = cookie.to_owned();
         let app = s.app.clone();
@@ -482,8 +530,9 @@ async fn contests_are_kept_per_organization_and_only_admins_change_them() {
         StatusCode::BAD_REQUEST
     );
     put(&s, &s.ana, "p-1", profile("RCPC", Value::Null)).await;
-    let twice = json!({ "default_profile_id": null, "rounds": [rounds[0], rounds[0]] });
-    assert_eq!(put_as(&s.ana, twice).await.status, StatusCode::BAD_REQUEST);
+    let two = json!({ "default_profile_id": null,
+        "rounds": [rounds[0], { "judge": "vjudge", "round_id": 9 }] });
+    assert_eq!(put_as(&s.ana, two).await.status, StatusCode::BAD_REQUEST);
     let unknown =
         json!({ "default_profile_id": null, "rounds": [{ "judge": "atcoder", "round_id": 1 }] });
     assert_eq!(
@@ -514,6 +563,27 @@ async fn contests_are_kept_per_organization_and_only_admins_change_them() {
     let forge = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
     assert_eq!(forge.json()[0]["default_for"], json!(["RCPC 2026"]));
     assert_eq!(listed.json()[0]["rounds"], rounds);
+    assert!(listed.json()[0].get("admin_password").is_none(), "viewers");
+    let mut passwords = Vec::new();
+    for _ in 0..2 {
+        let admins = send(
+            &s.app,
+            "GET",
+            "/api/v1/orgs/one/contests",
+            Some(&s.ana),
+            None,
+        )
+        .await;
+        passwords.push(admins.json()[0]["admin_password"].clone());
+    }
+    let password = passwords[0].as_str().expect("a password");
+    assert_eq!(password.len(), 8);
+    assert!(
+        password
+            .chars()
+            .all(|c| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(c))
+    );
+    assert_eq!(passwords[0], passwords[1], "it stays");
     let other = send(
         &s.app,
         "GET",

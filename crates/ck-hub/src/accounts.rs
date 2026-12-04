@@ -23,12 +23,20 @@ pub const MAX_FAILED_LOGINS_ALL: u32 = 60;
 pub const ALL_LOCKOUT_SECONDS: i64 = 60;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
+/// Keys held at once before a new source is no longer remembered; far above what real use makes.
+const MAX_COUNTERS: usize = 20_000;
+/// How many times the allowance of one source all sources that are not remembered share.
+const SHARED_ALLOWANCES: u32 = 10;
 /// Mails sent to one address in [`MAIL_WINDOW_SECONDS`], and to all addresses in
 /// [`MAIL_ALL_WINDOW_SECONDS`]. Over the limit nothing is sent, and nothing says so.
 pub const MAX_MAILS_PER_ADDRESS: u32 = 3;
 pub const MAIL_WINDOW_SECONDS: i64 = 300;
 pub const MAX_MAILS_ALL: u32 = 120;
 pub const MAIL_ALL_WINDOW_SECONDS: i64 = 60;
+/// Mails sent to all addresses in a day. Each one is paid for, and the per-minute limit alone allows
+/// 170 000 a day. Counted in memory, so a restart starts the day again.
+pub const MAX_MAILS_PER_DAY: u32 = 500;
+const MAIL_DAY_SECONDS: i64 = 24 * 3600;
 
 /// How much work hashing a password takes. The default is the minimum OWASP recommends for
 /// Argon2id; a slower machine can afford more.
@@ -216,10 +224,24 @@ impl Accounts {
         window: i64,
     ) -> bool {
         let mut failures = self.failures.lock().expect("failures lock");
-        if Self::over(&failures, key, now, max, window) {
+        let (mut key, mut max) = (key.to_owned(), max);
+        // Stops a flood from many addresses from growing the map, and the sweep of it under the
+        // lock, without end. New sources then share one count for each kind of request: still
+        // limited, and one kind cannot use up another's. Only source starts: a global cap and a
+        // failure keep their own count.
+        if key.starts_with("src-") && failures.len() >= MAX_COUNTERS && !failures.contains_key(&key)
+        {
+            failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
+            if failures.len() >= MAX_COUNTERS {
+                let kind = key.split(':').next().unwrap_or_default();
+                key = format!("full-{kind}");
+                max = max.saturating_mul(SHARED_ALLOWANCES);
+            }
+        }
+        if Self::over(&failures, &key, now, max, window) {
             return false;
         }
-        Self::record(&mut failures, key, now, window);
+        Self::record(&mut failures, &key, now, window);
         true
     }
 
@@ -230,16 +252,36 @@ impl Accounts {
 
     /// Whether one more mail may go to `email`. Counts the mail when it may.
     pub(crate) fn mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
-        let key = format!("mail:{}", email.to_lowercase());
-        if self.blocked(&key, now, MAX_MAILS_PER_ADDRESS, MAIL_WINDOW_SECONDS)
-            || self.blocked("mail:*", now, MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS)
+        let address = format!("mail:{}", email.to_lowercase());
+        let day = ("mail:day", MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS);
+        let limits = [
+            (address.as_str(), MAX_MAILS_PER_ADDRESS, MAIL_WINDOW_SECONDS),
+            ("mail:*", MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS),
+            day,
+        ];
+        // One lock for the checks and the counts, so parallel callers cannot all take the last mail.
+        let mut failures = self.failures.lock().expect("failures lock");
+        if limits
+            .iter()
+            .any(|&(key, max, window)| Self::over(&failures, key, now, max, window))
         {
             return false;
         }
-        self.fail(&key, now, MAIL_WINDOW_SECONDS);
-        self.fail("mail:*", now, MAIL_ALL_WINDOW_SECONDS);
+        for (key, _, window) in limits {
+            Self::record(&mut failures, key, now, window);
+        }
+        // Said once, as the last mail goes: the refusals after it are silent on purpose.
+        if Self::over(&failures, day.0, now, day.1, day.2) {
+            tracing::error!("the daily mail limit is used up: no more mail is sent for a day");
+        }
         true
     }
+}
+
+/// The counter of failed logins of one email. Prefixed so that no text typed as an email can name
+/// another counter, such as the daily mail count or the limit of a source.
+pub(crate) fn login_key(email: &str) -> String {
+    format!("login:{}", email.to_lowercase())
 }
 
 pub(crate) fn hash(cost: PasswordCost, password: &str) -> Result<String, String> {
@@ -287,7 +329,7 @@ impl Hub {
         let now = (self.clock)();
         // No account has a longer email, so such a text is only counted with all the others: it
         // must not make the Hub remember text of any size a stranger sends.
-        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| email.to_lowercase());
+        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| login_key(email));
         let accounts = &self.accounts;
         // A locked email or a flood of guesses is refused before any hashing is done.
         if key
@@ -615,6 +657,89 @@ mod tests {
             2,
             "the long count is kept for its whole window"
         );
+    }
+
+    #[test]
+    fn a_login_name_cannot_touch_another_counter() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        for i in 0..MAX_MAILS_PER_DAY {
+            let at = *now.lock().expect("clock");
+            assert!(hub.accounts.mail_allowed(&format!("p{i}@example.org"), at));
+            *now.lock().expect("clock") += Duration::seconds(1);
+        }
+        *now.lock().expect("clock") += Duration::seconds(NAME_LOCKOUT_SECONDS);
+        assert!(hub.login("mail:day", "wrong").is_err());
+        let at = *now.lock().expect("clock");
+        assert!(!hub.accounts.mail_allowed("late@example.org", at));
+    }
+
+    #[test]
+    fn a_flood_of_new_sources_stops_growing_the_counters() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.lock().expect("clock");
+        for i in 0..MAX_COUNTERS {
+            assert!(
+                hub.accounts
+                    .count_if_under(&format!("src-x:{i}"), at, 1, 60)
+            );
+        }
+        // New sources are not remembered and share one allowance; a known one keeps its own.
+        for i in 0..SHARED_ALLOWANCES {
+            assert!(
+                hub.accounts
+                    .count_if_under(&format!("src-x:new{i}"), at, 1, 60)
+            );
+        }
+        assert!(!hub.accounts.count_if_under("src-x:more", at, 1, 60));
+        assert!(hub.accounts.count_if_under("src-y:more", at, 1, 60));
+        assert_eq!(remembered(&hub), MAX_COUNTERS + 2);
+        assert!(!hub.accounts.count_if_under("src-x:0", at, 1, 60));
+        // Global caps and failures are counted all the same.
+        assert!(hub.accounts.count_if_under("pair-start:*", at, 1, 60));
+        assert!(!hub.accounts.count_if_under("pair-start:*", at, 1, 60));
+        hub.accounts.count("failure", at, 60);
+        assert_eq!(remembered(&hub), MAX_COUNTERS + 4);
+        let later = at + Duration::seconds(61);
+        assert!(hub.accounts.count_if_under("src-x:new", later, 1, 60));
+        assert_eq!(remembered(&hub), 1);
+    }
+
+    #[test]
+    fn a_day_of_mail_has_a_ceiling() {
+        let start = OffsetDateTime::now_utc();
+        let hub = hub(Arc::new(Mutex::new(start)));
+        // A hundred a minute stays under the limit per minute.
+        let at = |i: u32| start + Duration::seconds(i64::from(i / 100) * 61);
+        for i in 0..MAX_MAILS_PER_DAY - 1 {
+            assert!(
+                hub.accounts
+                    .mail_allowed(&format!("p{i}@example.org"), at(i))
+            );
+        }
+        let later = at(MAX_MAILS_PER_DAY) + Duration::seconds(61);
+        // Many ask for the last mail of the day at once; one gets it.
+        let taken = std::thread::scope(|scope| {
+            let asking: Vec<_> = (0..16)
+                .map(|i| {
+                    let hub = &hub;
+                    scope.spawn(move || {
+                        hub.accounts
+                            .mail_allowed(&format!("last{i}@example.org"), later)
+                    })
+                })
+                .collect();
+            asking
+                .into_iter()
+                .map(|one| one.join().expect("a thread"))
+                .filter(|&allowed| allowed)
+                .count()
+        });
+        assert_eq!(taken, 1);
+        assert!(!hub.accounts.mail_allowed("late@example.org", later));
+        let next_day = start + Duration::seconds(MAIL_DAY_SECONDS);
+        assert!(hub.accounts.mail_allowed("late@example.org", next_day));
     }
 
     #[test]

@@ -76,7 +76,7 @@ fn clean_code(text: &str) -> String {
         .collect()
 }
 
-fn new_code() -> String {
+pub(crate) fn new_code() -> String {
     // 32 random bytes, hashed, give bytes that are uniform; 8 of them make the code.
     let hex = ck_crypto::sha256_hex(ck_crypto::generate_stick_token().expose().as_bytes());
     (0..8)

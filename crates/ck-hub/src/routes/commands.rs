@@ -1,5 +1,6 @@
 //! Commands an organizer queues for a stick and the stick acknowledges.
 
+use crate::batch::Targets;
 use crate::commands::action_type;
 
 use super::{
@@ -123,6 +124,181 @@ pub(super) async fn queue_command(
             refuse(StatusCode::TOO_MANY_REQUESTS, error.to_string())
         }
         Ok(Err(CommandError::Store(error))) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+pub(super) async fn thread_of(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    match tokio::task::spawn_blocking(move || hub.thread_of_stick(&access.organization.id, &id))
+        .await
+    {
+        Ok(Ok(Some(list))) => Json(list).into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The stick was not found." })),
+        )
+            .into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct NewMessageBody {
+    text: String,
+    stick_ids: Vec<String>,
+}
+
+pub(super) async fn send_messages_in(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let refuse =
+        |status: StatusCode, why: String| (status, Json(json!({ "error": why }))).into_response();
+    let body: NewMessageBody = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(error) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                format!("The message could not be read: {error}"),
+            );
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let sent = hub.send_message(
+            &access.organization.id,
+            &access.account,
+            &body.stick_ids,
+            &body.text,
+        )?;
+        // How many, never the text: a message does not belong in the log.
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            format!("sent a message to {} sticks", sent.sent),
+            None,
+        );
+        Ok(sent)
+    })
+    .await;
+    match result {
+        Ok(Ok(sent)) => Json(sent).into_response(),
+        Ok(Err(CommandError::BadRequest(why))) => refuse(StatusCode::BAD_REQUEST, why),
+        Ok(Err(error @ CommandError::RateLimited)) => {
+            refuse(StatusCode::TOO_MANY_REQUESTS, error.to_string())
+        }
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewBatchBody {
+    /// Every stick of this contest that can take the actions. Not with `stick_ids`.
+    #[serde(default)]
+    contest: Option<String>,
+    #[serde(default)]
+    stick_ids: Vec<String>,
+    actions: Vec<ck_protocol::Action>,
+    /// The number of sticks the caller saw; required when an action ends something.
+    #[serde(default)]
+    confirm: Option<usize>,
+    #[serde(default)]
+    lifetime_seconds: Option<i64>,
+}
+
+pub(super) async fn send_batch_in(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let refuse =
+        |status: StatusCode, why: String| (status, Json(json!({ "error": why }))).into_response();
+    let body: NewBatchBody = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(error) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                format!("The batch could not be read: {error}"),
+            );
+        }
+    };
+    let targets = match (body.contest, body.stick_ids.is_empty()) {
+        (Some(name), true) if !name.trim().is_empty() => Targets::Contest(name),
+        (None, false) => Targets::Sticks(body.stick_ids),
+        _ => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "Choose a contest or some sticks, not both.".to_owned(),
+            );
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let batch = hub.run_batch(
+            &access.organization.id,
+            &access.account,
+            &targets,
+            &body.actions,
+            body.confirm,
+            body.lifetime_seconds,
+        )?;
+        // Counts and kinds only: the text of a message does not belong in the log.
+        let kinds: Vec<String> = body
+            .actions
+            .iter()
+            .map(|a| action_type(a).replace('_', " "))
+            .collect();
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            format!(
+                "sent a batch ({}) to {} sticks: {} queued, {} skipped",
+                kinds.join(", "),
+                batch.targets,
+                batch.queued,
+                batch.skipped
+            ),
+            None,
+        );
+        Ok(batch)
+    })
+    .await;
+    match result {
+        Ok(Ok(batch)) => Json(batch).into_response(),
+        Ok(Err(CommandError::BadRequest(why))) => refuse(StatusCode::BAD_REQUEST, why),
+        Ok(Err(error @ CommandError::RateLimited)) => {
+            refuse(StatusCode::TOO_MANY_REQUESTS, error.to_string())
+        }
+        Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
         }

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, Store, TokenPurpose,
+    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, RoleChange, SiteScope, Store,
+    TokenPurpose,
 };
 use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
@@ -45,6 +46,9 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
             state: RecorderState::Recording,
         },
         screen_unlock: false,
+        screenshot: false,
+        recording_control: false,
+        allowed_sites_sha256: None,
         config_trust: None,
     }
 }
@@ -702,6 +706,28 @@ fn heartbeats_and_events_are_kept_apart(store: &dyn Store, one: &str, two: &str,
     );
 }
 
+/// A ranking row has no id: it is kept once, by what it says.
+fn ranking_rows_are_kept_once(store: &dyn Store, org: &str, first: &ck_hub::JudgeSubmission) {
+    let ranked = ck_hub::JudgeSubmission {
+        submission_id: None,
+        contest_id: 1901,
+        ..first.clone()
+    };
+    let later = ck_hub::JudgeSubmission {
+        submitted_at: time(90),
+        ..ranked.clone()
+    };
+    let rows = [ranked.clone(), later.clone()];
+    for new in [2, 0] {
+        let added = store.add_judge_submissions(org, "vjudge", &rows, time(5));
+        assert_eq!(added.expect("write"), new);
+    }
+    assert_eq!(
+        store.judge_submissions(org, "vjudge", 1901).expect("read"),
+        vec![ranked, later]
+    );
+}
+
 /// Judge submissions are kept once, per organization, and the stick side of the matching can be
 /// read back.
 fn judge_contract(store: &dyn Store) {
@@ -715,14 +741,14 @@ fn judge_contract(store: &dyn Store) {
     };
     let (org, other) = (make("judge"), make("elsewhere"));
     let first = ck_hub::JudgeSubmission {
-        submission_id: 10,
+        submission_id: Some(10),
         contest_id: 1900,
         handles: vec!["tourist".to_owned()],
         problem_index: "A".to_owned(),
         submitted_at: time(0),
     };
     let second = ck_hub::JudgeSubmission {
-        submission_id: 20,
+        submission_id: Some(20),
         submitted_at: time(60),
         ..first.clone()
     };
@@ -740,6 +766,7 @@ fn judge_contract(store: &dyn Store) {
         .add_judge_submissions(&org, "codeforces", std::slice::from_ref(&first), time(9))
         .expect("write");
     assert_eq!(again, 0, "a submission seen again changes nothing");
+    ranking_rows_are_kept_once(store, &org, &first);
 
     let kept = store
         .judge_submissions(&org, "codeforces", 1900)
@@ -920,13 +947,38 @@ fn contests_contract(store: &dyn Store) {
         "one per name, sorted without regard to case"
     );
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    let password = |org: &str, fresh: &str| store.contest_password(org, "Alpha", fresh);
+    assert_eq!(password(&one, "FIRST234").expect("write"), "FIRST234");
+    assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
+    assert_eq!(password(&two, "OTHER234").expect("write"), "OTHER234");
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
     assert!(!store.delete_contest(&two, "Alpha").expect("write"));
     assert!(store.delete_contest(&one, "Alpha").expect("write"));
     assert!(!store.delete_contest(&one, "Alpha").expect("write"));
     assert_eq!(
+        password(&one, "SECOND23").expect("write"),
+        "SECOND23",
+        "the password goes with its contest"
+    );
+    assert_eq!(
         store.contests(&one).expect("read"),
         vec![contest("beta/2", None)]
     );
+    // The longest name whose contest id fits Cosmos DB (1022 of 1023 bytes): its password id must fit too.
+    let long = "界".repeat(169);
+    store
+        .put_contest(&one, &contest(&long, None))
+        .expect("write");
+    assert_eq!(
+        store
+            .contest_password(&one, &long, "LONGNAME")
+            .expect("write"),
+        "LONGNAME"
+    );
+    assert!(store.delete_contest(&one, &long).expect("write"));
 }
 
 /// A picture over Cosmos DB's 2 MB document limit (the Hub allows 5 MB) comes back whole, and a
@@ -1107,6 +1159,42 @@ fn recordings_contract(store: &dyn Store) {
     assert!(store.recording(&one.id, &first.id).expect("read").is_some());
     store.delete_recording(&one.id, &first.id).expect("write");
     assert_eq!(store.recording(&one.id, &first.id).expect("read"), None);
+}
+
+fn allowed_sites_contract(store: &dyn Store) {
+    let id = unique();
+    let make = |name: &str| {
+        store
+            .ensure_organization(&format!("{id}-{name}"), name)
+            .expect("organization")
+            .id
+    };
+    let (one, two) = (make("sites-one"), make("sites-two"));
+    // The same text as a contest name and as a stick id is two lists.
+    let contest = SiteScope::Contest(format!("{id} / ? #"));
+    let stick = SiteScope::Stick(format!("{id} / ? #"));
+    let list = vec!["a.example.org".to_owned(), "b.example.org".to_owned()];
+    store.put_site_list(&one, &contest, &list).expect("write");
+    store
+        .put_site_list(&one, &stick, &list[..1])
+        .expect("write");
+    assert_eq!(store.site_list(&one, &contest).expect("read"), list);
+    assert_eq!(store.site_list(&one, &stick).expect("read"), list[..1]);
+    assert_eq!(
+        store.site_list(&two, &contest).expect("read"),
+        Vec::<String>::new()
+    );
+    assert_eq!(store.site_lists(&one).expect("read").len(), 2);
+    assert_eq!(store.site_lists(&two).expect("read"), []);
+    store
+        .put_site_list(&one, &contest, &list[1..])
+        .expect("replace");
+    assert_eq!(store.site_list(&one, &contest).expect("read"), list[1..]);
+    store.put_site_list(&one, &contest, &[]).expect("remove");
+    store
+        .put_site_list(&one, &contest, &[])
+        .expect("remove again");
+    assert_eq!(store.site_lists(&one).expect("read").len(), 1);
 }
 
 fn activity_contract(store: &dyn Store) {
@@ -1320,6 +1408,15 @@ fn commands_contract(store: &dyn Store) {
     assert_eq!(
         store.commands_of(&one.id, &stick, 1).expect("read").len(),
         1
+    );
+    // A newer command of another kind takes no place among the messages.
+    let mut lock = command("lock", 12, 20);
+    lock.signed.command.action = Action::LockScreen;
+    store.queue_command(&one.id, lock).expect("write");
+    let messages = store.messages_of(&one.id, &stick, 1).expect("read");
+    assert_eq!(
+        messages.iter().map(StoredCommand::id).collect::<Vec<_>>(),
+        [format!("{id}b")]
     );
     assert_eq!(
         store.commands_of(&two.id, &stick, 10).expect("read"),
@@ -1974,6 +2071,15 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
     assert!(store.add_stick(&org, stick(&b_id)).expect("write"));
 
     // Everything a stick reports and is sent.
+    for id in [&a, &b] {
+        store
+            .put_site_list(
+                &org,
+                &SiteScope::Stick(id.clone()),
+                &["a.example.org".to_owned()],
+            )
+            .expect("write");
+    }
     store
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
         .expect("write");
@@ -2103,6 +2209,13 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
+    assert_eq!(
+        store.site_lists(&org).expect("read"),
+        [(
+            SiteScope::Stick(b.clone()),
+            vec!["a.example.org".to_owned()]
+        )]
+    );
     if with_commands {
         assert_eq!(
             store.commands_of(&org, &a_id, 10).expect("read"),
@@ -2178,6 +2291,51 @@ fn last_owner_contract(store: Arc<dyn Store>) {
             answers.contains(&Err(ck_hub::MemberError::LastOwner)),
             "round {round}: the other is told it is the last owner"
         );
+
+        // Two owners lowering each other, or one lowering the other while leaving: one owner stays
+        // (the second call may be refused before it reaches the store).
+        for removal in [false, true] {
+            let slug = format!("race{removal}{tag}");
+            hub.create_organization(&slug, "Org", &a).expect("org");
+            hub.add_member(&slug, &b, Role::Owner).expect("b owner");
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let answers: Vec<Result<(), ck_hub::MemberError>> = std::thread::scope(|scope| {
+                let act = |session: String, who: String, leave: bool| {
+                    let (hub, slug, gate) = (Arc::clone(&hub), slug.clone(), Arc::clone(&gate));
+                    scope.spawn(move || {
+                        gate.wait();
+                        if leave {
+                            hub.remove_member(&session, &slug, &who)
+                        } else {
+                            hub.set_member_role(&session, &slug, &who, Role::Viewer)
+                        }
+                    })
+                };
+                let first = act(sessions[0].clone(), b_id.clone(), false);
+                let second = act(
+                    sessions[usize::from(!removal)].clone(),
+                    a_id.clone(),
+                    removal,
+                );
+                vec![first.join().expect("a"), second.join().expect("b")]
+            });
+            assert_eq!(
+                answers.iter().filter(|answer| answer.is_ok()).count(),
+                1,
+                "round {round}, removal {removal}: exactly one succeeds"
+            );
+            let stayed = &sessions[usize::from(answers[0].is_err())];
+            let owners = hub
+                .members_of(stayed, &slug)
+                .expect("members")
+                .iter()
+                .filter(|member| member.role == Role::Owner)
+                .count();
+            assert_eq!(
+                owners, 1,
+                "round {round}, removal {removal}: one owner stays"
+            );
+        }
     }
 }
 
@@ -2291,6 +2449,7 @@ fn the_memory_store_keeps_its_contract() {
     recoverable_enrolment_contract(&MemoryStore::default());
     concurrent_heartbeats(&MemoryStore::default());
     activity_contract(&MemoryStore::default());
+    allowed_sites_contract(&MemoryStore::default());
     commands_contract(&MemoryStore::default());
     recordings_contract(&MemoryStore::default());
     profiles_contract(&MemoryStore::default());
@@ -2365,7 +2524,9 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     big_wallpaper_contract(&store, &format!("{id}-wall"));
     contests_contract(&store);
     activity_contract(&store);
+    allowed_sites_contract(&store);
     judge_contract(&store);
+    organizations_are_kept_apart(&store);
     heartbeats_and_events_are_kept_apart(
         &store,
         &format!("{id}-one"),
@@ -2561,6 +2722,39 @@ fn invitations_contract(store: &dyn Store) {
         Removal::NotMember
     );
     assert_eq!(store.members_of(&org).expect("read").len(), 2);
+    assert_eq!(
+        store
+            .set_member_role(&org, &ana.id, Role::Admin)
+            .expect("write"),
+        RoleChange::LastOwner
+    );
+    assert_eq!(
+        store
+            .set_member_role(&org, &bo.id, Role::Owner)
+            .expect("write"),
+        RoleChange::Changed
+    );
+    assert_eq!(
+        store
+            .set_member_role(&org, &ana.id, Role::Viewer)
+            .expect("write"),
+        RoleChange::Changed
+    );
+    assert_eq!(
+        store
+            .set_member_role(&org, &cy.id, Role::Admin)
+            .expect("write"),
+        RoleChange::NotMember
+    );
+    assert_eq!(
+        store
+            .members_of(&org)
+            .expect("read")
+            .iter()
+            .map(|m| m.role)
+            .collect::<Vec<_>>(),
+        vec![Role::Viewer, Role::Owner]
+    );
 
     // Staff flag, and the list of organizations.
     assert!(

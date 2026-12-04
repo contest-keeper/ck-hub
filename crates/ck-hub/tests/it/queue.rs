@@ -87,6 +87,9 @@ fn heartbeat(seq: u64) -> Vec<u8> {
             state: RecorderState::Off,
         },
         screen_unlock: false,
+        screenshot: false,
+        recording_control: false,
+        allowed_sites_sha256: None,
         config_trust: None,
     })
     .expect("json")
@@ -98,10 +101,11 @@ fn signature(body: &[u8]) -> String {
 
 #[test]
 fn queued_messages_are_kept_as_of_when_they_were_received() {
-    let (_dir, hub, store) = hub();
+    // A day after the window closed.
+    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
     let stick = StickId::parse("stick-a").expect("id");
     let org = {
-        // The same body sent live, after the window closed, is refused.
+        // The same body sent live is refused.
         let body = event(1);
         assert_eq!(
             hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body),
@@ -152,6 +156,35 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
 }
 
 #[test]
+fn for_a_day_after_the_window_only_what_happened_inside_it_is_taken() {
+    let (_dir, hub, store) = hub_at("2026-11-13T14:59:59Z");
+    let send = |event: &Event| {
+        let body = serde_json::to_vec(event).expect("json");
+        hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body)
+    };
+    let held = event_after(1, FIRST_PREV_HASH);
+    let mut after = event_after(2, FIRST_PREV_HASH);
+    after.sent_at = "2026-11-12T15:00:00Z".parse().expect("time");
+    assert_eq!(send(&after), Err(Rejection::Unauthorized));
+    assert_eq!(send(&held), Ok(1));
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let notes = &hub.sticks(&org).expect("sticks")[0].notes;
+    assert!(
+        notes[0].starts_with("1 reports from this stick arrived more than 10 minutes"),
+        "{notes:?}"
+    );
+    // A heartbeat says the stick is there now, so it gets no grace.
+    let body = heartbeat(1);
+    assert_eq!(
+        hub.accept_heartbeat(Some("stick-a"), Some(&signature(&body)), &body),
+        Err(Rejection::Unauthorized)
+    );
+}
+
+#[test]
 fn a_gap_the_queue_fills_stops_being_a_warning() {
     let (_dir, hub, store) = hub_at(SENT);
     let org = store
@@ -177,6 +210,29 @@ fn a_gap_the_queue_fills_stops_being_a_warning() {
         view.notes[0].contains("was unavailable. 1 reports"),
         "{:?}",
         view.notes
+    );
+}
+
+/// A stick whose queue is full drops reports and leaves a gap in the sequence. Replayed events are
+/// only marked as queued, so the gap has to be found when the list is read.
+#[test]
+fn reports_a_stick_dropped_are_said_once_with_how_many() {
+    let (_dir, hub, store) = hub_at(SENT);
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let bodies = chain(9);
+    for seq in [1, 2, 5, 6, 9] {
+        let body = &bodies[seq - 1];
+        hub.replay_event(Some("stick-a"), Some(&signature(body)), body, at(SENT))
+            .expect("kept");
+    }
+    assert_eq!(
+        hub.sticks(&org).expect("sticks")[0].warnings,
+        [
+            "Reports lost: 4 report(s) from this stick are missing from the Hub, the first before event 5 of boot boot-1."
+        ]
     );
 }
 
@@ -263,4 +319,44 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
         .id;
     let stick = StickId::parse("stick-a").expect("id");
     assert_eq!(store.events(&org, &stick).expect("events").len(), 1);
+}
+
+#[test]
+fn the_last_message_time_is_the_latest_one_received_not_the_last_stored() {
+    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
+    let stick = StickId::parse("stick-a").expect("id");
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let first = event_after(1, FIRST_PREV_HASH);
+    let second = Event {
+        seq: 2,
+        prev_hash: ck_crypto::sha256_hex(&first.canonical_bytes()),
+        kind: EventKind::Message,
+        payload: serde_json::json!({ "text": "hello" }),
+        ..first.clone()
+    };
+    let third = Event {
+        seq: 3,
+        prev_hash: ck_crypto::sha256_hex(&second.canonical_bytes()),
+        ..second.clone()
+    };
+    // The later message is stored after the earlier one, but was received before it.
+    for (event, seconds) in [(first, 1), (second, 500), (third, 10)] {
+        let body = serde_json::to_vec(&event).expect("json");
+        hub.replay_event(
+            Some("stick-a"),
+            Some(&signature(&body)),
+            &body,
+            at(SENT) + Duration::seconds(seconds),
+        )
+        .expect("kept");
+    }
+    let view = &hub.sticks(&org).expect("sticks")[0];
+    assert_eq!(
+        view.last_message_at,
+        Some(at(SENT) + Duration::seconds(500))
+    );
+    assert_eq!(store.events(&org, &stick).expect("events").len(), 3);
 }

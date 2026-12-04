@@ -530,7 +530,7 @@ dependencies = [
 [[package]]
 name = "ck-crypto"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=25c803ace756342cde38aed56f56c80f1b5d0c6a#25c803ace756342cde38aed56f56c80f1b5d0c6a"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=22e70a599c9e0d428d0099010ff8b3762b6b3bf3#22e70a599c9e0d428d0099010ff8b3762b6b3bf3"
 dependencies = [
  "base64 0.23.1",
  "ck-protocol",
@@ -582,10 +582,11 @@ dependencies = [
 [[package]]
 name = "ck-protocol"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=25c803ace756342cde38aed56f56c80f1b5d0c6a#25c803ace756342cde38aed56f56c80f1b5d0c6a"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=22e70a599c9e0d428d0099010ff8b3762b6b3bf3#22e70a599c9e0d428d0099010ff8b3762b6b3bf3"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "thiserror",
  "time",
 ]

@@ -18,6 +18,7 @@
 <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
 <symbol id="i-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01"/><path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M21.946 12.013H2.054"/><path d="M6 16h.01"/></symbol>
 <symbol id="i-layout" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+<symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
 <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
 <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></symbol>
 <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/></symbol>
@@ -69,6 +70,8 @@
         <a class="ck-rail-link" href="/" id="nav-overview"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg><span class="ck-rail-label">Overview</span></a>
         <div class="ck-rail-group">Operations</div>
         <a class="ck-rail-link" href="/sticks" id="nav-sticks"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg><span class="ck-rail-label">Sticks</span><span class="ck-pill ck-rail-count" id="nav-count" hidden></span></a>
+        <a class="ck-rail-link" href="/messages" id="nav-messages"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg><span class="ck-rail-label">Messages</span><span class="ck-pill ck-rail-count" id="nav-msg-count" hidden></span></a>
+        <a class="ck-rail-link" href="/actions" id="nav-actions"><svg class="ck-ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="ck-rail-label">Actions</span></a>
         <a class="ck-rail-link" href="/contests" id="nav-contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="ck-rail-label">Contests</span></a>
         <a class="ck-rail-link" href="/profiles" id="nav-profiles"><svg class="ck-ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="ck-rail-label">Profiles</span></a>
       </div>
@@ -96,6 +99,7 @@
     </div></span>
     <span id="org-name" hidden></span><span id="who-name" hidden></span><button id="logout" type="button" hidden>Log out</button>
     <div id="settings-host" hidden><span data-settings></span></div>
+    <!--legal-links-->
   </footer>
 </div>
 <div class="ck-scrim" id="nav-scrim" hidden></div>
@@ -107,7 +111,6 @@
     <header class="ck-pagehead">
       <div class="ck-pagehead-text">
         <div class="ck-pagehead-title"><h1 class="ck-h1" id="page-title">Keeper Hub</h1><span class="ck-live" id="live" role="status" hidden><span class="ck-dot ck-dot--ok"></span><span id="live-text">Live</span></span></div>
-        <p class="ck-muted hub-measure" id="page-desc"></p>
       </div>
       <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="page-actions" hidden>
         <button class="ck-btn ck-btn--ghost" id="act-refresh" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
@@ -141,6 +144,7 @@
       <button class="ck-btn ck-btn--ghost" type="button" id="to-login" hidden>Back to sign in</button>
     </div>
     <span id="login-links" hidden></span>
+    <!--legal-links-->
   </form>
   </div>
   <div class="ck-center hub-narrow" id="forge-center" hidden>
@@ -157,6 +161,8 @@
     <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="ck-muted" id="hero-note"></p></div>
     <section class="ck-stack" id="attn-list" aria-label="Needs a look" hidden></section>
     <div class="ck-tiles" id="overview-tiles"></div>
+    <div class="ck-stack" id="overview-contests"></div>
+    <div class="ck-stack" id="overview-activity"></div>
   </section>
   <section id="view-sticks" class="ck-stack" hidden>
     <div class="ck-tiles" id="stick-tiles" aria-live="polite">
@@ -184,25 +190,26 @@
     </section>
     <p class="ck-sr" id="cmd-status" role="status"></p>
   </section>
+  <section id="view-messages" class="ck-stack" hidden><div id="messages" class="msg-layout"></div></section>
+  <section id="view-actions" class="ck-stack" hidden><div id="actions" class="msg-layout"></div></section>
   <section id="view-contests" class="ck-stack" hidden>
-    <section class="ck-panel" id="contests-card" aria-labelledby="contests-h">
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="contests-h">Contests</h2><p class="ck-hint">A stick belongs to the contest named in its Contest field. Add the judge rounds to see every submission, including those that no stick reported.</p></div></div>
+    <div class="ck-stack" id="contests-card">
       <div id="contests" class="ck-stack"></div>
+      <p class="ck-muted" id="contests-empty" hidden>No contests yet.</p>
       <form class="hub-inline" id="contest-form" hidden>
         <label for="contest-name" class="ck-sr">New contest name</label>
         <input class="ck-input" id="contest-name" placeholder="Contest name, e.g. RCPC" autocomplete="off" required>
         <button class="ck-btn ck-btn--primary" type="submit"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>Add contest</button>
       </form>
       <p class="ck-hint" id="contest-msg" role="status"></p>
-    </section>
+    </div>
   </section>
   <section id="view-profiles" class="ck-stack" hidden>
-    <section class="ck-panel" id="profiles-card" aria-labelledby="profiles-h" hidden>
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="profiles-h">Profiles</h2><p class="ck-hint">These are the settings that Keeper Forge writes to a stick. You may select one as the default for a contest on the Contests page. The Wi-Fi password and wallpaper are kept unchanged; to change them, use Keeper Forge.</p></div></div>
-      <p class="ck-muted" id="profiles-empty" hidden>No profiles have been created yet. Please create one in Keeper Forge.</p>
+    <div class="ck-stack" id="profiles-card" hidden>
+      <p class="ck-muted" id="profiles-empty" hidden>No profiles yet. Create one in Keeper Forge.</p>
       <div id="profiles" class="ck-stack"></div>
       <p class="ck-hint" id="profile-msg" role="status"></p>
-    </section>
+    </div>
   </section>
   <section id="view-people" class="ck-stack" hidden>
     <p id="people-denied" class="ck-muted" hidden>Only an owner or administrator can view the members of an organization.</p>
@@ -258,20 +265,21 @@
     </details>
   </section>
   </main>
-  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn" id="detail-close" type="button">Close</button></div></dialog>
-  <dialog class="ck-dialog" id="media-dialog" aria-label="Recording"><div id="media-box" class="ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn" id="media-close" type="button">Close</button></div></dialog>
-  <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title">Help</h2><div id="help-body" class="ck-stack"></div></div><div class="ck-dialog-foot"><button class="ck-btn" id="help-close" type="button">Close</button></div></dialog>
+  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="detail-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div id="detail" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="media-dialog" aria-label="Recording"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="media-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div id="media-box" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="help-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title">Help</h2><div id="help-body" class="ck-stack"></div></div></dialog>
   <dialog class="ck-dialog" id="site-dialog" aria-labelledby="site-title">
     <form id="site-form" method="dialog">
       <div class="ck-dialog-body ck-stack">
         <div class="hub-split"><h2 class="ck-h2" id="site-title">Add a site</h2><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-x" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="hub-split"><p class="ck-muted site-line">Type the site address, like <b>example.com</b>.</p><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg></button></div>
+        <p class="ck-muted" id="site-exact-line" hidden><b>example.com</b> allows that name only; <b>*.example.com</b> allows it and every name below it.</p>
+        <div class="hub-split"><p class="ck-muted site-line" id="site-line">Type the site address, like <b>example.com</b>.</p><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="site-info" type="button" aria-label="More about site addresses" aria-expanded="false" aria-controls="site-help"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg></button></div>
         <p class="ck-muted" id="site-help" hidden>Enter the address as it appears in your browser, for example <b>www.example.com/page</b>. Only the site name is kept (without the web prefix, "www." or the path), for example <b>example.com</b>. This allows the site and all of its pages.</p>
         <label for="site-input" class="ck-sr">Site</label>
         <input class="ck-input" id="site-input" autocomplete="off" required>
         <p class="ck-hint" id="site-msg" role="status"></p>
       </div>
-      <div class="ck-dialog-foot"><button class="ck-btn" id="site-cancel" type="button">Cancel</button><button class="ck-btn ck-btn--primary" type="submit">Add</button></div>
+      <div class="ck-dialog-foot"><button class="ck-btn ck-btn--primary" type="submit">Add</button></div>
     </form>
   </dialog>
 </div>

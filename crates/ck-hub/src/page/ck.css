@@ -74,6 +74,17 @@
   --k-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --k-lh: 1.45;
   --k-ctl-pad: 12px;
+  /* Design pass: spacing scale, type scale and content width. */
+  --k-s-1: 4px;
+  --k-s-2: 8px;
+  --k-s-3: 12px;
+  --k-s-4: 16px;
+  --k-s-5: 24px;
+  --k-s-6: 32px;
+  --k-s-7: 48px;
+  --k-t-xs: 12px;
+  --k-t-sm: 13px;
+  --k-content-w: 1320px;
 }
 
 /* ---------- Look: Classic ("cloud console": square, flat, compact) ---------- */

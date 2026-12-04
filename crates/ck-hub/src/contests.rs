@@ -1,12 +1,13 @@
 //! Contests of an organization (e.g. RCPC): the profile their sticks start from and the judge
-//! rounds they follow. The Hub keeps and shows them; Keeper Forge reads the profile when it writes
+//! round they follow. The Hub keeps and shows them; Keeper Forge reads the profile when it writes
 //! a stick.
 
+use crate::forge::new_code;
 use crate::hub::Hub;
+use crate::sites::SiteScope;
 use crate::store::{Contest, Round, StoreError};
 
 const MAX_NAME_LENGTH: usize = 200;
-const MAX_ROUNDS: usize = 50;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContestError {
@@ -38,14 +39,11 @@ impl Hub {
                 "a contest name is 1 to {MAX_NAME_LENGTH} characters of plain text without spaces around it"
             )));
         }
-        // Each round starts a poll of a judge, so the list is bounded and has no repeats.
-        let mut unique = rounds.clone();
-        unique.sort_by_key(|r| (r.judge.key(), r.round_id));
-        unique.dedup();
-        if rounds.len() > MAX_ROUNDS || unique.len() != rounds.len() {
-            return Err(ContestError::Invalid(format!(
-                "a contest has at most {MAX_ROUNDS} rounds, each once"
-            )));
+        // Only saving is limited: a contest stored with more rounds is still read and followed.
+        if rounds.len() > 1 {
+            return Err(ContestError::Invalid(
+                "a contest has at most one round".to_owned(),
+            ));
         }
         if let Some(id) = &default_profile_id
             && self
@@ -64,6 +62,8 @@ impl Hub {
         self.store
             .put_contest(organization, &contest)
             .map_err(|e| unavailable(&e))?;
+        self.admin_password(organization, name)
+            .map_err(|e| unavailable(&e))?;
         self.follow_rounds(organization)
     }
 
@@ -79,7 +79,18 @@ impl Hub {
         self.store.contests(organization)
     }
 
+    /// The password of the `admin` account on the contest's sticks, made on first need. It opens
+    /// those machines: never log it, and show it only to those who may write sticks.
+    pub fn admin_password(&self, organization: &str, name: &str) -> Result<String, StoreError> {
+        self.store.contest_password(organization, name, &new_code())
+    }
+
     pub fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        // Held to the end, so a change waiting here finds the contest gone and keeps nothing.
+        let _no_site_changes = self.site_changes.lock().expect("sites lock");
+        // First, so a failed delete cannot leave sites a new contest of this name would inherit.
+        self.store
+            .put_site_list(organization, &SiteScope::Contest(name.to_owned()), &[])?;
         let deleted = self.store.delete_contest(organization, name)?;
         if let Some(watchers) = &self.watchers {
             watchers.sync(organization)?;

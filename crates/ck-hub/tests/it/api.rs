@@ -154,6 +154,9 @@ fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
             state: RecorderState::Recording,
         },
         screen_unlock: false,
+        screenshot: false,
+        recording_control: false,
+        allowed_sites_sha256: None,
         config_trust: None,
     };
     serde_json::to_vec(&heartbeat).expect("json")
@@ -785,7 +788,7 @@ impl Judge for FakeJudge {
                 .as_offset_date_time()
         };
         let row = |id, problem: &str, when: &str| ck_hub::JudgeSubmission {
-            submission_id: id,
+            submission_id: Some(id),
             contest_id: 2285,
             handles: vec!["Ana".to_owned()],
             problem_index: problem.to_owned(),
@@ -906,7 +909,7 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
             .as_offset_date_time()
     };
     let row = |id, handle: &str, when: &str| ck_hub::JudgeSubmission {
-        submission_id: id,
+        submission_id: Some(id),
         contest_id: 2285,
         handles: vec![handle.to_owned()],
         problem_index: "A".to_owned(),
@@ -942,11 +945,10 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
     assert_eq!(status, StatusCode::OK, "{text}");
     let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
     assert_eq!(seen["matched"], 1);
-    assert_eq!(seen["suspect"], 1);
-    assert_eq!(seen["submissions"][0]["submission_id"], 900);
-    assert_eq!(seen["submissions"][0]["suspect"], true);
-    assert_eq!(seen["submissions"][1]["stick_id"], "stick-a");
-    assert_eq!(seen["submissions"][1]["matched_by"], "id");
+    assert_eq!(seen["suspect"], 0, "bob never signed in on a stick");
+    assert_eq!(seen["submissions"].as_array().expect("rows").len(), 1);
+    assert_eq!(seen["submissions"][0]["stick_id"], "stick-a");
+    assert_eq!(seen["submissions"][0]["matched_by"], "id");
 
     // The judge is down, but the Hub still shows what it kept for the stick.
     let request = Request::get("/api/v1/orgs/default/sticks/stick-a/submissions")
@@ -957,6 +959,19 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
     let stick: serde_json::Value = serde_json::from_str(&text).expect("json");
     assert_eq!(stick["judge"][0]["submission_id"], 800);
     assert_eq!(stick["suspect"], 0);
+
+    // A login told after the judge was read brings that person's kept rows into the view.
+    let login = serde_json::json!({"platform": "codeforces", "username": "bob"});
+    send_kind(&setup.app, 3, EventKind::Login, login).await;
+    let request = Request::get("/api/v1/orgs/default/contests/2285/submissions")
+        .header("cookie", organizer_cookie(&setup.app).await)
+        .body(Body::empty())
+        .expect("request");
+    let (_, text) = call(&setup.app, request).await;
+    let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(seen["suspect"], 1);
+    assert_eq!(seen["submissions"][0]["submission_id"], 900);
+    assert_eq!(seen["submissions"][0]["suspect"], true);
 
     let request = Request::get("/api/v1/orgs/default/contests/2285/submissions")
         .body(Body::empty())
@@ -980,7 +995,7 @@ async fn the_stick_list_marks_a_stick_whose_account_submitted_from_elsewhere() {
             .as_offset_date_time()
     };
     let row = |id, when: &str| ck_hub::JudgeSubmission {
-        submission_id: id,
+        submission_id: Some(id),
         contest_id: 2285,
         handles: vec!["ana".to_owned()],
         problem_index: "A".to_owned(),
@@ -1035,7 +1050,7 @@ async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from
             .as_offset_date_time()
     };
     let row = |id, handle: &str, when: &str| ck_hub::JudgeSubmission {
-        submission_id: id,
+        submission_id: Some(id),
         contest_id: 871_412,
         handles: vec![handle.to_owned()],
         problem_index: "C".to_owned(),
@@ -1073,7 +1088,7 @@ async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from
     assert_eq!(status, StatusCode::OK, "{text}");
     let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
     assert_eq!(seen["matched"], 1);
-    assert_eq!(seen["suspect"], 1);
+    assert_eq!(seen["suspect"], 0, "\"other\" never signed in on a stick");
     let mine = seen["submissions"]
         .as_array()
         .expect("rows")
@@ -1391,6 +1406,10 @@ async fn every_answer_forbids_framing_and_outside_resources() {
         .oneshot(Request::get("/").body(Body::empty()).expect("request"))
         .await
         .expect("response");
+    assert_eq!(
+        response.headers()["strict-transport-security"],
+        "max-age=31536000"
+    );
     let policy = response.headers()["content-security-policy"]
         .to_str()
         .expect("text");
@@ -1817,5 +1836,33 @@ async fn the_menus_close_only_on_clicks_outside_the_classes_the_page_has() {
                 || html.contains(&format!(" {class}\"")),
             "the page has no element of class {class}"
         );
+    }
+}
+
+/// The page links to the privacy notice and the terms only once their address is set: before that
+/// the links would lead nowhere.
+#[tokio::test]
+async fn the_page_links_to_the_legal_texts_only_when_their_address_is_set() {
+    for (legal, count) in [(None, 0), (Some("https://www.example/legal/"), 2)] {
+        let mut hub = Hub::new(
+            Registry::empty(),
+            Arc::new(MemoryStore::default()),
+            None,
+            Box::new(OffsetDateTime::now_utc),
+        );
+        if let Some(legal) = legal {
+            hub = hub.with_legal_url(legal);
+        }
+        let response = router(Arc::new(hub))
+            .oneshot(Request::get("/").body(Body::empty()).expect("request"))
+            .await
+            .expect("answer");
+        let body = response.into_body().collect().await.expect("body");
+        let page = String::from_utf8(body.to_bytes().to_vec()).expect("text");
+        for slug in ["privacy", "terms"] {
+            let href = format!("href=\"https://www.example/legal/{slug}/\"");
+            assert_eq!(page.matches(&href).count(), count, "{slug}");
+        }
+        assert!(!page.contains("<!--legal-links-->"));
     }
 }

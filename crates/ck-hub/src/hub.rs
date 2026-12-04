@@ -1,13 +1,14 @@
 //! What the Hub knows about the sticks, and the rules for accepting a heartbeat.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ck_protocol::{
-    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, SignedCommand, StickId, Token,
+    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, SignedCommand, StickId,
+    StickMessage, TeamName, Token,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,16 +16,20 @@ use time::{Duration, OffsetDateTime};
 
 use crate::accounts::{Accounts, PasswordCost};
 use crate::codeforces::{CodeforcesError, Judge};
+use crate::commands::{Features, HISTORY_DAYS};
 use crate::contest::{self, ContestView};
 use crate::credentials::CredentialScope;
 use crate::download::Download;
+use crate::enrol::KEEP_DAYS;
 use crate::follow::Follows;
 use crate::images::ImageSource;
-use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
+use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
 use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
 use crate::registry::Registry;
+use crate::signup::UNVERIFIED_LIFETIME_HOURS;
+use crate::sites::sites_state;
 use crate::store::{BootSpan, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
@@ -39,6 +44,9 @@ struct ContestAssertion {
 /// A stick sends a heartbeat every few seconds and a few events; this leaves room for a burst and
 /// stops a stick with a leaked secret from filling the database.
 const MAX_MESSAGES_PER_MINUTE: u32 = 120;
+/// How long after its contest window a stick may still deliver what happened inside it, so an outage
+/// over the end of a contest does not lose the evidence. The same day recordings get.
+const LATE_EVENTS: Duration = Duration::hours(24);
 
 /// Events kept for one boot of one stick: its sequence number may not pass this. The message limit
 /// of 120 a minute fills it after about 7 hours; a longer boot is refused with a 429, which a stick
@@ -52,6 +60,8 @@ pub const MAX_EVENTS_PER_STICK: u64 = 200_000;
 
 /// Kept with an event that came through the queue, in the place of a chain problem.
 const QUEUED: &str = "queued while the Hub was down";
+/// A report that took longer than this to arrive had waited somewhere.
+const LATE_ARRIVAL: Duration = Duration::minutes(10);
 
 /// How many locks the sticks share to keep their own messages in order.
 const WRITE_LOCKS: usize = 64;
@@ -113,12 +123,24 @@ pub struct StickView {
     /// The disk this stick was written to, when Forge reported it.
     pub hardware: Option<HardwareView>,
     pub last: Option<LastHeartbeat>,
+    /// The extra sites the stick should have: its contest's and its own.
+    pub allowed_sites: Vec<String>,
+    /// `applied`, `pending` or `unsupported`, once the stick has sent a heartbeat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sites_state: Option<&'static str>,
     /// Events received from this stick since the Hub started.
     pub events: usize,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_event_at: Option<OffsetDateTime>,
     /// Who logged in last during the stick's latest boot, if anyone did.
     pub current_user: Option<String>,
+    /// The team name typed on the stick, when it sent one.
+    pub reported_team: Option<String>,
+    /// The contestant's name typed on the stick with the team name, when it sent one.
+    pub reported_person: Option<String>,
+    /// When the contestant last wrote to the organizers; the page marks a thread unread by it.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_message_at: Option<OffsetDateTime>,
     /// What the stick's proxy carried, and how much of it was refused as a site not allowed.
     pub network_requests: usize,
     pub blocked_requests: usize,
@@ -172,6 +194,12 @@ pub struct LastHeartbeat {
     pub image_version: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub screen_unlock: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub screenshot: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recording_control: bool,
+    /// The recording mode in the stick's settings: off, snapshots, low or standard.
+    pub recording_mode: &'static str,
     pub recorder: String,
     /// How many heartbeats were accepted from this stick since the Hub started.
     pub heartbeats: u64,
@@ -179,6 +207,21 @@ pub struct LastHeartbeat {
 
 /// Per judge, contest and handle: when the judge was asked and what it said.
 type JudgedCache = HashMap<(JudgeKind, u64, String), (OffsetDateTime, Vec<JudgeSubmission>)>;
+
+/// When a contest runs, as the judge last said, and when it was asked.
+type RoundCache = HashMap<(JudgeKind, u64), (OffsetDateTime, Option<RoundWindow>)>;
+
+/// A contest's start and end rarely change, so the judge is asked about them this seldom.
+const ROUND_FOR: Duration = Duration::minutes(10);
+
+/// A heartbeat that was taken in.
+struct Checked {
+    seq: u64,
+    organization: String,
+    id: StickId,
+    features: Features,
+    sites_sha256: Option<String>,
+}
 
 pub struct Hub {
     pub(crate) registry: Mutex<Registry>,
@@ -215,6 +258,10 @@ pub struct Hub {
     pub(crate) images: Option<Arc<dyn ImageSource>>,
     /// How mail is sent and the address its links start with, once set up.
     pub(crate) mailer: Option<(Arc<dyn Mailer>, String)>,
+    /// Where the privacy notice and the terms are, when they are published.
+    pub(crate) legal_url: Option<String>,
+    /// The address replies to the Hub's mail go to; its footer names it.
+    pub(crate) support: Option<String>,
     pub(crate) clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
     /// Where the submissions of a person in a contest are asked, once set up.
     pub(crate) judges: HashMap<JudgeKind, Arc<dyn Judge>>,
@@ -224,8 +271,12 @@ pub struct Hub {
     pub(crate) follows: Follows,
     /// What the judge answered lately, so a page that refreshes does not ask again each time.
     judged: Mutex<JudgedCache>,
+    /// When each contest runs; a judge that does not answer is remembered too, for as long.
+    rounds: Mutex<RoundCache>,
     /// Starts and stops the judge watchers of the contests' rounds, when the Hub runs them.
     pub(crate) watchers: Option<Arc<crate::rounds::Watchers>>,
+    /// One change of the allowed sites at a time.
+    pub(crate) site_changes: Mutex<()>,
 }
 
 impl Hub {
@@ -275,12 +326,16 @@ impl Hub {
             chunk_rates: Mutex::new(HashMap::new()),
             images: None,
             mailer: None,
+            legal_url: None,
+            support: Some(crate::mail::SUPPORT.to_owned()),
             clock,
             judges: HashMap::new(),
             follows: Follows::default(),
             ingress_secret: None,
             judged: Mutex::new(HashMap::new()),
+            rounds: Mutex::new(HashMap::new()),
             watchers: None,
+            site_changes: Mutex::new(()),
             sign_rates: Mutex::new(HashMap::new()),
             config_key: None,
             secrets: None,
@@ -323,6 +378,21 @@ impl Hub {
         self
     }
 
+    /// The address the privacy notice (`/privacy/`) and the terms (`/terms/`) are under. Mail links
+    /// to them only when this is set.
+    #[must_use]
+    pub fn with_legal_url(mut self, url: &str) -> Self {
+        self.legal_url = Some(url.trim_end_matches('/').to_owned());
+        self
+    }
+
+    /// Replaces the address replies go to; `None` sends mail without one.
+    #[must_use]
+    pub fn with_support(mut self, address: Option<String>) -> Self {
+        self.support = address;
+        self
+    }
+
     /// Changes how much work hashing a password takes, for a machine that can afford more or less.
     #[must_use]
     pub fn with_password_cost(mut self, cost: PasswordCost) -> Self {
@@ -362,14 +432,26 @@ impl Hub {
         let result = self.check(stick_header, signature, body, None);
         let logged = result
             .as_ref()
-            .map(|(seq, _, _, _)| *seq)
+            .map(|checked| checked.seq)
             .map_err(Clone::clone);
         self.record(&logged, "accepted", "sequence not newer", stick_header);
-        let (seq, organization, id, screen_unlock) = result?;
+        let Checked {
+            seq,
+            organization,
+            id,
+            features,
+            sites_sha256,
+        } = result?;
+        // Before the reply is put together, so a changed list goes out with it.
+        if let Some(reported) = sites_sha256
+            && let Err(error) = self.sync_allowed_sites(&organization, &id, &reported)
+        {
+            tracing::error!("the allowed sites were not queued: {error}");
+        }
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
         let commands = self
-            .commands_for_reply(&organization, &id, screen_unlock)
+            .commands_for_reply(&organization, &id, features)
             .unwrap_or_default();
         Ok((seq, commands))
     }
@@ -389,7 +471,7 @@ impl Hub {
     ) -> Result<u64, Rejection> {
         let result = self
             .check(stick_header, signature, body, Some(received_at))
-            .map(|(seq, _, _, _)| seq);
+            .map(|checked| checked.seq);
         self.record(&result, "accepted", "sequence not newer", stick_header);
         result
     }
@@ -401,7 +483,7 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
         queued_at: Option<OffsetDateTime>,
-    ) -> Result<(u64, String, StickId, bool), Rejection> {
+    ) -> Result<Checked, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let (organization, id, _) =
             self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
@@ -417,7 +499,13 @@ impl Hub {
 
         let _one_at_a_time = self.write_lock(&id);
         let seq = heartbeat.seq;
-        let screen_unlock = heartbeat.screen_unlock;
+        let features = Features {
+            screen_unlock: heartbeat.screen_unlock,
+            screenshot: heartbeat.screenshot,
+            recording_control: heartbeat.recording_control,
+            allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
+        };
+        let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
         let boot = heartbeat.boot_id.clone();
         if let Some(top) = self
             .store
@@ -433,7 +521,13 @@ impl Hub {
                 "sequence {seq} is not newer than {top}"
             )));
         }
-        Ok((seq, organization, id, screen_unlock))
+        Ok(Checked {
+            seq,
+            organization,
+            id,
+            features,
+            sites_sha256,
+        })
     }
 
     /// The lock that keeps messages of one stick in order. Another stick may share it; that only
@@ -565,6 +659,22 @@ impl Hub {
         })
     }
 
+    /// The stick as the organization knows it, the registry file first, as in the stick list.
+    pub(crate) fn stick_record(
+        &self,
+        organization: &str,
+        id: &StickId,
+    ) -> Result<Option<Stick>, StoreError> {
+        if let Some(entry) = self.registry_entry(organization, id)? {
+            return Ok(Some(entry));
+        }
+        Ok(self
+            .store
+            .stick(id)?
+            .filter(|(owner, _)| owner == organization)
+            .map(|(_, stick)| stick))
+    }
+
     /// What the activity log calls a stick: its team, or its id.
     pub(crate) fn stick_name(&self, organization: &str, id: &str) -> String {
         let team = StickId::parse(id).ok().and_then(|id| {
@@ -660,6 +770,28 @@ impl Hub {
         Ok(removed)
     }
 
+    /// Removes what is past its time: ended sessions, mailed links and invitations, accounts never
+    /// confirmed, old commands and old enrolment codes. They also go when the next one is made, but a
+    /// quiet Hub would then keep them for ever.
+    ///
+    /// # Errors
+    /// [`StoreError`] when something cannot be read or removed.
+    pub fn purge_expired(&self) -> Result<(), StoreError> {
+        let now = (self.clock)();
+        self.store.delete_expired_sessions(now)?;
+        self.store.delete_expired_email_tokens(now)?;
+        self.store.delete_expired_invitations(now)?;
+        self.store
+            .delete_unverified_users_before(now - Duration::hours(UNVERIFIED_LIFETIME_HOURS))?;
+        for organization in self.store.organizations()? {
+            self.store
+                .delete_commands_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
+            self.store
+                .delete_enrolment_codes_before(&organization.id, now - Duration::days(KEEP_DAYS))?;
+        }
+        Ok(())
+    }
+
     /// Takes in an event. A problem with the chain never makes the Hub refuse it: the stick would
     /// send it again for ever and block everything behind it. The problem is kept with the event
     /// and shown as a warning, because a gap or a changed event is the thing worth seeing.
@@ -711,7 +843,7 @@ impl Hub {
     ) -> Result<u64, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let (organization, id, scope) =
-            self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
+            self.authenticate_at(stick_header, signature, body, received_at, LATE_EVENTS)?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
         }
@@ -720,7 +852,17 @@ impl Hub {
         if event.stick_id != id {
             return Err(Rejection::BadRequest("the event is for another stick"));
         }
-        if scope.is_some_and(|scope| !scope.agrees_with(event.payload.get("contest_id"))) {
+        // What the Hub shows to organizers is checked here once more: the stick checked it, but a
+        // signed event only proves who sent it, not that it is well formed.
+        if !payload_is_valid(&event) {
+            return Err(Rejection::BadRequest("the event is not valid"));
+        }
+        if scope.is_some_and(|scope| {
+            // Once the window has closed, the grace is only for what happened inside it.
+            let late = !scope.accepts_at(received_at, Duration::ZERO)
+                && !scope.accepts_at(event.sent_at.as_offset_date_time(), Duration::ZERO);
+            late || !scope.agrees_with(event.payload.get("contest_id"))
+        }) {
             return Err(Rejection::Unauthorized);
         }
         storable(body, event.seq)?;
@@ -878,8 +1020,8 @@ impl Hub {
         submissions::view_of(kind, stored, ask, now)
     }
 
-    /// Every submission of one contest of a judge the Hub has kept, with the stick that reported
-    /// it and whether the time agrees.
+    /// The submissions of one contest of a judge the Hub has kept, by the people seen on the
+    /// organization's sticks, with the stick that reported each and whether the time agrees.
     pub fn contest_submissions(
         &self,
         organization: &str,
@@ -895,9 +1037,36 @@ impl Hub {
             .into_iter()
             .filter(|event| event.judge == kind && event.contest_id == contest_id && event.accepted)
             .collect();
-        let mut view = contest::view(contest_id, &judged, &events);
+        // shortcut: reads every stick's events, as the stick list does; keep the handles apart
+        // when an organization's events no longer fit that.
+        let mut people = HashSet::new();
+        for entry in self.stick_entries(organization)? {
+            let stored = self.store.events(organization, &entry.stick_id)?;
+            people.extend(submissions::people_of(kind, &stored));
+        }
+        let mut view = contest::view(contest_id, &judged, &events, &people);
         view.site = kind.site();
+        view.round = self.round_of(kind, contest_id);
         Ok(view)
+    }
+
+    /// When the judge says the contest runs. Nothing when it cannot be asked or does not say: the
+    /// page then leaves the times out instead of failing.
+    fn round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
+        let judge = self.judges.get(&kind)?;
+        let now = (self.clock)();
+        let key = (kind, contest_id);
+        if let Ok(cache) = self.rounds.lock()
+            && let Some((at, round)) = cache.get(&key)
+            && now - *at < ROUND_FOR
+        {
+            return *round;
+        }
+        let round = judge.round_of(contest_id).ok().flatten();
+        if let Ok(mut cache) = self.rounds.lock() {
+            cache.insert(key, (now, round));
+        }
+        round
     }
 
     pub(crate) fn stick_entries(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
@@ -941,6 +1110,7 @@ impl Hub {
         let entries = self.stick_entries(organization)?;
         let hardware = self.store.hardware(organization)?;
         let expected = self.store.expected_configs(organization)?;
+        let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization), Vec::new());
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
@@ -954,6 +1124,10 @@ impl Hub {
                 .find(|(id, _)| *id == entry.stick_id)
                 .map(|(_, sha256)| sha256.as_str());
             let submission_problems = kept.problems(&stored, now);
+            let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
+            let sites_state = seen
+                .as_ref()
+                .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -963,6 +1137,9 @@ impl Hub {
                 hostname: s.heartbeat.hostname.clone(),
                 image_version: s.heartbeat.image_version.clone(),
                 screen_unlock: s.heartbeat.screen_unlock,
+                screenshot: s.heartbeat.screenshot,
+                recording_control: s.heartbeat.recording_control,
+                recording_mode: s.heartbeat.recording.mode.as_str(),
                 recorder: recorder_text(s.heartbeat.recording.state).to_owned(),
                 heartbeats: s.count,
             });
@@ -993,15 +1170,23 @@ impl Hub {
                         last_written_at: row.last_written_at,
                     }),
                 last,
+                allowed_sites,
+                sites_state,
                 events: stored.len(),
                 last_event_at: stored.last().map(|s| s.received_at),
                 current_user: users_of_boot(&stored, boot.as_deref()).pop(),
+                reported_team: reported_team(&stored),
+                reported_person: reported_person(&stored),
+                last_message_at: last_message_at(&stored),
                 network_requests,
                 blocked_requests,
                 submissions: stored.iter().filter(|s| taken(s)).count(),
                 last_submission: last_submission(&stored),
                 submission_problems,
-                notes: outage_note(&stored).into_iter().collect(),
+                notes: outage_note(&stored)
+                    .into_iter()
+                    .chain(late_note(&stored))
+                    .collect(),
                 warnings: {
                     let mut found = warnings(&stored, boot.as_deref());
                     found.extend(problem_warning(submission_problems));
@@ -1082,6 +1267,78 @@ fn users_of_boot(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
         }
     }
     users
+}
+
+/// Whether the payload of a message or team event has the shape the protocol fixes. Other kinds
+/// are not checked here.
+fn payload_is_valid(event: &Event) -> bool {
+    let payload = event.payload.clone();
+    match event.kind {
+        EventKind::Message => {
+            serde_json::from_value::<StickMessage>(payload).is_ok_and(|m| m.is_valid())
+        }
+        EventKind::Team => {
+            person_of(&payload).is_ok()
+                && serde_json::from_value::<TeamName>(payload).is_ok_and(|t| t.is_valid())
+        }
+        _ => true,
+    }
+}
+
+/// The longest team or person name, as the protocol's team rule has it.
+const MAX_PERSON_LENGTH: usize = 64;
+
+/// The `person` a team event may carry next to `team`. It is not in the protocol type yet, so it
+/// is read from the payload: absent or empty is no name, and one with a control character or past
+/// the length is refused, so nothing the stick sends is shown unchecked.
+fn person_of(payload: &serde_json::Value) -> Result<Option<String>, ()> {
+    match payload.get("person") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(name)) => {
+            let name = name.trim();
+            if name.chars().count() > MAX_PERSON_LENGTH || name.chars().any(char::is_control) {
+                Err(())
+            } else {
+                Ok((!name.is_empty()).then(|| name.to_owned()))
+            }
+        }
+        Some(_) => Err(()),
+    }
+}
+
+/// The contestant's name the stick last sent with its team name. One that fails the check is never shown.
+fn reported_person(stored: &[StoredEvent]) -> Option<String> {
+    stored
+        .iter()
+        .rev()
+        .filter(|s| s.event.kind == EventKind::Team)
+        .find_map(|s| person_of(&s.event.payload).ok().flatten())
+}
+
+/// The team name the stick last sent. A name that fails the protocol's check is never shown.
+fn reported_team(stored: &[StoredEvent]) -> Option<String> {
+    stored
+        .iter()
+        .rev()
+        .filter(|s| s.event.kind == EventKind::Team)
+        .find_map(|s| {
+            let name: TeamName = serde_json::from_value(s.event.payload.clone()).ok()?;
+            name.is_valid().then_some(name.team)
+        })
+}
+
+/// When the stick last sent a message that passes the protocol's check. A replayed message keeps
+/// the time it was received, so the latest time is taken, not the last one stored.
+fn last_message_at(stored: &[StoredEvent]) -> Option<OffsetDateTime> {
+    stored
+        .iter()
+        .filter(|s| {
+            s.event.kind == EventKind::Message
+                && serde_json::from_value::<StickMessage>(s.event.payload.clone())
+                    .is_ok_and(|m| m.is_valid())
+        })
+        .map(|s| s.received_at)
+        .max()
 }
 
 /// A submission the judge took. One the stick saw refused, for example while the site asked for a
@@ -1285,6 +1542,7 @@ fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
         .map(|item| ((item.event.boot_id.as_str(), item.event.seq), &item.event))
         .collect();
     let mut found = Vec::new();
+    let (mut lost, mut first_gap) = (0, None);
     for item in stored.iter().filter(|item| item.integrity.is_some()) {
         let event = &item.event;
         let boot = event.boot_id.as_str();
@@ -1292,9 +1550,26 @@ fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
             .range((boot, 0)..(boot, event.seq))
             .next_back()
             .map(|(_, event)| *event);
-        if let Some(problem) = chain_problem(event, previous) {
+        let gap = event.seq.saturating_sub(previous.map_or(0, |p| p.seq) + 1);
+        if gap > 0 {
+            lost += gap;
+            first_gap.get_or_insert((boot, event.seq));
+        }
+        // A gap after an earlier event is told once for the whole stick, below.
+        if let Some(problem) = chain_problem(event, previous)
+            && !(gap > 0 && previous.is_some())
+        {
             found.push(format!("event {} of boot {boot}: {problem}", event.seq));
         }
+    }
+    if let Some((boot, seq)) = first_gap {
+        // First, so a long list of other problems does not hide it.
+        found.insert(
+            0,
+            format!(
+                "Reports lost: {lost} report(s) from this stick are missing from the Hub, the first before event {seq} of boot {boot}."
+            ),
+        );
     }
     found
 }
@@ -1314,14 +1589,33 @@ fn outage_note(stored: &[StoredEvent]) -> Option<String> {
         .map_or(0, |at| at + 1);
     let queued = &queued[start..];
     let (first, last) = (queued.first()?, queued.last()?);
-    let clock = |at: &OffsetDateTime| {
-        let at = at.to_offset(time::UtcOffset::UTC);
-        format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
-    };
     Some(format!(
         "Keeper Hub was unavailable. {} reports from this stick, sent between {} and {} UTC, arrived afterwards.",
         queued.len(),
-        clock(first),
-        clock(last)
+        minute_of(first),
+        minute_of(last)
     ))
+}
+
+/// Says that reports waited on the stick itself, so an organizer knows the list may still be
+/// filling. Those the proxy queued are told by [`outage_note`].
+fn late_note(stored: &[StoredEvent]) -> Option<String> {
+    let late: Vec<OffsetDateTime> = stored
+        .iter()
+        .filter(|item| item.integrity.as_deref() != Some(QUEUED))
+        .filter(|item| item.received_at - item.event.sent_at.as_offset_date_time() > LATE_ARRIVAL)
+        .map(|item| item.received_at)
+        .collect();
+    let last = late.iter().max()?;
+    Some(format!(
+        "{} reports from this stick arrived more than {} minutes after they were made, the latest at {} UTC. Either the stick could not deliver them in time or its clock is slow.",
+        late.len(),
+        LATE_ARRIVAL.whole_minutes(),
+        minute_of(last)
+    ))
+}
+
+fn minute_of(at: &OffsetDateTime) -> String {
+    let at = at.to_offset(time::UtcOffset::UTC);
+    format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
 }

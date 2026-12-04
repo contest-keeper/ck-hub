@@ -80,6 +80,24 @@ fn registering_sends_a_link_and_the_account_cannot_log_in_until_it_is_used() {
 }
 
 #[test]
+fn the_hourly_clean_up_removes_an_account_nobody_confirmed_without_another_sign_up() {
+    let s = setup();
+    s.hub.register_account(NEW, PASSWORD).expect("registered");
+    s.advance(Duration::hours(47));
+    s.hub.purge_expired().expect("purged");
+    assert_eq!(
+        s.hub.login(NEW, PASSWORD).err(),
+        Some(LoginError::NotVerified)
+    );
+    s.advance(Duration::hours(2));
+    s.hub.purge_expired().expect("purged");
+    assert_eq!(
+        s.hub.login(NEW, PASSWORD).err(),
+        Some(LoginError::BadCredentials)
+    );
+}
+
+#[test]
 fn a_wrong_password_is_still_a_wrong_password_for_an_unverified_account() {
     let s = setup();
     s.hub.register_account(NEW, PASSWORD).expect("registered");
@@ -354,6 +372,29 @@ mod http {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn one_source_cannot_keep_asking_for_mail() {
+        let s = setup();
+        let app = ck_hub::router(Arc::clone(&s.hub));
+        let ask = |i: u32| serde_json::json!({ "email": format!("p{i}@example.org") });
+        for i in 0..10 {
+            let (status, _, _) = post(&app, "/api/v1/password-reset", ask(i)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "request {i}");
+        }
+        // Sign-up shares the allowance, and nothing more is mailed or made.
+        let (status, _, _) = post(
+            &app,
+            "/api/v1/register",
+            serde_json::json!({ "email": NEW, "password": PASSWORD }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(s.mailer.sent().len(), 0);
+        s.advance(Duration::hours(1));
+        let (status, _, _) = post(&app, "/api/v1/password-reset", ask(11)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
     }
 
     #[tokio::test]

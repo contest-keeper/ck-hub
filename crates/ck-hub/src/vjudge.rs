@@ -1,13 +1,18 @@
 //! Talking to `VJudge`'s public status list (`/status/data`), which answers JSON to a client with no
-//! login. The error type is the Codeforces one: it is the Hub's judge error, not Codeforces-only.
+//! login. For some contests that list stays empty while the public ranking
+//! (`/contest/rank/single/{id}`) shows the submissions, without their ids; the ranking is read
+//! then. The error type is the Codeforces one: it is the Hub's judge error, not Codeforces-only.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use time::OffsetDateTime;
 
 use crate::codeforces::{CodeforcesError, Judge, STATUS_PAGE};
-use crate::judge::JudgeSubmission;
+use crate::judge::{JudgeSubmission, RoundWindow};
+use crate::submissions::is_handle;
 use crate::watcher::Page;
 
 #[derive(Deserialize)]
@@ -51,7 +56,7 @@ pub fn parse_page(body: &str) -> Result<Page, CodeforcesError> {
         .into_iter()
         .filter_map(|row| {
             Some(JudgeSubmission {
-                submission_id: row.run_id,
+                submission_id: Some(row.run_id),
                 contest_id: row.contest_id?,
                 handles: vec![row.user_name],
                 problem_index: row.contest_num?,
@@ -60,6 +65,79 @@ pub fn parse_page(body: &str) -> Result<Page, CodeforcesError> {
         })
         .collect();
     Ok(Page { rows, raw })
+}
+
+/// How long what was learned about a contest's ranking is used again, so following many people in
+/// one contest costs a few requests per half minute, not a few per person.
+const RANK_FOR: Duration = Duration::from_secs(30);
+
+#[derive(Deserialize)]
+struct Ranking {
+    id: u64,
+    /// Milliseconds since 1970.
+    begin: i64,
+    /// How long the contest runs, in milliseconds. Not every ranking says.
+    length: Option<i64>,
+    #[serde(default)]
+    participants: HashMap<String, Participant>,
+    /// `[user id, problem index, accepted, seconds from begin, ...]`.
+    #[serde(default)]
+    submissions: Vec<Vec<serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+struct Participant {
+    // shortcut: a team is known by its own name only; read `members` when its shape is known.
+    name: String,
+}
+
+/// Reads a contest's public ranking as submissions without ids.
+///
+/// # Errors
+/// [`CodeforcesError::Malformed`] when the body is not the ranking of this contest.
+fn parse_ranking(body: &str, contest_id: u64) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+    let ranking: Ranking = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    if ranking.id != contest_id {
+        return Err(CodeforcesError::Malformed("another contest".to_owned()));
+    }
+    Ok(ranking
+        .submissions
+        .iter()
+        .filter_map(|row| {
+            let user = row.first()?.as_u64()?;
+            let name = &ranking.participants.get(&user.to_string())?.name;
+            // shortcut: problems past Z are left out; name them once a contest shows how.
+            let problem = u8::try_from(row.get(1)?.as_u64()?)
+                .ok()
+                .filter(|index| *index < 26)?;
+            let seconds = row.get(3)?.as_i64()?;
+            let at = (ranking.begin / 1000).checked_add(seconds)?;
+            // The name becomes part of a stored row's key, so only a plain handle is taken.
+            is_handle(name).then_some(JudgeSubmission {
+                submission_id: None,
+                contest_id,
+                handles: vec![name.clone()],
+                problem_index: char::from(b'A' + problem).to_string(),
+                submitted_at: OffsetDateTime::from_unix_timestamp(at).ok()?,
+            })
+        })
+        .collect())
+}
+
+/// When the contest of a public ranking starts and ends.
+///
+/// # Errors
+/// [`CodeforcesError::Malformed`] when the body is not the ranking of this contest.
+fn parse_round(body: &str, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+    let ranking: Ranking = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    if ranking.id != contest_id {
+        return Err(CodeforcesError::Malformed("another contest".to_owned()));
+    }
+    Ok(ranking
+        .length
+        .and_then(|length| RoundWindow::from_seconds(ranking.begin / 1000, length / 1000)))
 }
 
 /// Handles are put in a query as they are only when they are plain; anything else is encoded.
@@ -75,10 +153,15 @@ fn encode(text: &str) -> String {
         .collect()
 }
 
-/// A `VJudge` client. It needs no credentials: the status list of a contest is public.
+/// What was last learned about a contest: `Some` holds the ranking of one whose status list shows
+/// nothing, `None` says the status list does show it.
+type Seen = HashMap<u64, (Instant, Option<Vec<JudgeSubmission>>)>;
+
+/// A `VJudge` client. It needs no credentials: the lists of a public contest are public.
 pub struct Client {
     agent: ureq::Agent,
     base: String,
+    seen: Mutex<Seen>,
 }
 
 impl Client {
@@ -93,6 +176,7 @@ impl Client {
         Self {
             agent,
             base: base.trim_end_matches('/').to_owned(),
+            seen: Mutex::default(),
         }
     }
 
@@ -123,7 +207,55 @@ impl Client {
             .map(|page| page.rows)
     }
 
+    /// One page of the status list, or, for a contest that list does not show, the whole ranking
+    /// as the first page.
     pub(crate) fn list(
+        &self,
+        contest_id: u64,
+        handle: &str,
+        from: u64,
+        count: u64,
+    ) -> Result<Page, CodeforcesError> {
+        let known = self
+            .seen
+            .lock()
+            .expect("vjudge lock")
+            .get(&contest_id)
+            .filter(|(at, _)| at.elapsed() < RANK_FOR)
+            .map(|(_, ranking)| ranking.clone());
+        if let Some(Some(ranking)) = &known {
+            return Ok(ranked(ranking, handle, from));
+        }
+        let page = self.status_page(contest_id, handle, from, count)?;
+        if page.raw > 0 || from > 1 {
+            return Ok(page);
+        }
+        // Nothing for one person: either they sent nothing, or the list does not show the contest.
+        if !handle.is_empty()
+            && (known.is_some() || self.status_page(contest_id, "", 1, 1)?.raw > 0)
+        {
+            if known.is_none() {
+                self.learned(contest_id, None);
+            }
+            return Ok(page);
+        }
+        let ranking = parse_ranking(
+            &self.get(&format!("{}/contest/rank/single/{contest_id}", self.base))?,
+            contest_id,
+        )?;
+        let found = ranked(&ranking, handle, from);
+        self.learned(contest_id, Some(ranking));
+        Ok(found)
+    }
+
+    fn learned(&self, contest_id: u64, ranking: Option<Vec<JudgeSubmission>>) {
+        self.seen
+            .lock()
+            .expect("vjudge lock")
+            .insert(contest_id, (Instant::now(), ranking));
+    }
+
+    fn status_page(
         &self,
         contest_id: u64,
         handle: &str,
@@ -137,9 +269,13 @@ impl Client {
             from.saturating_sub(1),
             encode(handle)
         );
+        parse_page(&self.get(&url)?)
+    }
+
+    fn get(&self, url: &str) -> Result<String, CodeforcesError> {
         let mut response = self
             .agent
-            .get(&url)
+            .get(url)
             .call()
             .map_err(|_| CodeforcesError::Request("cannot reach VJudge".to_owned()))?;
         let status = response.status().as_u16();
@@ -152,8 +288,24 @@ impl Client {
                 "VJudge answered {status}"
             )));
         }
-        parse_page(&body)
+        Ok(body)
     }
+}
+
+/// The ranking as the one page of a list: everything of `handle`, or of everyone for an empty one.
+/// `raw` is zero so the page counts as the last one.
+fn ranked(ranking: &[JudgeSubmission], handle: &str, from: u64) -> Page {
+    let mut rows: Vec<JudgeSubmission> = ranking
+        .iter()
+        .filter(|row| {
+            from <= 1
+                && (handle.is_empty() || row.handles.iter().any(|h| h.eq_ignore_ascii_case(handle)))
+        })
+        .cloned()
+        .collect();
+    // Newest first, like the status list.
+    rows.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
+    Page { rows, raw: 0 }
 }
 
 impl Judge for Client {
@@ -163,6 +315,13 @@ impl Judge for Client {
         handle: &str,
     ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
         self.status_of(contest_id, handle, STATUS_PAGE)
+    }
+
+    fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        parse_round(
+            &self.get(&format!("{}/contest/rank/single/{contest_id}", self.base))?,
+            contest_id,
+        )
     }
 }
 
@@ -179,6 +338,17 @@ mod tests {
     ],"recordsTotal":9999999}"#;
 
     #[test]
+    fn reads_when_a_ranking_says_the_contest_runs() {
+        let body = r#"{"id":7,"begin":1795789024000,"length":18000000,"participants":{},"submissions":[]}"#;
+        let round = parse_round(body, 7).expect("parsed").expect("a window");
+        assert_eq!(round.start.unix_timestamp(), 1_795_789_024);
+        assert_eq!(round.end.unix_timestamp(), 1_795_807_024);
+        let short = r#"{"id":7,"begin":1795789024000}"#;
+        assert_eq!(parse_round(short, 7).expect("parsed"), None);
+        assert!(parse_round(body, 8).is_err(), "another contest is refused");
+    }
+
+    #[test]
     fn reads_contest_rows_with_the_judges_time_and_skips_the_rest() {
         let rows = parse_status(BODY).expect("parsed");
         assert_eq!(
@@ -186,11 +356,34 @@ mod tests {
             1,
             "a row outside a contest or with no time is left out"
         );
-        assert_eq!(rows[0].submission_id, 74_477_117);
+        assert_eq!(rows[0].submission_id, Some(74_477_117));
         assert_eq!(rows[0].contest_id, 871_412);
         assert_eq!(rows[0].problem_index, "C");
         assert_eq!(rows[0].handles, vec!["robbertp"]);
         assert_eq!(rows[0].submitted_at.unix_timestamp(), 1_795_789_024);
+    }
+
+    #[test]
+    fn a_ranking_gives_rows_without_an_id_and_only_for_plain_handles() {
+        // The shape of `/contest/rank/single/{id}`, with made-up people.
+        let body = r#"{"id":900001,"title":"t","begin":1796277600000,"length":1800000000,
+            "isReplay":false,
+            "participants":{"11":{"type":"user","name":"ana_x","members":[]},
+                            "12":{"type":"user","name":"no/id","members":[]}},
+            "submissions":[[11,2,0,545,0.0,31.0],[12,0,1,60],[13,0,1,60],[11,26,1,60],
+                           [11,0,1,9223372036854775807],[11]]}"#;
+        let rows = parse_ranking(body, 900_001).expect("parsed");
+        assert_eq!(
+            rows.len(),
+            1,
+            "odd names, problems, users and times are left out"
+        );
+        assert_eq!(rows[0].submission_id, None);
+        assert_eq!(rows[0].handles, ["ana_x"]);
+        assert_eq!(rows[0].problem_index, "C");
+        assert_eq!(rows[0].submitted_at.unix_timestamp(), 1_796_278_145);
+        assert!(parse_ranking(body, 5).is_err(), "another contest's ranking");
+        assert!(parse_ranking(r#"{"error":"x"}"#, 900_001).is_err());
     }
 
     #[test]

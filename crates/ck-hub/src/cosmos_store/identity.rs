@@ -3,15 +3,15 @@
 //! one organization" true.
 
 use azure_data_cosmos::TransactionalBatch;
-use azure_data_cosmos::options::{BatchReplaceOptions, Precondition};
+use azure_data_cosmos::options::{BatchDeleteOptions, BatchReplaceOptions, Precondition};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::docs::{GLOBAL, new_id};
 use super::{CosmosStore, failed, from_micros, micros};
 use crate::store::{
-    Invitation, Member, Membership, NewUser, Organization, Removal, Role, StoreError, TokenPurpose,
-    User,
+    Invitation, Member, Membership, NewUser, Organization, Removal, Role, RoleChange, StoreError,
+    TokenPurpose, User,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -69,7 +69,7 @@ struct MemberDoc {
     role: String,
 }
 
-/// Id `guard:<organization>`. Removing a member bumps it, with an `ETag` check, so two owners
+/// Id `guard:<organization>`. Removing a member or lowering a role bumps it, with an `ETag` check, so two owners
 /// leaving at once cannot both pass the "someone must stay owner" check.
 #[derive(Serialize, Deserialize)]
 struct GuardDoc {
@@ -145,6 +145,30 @@ fn organization_from(doc: OrgDoc) -> Organization {
         slug: doc.slug,
         name: doc.name,
     }
+}
+
+/// A batch that bumps the organization's guard document, with an `ETag` check when it exists, so
+/// two writers that both passed the "someone must stay owner" check cannot both commit.
+fn guard_batch(
+    guard_id: &str,
+    guard: Option<(GuardDoc, azure_core::http::Etag)>,
+) -> Result<TransactionalBatch, StoreError> {
+    let next = GuardDoc {
+        id: guard_id.to_owned(),
+        pk: GLOBAL.to_owned(),
+        kind: "guard".to_owned(),
+        changes: guard.as_ref().map_or(0, |(doc, _)| doc.changes) + 1,
+    };
+    let batch = TransactionalBatch::new(GLOBAL.to_owned());
+    match guard {
+        Some((_, etag)) => batch.replace_item(
+            guard_id.to_owned(),
+            &next,
+            Some(BatchReplaceOptions::default().with_precondition(Precondition::if_match(etag))),
+        ),
+        None => batch.create_item(&next),
+    }
+    .map_err(failed)
 }
 
 fn role_of(text: &str) -> Result<Role, StoreError> {
@@ -496,23 +520,43 @@ impl CosmosStore {
             &[("@before", micros(before).into())],
         )?;
         for user in stale {
-            self.x_delete_sessions_of(&user.user_id)?;
+            // Read again and deleted only as read: an address confirmed since the query keeps its
+            // account. The account and its address go in one batch, so no address stays taken.
+            let Some((now, etag)) = self.read::<UserDoc>(GLOBAL, &user.id)? else {
+                continue;
+            };
+            if now.verified_us.is_some() {
+                continue;
+            }
+            let unchanged =
+                BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
+            let mut batch =
+                TransactionalBatch::new(GLOBAL.to_owned()).delete_item(user.id, Some(unchanged));
+            // Everything that must not outlive the account goes in the same batch, so a failure
+            // leaves the account to be found again. Sessions need no such care: an unconfirmed
+            // account cannot sign in, and a session ends by itself.
+            let email = format!("email:{}", lower(&user.email));
+            if self.read::<EmailDoc>(GLOBAL, &email)?.is_some() {
+                batch = batch.delete_item(email, None);
+            }
             let tokens: Vec<TokenDoc> = self.query_docs(
                 GLOBAL,
                 "SELECT * FROM c WHERE c.kind = 'tok' AND c.user_id = @user",
                 &[("@user", user.user_id.as_str().into())],
             )?;
             for token in tokens {
-                self.delete_doc(GLOBAL, &token.id)?;
+                batch = batch.delete_item(token.id, None);
             }
             for purpose in [TokenPurpose::Verify, TokenPurpose::Reset] {
-                self.delete_doc(
-                    GLOBAL,
-                    &format!("tokof:{}:{}", user.user_id, purpose.as_str()),
-                )?;
+                let current = format!("tokof:{}:{}", user.user_id, purpose.as_str());
+                if self.read::<TokenOfDoc>(GLOBAL, &current)?.is_some() {
+                    batch = batch.delete_item(current, None);
+                }
             }
-            self.delete_doc(GLOBAL, &user.id)?;
-            self.delete_doc(GLOBAL, &format!("email:{}", lower(&user.email)))?;
+            if !self.commit(batch)? {
+                continue;
+            }
+            self.x_delete_sessions_of(&user.user_id)?;
         }
         Ok(())
     }
@@ -676,25 +720,7 @@ impl CosmosStore {
             if member.role == "owner" && owners <= 1 {
                 return Ok(Removal::LastOwner);
             }
-            let next = GuardDoc {
-                id: guard_id.clone(),
-                pk: GLOBAL.to_owned(),
-                kind: "guard".to_owned(),
-                changes: guard.as_ref().map_or(0, |(doc, _)| doc.changes) + 1,
-            };
-            let mut batch = TransactionalBatch::new(GLOBAL.to_owned());
-            batch = match guard {
-                Some((_, etag)) => batch.replace_item(
-                    guard_id.clone(),
-                    &next,
-                    Some(
-                        BatchReplaceOptions::default()
-                            .with_precondition(Precondition::if_match(etag)),
-                    ),
-                ),
-                None => batch.create_item(&next),
-            }
-            .map_err(failed)?;
+            let mut batch = guard_batch(&guard_id, guard)?;
             batch = batch.delete_item(member_id.clone(), None);
             if self.commit(batch)? {
                 return Ok(Removal::Removed);
@@ -702,6 +728,46 @@ impl CosmosStore {
         }
         Err(failed(
             "a member could not be removed: too many writers at once",
+        ))
+    }
+
+    pub(super) fn x_set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError> {
+        let guard_id = format!("guard:{organization_id}");
+        let member_id = format!("mem:{organization_id}:{user_id}");
+        for _ in 0..super::ATTEMPTS {
+            let guard = self.read::<GuardDoc>(GLOBAL, &guard_id)?;
+            let members: Vec<MemberDoc> = self.query_docs(
+                GLOBAL,
+                "SELECT * FROM c WHERE c.kind = 'mem' AND c.org_id = @org",
+                &[("@org", organization_id.into())],
+            )?;
+            let owners = members.iter().filter(|m| m.role == "owner").count();
+            let Some(member) = members.into_iter().find(|m| m.user_id == user_id) else {
+                return Ok(RoleChange::NotMember);
+            };
+            // See `x_remove_member`: the last owner stays.
+            if member.role == "owner" && role != Role::Owner && owners <= 1 {
+                return Ok(RoleChange::LastOwner);
+            }
+            let mut batch = guard_batch(&guard_id, guard)?;
+            let changed = MemberDoc {
+                role: role.as_str().to_owned(),
+                ..member
+            };
+            batch = batch
+                .replace_item(member_id.clone(), &changed, None)
+                .map_err(failed)?;
+            if self.commit(batch)? {
+                return Ok(RoleChange::Changed);
+            }
+        }
+        Err(failed(
+            "a member's role could not be changed: too many writers at once",
         ))
     }
 

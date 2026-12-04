@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{
+    Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, MemoryStore, PasswordCost, Registry, Role, router,
+};
 use ck_protocol::{
     Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState,
     RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand, StickId, Token,
@@ -49,12 +51,12 @@ fn setup() -> Setup {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock).with_password_cost(
-        PasswordCost {
+    let hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock)
+        .with_password_cost(PasswordCost {
             memory_kib: 8,
             passes: 1,
-        },
-    );
+        })
+        .with_recordings(Arc::new(MemoryBlobs::default()), 30);
     for email in [
         "owner@example.org",
         "admin@example.org",
@@ -133,7 +135,7 @@ fn sign(token: &str, body: &[u8]) -> String {
 
 /// A heartbeat from a stick; returns the commands in the reply.
 async fn heartbeat(app: &Router, stick: &str, token: &str, seq: u64) -> Vec<SignedCommand> {
-    heartbeat_with_unlock(app, stick, token, seq, false).await
+    heartbeat_with(app, stick, token, seq, false, false).await
 }
 
 async fn heartbeat_with_unlock(
@@ -142,6 +144,40 @@ async fn heartbeat_with_unlock(
     token: &str,
     seq: u64,
     screen_unlock: bool,
+) -> Vec<SignedCommand> {
+    heartbeat_with(app, stick, token, seq, screen_unlock, false).await
+}
+
+async fn heartbeat_with(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    seq: u64,
+    screen_unlock: bool,
+    screenshot: bool,
+) -> Vec<SignedCommand> {
+    heartbeat_caps(app, stick, token, seq, (screen_unlock, screenshot, false)).await
+}
+
+/// A heartbeat that advertises (screen unlock, screenshot, recording control).
+async fn heartbeat_caps(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    seq: u64,
+    caps: (bool, bool, bool),
+) -> Vec<SignedCommand> {
+    heartbeat_reporting(app, stick, token, seq, caps, None).await
+}
+
+/// [`heartbeat_caps`] from a stick that also reports the hash of the allowed sites it has applied.
+async fn heartbeat_reporting(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    seq: u64,
+    (screen_unlock, screenshot, recording_control): (bool, bool, bool),
+    allowed_sites_sha256: Option<String>,
 ) -> Vec<SignedCommand> {
     let body = serde_json::to_vec(&Heartbeat {
         stick_id: StickId::parse(stick).expect("id"),
@@ -159,6 +195,9 @@ async fn heartbeat_with_unlock(
             state: RecorderState::Recording,
         },
         screen_unlock,
+        screenshot,
+        recording_control,
+        allowed_sites_sha256,
         config_trust: None,
     })
     .expect("json");
@@ -176,6 +215,17 @@ async fn heartbeat_with_unlock(
 
 /// An ack event from a stick, the first of its boot.
 async fn ack(app: &Router, stick: &str, token: &str, command_id: &str, result: &str) -> StatusCode {
+    ack_in(app, "boot-ack", stick, token, command_id, result).await
+}
+
+async fn ack_in(
+    app: &Router,
+    boot: &str,
+    stick: &str,
+    token: &str,
+    command_id: &str,
+    result: &str,
+) -> StatusCode {
     let payload = serde_json::to_value(CommandAck {
         command_id: command_id.to_owned(),
         result: serde_json::from_value(json!(result)).expect("a result"),
@@ -184,7 +234,7 @@ async fn ack(app: &Router, stick: &str, token: &str, command_id: &str, result: &
     .expect("json");
     let body = Event {
         stick_id: StickId::parse(stick).expect("id"),
-        boot_id: "boot-ack".to_owned(),
+        boot_id: boot.to_owned(),
         seq: 1,
         prev_hash: FIRST_PREV_HASH.to_owned(),
         sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
@@ -217,6 +267,19 @@ async fn activity(app: &Router, cookie: &str, method: &str) -> (StatusCode, Valu
 
 /// The log names people, so a viewer gets none of it; it never holds a message's text; and it
 /// cannot be emptied without saying who did.
+#[tokio::test]
+async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let (status, sent) = send(&s.app, &admin, "stick-a", &message("old words")).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    *s.now.lock().expect("clock") += Duration::days(91);
+    s.hub.purge_expired().expect("purged");
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let left = history(&s.app, &admin, "stick-a").await;
+    assert!(!left.to_string().contains("old words"), "{left}");
+}
+
 #[tokio::test]
 async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
     let s = setup();
@@ -563,4 +626,837 @@ async fn a_command_can_be_read_by_its_id_and_not_across_organizations() {
         .body(Body::empty())
         .expect("request");
     assert_eq!(call(&s.app, request).await.0, StatusCode::NOT_FOUND);
+}
+
+/// An event of any kind from a stick, the first of its boot.
+async fn stick_event(
+    app: &Router,
+    stick: &str,
+    token: &str,
+    kind: EventKind,
+    payload: Value,
+) -> StatusCode {
+    let body = Event {
+        stick_id: StickId::parse(stick).expect("id"),
+        boot_id: "boot-kind".to_owned(),
+        seq: 1,
+        prev_hash: FIRST_PREV_HASH.to_owned(),
+        sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
+        kind,
+        payload,
+    }
+    .canonical_bytes();
+    let request = Request::post("/api/v1/events")
+        .header(STICK_HEADER, stick)
+        .header(SIGNATURE_HEADER, sign(token, &body))
+        .body(Body::from(body))
+        .expect("request");
+    call(app, request).await.0
+}
+
+#[tokio::test]
+async fn screenshot_reaches_only_a_stick_that_reports_support() {
+    let s = setup();
+    let shot = json!({ "action": { "type": "screenshot" } });
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let (status, answer) = send(&s.app, &admin, "stick-a", &shot).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .expect("error")
+            .contains("support for screenshots")
+    );
+
+    heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
+    let (status, queued) = send(&s.app, &admin, "stick-a", &shot).await;
+    assert_eq!(status, StatusCode::CREATED, "{queued}");
+    let id = queued["id"].as_str().expect("id");
+    let reply = heartbeat_with(&s.app, "stick-a", TOKEN_A, 2, false, true).await;
+    assert!(matches!(reply.as_slice(), [one] if one.command.action == Action::Screenshot));
+
+    // A stick that went back to an agent without it is not sent the command, and it is closed.
+    let (_, second) = send(&s.app, &admin, "stick-a", &shot).await;
+    let second = second["id"].as_str().expect("id");
+    assert_eq!(heartbeat(&s.app, "stick-a", TOKEN_A, 3).await.len(), 0);
+    let commands = history(&s.app, &admin, "stick-a").await;
+    let state = |wanted: &str| {
+        commands
+            .as_array()
+            .expect("commands")
+            .iter()
+            .find(|c| c["id"] == wanted)
+            .map(|c| c["state"].clone())
+    };
+    assert_eq!(state(second), Some(json!("failed")));
+    // The first one was delivered and not acknowledged, so it is closed the same way.
+    assert_eq!(state(id), Some(json!("failed")));
+}
+
+#[tokio::test]
+async fn messages_and_team_names_are_checked_and_the_team_is_shown() {
+    let s = setup();
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let team = |name: &str| json!({ "team": name });
+    for bad in [json!({}), team(""), team("a\nb"), team(&"x".repeat(65))] {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, EventKind::Team, bad).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST);
+    }
+    for bad in [
+        json!({}),
+        json!({ "text": "" }),
+        json!({ "text": "a\u{1b}" }),
+    ] {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, EventKind::Message, bad).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST);
+    }
+    let sent = stick_event(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        EventKind::Team,
+        team("Los Pollos"),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (status, list) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let named = |id: &str| {
+        list.as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .map(|stick| stick["reported_team"].clone())
+    };
+    assert_eq!(named("stick-a"), Some(json!("Los Pollos")));
+    assert_eq!(named("stick-b"), Some(Value::Null));
+}
+
+#[tokio::test]
+async fn the_person_of_a_team_event_is_checked_and_shown() {
+    let s = setup();
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let named = |team: &str, person: Value| json!({ "team": team, "person": person });
+    // A person with a control character, past the length or not text is refused, as a team is.
+    for bad in [
+        json!(
+            "Ana
+Pop"
+        ),
+        json!("x".repeat(65)),
+        json!(7),
+    ] {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, EventKind::Team, named("T", bad)).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST);
+    }
+    // An older stick sends no person at all.
+    let sent = stick_event(
+        &s.app,
+        "stick-b",
+        TOKEN_B,
+        EventKind::Team,
+        json!({ "team": "Old" }),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let sent = stick_event(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        EventKind::Team,
+        named("Team Test", json!(" Ana Pop ")),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (status, list) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let field = |id: &str, name: &str| {
+        list.as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .map(|stick| stick[name].clone())
+    };
+    assert_eq!(field("stick-a", "reported_team"), Some(json!("Team Test")));
+    assert_eq!(field("stick-a", "reported_person"), Some(json!("Ana Pop")));
+    assert_eq!(field("stick-b", "reported_team"), Some(json!("Old")));
+    assert_eq!(field("stick-b", "reported_person"), Some(Value::Null));
+}
+
+/// Uploads `data` as a snapshot named `file`; returns the status of the start, of the one chunk and
+/// of the completion (the later ones are `None` when an earlier step was refused).
+async fn upload_picture(
+    app: &Router,
+    file: &str,
+    data: &[u8],
+) -> (StatusCode, Option<StatusCode>, Option<StatusCode>) {
+    let digest = ck_crypto::sha256_hex(data);
+    let body = json!({ "file": file, "kind": "snapshot", "size": data.len(), "sha256": digest })
+        .to_string();
+    let request = Request::post("/api/v1/recordings")
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(TOKEN_A, body.as_bytes()))
+        .body(Body::from(body))
+        .expect("request");
+    let (started, json) = call(app, request).await;
+    if started != StatusCode::OK {
+        return (started, None, None);
+    }
+    let id = json["id"].as_str().expect("id");
+    let signed = format!("ck-recording-chunk\n{id}\n0\n{digest}");
+    let request = Request::put(format!("/api/v1/recordings/{id}/chunks/0"))
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(TOKEN_A, signed.as_bytes()))
+        .header("x-ck-chunk-sha256", &digest)
+        .body(Body::from(data.to_vec()))
+        .expect("request");
+    let put = call(app, request).await.0;
+    if put != StatusCode::OK {
+        return (started, Some(put), None);
+    }
+    let request = Request::post(format!("/api/v1/recordings/{id}/complete"))
+        .header(STICK_HEADER, "stick-a")
+        .header(
+            SIGNATURE_HEADER,
+            sign(TOKEN_A, format!("ck-recording-complete\n{id}").as_bytes()),
+        )
+        .body(Body::empty())
+        .expect("request");
+    (started, Some(put), Some(call(app, request).await.0))
+}
+
+async fn screenshot_of(
+    app: &Router,
+    cookie: Option<&str>,
+    command: &str,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut request = Request::get(format!(
+        "/api/v1/orgs/default/commands/{command}/screenshot"
+    ));
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let (parts, body) = response.into_parts();
+    (
+        parts.status,
+        parts.headers,
+        body.collect().await.expect("body").to_bytes().to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn a_screenshot_is_shown_to_members_once_it_has_arrived_as_a_jpeg() {
+    let s = setup();
+    heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let shot = json!({ "action": { "type": "screenshot" } });
+    let id = send(&s.app, &admin, "stick-a", &shot).await.1["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let other = send(&s.app, &admin, "stick-a", &message("hi")).await.1["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let name = |id: &str| format!("screenshot-{id}.jpg");
+    assert_eq!(
+        screenshot_of(&s.app, Some(&viewer), &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Not a JPEG, or too big for a picture: never kept.
+    let png = b"\x89PNG\r\n\x1a\n and some more bytes".to_vec();
+    let (_, put, _) = upload_picture(&s.app, "not-a-jpeg.jpg", &png).await;
+    assert_eq!(put, Some(StatusCode::BAD_REQUEST));
+    let big = vec![0; usize::try_from(MAX_SNAPSHOT_BYTES).expect("fits") + 1];
+    let (started, _, _) = upload_picture(&s.app, &name(&id), &big).await;
+    assert_eq!(started, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let jpeg = b"\xFF\xD8\xFF\xE0 a small picture".to_vec();
+    let (_, _, done) = upload_picture(&s.app, &name(&id), &jpeg).await;
+    assert_eq!(done, Some(StatusCode::OK));
+    let (status, headers, body) = screenshot_of(&s.app, Some(&viewer), &id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, jpeg);
+    assert_eq!(headers["content-type"], "image/jpeg");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .expect("text")
+            .contains("sandbox")
+    );
+
+    // No login, no picture; a command that is not a screenshot has none, even with a file of its name.
+    assert_eq!(
+        screenshot_of(&s.app, None, &id).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    upload_picture(&s.app, &name(&other), &jpeg).await;
+    assert_eq!(
+        screenshot_of(&s.app, Some(&viewer), &other).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        screenshot_of(&s.app, Some(&viewer), "nothing").await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn an_old_screenshot_is_found_among_many_newer_recordings() {
+    let s = setup();
+    heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let shot = json!({ "action": { "type": "screenshot" } });
+    let id = send(&s.app, &admin, "stick-a", &shot).await.1["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let jpeg = b"\xFF\xD8\xFF\xE0 a small picture".to_vec();
+    let (_, _, done) = upload_picture(&s.app, &format!("screenshot-{id}.jpg"), &jpeg).await;
+    assert_eq!(done, Some(StatusCode::OK));
+    // More newer files than the 500 a listing of recordings shows.
+    for n in 0..501 {
+        // The Hub limits how fast a stick starts uploads.
+        if n % 100 == 0 {
+            *s.now.lock().expect("clock") += Duration::seconds(61);
+        }
+        let (started, put, done) = upload_picture(&s.app, &format!("later-{n}.jpg"), &jpeg).await;
+        assert_eq!(done, Some(StatusCode::OK), "{n}: {started} {put:?}");
+    }
+    let (status, _, body) = screenshot_of(&s.app, Some(&admin), &id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, jpeg);
+}
+
+async fn post_messages(app: &Router, cookie: &str, body: &Value) -> (StatusCode, Value) {
+    let request = Request::post("/api/v1/orgs/default/messages")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    call(app, request).await
+}
+
+async fn thread(app: &Router, cookie: &str, stick: &str) -> (StatusCode, Value) {
+    let request = Request::get(format!("/api/v1/orgs/default/sticks/{stick}/messages"))
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    call(app, request).await
+}
+
+#[tokio::test]
+async fn a_thread_holds_what_the_stick_wrote_and_what_was_sent_to_it() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let sent = stick_event(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        EventKind::Message,
+        json!({ "text": "Is the printer working?" }),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    *s.now.lock().expect("clock") += Duration::seconds(5);
+    let (status, answer) = post_messages(
+        &s.app,
+        &admin,
+        &json!({ "text": "Yes.\nAsk the proctor.", "stick_ids": ["stick-a", "stick-a", "stick-b", "nope"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["sent"], 2);
+    assert_eq!(answer["skipped"][0]["stick_id"], "nope");
+
+    let (status, list) = thread(&s.app, &viewer, "stick-a").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let list = list.as_array().expect("thread");
+    assert_eq!(list.len(), 2, "the repeated id sent one message");
+    assert_eq!(list[0]["from"], "stick");
+    assert_eq!(list[0]["text"], "Is the printer working?");
+    assert_eq!(list[1]["from"], "organizer");
+    assert_eq!(list[1]["by"], "admin@example.org");
+    assert_eq!(list[1]["state"], "queued");
+    assert_eq!(
+        thread(&s.app, &viewer, "stick-b")
+            .await
+            .1
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        thread(&s.app, &viewer, "x/y").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (_, sticks) = call(&s.app, request).await;
+    let at = |id: &str| {
+        sticks
+            .as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .map(|stick| stick["last_message_at"].clone())
+    };
+    assert!(at("stick-a").is_some_and(|v| v.is_string()));
+    assert_eq!(at("stick-b"), Some(Value::Null));
+}
+
+#[tokio::test]
+async fn only_admins_send_messages_and_the_text_and_list_are_checked() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let body = |text: &str, ids: &[&str]| json!({ "text": text, "stick_ids": ids });
+    let (status, _) = post_messages(&s.app, &viewer, &body("hi", &["stick-a"])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for bad in [
+        body("", &["stick-a"]),
+        body("a\u{1b}", &["stick-a"]),
+        body(&"x".repeat(501), &["stick-a"]),
+        body("hi", &[]),
+        json!({ "text": "hi" }),
+    ] {
+        let (status, answer) = post_messages(&s.app, &admin, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    let many: Vec<String> = (0..1001).map(|n| format!("stick-{n}")).collect();
+    let (status, _) =
+        post_messages(&s.app, &admin, &json!({ "text": "hi", "stick_ids": many })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A message to many sticks is one send; the limit is on sends.
+    for _ in 0..20 {
+        let (status, _) = post_messages(&s.app, &admin, &body("hi", &["stick-a", "stick-b"])).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _) = post_messages(&s.app, &admin, &body("hi", &["stick-a"])).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+async fn post_batch(app: &Router, cookie: &str, body: &Value) -> (StatusCode, Value) {
+    let request = Request::post("/api/v1/orgs/default/batches")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    call(app, request).await
+}
+
+fn item<'a>(batch: &'a Value, stick: &str, action: &str) -> &'a Value {
+    batch["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|i| i["stick_id"] == stick && i["action"] == action)
+        .unwrap_or_else(|| panic!("no {action} item for {stick} in {batch}"))
+}
+
+#[tokio::test]
+async fn a_batch_queues_in_order_and_skips_offline_and_incapable_sticks_with_a_reason() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    // A can control recording; B is online but an old agent; neither has been seen yet.
+    let (status, none) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "contest": "Spring", "actions": [{ "type": "lock_screen" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{none}");
+    assert_eq!(
+        (none["targets"].as_u64(), none["queued"].as_u64()),
+        (Some(2), Some(0))
+    );
+    assert_eq!(
+        item(&none, "stick-a", "lock_screen")["reason"],
+        "The stick is offline."
+    );
+
+    heartbeat_caps(&s.app, "stick-a", TOKEN_A, 1, (false, false, true)).await;
+    heartbeat_caps(&s.app, "stick-b", TOKEN_B, 1, (false, false, false)).await;
+    let body = json!({
+        "contest": "Spring",
+        "actions": [{ "type": "start_recording" }, { "type": "screenshot" }, { "type": "lock_screen" }],
+    });
+    let (status, batch) = post_batch(&s.app, &admin, &body).await;
+    assert_eq!(status, StatusCode::OK, "{batch}");
+    assert_eq!(batch["targets"], 2);
+    assert_eq!(batch["queued"], 3, "{batch}");
+    assert_eq!(batch["skipped"], 3, "{batch}");
+    assert_eq!(
+        item(&batch, "stick-a", "start_recording")["status"],
+        "queued"
+    );
+    assert_eq!(item(&batch, "stick-a", "screenshot")["status"], "skipped");
+    assert!(
+        item(&batch, "stick-a", "screenshot")["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("support for screenshots")
+    );
+    assert_eq!(item(&batch, "stick-b", "lock_screen")["status"], "queued");
+    assert!(
+        item(&batch, "stick-b", "start_recording")["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("recording control")
+    );
+
+    // The commands are the ordinary ones: A gets only its two, never an action it lacks.
+    let reply = heartbeat_caps(&s.app, "stick-a", TOKEN_A, 2, (false, false, true)).await;
+    assert!(
+        matches!(reply.as_slice(), [one, two]
+            if one.command.action == Action::StartRecording && two.command.action == Action::LockScreen),
+        "{reply:?}"
+    );
+    let id = item(&batch, "stick-a", "start_recording")["command_id"]
+        .as_str()
+        .expect("id");
+    assert_eq!(
+        ack(&s.app, "stick-a", TOKEN_A, id, "ok").await,
+        StatusCode::OK
+    );
+    let commands = history(&s.app, &admin, "stick-a").await;
+    assert!(
+        commands
+            .as_array()
+            .expect("commands")
+            .iter()
+            .any(|c| c["id"] == id && c["state"] == "done")
+    );
+
+    // A stick that went quiet is skipped again.
+    *s.now.lock().expect("clock") += Duration::seconds(120);
+    let (_, late) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "stick_ids": ["stick-a"], "actions": [{ "type": "start_recording" }] }),
+    )
+    .await;
+    assert_eq!(late["skipped"], 1, "{late}");
+}
+
+#[tokio::test]
+async fn a_batch_needs_an_admin_a_clear_target_and_a_confirmed_count_for_what_ends_something() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    heartbeat_caps(&s.app, "stick-a", TOKEN_A, 1, (true, true, true)).await;
+    heartbeat_caps(&s.app, "stick-b", TOKEN_B, 1, (true, true, true)).await;
+    let lock = json!([{ "type": "lock_screen" }]);
+
+    let (status, _) = post_batch(
+        &s.app,
+        &viewer,
+        &json!({ "contest": "Spring", "actions": lock }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for bad in [
+        json!({ "actions": lock }),
+        json!({ "contest": "Spring", "stick_ids": ["stick-a"], "actions": lock }),
+        json!({ "contest": "Nowhere", "actions": lock }),
+        json!({ "contest": "Spring", "actions": [] }),
+        json!({ "contest": "Spring", "actions": [{ "type": "lock_screen" }, { "type": "lock_screen" }] }),
+        json!({ "contest": "Spring", "actions": [{ "type": "wipe" }] }),
+        json!({ "contest": "Spring", "actions": lock, "surprise": 1 }),
+    ] {
+        let (status, answer) = post_batch(&s.app, &admin, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} -> {answer}");
+    }
+
+    for (name, action) in [
+        ("shutdown", json!({ "type": "shutdown" })),
+        ("unlock", json!({ "type": "unlock_screen" })),
+        ("stop", json!({ "type": "stop_recording" })),
+    ] {
+        let body = json!({ "contest": "Spring", "actions": [action] });
+        let (status, answer) = post_batch(&s.app, &admin, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .expect("error")
+                .contains("2 sticks")
+        );
+        let mut wrong = body.clone();
+        wrong["confirm"] = json!(1);
+        let (status, _) = post_batch(&s.app, &admin, &wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    }
+    let (status, ok) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "contest": "Spring", "actions": [{ "type": "shutdown" }], "confirm": 2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ok}");
+    assert_eq!(ok["queued"], 2);
+}
+
+async fn change_sites(app: &Router, cookie: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::post("/api/v1/orgs/default/allowed-sites")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    call(app, request).await
+}
+
+async fn make_contest(app: &Router, cookie: &str, method: &str) {
+    let request = Request::builder()
+        .method(method)
+        .uri("/api/v1/orgs/default/contests/Spring")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"default_profile_id":null,"rounds":[]}"#))
+        .expect("request");
+    assert_eq!(call(app, request).await.0, StatusCode::NO_CONTENT);
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|site| (*site).to_owned()).collect()
+}
+
+/// A heartbeat of stick a that reports having applied `list`.
+async fn applied(s: &Setup, seq: u64, list: &[&str]) -> Vec<SignedCommand> {
+    let hash = ck_protocol::allowed_sites_sha256(&names(list));
+    heartbeat_reporting(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        seq,
+        (false, false, false),
+        Some(hash),
+    )
+    .await
+}
+
+fn only_list(commands: &[SignedCommand]) -> (String, Vec<String>) {
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    let Action::SetAllowedSites { sites } = &commands[0].command.action else {
+        panic!("not a site list: {commands:?}");
+    };
+    (commands[0].command.id.clone(), sites.clone())
+}
+
+/// The lists reach a stick that can take them, once, and one that cannot never gets the command.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One stick's story, in order.
+async fn allowed_sites_follow_the_contest_and_the_stick() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let add = json!({ "contest": "Spring", "add": ["b.example.org"] });
+    assert_eq!(
+        change_sites(&s.app, &viewer, add.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    for (bad, status) in [
+        (
+            json!({ "contest": "Spring", "add": ["ok.example.org", "*.com"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "contest": "Autumn", "add": ["a.org"] }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({ "stick": "stick-z", "add": ["a.org"] }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            change_sites(&s.app, &admin, bad.clone()).await.0,
+            status,
+            "{bad}"
+        );
+    }
+    // Nothing to send while there is no list.
+    assert_eq!(applied(&s, 1, &[]).await, Vec::new());
+    assert_eq!(change_sites(&s.app, &admin, add).await.0, StatusCode::OK);
+
+    // A stick that reports no hash cannot read the command.
+    assert_eq!(heartbeat(&s.app, "stick-b", TOKEN_B, 1).await, Vec::new());
+    assert_eq!(history(&s.app, &admin, "stick-b").await, json!([]));
+    // Nor does one that lost the support while a command waited, e.g. booted from an older image.
+    let none = Some(ck_protocol::allowed_sites_sha256(&[]));
+    let sent =
+        heartbeat_reporting(&s.app, "stick-b", TOKEN_B, 2, (false, false, false), none).await;
+    assert_eq!(only_list(&sent).1, names(&["b.example.org"]));
+    assert_eq!(heartbeat(&s.app, "stick-b", TOKEN_B, 3).await, Vec::new());
+    assert_eq!(
+        history(&s.app, &admin, "stick-b").await[0]["state"],
+        "failed"
+    );
+
+    let own = json!({ "stick": "stick-a", "add": ["a.example.org", "b.example.org"] });
+    assert_eq!(change_sites(&s.app, &admin, own).await.0, StatusCode::OK);
+    let both = ["a.example.org", "b.example.org"];
+    let (first, sites) = only_list(&applied(&s, 2, &[]).await);
+    assert_eq!(sites, names(&both));
+    // Still open: the same command again, not a second one.
+    assert_eq!(only_list(&applied(&s, 3, &[]).await).0, first);
+    assert_eq!(
+        history(&s.app, &admin, "stick-a")
+            .await
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    // It takes none of the places of what people send.
+    for n in 0..10 {
+        let (status, answer) = send(&s.app, &admin, "stick-a", &message("hi")).await;
+        assert_eq!(status, StatusCode::CREATED, "{n}: {answer}");
+    }
+    assert!(
+        ack(&s.app, "stick-a", TOKEN_A, &first, "ok")
+            .await
+            .is_success()
+    );
+    assert!(
+        applied(&s, 4, &both)
+            .await
+            .iter()
+            .all(|c| c.command.id != first)
+    );
+    let log = activity(&s.app, &admin, "GET").await.1.to_string();
+    assert!(
+        log.contains("allowed b.example.org for the contest Spring"),
+        "{log}"
+    );
+    assert!(!log.contains("set allowed sites command"), "{log}");
+
+    // By hand it is refused.
+    let manual = json!({ "action": { "type": "set_allowed_sites", "sites": [] } });
+    assert_eq!(
+        send(&s.app, &admin, "stick-a", &manual).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Removing the last site sends the empty list.
+    *s.now.lock().expect("clock") += Duration::hours(2);
+    let admin = cookie(&s.app, "admin@example.org").await;
+    for scope in [
+        json!({ "contest": "Spring" }),
+        json!({ "stick": "stick-a" }),
+    ] {
+        let mut change = scope;
+        change["remove"] = json!(both);
+        assert_eq!(change_sites(&s.app, &admin, change).await.0, StatusCode::OK);
+    }
+    let (cleared, sites) = only_list(&applied(&s, 5, &both).await);
+    assert_eq!(sites, Vec::<String>::new());
+
+    // A stick that fails to apply it is not sent it again with every heartbeat.
+    assert!(
+        ack_in(&s.app, "boot-ack-2", "stick-a", TOKEN_A, &cleared, "failed")
+            .await
+            .is_success()
+    );
+    assert_eq!(applied(&s, 6, &both).await, Vec::new());
+    *s.now.lock().expect("clock") += Duration::minutes(6);
+    assert_ne!(only_list(&applied(&s, 7, &both).await).0, cleared);
+    let log = activity(&s.app, &admin, "GET").await.1.to_string();
+    assert!(!log.contains("set allowed sites command"), "{log}");
+}
+
+#[tokio::test]
+async fn a_change_that_would_put_a_stick_over_the_limit_is_refused() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let many = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|n| format!("{prefix}{n}.example.org"))
+            .collect()
+    };
+    let own = json!({ "stick": "stick-b", "add": many("own", 60) });
+    assert_eq!(change_sites(&s.app, &admin, own).await.0, StatusCode::OK);
+    let (status, answer) = change_sites(
+        &s.app,
+        &admin,
+        json!({ "contest": "Spring", "add": many("c", 141) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Team B")),
+        "{answer}"
+    );
+    let fits = json!({ "contest": "Spring", "add": many("c", 140) });
+    assert_eq!(change_sites(&s.app, &admin, fits).await.0, StatusCode::OK);
+    let one_more = json!({ "stick": "stick-b", "add": ["last.example.org"] });
+    assert_eq!(
+        change_sites(&s.app, &admin, one_more).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // A deleted contest takes its list with it.
+    make_contest(&s.app, &admin, "DELETE").await;
+    let request = Request::get("/api/v1/orgs/default/allowed-sites")
+        .header("cookie", &admin)
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(call(&s.app, request).await.1["contests"], json!({}));
+}
+
+/// A list that was replaced is still open for a while; it must never reach the stick again.
+#[tokio::test]
+async fn a_replaced_list_is_not_sent_again() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let change =
+        |add: &str, remove: &str| json!({ "contest": "Spring", "add": [add], "remove": [remove] });
+    change_sites(&s.app, &admin, change("a.org", "")).await;
+    let (old, _) = only_list(&applied(&s, 1, &[]).await);
+    *s.now.lock().expect("clock") += Duration::seconds(1);
+    change_sites(&s.app, &admin, change("b.org", "a.org")).await;
+    let (new, sites) = only_list(&applied(&s, 2, &[]).await);
+    assert_eq!(sites, names(&["b.org"]));
+    assert_ne!(new, old);
+    assert!(
+        ack(&s.app, "stick-a", TOKEN_A, &new, "ok")
+            .await
+            .is_success()
+    );
+    assert_eq!(applied(&s, 3, &["b.org"]).await, Vec::new());
+    // Back to nothing before the stick took the next list: that one must not go out either.
+    *s.now.lock().expect("clock") += Duration::seconds(1);
+    change_sites(&s.app, &admin, change("c.org", "")).await;
+    only_list(&applied(&s, 4, &["b.org"]).await);
+    change_sites(
+        &s.app,
+        &admin,
+        json!({ "contest": "Spring", "remove": ["c.org"] }),
+    )
+    .await;
+    assert_eq!(applied(&s, 5, &["b.org"]).await.iter().filter(|c| matches!(&c.command.action, Action::SetAllowedSites { sites } if sites.contains(&"c.org".to_owned()))).count(), 0);
 }

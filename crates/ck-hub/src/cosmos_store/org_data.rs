@@ -2,9 +2,11 @@
 //! organization (the organization id is the `pk`, and every read and write below names it, since
 //! Cosmos DB has no row-level security: AGENTS rule 10).
 
+use azure_data_cosmos::TransactionalBatch;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use time::OffsetDateTime;
 
 use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
@@ -59,11 +61,43 @@ struct SubmissionDoc {
     kind: String,
     judge: String,
     contest_id: u64,
-    submission_id: u64,
+    #[serde(default)]
+    submission_id: Option<u64>,
     handles: Vec<String>,
     problem_index: String,
     submitted_us: i64,
     received_us: i64,
+}
+
+/// Id `js:<judge>:<contest>:<submission id>`, or for a ranking row, which has none,
+/// `js:<judge>:<contest>:r<seconds>:<problem>:<handle>`. The ranking reader keeps only handles and
+/// problems that may be part of an id.
+fn judge_doc_id(judge: &str, submission: &JudgeSubmission) -> String {
+    let contest = submission.contest_id;
+    match submission.submission_id {
+        Some(id) => format!("js:{judge}:{contest}:{id}"),
+        None => format!(
+            "js:{judge}:{contest}:r{}:{}:{}",
+            submission.submitted_at.unix_timestamp(),
+            submission.problem_index,
+            submission.handles.join(",")
+        ),
+    }
+}
+
+/// Id `contestpw:<sha256 of the name>`: a document of its own, so saving the contest never
+/// replaces the password and creating it is what makes only one. A digest, because the hex of a
+/// long name would pass the 1023 byte limit of a Cosmos item id.
+#[derive(Serialize, Deserialize)]
+struct PasswordDoc {
+    id: String,
+    pk: String,
+    kind: String,
+    password: String,
+}
+
+fn contest_password_id(name: &str) -> String {
+    format!("contestpw:{}", ck_crypto::sha256_hex(name.as_bytes()))
 }
 
 fn profile_doc_id(id: &str) -> String {
@@ -267,7 +301,49 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
-        self.delete_doc(organization, &contest_doc_id(name))
+        let contest_id = contest_doc_id(name);
+        let password_id = contest_password_id(name);
+        // Both go in one step, so a failed delete never costs a kept contest its password.
+        if self
+            .read::<PasswordDoc>(organization, &password_id)?
+            .is_some()
+        {
+            let batch = TransactionalBatch::new(organization.to_owned())
+                .delete_item(contest_id.clone(), None)
+                .delete_item(password_id.clone(), None);
+            if self.commit(batch)? {
+                return Ok(true);
+            }
+        }
+        // No password yet (a contest never listed to an admin), or a writer got there first.
+        let deleted = self.delete_doc(organization, &contest_id)?;
+        self.delete_doc(organization, &password_id)?;
+        Ok(deleted)
+    }
+
+    pub(super) fn x_contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError> {
+        let id = contest_password_id(name);
+        for _ in 0..ATTEMPTS {
+            if let Some((doc, _)) = self.read::<PasswordDoc>(organization, &id)? {
+                return Ok(doc.password);
+            }
+            let doc = PasswordDoc {
+                id: id.clone(),
+                pk: organization.to_owned(),
+                kind: "contest_password".to_owned(),
+                password: fresh.to_owned(),
+            };
+            // The create fails when another reader got there first; theirs is read next round.
+            if self.create_doc(organization, &id, &doc)? {
+                return Ok(doc.password);
+            }
+        }
+        Err(failed("the contest password cannot be kept"))
     }
 
     pub(super) fn x_add_judge_submissions(
@@ -277,12 +353,22 @@ impl CosmosStore {
         submissions: &[JudgeSubmission],
         received_at: OffsetDateTime,
     ) -> Result<usize, StoreError> {
+        // A ranking is read again whole at every poll: ask once which rows are kept, so each poll
+        // does not try to write every row.
+        let mut kept = HashSet::new();
+        if let Some(ranked) = submissions.iter().find(|s| s.submission_id.is_none()) {
+            kept.extend(
+                self.x_judge_submissions(organization, judge, ranked.contest_id)?
+                    .iter()
+                    .map(|s| judge_doc_id(judge, s)),
+            );
+        }
         let mut added = 0;
         for submission in submissions {
-            let id = format!(
-                "js:{judge}:{}:{}",
-                submission.contest_id, submission.submission_id
-            );
+            let id = judge_doc_id(judge, submission);
+            if kept.contains(&id) {
+                continue;
+            }
             let doc = SubmissionDoc {
                 id: id.clone(),
                 pk: organization.to_owned(),

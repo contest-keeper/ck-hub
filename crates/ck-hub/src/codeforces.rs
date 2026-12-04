@@ -8,7 +8,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha512};
 use time::OffsetDateTime;
 
-use crate::judge::JudgeSubmission;
+use crate::judge::{JudgeSubmission, RoundWindow};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodeforcesError {
@@ -73,7 +73,7 @@ pub fn parse_status(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError>
                 CodeforcesError::Malformed("a submission time is out of range".to_owned())
             })?;
         submissions.push(JudgeSubmission {
-            submission_id: row.id,
+            submission_id: Some(row.id),
             contest_id: row.contest_id,
             handles: row.author.members.into_iter().map(|m| m.handle).collect(),
             problem_index: row.problem.index,
@@ -81,6 +81,45 @@ pub fn parse_status(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError>
         });
     }
     Ok(submissions)
+}
+
+#[derive(Deserialize)]
+struct StandingsAnswer {
+    status: String,
+    comment: Option<String>,
+    result: Option<Standings>,
+}
+
+#[derive(Deserialize)]
+struct Standings {
+    contest: ContestInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContestInfo {
+    /// Absent for a contest that has not been scheduled.
+    start_time_seconds: Option<i64>,
+    duration_seconds: Option<i64>,
+}
+
+/// Reads the answer of `contest.standings` for when the contest runs.
+///
+/// # Errors
+/// [`CodeforcesError::Refused`] when Codeforces says `FAILED`, [`CodeforcesError::Malformed`]
+/// when the body is not the expected JSON.
+pub fn parse_round(body: &str) -> Result<Option<RoundWindow>, CodeforcesError> {
+    let answer: StandingsAnswer = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    if answer.status != "OK" {
+        return Err(CodeforcesError::Refused(
+            answer.comment.unwrap_or(answer.status),
+        ));
+    }
+    let info = answer.result.map(|result| result.contest);
+    Ok(info.and_then(|info| {
+        RoundWindow::from_seconds(info.start_time_seconds?, info.duration_seconds?)
+    }))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -198,18 +237,31 @@ impl Client {
         &self,
         params: &[(&str, String)],
     ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        parse_status(&self.call("contest.status", params)?)
+    }
+
+    /// When the contest starts and ends, from the first row of its standings.
+    ///
+    /// # Errors
+    /// [`CodeforcesError::Request`] when the call fails, otherwise what [`parse_round`] says.
+    pub fn round(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        parse_round(&self.call(
+            "contest.standings",
+            &[
+                ("contestId", contest_id.to_string()),
+                ("from", "1".to_owned()),
+                ("count", "1".to_owned()),
+            ],
+        )?)
+    }
+
+    /// The body of one API call, signed when there are credentials.
+    fn call(&self, method: &str, params: &[(&str, String)]) -> Result<String, CodeforcesError> {
         let query = match &self.credentials {
             Some((key, secret)) => {
                 let now = OffsetDateTime::now_utc();
                 let rand = format!("{:06}", now.nanosecond() % 1_000_000);
-                signed_query(
-                    "contest.status",
-                    params,
-                    key,
-                    secret,
-                    now.unix_timestamp(),
-                    &rand,
-                )
+                signed_query(method, params, key, secret, now.unix_timestamp(), &rand)
             }
             None => params
                 .iter()
@@ -217,7 +269,7 @@ impl Client {
                 .collect::<Vec<_>>()
                 .join("&"),
         };
-        let url = format!("{}/api/contest.status?{query}", self.base);
+        let url = format!("{}/api/{method}?{query}", self.base);
         // The watcher, the follower and the page all ask from one address.
         // The turn is taken last, so nothing between it and the request can eat into the gap.
         if self.base == PUBLIC_SITE {
@@ -233,7 +285,7 @@ impl Client {
             .body_mut()
             .read_to_string()
             .map_err(|_| CodeforcesError::Request("cannot read the answer".to_owned()))?;
-        parse_status(&body)
+        Ok(body)
     }
 }
 
@@ -252,6 +304,15 @@ pub trait Judge: Send + Sync {
         contest_id: u64,
         handle: &str,
     ) -> Result<Vec<JudgeSubmission>, CodeforcesError>;
+
+    /// When the contest runs, if the judge says. The default says nothing, so a fake judge need
+    /// not know about rounds.
+    ///
+    /// # Errors
+    /// The judge cannot be asked or does not answer as expected.
+    fn round_of(&self, _contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        Ok(None)
+    }
 }
 
 impl Judge for Client {
@@ -261,6 +322,10 @@ impl Judge for Client {
         handle: &str,
     ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
         self.status_of(contest_id, handle, STATUS_PAGE)
+    }
+
+    fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        self.round(contest_id)
     }
 }
 
@@ -293,7 +358,7 @@ mod tests {
     fn reads_submissions_newest_first() {
         let submissions = parse_status(BODY).expect("parsed");
         assert_eq!(submissions.len(), 2);
-        assert_eq!(submissions[0].submission_id, 20);
+        assert_eq!(submissions[0].submission_id, Some(20));
         assert_eq!(submissions[0].handles, vec!["tourist", "petr"]);
         assert_eq!(submissions[0].problem_index, "B");
         assert_eq!(submissions[1].submitted_at.unix_timestamp(), 1_800_000_000);
@@ -304,6 +369,17 @@ mod tests {
         let error = parse_status(r#"{"status":"FAILED","comment":"contestId: not found"}"#)
             .expect_err("refused");
         assert!(error.to_string().contains("contestId: not found"));
+    }
+
+    #[test]
+    fn reads_when_a_contest_runs() {
+        let body = r#"{"status":"OK","result":{"contest":{"id":1,"startTimeSeconds":1000,"durationSeconds":7200},"problems":[],"rows":[]}}"#;
+        let round = parse_round(body).expect("parsed").expect("a window");
+        assert_eq!(round.start.unix_timestamp(), 1000);
+        assert_eq!(round.end.unix_timestamp(), 8200);
+        let unscheduled = r#"{"status":"OK","result":{"contest":{"id":1,"durationSeconds":7200}}}"#;
+        assert_eq!(parse_round(unscheduled).expect("parsed"), None);
+        assert!(parse_round(r#"{"status":"FAILED","comment":"no"}"#).is_err());
     }
 
     #[test]

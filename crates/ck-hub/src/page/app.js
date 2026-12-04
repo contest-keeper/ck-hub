@@ -38,7 +38,7 @@ function contestPanel(contest, kind = "codeforces") {
   const box = el("div", "net");
   const key = contestKey(contest, kind);
   const open = openContests.has(key);
-  const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " contest " + contest);
+  const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " submissions");
   toggle.type = "button";
   toggle.dataset.key = "contest-toggle:" + key;
   toggle.addEventListener("click", () => {
@@ -55,7 +55,6 @@ function contestPanel(contest, kind = "codeforces") {
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
-  box.appendChild(el("p", "", data.submissions.length + " on " + judgeName(kind) + ", " + data.matched + " reported by a stick, " + data.suspect + " suspect."));
   const only = data.suspect > 0 && !showEvery.has(key);
   const label = el("label", "check", " Only suspect");
   const check = el("input");
@@ -80,7 +79,7 @@ function contestPanel(contest, kind = "codeforces") {
       new Date(s.submitted_at).toLocaleTimeString(),
       handleLink(s.handles[0], kind, data.site),
       s.problem,
-      submissionLink(data.contest_id, s.submission_id, kind, data.site),
+      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
       s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick",
       s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
     ], s.suspect ? "refused" : "ok"])));
@@ -149,7 +148,8 @@ function el(tag, className, text) {
 }
 
 function cell(row, text, className) {
-  const td = el("td", className, text);
+  const td = el("td", className, text instanceof Node ? "" : text);
+  if (text instanceof Node) td.appendChild(text);
   row.appendChild(td);
   return td;
 }
@@ -172,6 +172,7 @@ function fixFor(warning) {
   if (/do not agree with the judge/.test(warning)) return "Open the details to see which submissions did not come from this stick or are missing from the judge.";
   if (/^Settings refused/.test(warning)) return "If the settings are incorrect, please create this stick again in Keeper Forge.";
   if (/^Settings changed/.test(warning)) return "The stick may have been edited. If no change was expected, please create it again in Keeper Forge.";
+  if (/^Reports lost/.test(warning)) return "If Keeper Hub or the network was down, wait: reports still queued clear this warning when they arrive. If it stays, they are lost (a stick that cannot send drops new reports once its queue is full), so do not treat this stick's activity as complete. Check its recordings or ask the team.";
   return "Open the details for more information.";
 }
 
@@ -186,7 +187,11 @@ function issuesOf(stick) {
   return list;
 }
 
-const teamName = (stick) => stick.team || "Stick " + stick.stick_id;
+// What the contestant typed on the stick wins over what Forge wrote when the stick was made, which is
+// often only "default team".
+// The team and, when the stick reported one, the person at it.
+const withPerson = (stick) => teamName(stick) + (stick.reported_person ? " (" + stick.reported_person + ")" : "");
+const teamName = (stick) => stick.reported_team || stick.team || "Stick " + stick.stick_id;
 
 // Problems first, then offline sticks, then the rest by machine number.
 function rank(stick) {
@@ -213,7 +218,7 @@ function matchesFilter(stick) {
 
 function matchesQuery(stick) {
   if (!query) return true;
-  const text = [stick.team, stick.stick_id, stick.site, stick.contest, stick.machine_number, stick.current_user,
+  const text = [stick.team, stick.reported_team, stick.reported_person, stick.stick_id, stick.site, stick.contest, stick.machine_number, stick.current_user,
     stick.last ? stick.last.hostname : ""].join(" ").toLowerCase();
   return text.includes(query);
 }
@@ -324,6 +329,15 @@ function proofTable(head, rows) {
   return scroll;
 }
 
+// The id of a submit as the stick read it, or the judge's for a submit matched without one. A
+// Codeforces submission has no page without its contest.
+function stickSubmissionId(s, kind, site) {
+  const id = s.submission_id || s.judge_id;
+  if (!id) return "—";
+  if (kind === "codeforces" && !s.contest_id) return "#" + id;
+  return submissionLink(s.contest_id, id, kind, site);
+}
+
 // Codeforces' programTypeId for the usual contest languages; any other id is shown as it came.
 const CODEFORCES_LANGUAGES = { 31: "Python 3", 36: "Java 8", 43: "GNU GCC C11", 54: "GNU G++17", 70: "PyPy 3", 73: "GNU G++20", 87: "Java 21", 89: "GNU G++20", 91: "GNU G++23" };
 const languageName = (language, kind) => (kind === "codeforces" && CODEFORCES_LANGUAGES[language]) || language;
@@ -333,7 +347,7 @@ function proofSection(box, data) {
   const name = judgeName(kind);
   const who = data.handles.length ? " by " + data.handles.join(", ") : "";
   const problems = data.suspect + data.not_on_judge;
-  const pending = data.submissions.filter((s) => s.accepted && !s.judge_id && !s.not_on_judge).length;
+  const pending = data.submissions.filter((s) => s.accepted && !s.on_judge && !s.not_on_judge).length;
   const details = [
     data.suspect ? data.suspect + " suspect" : "",
     data.not_on_judge ? data.not_on_judge + " missing on " + name : "",
@@ -345,16 +359,18 @@ function proofSection(box, data) {
 
   if (data.submissions.length) {
     box.appendChild(el("h4", "", "Reported by the stick"));
-    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Language", "Source", "On " + name],
+    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Language", "Source", "On " + name],
       data.submissions.map((s) => [[
         new Date(s.received_at).toLocaleTimeString(),
         handleLink(s.handle, kind, data.site),
         contestLink(s.contest_id, data.site),
         s.problem || "—",
+        // The id the stick read, shown also while the judge has not been seen to have it.
+        stickSubmissionId(s, kind, data.site),
         languageName(s.language, kind) || "—",
         s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
-        !s.accepted ? "refused by the site" : s.judge_id ? submissionLink(s.contest_id, s.judge_id, kind, data.site) : s.not_on_judge ? "NOT on " + name : "not found yet",
-      ], !s.accepted ? "" : s.judge_id ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
+        !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
+      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
   }
   if (data.judge.length) {
     box.appendChild(el("h4", "", "Seen on " + name));
@@ -364,7 +380,7 @@ function proofSection(box, data) {
         handleLink(j.handles[0], kind, data.site),
         contestLink(j.contest_id, data.site),
         j.problem,
-        submissionLink(j.contest_id, j.submission_id, kind, data.site),
+        j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
         j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick",
       ], j.suspect ? "refused" : "ok"])));
   }
@@ -547,7 +563,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", shutdown: "Shutdown" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -578,16 +594,17 @@ async function fetchCommands(stick) {
   render();
 }
 
-async function sendCommand(stick, draft) {
+async function sendCommand(stick, draft, type = draft.action) {
   draft.busy = true;
   render();
-  const action = draft.action === "message" ? { type: "message", text: draft.text.trim() } : { type: draft.action };
+  const action = type === "message" ? { type, text: draft.text.trim() } : { type };
   const result = await call("POST", commandPath(stick), { action });
   draft.busy = false;
   if (result.ok) {
-    draft.action = null;
-    draft.text = "";
-    draft.note = "The command has been sent. The stick will receive it with its next heartbeat.";
+    if (type === draft.action) draft.action = null;
+    if (type === "message") draft.text = "";
+    draft.note = "The command has been sent. The stick will receive it with its next heartbeat." +
+      (action.type === "screenshot" ? " The picture is listed under Commands once it has arrived." : "");
     draft.bad = false;
     commandLists.delete(stick.stick_id);
   } else {
@@ -604,6 +621,7 @@ async function sendCommand(stick, draft) {
 function commandText(command) {
   const action = command.action || {};
   if (action.type === "message") return "Message: " + action.text;
+  if (action.type === "set_allowed_sites") return action.sites.length ? "Allowed sites: " + action.sites.join(", ") : "Allowed sites: none";
   return ACTION_NAMES[action.type] || String(action.type);
 }
 
@@ -661,8 +679,10 @@ function commandPanel(stick) {
   const supportsUnlock = stick.last?.screen_unlock === true;
   if (!supportsUnlock && draft.action === "unlock_screen") draft.action = null;
   const bar = el("div", "cmd-bar");
-  for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["shutdown", "Shut down"]]) {
+  const supportsRecording = stick.last?.recording_control === true;
+  for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["start_recording", "Start recording"], ["stop_recording", "Stop recording"], ["shutdown", "Shut down"]]) {
     if (action === "unlock_screen" && !supportsUnlock) continue;
+    if (action.endsWith("_recording") && !supportsRecording) continue;
     const button = act(label, action, () => {
       draft.action = action;
       draft.archiving = false;
@@ -673,6 +693,12 @@ function commandPanel(stick) {
     button.disabled = draft.busy || !stick.online;
     if (!stick.online) button.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(button);
+  }
+  if (stick.last?.screenshot === true) {
+    const shot = act("Screenshot", "screenshot", () => { draft.note = ""; void sendCommand(stick, draft, "screenshot"); });
+    shot.disabled = draft.busy || !stick.online;
+    if (!stick.online) shot.setAttribute("aria-describedby", "cmd-off");
+    bar.appendChild(shot);
   }
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
@@ -700,6 +726,8 @@ function commandPanel(stick) {
       lock_screen: "Lock the screen of ",
       unlock_screen: "Unlock the screen of ",
       shutdown: "Shut down ",
+      start_recording: "Start the screen recording of ",
+      stop_recording: "Stop the screen recording of ",
     }[draft.action];
     const question = el("p", draft.action === "shutdown" ? "bad" : "", what + name + "?" +
       (draft.action === "shutdown" ? " The contestant will lose any unsaved work." : ""));
@@ -758,7 +786,7 @@ function commandHistory(stick) {
       new Date(c.created_at).toLocaleTimeString(),
       commandText(c),
       c.sent_by,
-      commandState(c),
+      c.action?.type === "screenshot" && c.state === "done" ? link("View picture", "/api/v1/orgs/" + encodeURIComponent(org) + "/commands/" + encodeURIComponent(c.id) + "/screenshot") : commandState(c),
     ], c.state === "refused" || c.state === "failed" ? "refused" : ""])));
   return box;
 }
@@ -876,11 +904,13 @@ function facts(stick) {
   };
   add("Contest", stick.contest);
   add("Site", stick.site);
+  if (stick.reported_team) add("Team", stick.reported_team);
+  if (stick.reported_person) add("Person", stick.reported_person);
   add("Logged in as", stick.current_user || "No one is currently signed in");
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
-  add("Screen recording", last ? last.recorder : "—");
+  add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   const disk = stick.hardware;
   if (disk) {
@@ -963,6 +993,7 @@ const DETAIL_TABS = [
   ["network", "Network"],
   ["recordings", "Recordings"],
   ["commands", "Commands"],
+  ["messages", "Messages"],
 ];
 
 function detailPanel(stick) {
@@ -991,6 +1022,12 @@ function detailPanel(stick) {
     tab.setAttribute("aria-selected", String(activeTab === id));
     tab.setAttribute("aria-controls", "detail-panel");
     tab.dataset.key = "tab:" + id;
+    if (id === "messages" && unreadMessages(stick)) {
+      const dot = el("span", "msg-unread");
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "Unread");
+      tab.appendChild(dot);
+    }
     tab.addEventListener("click", () => {
       detailTab = id;
       render("tab:" + id);
@@ -1008,6 +1045,8 @@ function detailPanel(stick) {
     panel = recordingPanel(stick);
   } else if (activeTab === "commands") {
     panel = commandHistory(stick);
+  } else if (activeTab === "messages") {
+    panel = stickMessages(stick);
   } else {
     panel = el("div", "stack");
     for (const issue of issuesOf(stick)) {
@@ -1028,6 +1067,7 @@ function detailPanel(stick) {
       panel.appendChild(note);
     }
     panel.appendChild(facts(stick));
+    if (!isInactive(stick)) panel.appendChild(stickSites(stick));
     panel.appendChild(commandPanel(stick));
   }
   panel.id = "detail-panel";
@@ -1054,8 +1094,477 @@ function keepFocus(draw, goto) {
   if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
 }
 
+// Messages: one thread per stick. The page learns of a new message with the list of sticks, a
+// heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
+const threads = new Map();
+const msg = { want: null, open: null, picked: new Set(), query: "", to: "stick", text: "", busy: false, note: "", bad: false };
+const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
+let seenFallback = {};
+
+function seenMessages() {
+  try { return JSON.parse(localStorage.getItem(seenKey())) || seenFallback; } catch (error) { return seenFallback; }
+}
+
+// Called with the time of the newest message of the thread as it was shown.
+function markSeen(stick, at) {
+  const seen = seenMessages();
+  // Another tab may have read further already: the marker only moves forward.
+  if (!at || (seen[stick.stick_id] && Date.parse(seen[stick.stick_id]) >= Date.parse(at))) return;
+  seen[stick.stick_id] = at;
+  seenFallback = seen;
+  try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (error) { /* kept until the page closes */ }
+}
+
+function unreadMessages(stick) {
+  if (!stick.last_message_at) return false;
+  const seen = seenMessages()[stick.stick_id];
+  return !seen || Date.parse(stick.last_message_at) > Date.parse(seen);
+}
+
+// Each request gets a number, and only the newest answer for a stick is kept.
+let threadAsks = 0;
+
+async function fetchThread(stick) {
+  const before = threads.get(stick.stick_id);
+  const ask = ++threadAsks;
+  threads.set(stick.stick_id, { at: Date.now(), ask, data: before ? before.data : null, failed: false });
+  let data = before ? before.data : null;
+  let failed = false;
+  try {
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/messages", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    data = await response.json();
+  } catch (error) {
+    failed = true;
+  }
+  if (threads.get(stick.stick_id)?.ask !== ask) return;
+  threads.set(stick.stick_id, { at: Date.now(), ask, data, failed });
+  render();
+}
+
+// `state` is the draft being sent: the Messages page's, or the popup's of one stick; `open` is the
+// stick whose thread is shown, so it is loaded again.
+async function sendMessage(ids, state = msg, open = msg.open) {
+  state.busy = true;
+  const sent = state.text;
+  render();
+  let result = null;
+  try {
+    result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
+  } catch (error) { /* the Hub could not be reached; the draft stays */ }
+  state.busy = false;
+  if (!result) {
+    state.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
+    state.bad = true;
+  } else if (result.ok) {
+    const skipped = result.data.skipped.length;
+    // What was typed while the message was on its way is not lost, and a draft nobody received stays.
+    if (state.text === sent && result.data.sent > 0) state.text = "";
+    state.bad = skipped > 0;
+    state.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
+      (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
+    threads.delete(open);
+  } else {
+    state.note = (result.data && result.data.error) || "The message could not be sent (HTTP " + result.status + ").";
+    state.bad = true;
+  }
+  render();
+}
+
+// The conversation with one stick, as the Messages page and the stick's popup show it. Showing it
+// marks it read.
+function threadLog(stick) {
+  const cached = threads.get(stick.stick_id);
+  if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
+  const log = el("div", "msg-thread");
+  log.setAttribute("role", "log");
+  log.setAttribute("aria-label", "Messages of " + teamName(stick));
+  if (!cached || !cached.data) {
+    log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
+  } else if (!cached.data.length) {
+    log.appendChild(el("p", "muted", "No messages yet."));
+  }
+  const shownItems = cached && cached.data ? cached.data : [];
+  markSeen(stick, shownItems.filter((item) => item.from === "stick").map((item) => item.at).pop());
+  for (const item of shownItems) {
+    const bubble = el("div", "msg-bubble" + (item.from === "organizer" ? " mine" : ""), item.text);
+    bubble.appendChild(el("small", "", [item.from === "organizer" ? item.by : "Contestant", new Date(item.at).toLocaleString(), item.state && item.state !== "done" ? item.state : ""].filter(Boolean).join(" · ")));
+    log.appendChild(bubble);
+  }
+  return log;
+}
+
+// The Messages tab of a stick's popup: its conversation and a box to reply to it.
+// One draft per stick, so a send still on its way never touches another stick's draft.
+const replies = new Map();
+function stickMessages(stick) {
+  const panel = el("div", "stack");
+  if (!replies.has(stick.stick_id)) replies.set(stick.stick_id, { text: "", busy: false, note: "", bad: false });
+  const reply = replies.get(stick.stick_id);
+  panel.appendChild(threadLog(stick));
+  if (!isAdmin()) {
+    panel.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
+    return panel;
+  }
+  const text = el("textarea");
+  text.maxLength = 500;
+  text.rows = 3;
+  text.value = reply.text;
+  text.dataset.key = "reply-text";
+  text.setAttribute("aria-label", "Reply to " + teamName(stick));
+  const send = el("button", "btn pri", "Send");
+  send.type = "button";
+  send.dataset.key = "reply-send";
+  send.disabled = reply.busy || !reply.text.trim();
+  text.addEventListener("input", () => { reply.text = text.value; send.disabled = reply.busy || !reply.text.trim(); });
+  send.addEventListener("click", () => sendMessage([stick.stick_id], reply, stick.stick_id));
+  panel.appendChild(text);
+  panel.appendChild(send);
+  if (reply.note) panel.appendChild(el("p", reply.bad ? "bad" : "hint", reply.note));
+  return panel;
+}
+
+function drawMessages() {
+  const active = sticks.filter((s) => !isInactive(s));
+  const unread = active.filter(unreadMessages).length;
+  const badge = document.getElementById("nav-msg-count");
+  badge.hidden = unread === 0;
+  badge.textContent = unread;
+  badge.setAttribute("aria-label", unread + " unread");
+  const box = document.getElementById("messages");
+  if (document.getElementById("view-messages").hidden) return;
+  box.replaceChildren();
+  // A link to /messages?stick=<id> opens that thread once the sticks are known.
+  if (msg.want && sticksLoaded) {
+    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.note = ""; msg.to = "stick"; }
+    msg.want = null;
+  }
+  const stick = active.find((s) => s.stick_id === msg.open) || null;
+  if (!stick && !msg.want) msg.open = null;
+
+  const side = el("div", "msg-side");
+  const search = el("input", "input");
+  search.type = "search";
+  search.value = msg.query;
+  search.dataset.key = "msg-search";
+  search.setAttribute("aria-label", "Search sticks");
+  search.placeholder = "Search";
+  search.addEventListener("input", () => { msg.query = search.value; render(); });
+  side.appendChild(search);
+  const query = msg.query.trim().toLowerCase();
+  const shown = active.filter((s) => !query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query))
+    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  if (isAdmin()) {
+    const all = el("label", "check", " Select all");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = shown.length > 0 && shown.every((s) => msg.picked.has(s.stick_id));
+    check.dataset.key = "msg-all";
+    check.addEventListener("change", () => {
+      for (const s of shown) if (check.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id);
+      render();
+    });
+    all.prepend(check);
+    side.appendChild(all);
+  }
+  const list = el("div", "msg-list");
+  for (const s of shown) {
+    const row = el("div", "msg-row");
+    if (isAdmin()) {
+      const pick = el("input");
+      pick.type = "checkbox";
+      pick.checked = msg.picked.has(s.stick_id);
+      pick.dataset.key = "msg-check:" + s.stick_id;
+      pick.setAttribute("aria-label", "Select " + teamName(s));
+      pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id); render(); });
+      row.appendChild(pick);
+    }
+    const open = el("button", "msg-pick", withPerson(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
+    open.type = "button";
+    open.dataset.key = "msg-open:" + s.stick_id;
+    if (s.stick_id === msg.open) open.setAttribute("aria-current", "true");
+    open.addEventListener("click", () => {
+      msg.open = s.stick_id; msg.note = ""; msg.to = "stick";
+      // The address names the thread, so it can be shared or reloaded.
+      history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(s.stick_id));
+      render();
+    });
+    row.appendChild(open);
+    if (unreadMessages(s)) {
+      const dot = el("span", "msg-unread");
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "Unread");
+      row.appendChild(dot);
+    }
+    list.appendChild(row);
+  }
+  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  side.appendChild(list);
+  box.appendChild(side);
+
+  const main = el("div", "msg-main");
+  if (stick) {
+    main.appendChild(el("h2", "", teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "")));
+    main.appendChild(threadLog(stick));
+  } else {
+    main.appendChild(el("p", "muted", "Please select a stick to read its messages."));
+  }
+  if (isAdmin()) {
+    const to = el("select", "input");
+    to.dataset.key = "msg-to";
+    to.setAttribute("aria-label", "Send to");
+    const choices = [["selected", "Selected sticks (" + msg.picked.size + ")"], ["all", "All sticks (" + active.length + ")"]];
+    if (stick) choices.unshift(["stick", teamName(stick)]);
+    if (!choices.some(([id]) => id === msg.to)) msg.to = choices[0][0];
+    for (const [id, label] of choices) to.appendChild(new Option(label, id, false, id === msg.to));
+    to.addEventListener("change", () => { msg.to = to.value; render(); });
+    const text = el("textarea");
+    text.maxLength = 500;
+    text.rows = 3;
+    text.value = msg.text;
+    text.dataset.key = "msg-text";
+    text.setAttribute("aria-label", "Message");
+    const ids = () => (msg.to === "stick" ? [msg.open] : msg.to === "all" ? active.map((s) => s.stick_id) : active.filter((s) => msg.picked.has(s.stick_id)).map((s) => s.stick_id));
+    const send = el("button", "btn pri", "Send");
+    send.type = "button";
+    send.dataset.key = "msg-send";
+    send.disabled = msg.busy || !msg.text.trim() || ids().length === 0;
+    text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim() || ids().length === 0; });
+    send.addEventListener("click", () => sendMessage(ids()));
+    main.appendChild(to);
+    main.appendChild(text);
+    main.appendChild(send);
+    if (msg.note) main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
+  } else {
+    main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
+  }
+  box.appendChild(main);
+}
+
+// Actions: one or more actions for the chosen sticks. Each becomes the ordinary command of a stick, so the
+// progress is read from those commands; the Hub says why a stick was skipped (offline, or no support).
+const BATCH_ACTIONS = [
+  ["start_recording", "Start recording", "recording_control"],
+  ["stop_recording", "Stop recording", "recording_control"],
+  ["screenshot", "Screenshot", "screenshot"],
+  ["lock_screen", "Lock screen", null],
+  ["unlock_screen", "Unlock screen", "screen_unlock"],
+  ["message", "Message", null],
+  ["shutdown", "Shut down", null],
+];
+// Ending something: the person confirms the number of sticks first (the Hub checks it too).
+const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
+const emptyBatch = () => ({ picked: new Set(), query: "", contest: "", actions: new Set(), text: "", asking: false, busy: false, note: "", bad: false, result: null, states: new Map(), timer: null });
+const batch = emptyBatch();
+
+// A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
+function resetBatch() {
+  clearTimeout(batch.timer);
+  Object.assign(batch, emptyBatch());
+  // The rows drawn from it too: the view may be shown again before anything redraws it.
+  document.getElementById("actions").replaceChildren();
+}
+
+const batchSticks = () => sticks.filter((s) => !isInactive(s));
+const batchTargets = () => batchSticks().filter((s) => batch.picked.has(s.stick_id));
+
+async function runBatch() {
+  const targets = batchTargets();
+  const actions = BATCH_ACTIONS.map(([type]) => type).filter((type) => batch.actions.has(type))
+    .map((type) => (type === "message" ? { type, text: batch.text.trim() } : { type }));
+  batch.busy = true;
+  batch.asking = false;
+  render();
+  const states = batch.states;
+  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/batches", { stick_ids: targets.map((s) => s.stick_id), actions, confirm: targets.length });
+  // Reset while it was on its way: the answer is no longer for what is on the screen.
+  if (batch.states !== states) return;
+  batch.busy = false;
+  if (result.ok) {
+    batch.result = result.data;
+    batch.states = new Map();
+    batch.note = "";
+    batch.bad = false;
+    void pollBatch();
+  } else {
+    batch.note = (result.data && result.data.error) || "The actions could not be sent (HTTP " + result.status + ").";
+    batch.bad = true;
+  }
+  render();
+}
+
+const BATCH_DONE = new Set(["done", "failed", "refused", "expired"]);
+const batchOpen = (result) => result.items.some((i) => i.command_id && !BATCH_DONE.has(batch.states.get(i.command_id)));
+
+// Reads the commands of the batch every few seconds until each is settled; a stick answers at its heartbeat.
+async function pollBatch() {
+  clearTimeout(batch.timer);
+  const asked = batch.result;
+  if (!asked) return;
+  for (const item of asked.items.filter((i) => i.command_id && !BATCH_DONE.has(batch.states.get(i.command_id)))) {
+    try {
+      const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/commands/" + encodeURIComponent(item.command_id), { cache: "no-store" });
+      if (response.ok) batch.states.set(item.command_id, (await response.json()).state);
+    } catch (error) { /* tried again at the next round */ }
+    if (batch.result !== asked) return;
+  }
+  render();
+  if (batchOpen(asked)) batch.timer = setTimeout(pollBatch, 4000);
+}
+
+function batchStatus(item) {
+  if (item.status === "skipped") return "Skipped";
+  const state = batch.states.get(item.command_id) || "queued";
+  return { queued: "Queued", delivered: "Sent", done: "Done", failed: "Failed", refused: "Refused", expired: "Expired" }[state] || state;
+}
+
+function batchSide(active) {
+  const side = el("div", "msg-side");
+  const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (contestNames.length) {
+    const pick = el("select", "input");
+    pick.dataset.key = "batch-contest";
+    pick.setAttribute("aria-label", "Contest");
+    pick.appendChild(new Option("All contests", "", false, batch.contest === ""));
+    for (const name of contestNames) pick.appendChild(new Option(name, name, false, batch.contest === name));
+    pick.addEventListener("change", () => { batch.contest = pick.value; render(); });
+    side.appendChild(pick);
+  }
+  const search = el("input", "input");
+  search.type = "search";
+  search.value = batch.query;
+  search.dataset.key = "batch-search";
+  search.setAttribute("aria-label", "Search sticks");
+  search.placeholder = "Search";
+  search.addEventListener("input", () => { batch.query = search.value; render(); });
+  side.appendChild(search);
+  const needle = batch.query.trim().toLowerCase();
+  const shown = active.filter((s) => (!batch.contest || s.contest === batch.contest) &&
+    (!needle || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(needle)))
+    .sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  const all = el("label", "check", " Select all");
+  const allBox = el("input");
+  allBox.type = "checkbox";
+  allBox.checked = shown.length > 0 && shown.every((s) => batch.picked.has(s.stick_id));
+  allBox.dataset.key = "batch-all";
+  allBox.addEventListener("change", () => {
+    for (const s of shown) if (allBox.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id);
+    render();
+  });
+  all.prepend(allBox);
+  side.appendChild(all);
+  const list = el("div", "msg-list");
+  for (const s of shown) {
+    const row = el("label", "msg-row");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = batch.picked.has(s.stick_id);
+    check.dataset.key = "batch-check:" + s.stick_id;
+    check.addEventListener("change", () => { if (check.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id); render(); });
+    row.appendChild(check);
+    const mode = s.last ? " · recording " + s.last.recorder + " (" + s.last.recording_mode + ")" : "";
+    row.appendChild(el("span", "msg-pick", teamName(s) + (s.machine_number ? " · " + s.machine_number : "") + " · " + (s.online ? "online" : "offline") + mode));
+    list.appendChild(row);
+  }
+  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  side.appendChild(list);
+  return side;
+}
+
+function batchResult(result) {
+  const box = el("div", "stack");
+  const count = (...words) => result.items.filter((i) => words.includes(batchStatus(i))).length;
+  box.appendChild(el("p", "hint", result.targets + " sticks: " + count("Done") + " done, " + count("Skipped") + " skipped, " +
+    count("Failed", "Refused", "Expired") + " not done, " + count("Queued", "Sent") + " waiting."));
+  const table = el("table", "tbl");
+  const body = el("tbody");
+  for (const item of result.items) {
+    const row = el("tr");
+    row.appendChild(el("td", "", item.name));
+    row.appendChild(el("td", "", ACTION_NAMES[item.action] || item.action));
+    row.appendChild(el("td", "", batchStatus(item)));
+    row.appendChild(el("td", "muted", item.reason || ""));
+    body.appendChild(row);
+  }
+  table.appendChild(body);
+  box.appendChild(table);
+  return box;
+}
+
+function batchConfirm(targets) {
+  const ask = el("div", "cmd-confirm");
+  const names = BATCH_ACTIONS.filter(([type]) => batch.actions.has(type)).map(([, label]) => label.toLowerCase()).join(", ");
+  const question = el("p", "bad", "Run " + names + " on " + targets.length + (targets.length === 1 ? " stick?" : " sticks?") + " This cannot be undone.");
+  question.id = "batch-question";
+  ask.appendChild(question);
+  const buttons = el("div", "cmd-bar");
+  const yes = el("button", "btn sm danger", "Run on " + targets.length);
+  yes.type = "button";
+  yes.dataset.key = "batch-confirm";
+  yes.setAttribute("aria-describedby", "batch-question");
+  yes.addEventListener("click", () => void runBatch());
+  const no = el("button", "btn sm", "Cancel");
+  no.type = "button";
+  no.dataset.key = "batch-cancel";
+  no.addEventListener("click", () => { batch.asking = false; render("batch-run"); });
+  buttons.append(yes, no);
+  ask.appendChild(buttons);
+  return ask;
+}
+
+function drawActions() {
+  const box = document.getElementById("actions");
+  if (document.getElementById("view-actions").hidden) return;
+  box.replaceChildren();
+  const active = batchSticks();
+  for (const id of [...batch.picked]) if (!active.some((s) => s.stick_id === id)) batch.picked.delete(id);
+  box.appendChild(batchSide(active));
+
+  const main = el("div", "msg-main");
+  box.appendChild(main);
+  if (!isAdmin()) {
+    main.appendChild(el("p", "muted", "Only an administrator or owner can run actions."));
+    return;
+  }
+  const targets = batchTargets();
+  main.appendChild(el("h2", "", targets.length + (targets.length === 1 ? " stick" : " sticks") + " selected"));
+  const ready = () => !batch.busy && targets.length > 0 && batch.actions.size > 0 && (!batch.actions.has("message") || batch.text.trim() !== "");
+  const needsConfirm = [...batch.actions].some((type) => BATCH_CONFIRM.has(type));
+  const run = el("button", "btn pri", needsConfirm ? "Run…" : "Run");
+  for (const [type, label, flag] of BATCH_ACTIONS) {
+    const row = el("label", "check");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = batch.actions.has(type);
+    check.dataset.key = "batch-action:" + type;
+    check.addEventListener("change", () => { if (check.checked) batch.actions.add(type); else batch.actions.delete(type); batch.asking = false; render(); });
+    row.appendChild(check);
+    const able = flag ? targets.filter((s) => s.last && s.last[flag] === true).length : targets.length;
+    row.appendChild(document.createTextNode(" " + label + (flag && targets.length ? " (" + able + " of " + targets.length + " support it)" : "")));
+    main.appendChild(row);
+  }
+  if (batch.actions.has("message")) {
+    const text = el("textarea");
+    text.maxLength = 500;
+    text.rows = 3;
+    text.value = batch.text;
+    text.dataset.key = "batch-text";
+    text.setAttribute("aria-label", "Message");
+    text.addEventListener("input", () => { batch.text = text.value; run.disabled = !ready(); });
+    main.appendChild(text);
+  }
+  run.type = "button";
+  run.dataset.key = "batch-run";
+  run.disabled = !ready();
+  run.addEventListener("click", () => { if (needsConfirm) { batch.asking = true; render("batch-confirm"); } else void runBatch(); });
+  main.appendChild(run);
+  if (batch.asking && needsConfirm) main.appendChild(batchConfirm(targets));
+  if (batch.note) main.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
+  if (batch.result) main.appendChild(batchResult(batch.result));
+}
+
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -1111,6 +1620,101 @@ function saveContest(name, change) {
     return true;
   }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub could not be reached."; return false; });
   return contestSaves;
+}
+
+// Extra allowed sites: a list per contest and per stick, kept by the Hub, which sends each stick both
+// together. `siteLists` holds what was set; a stick's `allowed_sites` is what it should have.
+let siteLists = { contests: {}, sticks: {} };
+const siteErrors = new Map();
+// A contest may be named "constructor": only what the map itself holds counts.
+const ownSites = (map, key) => (Object.hasOwn(map, key) ? map[key] : []);
+const sitesUrl = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/allowed-sites";
+const SITE_STATES = { applied: ["Sites applied", "on"], pending: ["Sites pending", "new"], unsupported: ["Sites not supported", "off"] };
+
+async function loadSites() {
+  const asked = org;
+  try {
+    const response = await fetch(sitesUrl(), { cache: "no-store" });
+    if (!response.ok) return;
+    const lists = await response.json();
+    if (asked === org) siteLists = lists;
+  } catch (error) {
+    // The list shown stays; the next refresh asks again.
+  }
+}
+
+// `asked` is the organization the change was made in: another one may have been selected since.
+async function changeSites(asked, key, change) {
+  if (asked !== org) {
+    notice("The sites were not changed because another organization was selected.", false);
+    return;
+  }
+  try {
+    const result = await call("POST", sitesUrl(), change);
+    if (result.ok) siteErrors.delete(key);
+    else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
+  } catch (error) {
+    siteErrors.set(key, "The Hub could not be reached, so the change may not have been saved.");
+  }
+  await refresh();
+}
+
+// The list of one contest or stick (`target` is {contest} or {stick}), editable by an admin.
+function sitesEditor(target, sites) {
+  const asked = org;
+  const key = asked + ":" + JSON.stringify(target);
+  const box = el("div", "stack");
+  const list = el("ul", "chiplist");
+  for (const site of sites) {
+    const item = el("li", "", site);
+    if (isAdmin()) {
+      const drop = el("button", "btn sm", "Remove");
+      drop.type = "button";
+      drop.dataset.key = "site-drop:" + key + site;
+      drop.setAttribute("aria-label", "Remove " + site);
+      drop.addEventListener("click", () => void changeSites(asked, key, { ...target, remove: [site] }));
+      item.appendChild(drop);
+    }
+    list.appendChild(item);
+  }
+  if (!sites.length) list.appendChild(el("li", "", "None"));
+  box.appendChild(list);
+  if (isAdmin()) {
+    const add = el("button", "btn sm", "Add a site");
+    add.type = "button";
+    add.dataset.key = "site-add:" + key;
+    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(asked, key, { ...target, add: [name] }), true));
+    const row = el("div", "row");
+    row.appendChild(add);
+    box.appendChild(row);
+  }
+  if (siteErrors.has(key)) {
+    const error = el("p", "hint", siteErrors.get(key));
+    error.setAttribute("role", "alert");
+    box.appendChild(error);
+  }
+  return box;
+}
+
+// Whether the stick has the list it should. Nothing to say when there is no list and nothing to undo.
+function sitesPill(stick) {
+  if (!stick.sites_state || (!stick.allowed_sites.length && stick.sites_state !== "pending")) return null;
+  const [text, tone] = SITE_STATES[stick.sites_state];
+  return el("span", "pill " + tone, text);
+}
+
+function stickSites(stick) {
+  const box = el("div", "stack");
+  const head = el("div", "row");
+  head.appendChild(el("h3", "", "Extra allowed sites"));
+  const pill = sitesPill(stick);
+  if (pill) head.appendChild(pill);
+  box.appendChild(head);
+  box.appendChild(el("p", "muted", stick.allowed_sites.length ? "This stick should allow: " + stick.allowed_sites.join(", ") : "No extra sites for this stick or its contest."));
+  if (stick.allowed_sites.length && stick.sites_state === "unsupported") box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take the list. Create the stick again with a newer image."));
+  box.appendChild(el("p", "muted", "Only for this stick:"));
+  box.appendChild(sitesEditor({ stick: stick.stick_id }, ownSites(siteLists.sticks, stick.stick_id)));
+  return box;
 }
 
 // Profiles: seen and edited here; made in Keeper Forge. Only admins can read them.
@@ -1184,8 +1788,15 @@ function siteList(sites) {
 const siteDialog = document.getElementById("site-dialog");
 let siteDone = null;
 let siteReturn = null;
-function openSiteDialog(done) {
+let siteExact = false;
+// `exact` keeps the entry as typed, for the Hub to check: an extra allowed site may be "*.example.com",
+// and "www.example.com" and "example.com" are two different entries there.
+function openSiteDialog(done, exact = false) {
   siteDone = done;
+  siteExact = exact;
+  document.getElementById("site-line").hidden = exact;
+  document.getElementById("site-exact-line").hidden = !exact;
+  document.getElementById("site-info").hidden = exact;
   siteReturn = document.activeElement;
   document.getElementById("site-help").hidden = true;
   document.getElementById("site-info").setAttribute("aria-expanded", "false");
@@ -1194,7 +1805,6 @@ function openSiteDialog(done) {
   siteDialog.showModal();
   document.getElementById("site-input").focus();
 }
-document.getElementById("site-cancel").addEventListener("click", () => siteDialog.close());
 document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
 closeOnBackdrop(siteDialog);
 siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
@@ -1205,8 +1815,9 @@ document.getElementById("site-info").addEventListener("click", (event) => {
 });
 document.getElementById("site-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const name = siteName(document.getElementById("site-input").value);
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
+  const typed = document.getElementById("site-input").value;
+  const name = siteExact ? typed.trim().toLowerCase() : siteName(typed);
+  if (!siteExact && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
     document.getElementById("site-msg").textContent = "This does not appear to be a valid site name. Please use a format such as example.com.";
     return;
   }
@@ -1317,22 +1928,103 @@ function drawProfiles() {
   box.replaceChildren(...profiles.map((profile) => {
     const open = editingProfile && editingProfile.id === profile.id;
     const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
-    const about = [users.length ? "default of " + users.join(", ") : "not a default"];
-    if (profile.updated_at) about.push("changed " + new Date(profile.updated_at).toLocaleString());
-    if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) about.push("same name as another profile");
-    // The whole row is the button: the arrow shows it opens, and opening it again closes it.
-    const row = el("button", "btn profile-row");
-    row.type = "button";
-    row.setAttribute("aria-expanded", String(!!open));
-    row.append(el("span", "chev", open ? "\u25BE" : "\u25B8"), el("b", "", profile.name), el("span", "muted", about.join(" · ")));
-    row.addEventListener("click", () => {
+    const wrap = el("div", "card well stack");
+    const head = el("div", "row");
+    head.appendChild(el("h3", "", profile.name));
+    if (users.length) head.appendChild(el("span", "pill on", "Default of " + users.join(", ")));
+    if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) head.appendChild(el("span", "pill warn", "Same name as another"));
+    head.appendChild(el("span", "grow"));
+    if (profile.updated_at) head.appendChild(el("span", "muted", "Changed " + new Date(profile.updated_at).toLocaleDateString()));
+    const edit = el("button", "btn sm", open ? "Hide" : "Edit");
+    edit.type = "button";
+    edit.setAttribute("aria-expanded", String(!!open));
+    edit.addEventListener("click", () => {
       if (open) { editRequest += 1; editingProfile = null; render(); } else void editProfile(profile.id);
     });
-    if (!open) return row;
-    const wrap = el("div", "stack");
-    wrap.append(row, profileForm(editingProfile));
+    head.appendChild(edit);
+    wrap.appendChild(head);
+    if (open) wrap.appendChild(profileForm(editingProfile));
     return wrap;
   }));
+}
+
+// The contests whose admin password is on screen.
+const shownPasswords = new Set();
+
+// The password of the `admin` account on the contest's sticks. The Hub sends it only to admins.
+function adminLogin(contest) {
+  const key = org + ":" + contest.name;
+  const shown = shownPasswords.has(key);
+  const row = el("div", "row");
+  row.append(el("span", "muted", "Stick admin: admin"), el("span", "mono", shown ? contest.admin_password : "•".repeat(8)));
+  const reveal = el("button", "btn sm", shown ? "Hide password" : "Show password");
+  reveal.type = "button";
+  reveal.dataset.key = "pw-show:" + key;
+  reveal.addEventListener("click", () => { if (shown) shownPasswords.delete(key); else shownPasswords.add(key); render(); });
+  const copy = el("button", "btn sm", "Copy password");
+  copy.type = "button";
+  copy.dataset.key = "pw-copy:" + key;
+  copy.addEventListener("click", async () => {
+    const say = (text) => { document.getElementById("contest-msg").textContent = text; };
+    // No clipboard on a page that is not a secure context: writeText is then missing or throws.
+    try {
+      await navigator.clipboard.writeText(contest.admin_password);
+      say("The password was copied.");
+    } catch (error) {
+      say("The password could not be copied. Please show it and type it.");
+    }
+  });
+  row.append(reveal, copy);
+  return row;
+}
+
+// The "Keep only this round" button that waits for its confirmation.
+let keepingRound = null;
+// The contest whose "Delete contest" waits for its confirmation.
+let deletingContest = null;
+
+const DAY_FORMAT = { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+
+// "5 h", "1 h 30 min": how long a round lasts.
+function lasting(start, end) {
+  const minutes = Math.round((Date.parse(end) - Date.parse(start)) / 60000);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours ? hours + " h" : "", rest || !hours ? rest + " min" : ""].filter(Boolean).join(" ");
+}
+
+function roundState(window, now) {
+  if (now < Date.parse(window.start)) return ["Not started", "new"];
+  return now < Date.parse(window.end) ? ["Running", "on"] : ["Ended", "new"];
+}
+
+// A round's line: judge and number, then when it runs, as the judge says.
+function roundLine(round, data) {
+  const line = el("div", "row");
+  line.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
+  const window = data && data.round;
+  if (window) {
+    const [text, tone] = roundState(window, Date.now());
+    line.appendChild(el("span", "pill " + tone, text));
+    line.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")"));
+  }
+  return line;
+}
+
+// The numbers of a contest: its sticks and teams from the Hub, its people and submissions from the judge.
+function contestTiles(members, data) {
+  const tiles = el("div", "tiles");
+  const teams = new Set(members.map((s) => s.team).filter(Boolean));
+  tiles.appendChild(netTile(String(members.length), "sticks"));
+  tiles.appendChild(netTile(String(members.filter((s) => s.online).length), "online"));
+  tiles.appendChild(netTile(String(teams.size), "teams"));
+  if (data) {
+    const users = new Set(data.submissions.flatMap((s) => s.handles.map((h) => h.toLowerCase())));
+    tiles.appendChild(netTile(String(users.size), "users"));
+    tiles.appendChild(netTile(String(data.submissions.length), "submissions"));
+    if (data.suspect) tiles.appendChild(netTile(String(data.suspect), "suspect", true));
+  }
+  return tiles;
 }
 
 function contestCard(contest) {
@@ -1340,19 +2032,96 @@ function contestCard(contest) {
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const head = el("div", "row");
   head.appendChild(el("h3", "", contest.name));
-  head.appendChild(el("span", "muted", members.length + " sticks, " + members.filter((s) => s.online).length + " online"));
   head.appendChild(el("span", "grow"));
   if (isAdmin()) {
-    const del = el("button", "btn sm", "Delete contest");
+    const key = org + ":" + contest.name;
+    const asked = deletingContest === key;
+    const del = el("button", "btn sm" + (asked ? " danger" : ""), asked ? "Confirm: delete contest" : "Delete contest");
     del.type = "button";
+    del.dataset.key = "contest-delete:" + key;
     del.addEventListener("click", async () => {
+      if (!asked) { deletingContest = key; render(); return; }
+      deletingContest = null;
       await fetch(contestUrl(contest.name), { method: "DELETE" });
+      shownPasswords.delete(key);
       await loadContests();
       render();
     });
+    if (asked) {
+      const no = el("button", "btn sm", "Cancel");
+      no.type = "button";
+      no.addEventListener("click", () => { deletingContest = null; render(); });
+      head.appendChild(no);
+    }
     head.appendChild(del);
   }
   card.appendChild(head);
+  // A contest has one round. One stored with more keeps them until an admin chooses which stays.
+  const several = contest.rounds.length > 1;
+  if (several && isAdmin()) card.appendChild(el("p", "hint", "Choose the one round to keep."));
+  let first = null;
+  for (const round of contest.rounds) {
+    const key = contestKey(round.round_id, round.judge);
+    const cached = contestViews.get(key);
+    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge);
+    const data = cached && cached.data;
+    first = first || data;
+    const top = roundLine(round, data);
+    if (isAdmin()) {
+      top.appendChild(el("span", "grow"));
+      const id = key + ":" + contest.name;
+      const asked = keepingRound === id;
+      const drop = el("button", "btn sm" + (asked ? " danger" : ""), !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
+      drop.type = "button";
+      drop.dataset.key = "round:" + id;
+      drop.addEventListener("click", () => {
+        if (several && !asked) { keepingRound = id; render(); return; }
+        keepingRound = null;
+        // The list may have changed while this save waited: never act on a round that is gone.
+        const same = (r) => r.judge === round.judge && r.round_id === round.round_id;
+        void saveContest(contest.name, (c) => c?.rounds.some(same) ? { ...c, rounds: several ? [round] : c.rounds.filter((r) => !same(r)) } : null);
+      });
+      top.appendChild(drop);
+    }
+    card.appendChild(top);
+  }
+  card.appendChild(contestTiles(members, first));
+  if (members.length) {
+    const list = el("ul", "chiplist");
+    for (const s of members) {
+      const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
+      item.appendChild(statusPill(s));
+      const pill = sitesPill(s);
+      if (pill) item.appendChild(pill);
+      list.appendChild(item);
+    }
+    card.appendChild(list);
+  } else {
+    card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
+  }
+  card.appendChild(el("h4", "", "Extra allowed sites for every stick of the contest"));
+  card.appendChild(sitesEditor({ contest: contest.name }, ownSites(siteLists.contests, contest.name)));
+  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
+  if (isAdmin() && !contest.rounds.length) {
+    const form = el("form", "row");
+    const judge = el("select", "input");
+    judge.setAttribute("aria-label", "Judge");
+    for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
+    const id = el("input", "input");
+    id.type = "number";
+    id.min = "1";
+    id.required = true;
+    id.placeholder = "Round number";
+    id.setAttribute("aria-label", "Round number");
+    const add = el("button", "btn sm", "Set round");
+    form.append(judge, id, add);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const added = { judge: judge.value, round_id: Number(id.value) };
+      void saveContest(contest.name, (c) => c && !c.rounds.length ? { ...c, rounds: [added] } : null);
+    });
+    card.appendChild(form);
+  }
   const known = profiles.find((p) => p.id === contest.default_profile_id);
   if (isAdmin()) {
     const pick = el("select", "input");
@@ -1364,49 +2133,8 @@ function contestCard(contest) {
   } else if (contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
   }
-  let list = el("p", "muted", "No sticks yet. Please use this name as the contest when you write a stick.");
-  if (members.length) {
-    list = el("ul", "chiplist");
-    for (const s of members) {
-      const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
-      item.appendChild(statusPill(s));
-      list.appendChild(item);
-    }
-  }
-  card.appendChild(list);
-  for (const round of contest.rounds) {
-    const row = el("div", "stack");
-    const top = el("div", "row");
-    top.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
-    if (isAdmin()) {
-      const drop = el("button", "btn sm", "Remove round");
-      drop.type = "button";
-      drop.addEventListener("click", () => saveContest(contest.name, (c) => c && ({ ...c, rounds: c.rounds.filter((r) => !(r.judge === round.judge && r.round_id === round.round_id)) })));
-      top.appendChild(drop);
-    }
-    row.appendChild(top);
-    row.appendChild(contestPanel(round.round_id, round.judge));
-    card.appendChild(row);
-  }
-  if (isAdmin()) {
-    const form = el("form", "row");
-    const judge = el("select", "input");
-    for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
-    const id = el("input", "input");
-    id.type = "number";
-    id.min = "1";
-    id.required = true;
-    id.placeholder = "Round number";
-    id.setAttribute("aria-label", "Round number");
-    const add = el("button", "btn sm", "Add round");
-    form.append(judge, id, add);
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const added = { judge: judge.value, round_id: Number(id.value) };
-      void saveContest(contest.name, (c) => c && ({ ...c, rounds: [...c.rounds, added] }));
-    });
-    card.appendChild(form);
-  }
+  // Only to a current admin: a demoted user keeps the cached listing until the next load.
+  if (isAdmin() && contest.admin_password) card.appendChild(adminLogin(contest));
   return card;
 }
 
@@ -1425,6 +2153,44 @@ function drawOverview() {
   ];
   if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
   document.getElementById("overview-tiles").replaceChildren(...tiles);
+  drawOverviewContests(live);
+  drawOverviewActivity();
+}
+
+// One line for each contest: when its round runs, and how many of its sticks are online.
+function drawOverviewContests(live) {
+  const box = document.getElementById("overview-contests");
+  if (!contests.length) { box.replaceChildren(); return; }
+  const rows = contests.map((contest) => {
+    const members = live.filter((s) => s.contest === contest.name);
+    const round = contest.rounds[0];
+    const cached = round && contestViews.get(contestKey(round.round_id, round.judge));
+    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge);
+    const window = cached && cached.data && cached.data.round;
+    const row = el("a", "card well row");
+    row.href = "/contests";
+    row.appendChild(el("b", "", contest.name));
+    if (window) {
+      const [text, tone] = roundState(window, Date.now());
+      row.appendChild(el("span", "pill " + tone, text));
+      row.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT)));
+    }
+    row.appendChild(el("span", "grow"));
+    row.appendChild(el("span", "muted", members.filter((s) => s.online).length + " of " + members.length + " online"));
+    return row;
+  });
+  box.replaceChildren(el("h2", "ck-h2", "Contests"), ...rows);
+}
+
+// The latest things done in the organization, for admins, who are the ones the Hub tells.
+function drawOverviewActivity() {
+  const box = document.getElementById("overview-activity");
+  if (!isAdmin() || !activity.length) { box.replaceChildren(); return; }
+  const list = el("ul", "ck-list");
+  for (const entry of [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
+    list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
+  }
+  box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
 }
 
 function drawContests() {
@@ -1434,7 +2200,7 @@ function drawContests() {
   if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
   box.replaceChildren(...contests.map(contestCard));
   document.getElementById("contest-form").hidden = !isAdmin();
-  document.getElementById("contests-card").hidden = !contests.length && !isAdmin();
+  document.getElementById("contests-empty").hidden = contests.length > 0 || isAdmin();
 }
 
 document.getElementById("contest-form").addEventListener("submit", async (event) => {
@@ -1454,9 +2220,17 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
 // Escape closes an open confirmation in the stick details or people list and restores focus.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (confirmingRole && (document.activeElement.dataset.key || "").startsWith("people:r-")) {
+    const was = confirmingRole.id;
+    confirmingRole = null;
+    event.preventDefault();
+    drawPeople("people:r-" + was);
+    return;
+  }
   if (confirmingMember && document.getElementById("members").contains(document.activeElement)) {
     const was = confirmingMember;
     confirmingMember = null;
+    confirmingRole = null;
     event.preventDefault();
     drawPeople("people:m-" + was);
     return;
@@ -1501,7 +2275,7 @@ function drawSticks() {
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
   document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
   document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
-    ? "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report."
+    ? "No sticks yet. Create them in Keeper Forge."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
       counts.offline ? counts.offline + " offline" : "",
@@ -1563,11 +2337,26 @@ function drawSticks() {
     name.appendChild(pick);
     name.appendChild(document.createTextNode(" "));
     name.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
-    cell(row, teamName(stick));
+    cell(row, withPerson(stick));
     cell(row, stick.site || "—", stick.site ? "" : "ck-muted");
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
-    cell(row, stateOf(stick), "ck-muted");
+    const state = cell(row, stateOf(stick), "ck-muted");
+    if (!isInactive(stick)) {
+      const talk = el("button", "ck-th-btn hub-rowbtn", "Messages");
+      talk.type = "button";
+      talk.dataset.key = "talk:" + stick.stick_id;
+      talk.setAttribute("aria-label", "Messages of " + teamName(stick));
+      talk.addEventListener("click", (event) => { event.stopPropagation(); navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)); });
+      state.appendChild(document.createTextNode(" "));
+      state.appendChild(talk);
+      if (unreadMessages(stick)) {
+        const dot = el("span", "msg-unread");
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", "Unread message");
+        state.appendChild(dot);
+      }
+    }
     body.appendChild(row);
   }
   document.getElementById("pager-count").textContent = !sticksLoaded ? "" : shown.length
@@ -1579,7 +2368,7 @@ function drawSticks() {
   drawBulk(shown, visible);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "There are no sticks yet. Create them in Keeper Forge (Downloads); they will appear here once they report.";
+  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -1591,13 +2380,15 @@ function currentPage() {
   if (location.pathname === "/download/image") return "downloads";
   if (location.pathname === "/people") return "people";
   if (location.pathname === "/sticks") return "sticks";
+  if (location.pathname === "/messages") return "messages";
+  if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
   if (location.pathname === "/profiles") return "profiles";
   return "overview";
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "messages", "actions", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -1608,14 +2399,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const DESCS = {
-  overview: "An overview of your organization. Open a page for details.",
-  contests: "Add the judge rounds of a contest and select the profile its sticks start from.",
-  profiles: "Stick profiles saved from Keeper Forge, and the contest each one belongs to.",
-  people: "Members, pending invitations and new invites for your organization.",
-  downloads: "Download Keeper Forge for your computer and the Linux images it writes to sticks.",
-};
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed shows its own name capitalised.
@@ -1810,12 +2594,12 @@ function show(next) {
   frame.classList.toggle("ck-frame--centered", !inApp);
   document.getElementById("login-center").hidden = next !== "login";
   document.getElementById("forge-center").hidden = next !== "forge";
-  for (const name of ["overview", "sticks", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
+  for (const name of ["overview", "sticks", "messages", "actions", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -1824,9 +2608,6 @@ function show(next) {
   document.getElementById("crumb-org").textContent = orgName;
   document.getElementById("crumb-page").textContent = TITLES[next];
   document.getElementById("page-title").textContent = TITLES[next];
-  document.getElementById("page-desc").textContent = next === "sticks"
-    ? "Every contest stick for " + orgName + ", with its live status."
-    : DESCS[next] || "";
   document.getElementById("live").hidden = next !== "sticks";
   document.getElementById("page-actions").hidden = next !== "sticks";
   document.title = TITLES[next] + " · Keeper Hub";
@@ -1841,6 +2622,8 @@ let myRole = null;
 let myEmail = null;
 let noticeTimer = null;
 let confirmingMember = null;
+let confirmingRole = null;
+const changingRole = new Set();
 let peopleData = null;
 
 async function call(method, path, body) {
@@ -1891,6 +2674,8 @@ function drawMyInvitations(invitations) {
         const result = await call("POST", "/api/v1/invitations/" + encodeURIComponent(invitation.id) + "/accept");
         if (result.ok) {
           org = result.data.organization.slug;
+          // At once: a poll still running must not ask the new organization.
+          resetBatch();
           notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
         } else {
           notice((result.data && result.data.error) || "This invitation could not be accepted.", false);
@@ -1900,6 +2685,9 @@ function drawMyInvitations(invitations) {
       await refresh();
     });
     row.appendChild(accept);
+    // Only there when the Hub has an address for the privacy notice and the terms.
+    const legal = document.querySelector(".hub-legal");
+    if (legal) row.appendChild(legal.cloneNode(true));
     box.appendChild(row);
   }
 }
@@ -1951,7 +2739,59 @@ function drawPeople(goto) {
       const own = member.email === myEmail;
       if (own) { text.appendChild(document.createTextNode(" ")); text.appendChild(el("span", "pill new", "You")); }
       row.appendChild(text);
-      row.appendChild(el("span", "muted", capital(member.role)));
+      // Nobody changes their own role.
+      if (myRole === "owner" && !own) {
+        const change = async (role) => {
+          confirmingRole = null;
+          // One change at a time per member: two in flight could commit in the wrong order.
+          const key = base + "/" + member.user_id;
+          changingRole.add(key);
+          drawPeople();
+          try {
+            const result = await call("PATCH", base + "/members/" + encodeURIComponent(member.user_id), { role });
+            if (result.ok) say2("people-msg", "", true);
+            else say2("people-msg", (result.data && result.data.error) || "The request could not be completed. Please try again.", false);
+          } catch (error) {
+            say2("people-msg", "The request could not be completed. Please try again.", false);
+          }
+          changingRole.delete(key);
+          await refresh();
+          // The selector was disabled while the request ran, which dropped the focus: give it back.
+          if (document.activeElement === document.body) drawPeople("people:r-" + member.user_id);
+        };
+        if (confirmingRole && confirmingRole.base === base && confirmingRole.id === member.user_id) {
+          const role = confirmingRole.role;
+          const ask = el("div", "cmd-confirm");
+          const qId = "role-q-" + member.user_id;
+          const question = el("p", "bad", "Make " + member.email + " an owner?");
+          question.id = qId;
+          ask.appendChild(question);
+          const buttons = el("div", "cmd-bar");
+          const yes = actionButton("Confirm", member.email, () => change(role), "r-yes-" + member.user_id);
+          buttons.appendChild(yes);
+          const no = el("button", "btn sm", "Cancel");
+          no.type = "button";
+          no.dataset.key = "people:r-no-" + member.user_id;
+          no.addEventListener("click", () => { confirmingRole = null; drawPeople("people:r-" + member.user_id); });
+          for (const b of [yes, no]) b.setAttribute("aria-describedby", qId);
+          buttons.appendChild(no);
+          ask.appendChild(buttons);
+          row.appendChild(ask);
+        } else {
+          const pick = el("select");
+          pick.dataset.key = "people:r-" + member.user_id;
+          pick.disabled = changingRole.has(base + "/" + member.user_id);
+          pick.setAttribute("aria-label", "Role of " + member.email);
+          for (const r of ["owner", "admin", "viewer"]) pick.appendChild(new Option(capital(r), r, false, r === member.role));
+          pick.addEventListener("change", () => {
+            if (pick.value === "owner") { confirmingRole = { base, id: member.user_id, role: pick.value }; drawPeople("people:r-no-" + member.user_id); }
+            else void change(pick.value);
+          });
+          row.appendChild(pick);
+        }
+      } else {
+        row.appendChild(el("span", "muted", capital(member.role)));
+      }
       if (own || RANK[myRole] > RANK[member.role]) {
         if (confirmingMember === member.user_id) {
           const ask = el("div", "cmd-confirm");
@@ -2110,14 +2950,22 @@ async function refresh() {
       // The next account to sign in gets its own first automatic attempt.
       sessionEnds += 1;
       autoAccepted.clear();
+      // The unsent draft and the chosen sticks are not for the next account to see.
+      Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
+      replies.clear();
+      threads.clear();
+      resetBatch();
       drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
       confirmingMember = null;
+      confirmingRole = null;
       sticks = [];
       sticksLoaded = false;
       activity = [];
       contests = [];
+      siteLists = { contests: {}, sticks: {} };
+      siteErrors.clear();
       profiles = [];
       contestsLoaded = false;
       drawTools();
@@ -2133,6 +2981,8 @@ async function refresh() {
       const result = await call("POST", "/api/v1/invitations/accept", { token });
       if (result.ok) {
         org = result.data.organization.slug;
+        // At once: a poll still running must not ask the new organization.
+        resetBatch();
         notice("You have joined " + result.data.organization.name + " as " + result.data.role + ".", true);
       } else {
         notice((result.data && result.data.error) || "This invitation could not be accepted.", false);
@@ -2166,10 +3016,13 @@ async function refresh() {
     }
     knownOrgs = orgs;
     select.value = org || "";
-    if (org !== activityOrg) {
+    // The account too: another tab may have signed someone else in before this one saw a 401.
+    if (org !== activityOrg || account.email !== myEmail) {
       activity = [];
       activityOrg = org;
       confirmingClear = false;
+      // Also where the picker was not used: an invitation, or an organization that is gone.
+      resetBatch();
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
@@ -2243,6 +3096,9 @@ async function refresh() {
       // An organization switched meanwhile has its own load to make.
       if (asked === org) contestsLoaded = loaded;
     }
+    // Every time, not once like the contests: another admin may be changing them during the round.
+    await loadSites();
+    if (myGen !== navGen) return;
     refreshFailed = false;
     render();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
@@ -2261,13 +3117,16 @@ document.getElementById("org").addEventListener("change", (event) => {
   const picked = knownOrgs.find((o) => o.slug === event.target.value);
   if (!picked) return;
   org = picked.slug;
+  resetBatch();
   activity = [];
   confirmingClear = false;
   contests = [];
+  siteLists = { contests: {}, sticks: {} };
   profiles = [];
   editingProfile = null;
   contestsLoaded = false;
   confirmingMember = null;
+  confirmingRole = null;
   peopleData = null;
   listedAt = null;
   sticks = [];
@@ -2413,6 +3272,7 @@ document.getElementById("staff-form").addEventListener("submit", async (event) =
 });
 
 document.getElementById("logout").addEventListener("click", async () => {
+  shownPasswords.clear();
   try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
   navGen += 1;
   forgetNews();
@@ -2435,6 +3295,7 @@ async function openedFromMail() {
   }
   if (kind === "reset") {
     // The form only shows to someone who is logged out, so end this browser's session first.
+    shownPasswords.clear();
     try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
     resetToken = token;
     setMode("reset");
@@ -2450,18 +3311,22 @@ async function openedFromMail() {
 function resetRouteState(guardLogin) {
   navGen += 1;
   confirmingMember = null;
+  confirmingRole = null;
   peopleData = null;
   say2("people-msg", "", true);
   if (!guardLogin || (view && view !== "login")) show(currentPage());
   void refresh();
 }
 
+const wantedStick = () => (location.pathname === "/messages" ? new URLSearchParams(location.search).get("stick") : null);
+
 function navigate(path) {
-  if (location.pathname !== path) history.pushState(null, "", path);
+  if (location.pathname + location.search !== path) history.pushState(null, "", path);
+  msg.want = wantedStick();
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2474,7 +3339,8 @@ for (const root of [document.getElementById("side"), document.getElementById("ma
   });
 }
 
-window.addEventListener("popstate", () => resetRouteState(true));
+window.addEventListener("popstate", () => { msg.want = wantedStick(); resetRouteState(true); });
+msg.want = wantedStick();
 
 setMode("login");
 document.getElementById("search").addEventListener("input", (event) => {
@@ -2747,7 +3613,7 @@ notifBtn.addEventListener("click", () => {
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
-const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
+const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
 function searchAll(text) {
   const q = text.trim().toLowerCase();
   if (!q) return [];
@@ -2880,6 +3746,12 @@ function drawBoard(shown) {
       const top = el("span", "hub-split");
       top.appendChild(el("span", "hub-strong", stick.machine_number ? "Machine " + stick.machine_number : "Stick"));
       top.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
+      if (unreadMessages(stick)) {
+        const dot = el("span", "msg-unread");
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", "Unread message");
+        top.appendChild(dot);
+      }
       card.appendChild(top);
       card.appendChild(el("span", "", teamName(stick)));
       card.appendChild(el("span", "ck-hint", [stick.site, stateOf(stick), stick.last ? ago(stick.last.seconds_ago) : ""].filter(Boolean).join(" · ")));

@@ -10,6 +10,7 @@ mod docs;
 mod identity;
 mod org_data;
 mod recordings;
+mod sites;
 mod sticks;
 
 use std::future::Future;
@@ -31,10 +32,11 @@ use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent};
 use crate::recordings::Recording;
+use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization,
-    Profile, ProfileSummary, Removal, Role, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
-    StoredEvent, TokenPurpose, User, Wallpaper,
+    Profile, ProfileSummary, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store,
+    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -747,6 +749,15 @@ impl Store for CosmosStore {
         self.x_remove_member(organization_id, user_id)
     }
 
+    fn set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError> {
+        self.x_set_member_role(organization_id, user_id, role)
+    }
+
     fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {
         self.x_approve_user(user_id)
     }
@@ -894,6 +905,32 @@ impl Store for CosmosStore {
         self.x_delete_contest(organization, name)
     }
 
+    fn contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError> {
+        self.x_contest_password(organization, name, fresh)
+    }
+
+    fn put_site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+        sites: &[String],
+    ) -> Result<(), StoreError> {
+        self.x_put_site_list(organization, scope, sites)
+    }
+
+    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError> {
+        self.x_site_list(organization, scope)
+    }
+
+    fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError> {
+        self.x_site_lists(organization)
+    }
+
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
         self.x_queue_command(organization, command)
     }
@@ -932,7 +969,16 @@ impl Store for CosmosStore {
         stick: &StickId,
         limit: u32,
     ) -> Result<Vec<StoredCommand>, StoreError> {
-        self.x_commands_of(organization, stick, limit)
+        self.x_commands_of(organization, stick, limit, "")
+    }
+
+    fn messages_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError> {
+        self.x_commands_of(organization, stick, limit, "AND c.action = 'message'")
     }
 
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {

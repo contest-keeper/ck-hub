@@ -4,9 +4,9 @@ use super::{
     Activity, AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest,
     EnrolledStick, Event, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission,
     Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering,
-    Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, SeenHeartbeat,
-    Stick, StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent,
-    Token, TokenPurpose, User, Wallpaper, settled, submit_event,
+    Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, RoleChange,
+    SeenHeartbeat, SiteScope, Stick, StickHardware, StickId, Store, StoreError, StoredCommand,
+    StoredEvent, SubmitEvent, Token, TokenPurpose, User, Wallpaper, settled, submit_event,
 };
 
 /// A profile and when it was last saved.
@@ -38,7 +38,12 @@ pub struct MemoryStore {
     expected_configs: Mutex<HashMap<(String, StickId), String>>,
     profiles: Mutex<HashMap<(String, String), KeptProfile>>,
     contests: Mutex<HashMap<(String, String), Contest>>,
+    contest_passwords: Mutex<HashMap<(String, String), String>>,
+    site_lists: Mutex<HashMap<(String, SiteScope), Vec<String>>>,
     commands: Mutex<Vec<(String, StoredCommand)>>,
+    /// Lets a test make the store fail once this many commands are held.
+    #[cfg(test)]
+    pub(crate) command_room: Mutex<Option<usize>>,
     activity: Mutex<Vec<(String, Activity)>>,
     /// Per code hash: the organization, what it was minted for and whether it is used.
     enrolment_codes: Mutex<HashMap<String, KeptCode>>,
@@ -391,6 +396,8 @@ impl Store for MemoryStore {
                     && kind == judge
                     && old.contest_id == submission.contest_id
                     && old.submission_id == submission.submission_id
+                    // Without an id, only a row that says the same in everything is the same.
+                    && (submission.submission_id.is_some() || old == submission)
             });
             if !known {
                 kept.push((
@@ -789,6 +796,30 @@ impl Store for MemoryStore {
         })
     }
 
+    fn set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError> {
+        let mut members = self.members.lock().expect("members lock");
+        let owners = members
+            .iter()
+            .filter(|(org, _, role)| org == organization_id && *role == Role::Owner)
+            .count();
+        let Some(member) = members
+            .iter_mut()
+            .find(|(org, user, _)| org == organization_id && user == user_id)
+        else {
+            return Ok(RoleChange::NotMember);
+        };
+        if member.2 == Role::Owner && role != Role::Owner && owners <= 1 {
+            return Ok(RoleChange::LastOwner);
+        }
+        member.2 = role;
+        Ok(RoleChange::Changed)
+    }
+
     fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {
         let mut users = self.users.lock().expect("users lock");
         if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
@@ -1034,6 +1065,10 @@ impl Store for MemoryStore {
             contest: String::new(),
             machine_number: None,
         };
+        self.site_lists
+            .lock()
+            .expect("sites lock")
+            .remove(&(organization.to_owned(), SiteScope::Stick(id.to_string())));
         codes.retain(|_, kept| {
             !(kept.organization == organization
                 && kept.code.stick_id.as_ref() == Some(id)
@@ -1191,6 +1226,10 @@ impl Store for MemoryStore {
     }
 
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
+        self.contest_passwords
+            .lock()
+            .expect("passwords lock")
+            .remove(&(organization.to_owned(), name.to_owned()));
         Ok(self
             .contests
             .lock()
@@ -1199,7 +1238,28 @@ impl Store for MemoryStore {
             .is_some())
     }
 
+    fn contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError> {
+        Ok(self
+            .contest_passwords
+            .lock()
+            .expect("passwords lock")
+            .entry((organization.to_owned(), name.to_owned()))
+            .or_insert_with(|| fresh.to_owned())
+            .clone())
+    }
+
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if let Some(room) = *self.command_room.lock().expect("room")
+            && self.commands.lock().expect("commands lock").len() >= room
+        {
+            return Err(StoreError("the test store is full".to_owned()));
+        }
         self.commands
             .lock()
             .expect("commands lock")
@@ -1293,6 +1353,18 @@ impl Store for MemoryStore {
         Ok(all)
     }
 
+    fn messages_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError> {
+        let mut all = self.commands_of(organization, stick, u32::MAX)?;
+        all.retain(|c| matches!(c.signed.command.action, ck_protocol::Action::Message { .. }));
+        all.truncate(limit as usize);
+        Ok(all)
+    }
+
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {
         Ok(self
             .commands
@@ -1301,6 +1373,37 @@ impl Store for MemoryStore {
             .iter()
             .find(|(owner, c)| owner == organization && c.id() == id)
             .map(|(_, c)| c.clone()))
+    }
+
+    fn put_site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+        sites: &[String],
+    ) -> Result<(), StoreError> {
+        let key = (organization.to_owned(), scope.clone());
+        let mut lists = self.site_lists.lock().expect("sites lock");
+        if sites.is_empty() {
+            lists.remove(&key);
+        } else {
+            lists.insert(key, sites.to_vec());
+        }
+        Ok(())
+    }
+
+    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError> {
+        let lists = self.site_lists.lock().expect("sites lock");
+        let key = (organization.to_owned(), scope.clone());
+        Ok(lists.get(&key).cloned().unwrap_or_default())
+    }
+
+    fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError> {
+        let lists = self.site_lists.lock().expect("sites lock");
+        Ok(lists
+            .iter()
+            .filter(|((owner, _), _)| owner == organization)
+            .map(|((_, scope), sites)| (scope.clone(), sites.clone()))
+            .collect())
     }
 
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {

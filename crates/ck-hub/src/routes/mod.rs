@@ -43,6 +43,7 @@ mod organizations;
 mod profiles;
 mod recordings;
 mod reports;
+mod sites;
 mod sticks;
 
 use accounts::{
@@ -51,7 +52,9 @@ use accounts::{
     password_reset_confirm, sign_up, verify_email,
 };
 use activity::{activity_in, delete_activity_in};
-use commands::{commands_of, one_command, send_command_in};
+use commands::{
+    commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
+};
 use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
@@ -62,8 +65,8 @@ use enrolment::{
 };
 use organizations::{
     accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
-    revoke_invitation, staff_approve_account, staff_create_organization, staff_organizations,
-    staff_pending_accounts,
+    revoke_invitation, set_member_role, staff_approve_account, staff_create_organization,
+    staff_organizations, staff_pending_accounts,
 };
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
@@ -71,9 +74,10 @@ use profiles::{
 };
 use recordings::{
     complete_upload, download_recordings, put_chunk, recordings_of, start_upload, upload_status,
-    view_recording,
+    view_recording, view_screenshot,
 };
 use reports::{event, heartbeat};
+use sites::{MAX_SITES_BODY_BYTES, allowed_sites_of, change_sites_in};
 use sticks::{
     MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, network_of,
     register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
@@ -131,6 +135,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/forge/connect", get(page))
         .route("/code", get(page))
         .route("/sticks", get(page))
+        .route("/messages", get(page))
+        .route("/actions", get(page))
         .route("/contests", get(page))
         .route("/profiles", get(page))
         .route("/people", get(page))
@@ -180,6 +186,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/sticks/{id}/commands",
             get(commands_of).post(send_command_in),
         )
+        .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
+        .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))
+        .route("/api/v1/orgs/{slug}/batches", post(send_batch_in))
         .route(
             "/api/v1/orgs/{slug}/commands/{command_id}",
             get(one_command),
@@ -203,6 +212,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/recordings/{recording_id}/view",
             get(view_recording),
         )
+        .route(
+            "/api/v1/orgs/{slug}/commands/{command_id}/screenshot",
+            get(view_screenshot),
+        )
         .route("/api/v1/config-signing-key", get(config_signing_key))
         .route(
             "/api/v1/orgs/{slug}/config-signatures",
@@ -224,6 +237,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/contests/{contest}/submissions",
             get(contest_submissions_of),
         )
+        .route(
+            "/api/v1/orgs/{slug}/allowed-sites",
+            get(allowed_sites_of)
+                .post(change_sites_in)
+                .layer(DefaultBodyLimit::max(MAX_SITES_BODY_BYTES)),
+        )
         // `{contest}` above is a judge's round number; here it is the contest's name.
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))
         .route(
@@ -236,7 +255,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/orgs/{slug}/members", get(members_of))
         .route(
             "/api/v1/orgs/{slug}/members/{user_id}",
-            delete(remove_member),
+            delete(remove_member).patch(set_member_role),
         )
         .route("/api/v1/invitations/accept", post(accept_invitation))
         .route(
@@ -307,11 +326,40 @@ async fn security_headers(mut response: Response) -> Response {
     }
     headers.insert("x-content-type-options", "nosniff".parse().expect("valid"));
     headers.insert("x-frame-options", "DENY".parse().expect("valid"));
+    // A browser that has seen the Hub once never asks it over plain HTTP again, where the first
+    // request could be answered by someone else. Browsers ignore this on plain HTTP itself.
+    headers.insert(
+        "strict-transport-security",
+        "max-age=31536000".parse().expect("valid"),
+    );
     response
 }
 
-async fn page() -> impl IntoResponse {
-    ([(CACHE_CONTROL, "no-store")], Html(PAGE))
+async fn page(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
+    let legal = legal_nav(hub.legal_url.as_deref());
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Html(PAGE.replace("<!--legal-links-->", &legal)),
+    )
+}
+
+/// The links to the privacy notice and the terms, or nothing while they are not published.
+fn legal_nav(base: Option<&str>) -> String {
+    let Some(base) = base else {
+        return String::new();
+    };
+    // `link_base` refuses quotes and angle brackets, which leaves `&` to escape.
+    let base = base.replace('&', "&amp;");
+    let link = |page: &str, label: &str| {
+        format!(
+            "<a class=\"ck-link\" href=\"{base}/{page}/\" target=\"_blank\" rel=\"noopener\">{label}</a>"
+        )
+    };
+    format!(
+        "<nav class=\"hub-legal\" aria-label=\"Legal\">{}{}</nav>",
+        link("privacy", "Privacy notice"),
+        link("terms", "Terms")
+    )
 }
 
 /// An address the Hub does not know. A person who opened a page gets a page; the API and every

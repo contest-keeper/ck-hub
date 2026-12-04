@@ -18,6 +18,7 @@ use crate::commands::{CommandState, StoredCommand, settled};
 use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
 use crate::recordings::Recording;
+use crate::sites::SiteScope;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the store failed: {0}")]
@@ -240,6 +241,15 @@ pub enum Removal {
     LastOwner,
 }
 
+/// What changing a member's role did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleChange {
+    Changed,
+    NotMember,
+    /// The member is the only owner, so the role was kept.
+    LastOwner,
+}
+
 /// Every method fails with [`StoreError`] when the data cannot be read or written.
 pub trait Store: Send + Sync {
     /// Widens when a boot was heard from, for a heartbeat that came late through the queue and is
@@ -449,6 +459,15 @@ pub trait Store: Send + Sync {
     /// and the removal are one step, so two owners leaving at once cannot both succeed.
     fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError>;
 
+    /// Sets the member's role, unless that would leave the organization without an owner. Checked
+    /// in one step with removals, so a lowering and a removal at once cannot leave zero owners.
+    fn set_member_role(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: Role,
+    ) -> Result<RoleChange, StoreError>;
+
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError>;
 
     /// Lets a waiting account log in from now on.
@@ -576,8 +595,32 @@ pub trait Store: Send + Sync {
     /// The organization's contests, by name.
     fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError>;
 
-    /// Returns whether there was such a contest.
+    /// Returns whether there was such a contest. Its admin password goes with it.
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError>;
+
+    /// The admin password of a contest's sticks: keeps `fresh` unless one is kept, and returns the
+    /// one kept. One step, so two readers at once cannot be told different passwords.
+    fn contest_password(
+        &self,
+        organization: &str,
+        name: &str,
+        fresh: &str,
+    ) -> Result<String, StoreError>;
+
+    /// Keeps the allowed sites of a contest or stick of the organization, replacing what was kept.
+    /// An empty list removes it. Deleting a stick removes its list.
+    fn put_site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+        sites: &[String],
+    ) -> Result<(), StoreError>;
+
+    /// The kept list of one contest or stick; empty when there is none.
+    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError>;
+
+    /// Every kept list of the organization.
+    fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
 
     /// Keeps an entry of the organization's activity log.
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;
@@ -623,6 +666,15 @@ pub trait Store: Send + Sync {
 
     /// The newest commands of a stick, newest first.
     fn commands_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError>;
+
+    /// The newest message commands of a stick, newest first. Other commands take no place in
+    /// `limit`.
+    fn messages_of(
         &self,
         organization: &str,
         stick: &StickId,

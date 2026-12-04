@@ -32,6 +32,45 @@ pub const HISTORY_DAYS: i64 = 90;
 /// How many commands the history shows.
 pub const HISTORY_LIMIT: u32 = 50;
 
+/// What the last heartbeat of a stick says it can do. A command it cannot run is never sent.
+#[derive(Debug, Clone, Copy, Default)]
+// Each is one capability a heartbeat reports, independent of the others.
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct Features {
+    pub screen_unlock: bool,
+    pub screenshot: bool,
+    pub recording_control: bool,
+    pub allowed_sites: bool,
+}
+
+impl Features {
+    /// Whether the stick can run `action`. An older agent would discard a whole reply holding an
+    /// action it does not know.
+    fn allow(self, action: &Action) -> bool {
+        self.missing(action).is_none()
+    }
+
+    /// Why the stick cannot run `action`, or `None` when it can. Shared by the single send and the
+    /// batch runner, so both say the same thing.
+    pub(crate) fn missing(self, action: &Action) -> Option<&'static str> {
+        match action {
+            Action::UnlockScreen if !self.screen_unlock => {
+                Some("This stick has not reported support for unlocking the screen.")
+            }
+            Action::Screenshot if !self.screenshot => {
+                Some("This stick has not reported support for screenshots.")
+            }
+            Action::StartRecording | Action::StopRecording if !self.recording_control => {
+                Some("This stick has not reported support for recording control.")
+            }
+            Action::SetAllowedSites { .. } if !self.allowed_sites => {
+                Some("This stick has not reported support for allowed sites.")
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Where a command is. `Queued` and `Delivered` become `expired` when `expires_at` passes without
 /// an ack; that is worked out when it is read, so nothing has to run at that moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +190,10 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::LockScreen => "lock_screen",
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
+        Action::Screenshot => "screenshot",
+        Action::StartRecording => "start_recording",
+        Action::StopRecording => "stop_recording",
+        Action::SetAllowedSites { .. } => "set_allowed_sites",
         _ => "other",
     }
 }
@@ -185,6 +228,28 @@ impl Hub {
         action: Action,
         lifetime_seconds: Option<i64>,
     ) -> Result<CommandView, CommandError> {
+        self.queue_command_for(organization, sender, stick, action, lifetime_seconds, true)
+    }
+
+    /// [`Hub::send_command`]; `limited` says whether this one counts against the sender's commands
+    /// per minute. A message to many sticks counts once, where the caller did it.
+    pub(crate) fn queue_command_for(
+        &self,
+        organization: &str,
+        sender: &Account,
+        stick: &str,
+        action: Action,
+        lifetime_seconds: Option<i64>,
+        limited: bool,
+    ) -> Result<CommandView, CommandError> {
+        // The Hub sends this one itself from the kept lists; one sent by hand would be undone at the
+        // next heartbeat, and a stick that does not know it would drop the whole reply.
+        if matches!(action, Action::SetAllowedSites { .. }) {
+            return Err(CommandError::BadRequest(
+                "Allowed sites are set on the contest or the stick, not sent as a command."
+                    .to_owned(),
+            ));
+        }
         let id = StickId::parse(stick).map_err(|_| CommandError::NotFound)?;
         let Some((owner, token, scope)) = self.stick_secret(&id)? else {
             return Err(CommandError::NotFound);
@@ -195,15 +260,23 @@ impl Hub {
         {
             return Err(CommandError::NotFound);
         }
-        if matches!(action, Action::UnlockScreen)
-            && !self
-                .store
-                .last_heartbeat(organization, &id)?
-                .is_some_and(|seen| seen.heartbeat.screen_unlock)
-        {
-            return Err(CommandError::BadRequest(
-                "This stick has not reported support for unlocking the screen.".to_owned(),
-            ));
+        if matches!(
+            action,
+            Action::UnlockScreen
+                | Action::Screenshot
+                | Action::StartRecording
+                | Action::StopRecording
+        ) {
+            let seen = self.store.last_heartbeat(organization, &id)?;
+            let features = seen.map_or_else(Features::default, |seen| Features {
+                screen_unlock: seen.heartbeat.screen_unlock,
+                screenshot: seen.heartbeat.screenshot,
+                recording_control: seen.heartbeat.recording_control,
+                allowed_sites: seen.heartbeat.allowed_sites_sha256.is_some(),
+            });
+            if let Some(why) = features.missing(&action) {
+                return Err(CommandError::BadRequest(why.to_owned()));
+            }
         }
         let lifetime = lifetime_seconds.unwrap_or(DEFAULT_LIFETIME_SECONDS);
         if !(MIN_LIFETIME_SECONDS..=MAX_LIFETIME_S).contains(&lifetime) {
@@ -223,9 +296,16 @@ impl Hub {
         command
             .check(&id, Timestamp::from(now))
             .map_err(|refusal| CommandError::BadRequest(refusal.to_string()))?;
-        self.command_rate_limit(&sender.id, now)?;
+        if limited {
+            self.command_rate_limit(&sender.id, now)?;
+        }
         let open = self.store.pending_commands(organization, &id, now)?;
-        if open.len() >= MAX_OPEN_PER_STICK {
+        // The Hub's own site lists take no place from what people send.
+        let waiting = open
+            .iter()
+            .filter(|c| !matches!(c.signed.command.action, Action::SetAllowedSites { .. }))
+            .count();
+        if waiting >= MAX_OPEN_PER_STICK {
             return Err(CommandError::TooManyOpen);
         }
         let signed = ck_crypto::sign_command(&token, command);
@@ -284,26 +364,40 @@ impl Hub {
         &self,
         organization: &str,
         stick: &StickId,
-        screen_unlock: bool,
+        features: Features,
     ) -> Result<Vec<SignedCommand>, StoreError> {
         let now = (self.clock)();
         let mut open = self.store.pending_commands(organization, stick, now)?;
         // An older agent would discard the whole reply if it contained an unknown action. A command it
         // cannot run is closed as failed, so the sender sees it and it stops using up a place.
-        if !screen_unlock {
-            for command in open
+        for command in open
+            .iter()
+            .filter(|c| !features.allow(&c.signed.command.action))
+        {
+            let ack = CommandAck {
+                command_id: command.id().to_owned(),
+                result: AckResult::Failed,
+                refusal: None,
+            };
+            self.store
+                .record_command_ack(organization, stick, &ack, now)?;
+        }
+        open.retain(|command| features.allow(&command.signed.command.action));
+        // A list that was replaced stays open until it expires; sending it would bring back sites
+        // that were taken away. So only the list the stick should have now goes out, once.
+        let is_list =
+            |c: &StoredCommand| matches!(c.signed.command.action, Action::SetAllowedSites { .. });
+        if open.iter().any(is_list) {
+            // Not knowing the list holds back only the lists, never the other commands.
+            let wanted = self
+                .expected_sites(organization, stick)
+                .inspect_err(|error| tracing::error!("the allowed sites were not read: {error}"))
+                .ok();
+            let current = open
                 .iter()
-                .filter(|c| matches!(c.signed.command.action, Action::UnlockScreen))
-            {
-                let ack = CommandAck {
-                    command_id: command.id().to_owned(),
-                    result: AckResult::Failed,
-                    refusal: None,
-                };
-                self.store
-                    .record_command_ack(organization, stick, &ack, now)?;
-            }
-            open.retain(|command| !matches!(command.signed.command.action, Action::UnlockScreen));
+                .rfind(|c| matches!(&c.signed.command.action, Action::SetAllowedSites { sites } if Some(sites) == wanted.as_ref()))
+                .map(|c| c.id().to_owned());
+            open.retain(|c| !is_list(c) || current.as_deref() == Some(c.id()));
         }
         let fresh: Vec<String> = open
             .iter()
@@ -335,6 +429,10 @@ impl Hub {
             .record_command_ack(organization, stick, &ack, received_at);
         if matches!(settled_now, Ok(true))
             && let Ok(Some(command)) = self.store.command(organization, &ack.command_id)
+            // One change reaches every stick of a contest, and a failing one gets it again and
+            // again: lines for what the Hub sent by itself would push the line saying who changed
+            // what off the page. The stick's state and command history show how it went.
+            && !command.sent_by_user_id.is_empty()
         {
             let what = format!(
                 "the {} command to {}: {}",
@@ -346,7 +444,11 @@ impl Hub {
         }
     }
 
-    fn command_rate_limit(&self, user: &str, now: OffsetDateTime) -> Result<(), CommandError> {
+    pub(crate) fn command_rate_limit(
+        &self,
+        user: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), CommandError> {
         let mut rates = self.command_rates.lock().expect("command rates lock");
         let (since, count) = rates.entry(user.to_owned()).or_insert((now, 0));
         if (now - *since).whole_seconds() >= 60 {
