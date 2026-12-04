@@ -852,7 +852,7 @@ fn start_recording_purge(hub: &Arc<Hub>) {
     }
 }
 
-/// Deletes archived sticks whose time is up, every hour, on a thread of its own.
+/// Deletes archived sticks whose time is up and other expired data, every hour, on a thread of its own.
 fn start_archive_purge(hub: &Arc<Hub>) {
     let hub = Arc::clone(hub);
     let started = std::thread::Builder::new()
@@ -860,6 +860,9 @@ fn start_archive_purge(hub: &Arc<Hub>) {
         .spawn(move || {
             loop {
                 if let Err(error) = hub.purge_activity() {
+                    tracing::error!("{error}");
+                }
+                if let Err(error) = hub.purge_expired() {
                     tracing::error!("{error}");
                 }
                 match hub.purge_archived_sticks() {
