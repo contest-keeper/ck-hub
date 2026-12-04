@@ -188,6 +188,7 @@ fn only_addresses_that_make_safe_links_are_accepted() {
         "hub.example",
         "javascript://hub.example",
         "https://",
+        "https://hub.example:not-a-port",
         "https://hub.example/?next=",
         "https://hub.example/#",
         "https://hub.example/a b",

@@ -155,12 +155,15 @@ impl Hub {
         self.store
             .set_password_hash(&user_id, &password_hash)
             .map_err(failed)?;
-        // Told at once, and not counted against the mail limit: a reset someone else made must not
-        // go unnoticed because of mails sent just before, or a store that fails a moment later.
-        if let Ok(Some(user)) = self.store.user(&user_id) {
+        // Sessions end first; the notice goes out even when that fails, and is not counted against
+        // the mail limit, so a reset someone else made does not go unnoticed.
+        let ended = self.store.delete_sessions_of(&user_id);
+        if self.mailer.is_some()
+            && let Ok(Some(user)) = self.store.user(&user_id)
+        {
             self.send(&user.email, &Letter::PasswordChanged { at: now });
         }
-        self.store.delete_sessions_of(&user_id).map_err(failed)?;
+        ended.map_err(failed)?;
         self.store
             .mark_email_verified(&user_id, now)
             .map_err(failed)?;

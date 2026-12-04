@@ -528,7 +528,9 @@ pub fn link_base(url: &str, secure: bool) -> Result<String, String> {
     let loopback = matches!(name, "127.0.0.1" | "localhost" | "[::1]");
     let scheme_ok = scheme == "https" || (scheme == "http" && (!secure || loopback));
     let odd = |c: char| c.is_whitespace() || c.is_control() || "?#\"'<>\\".contains(c);
-    if !scheme_ok || name.is_empty() || host.contains('@') || url.chars().any(odd) {
+    // A colon left in a name that is not a bracketed address is a port that is not a number.
+    let bad_port = name.contains(':') && !name.ends_with(']');
+    if !scheme_ok || bad_port || name.is_empty() || host.contains('@') || url.chars().any(odd) {
         return Err(refused());
     }
     Ok(url.to_owned())

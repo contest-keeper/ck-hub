@@ -1,0 +1,5 @@
+# Romanian words in the mail texts.
+[default.extend-words]
+alege = "alege"
+ignora = "ignora"
+introdus = "introdus"
