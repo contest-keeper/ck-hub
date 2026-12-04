@@ -80,7 +80,7 @@ function contestPanel(contest, kind = "codeforces") {
       handleLink(s.handles[0], kind, data.site),
       s.problem,
       s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-      s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick",
+      s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick" + (s.detail ? ". " + s.detail : ""),
       s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
     ], s.suspect ? "refused" : "ok"])));
   if (listed.length > shown.length) {
@@ -413,8 +413,19 @@ function proofSection(box, data) {
         contestLink(j.contest_id, data.site),
         j.problem,
         j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
-        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick",
+        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
       ], j.suspect ? "refused" : "ok"])));
+  }
+  if (data.activity && data.activity.length) {
+    box.appendChild(el("h4", "", "Other activity on " + name));
+    box.appendChild(proofTable(["Time", "Account", "What", "Contest", "Page"],
+      data.activity.map((a) => [[
+        new Date(a.at).toLocaleTimeString(),
+        a.handle || "—",
+        a.kind === "message_opened" ? "Opened a message" : "Opened a problem",
+        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : "unknown",
+        a.path || "—",
+      ], a.contest_related === false ? "refused" : ""])));
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
 }
@@ -943,6 +954,9 @@ function facts(stick) {
   if (stick.site) add("Room", stick.site);
   if (stick.reported_team) add("Team", stick.reported_team);
   if (stick.reported_person) add("Person", stick.reported_person);
+  if (stick.accounts && stick.accounts.length) add("Accounts seen", stick.accounts.map((a) => a.judge + ": " + a.handle + (a.current ? " (logged in)" : "")).join(", "));
+  if (stick.account_switched) add("Account switched", "Yes: a second account on the same site (suspicious)");
+  if (stick.network_flag) add("Network flag", "An account is logged in on a site this contest does not use");
   add("Logged in as", stick.current_user || "No one is currently signed in");
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");

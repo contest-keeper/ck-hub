@@ -1884,4 +1884,5 @@ async fn the_dashboard_follows_the_ui_feedback() {
         .expect("network tab");
     assert!(script[network..network + 400].contains("stickSites(stick)"));
     assert!(script.contains("last.identity_required"));
+    assert!(script.contains("stick.account_switched") && script.contains("data.activity"));
 }
