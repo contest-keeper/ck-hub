@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/contest-keeper/ck-hub/compare/v0.4.2...v0.4.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep an older request from moving the sweep marker back ([#226](https://github.com/contest-keeper/ck-hub/issues/226)) ([c200ef8](https://github.com/contest-keeper/ck-hub/commit/c200ef81cd4dbbd5915c5e525cc4bae082f45f3d))
+
 ## [0.4.2](https://github.com/contest-keeper/ck-hub/compare/v0.4.1...v0.4.2) (2026-12-04)
 
 
