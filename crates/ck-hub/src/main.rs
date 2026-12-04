@@ -607,7 +607,7 @@ fn reply_to(address: &str) -> Result<Option<String>, String> {
     }
     let plain = address
         .chars()
-        .all(|c| c.is_ascii_graphic() && !"<>()[],;:\\\"".contains(c));
+        .all(|c| c.is_ascii_graphic() && !"<>()[],;:#?%&\\\"".contains(c));
     if !plain || address.matches('@').count() != 1 {
         return Err("--mail-reply-to (or CK_MAIL_REPLY_TO) is not an email address".to_owned());
     }
