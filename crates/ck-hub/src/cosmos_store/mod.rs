@@ -969,7 +969,16 @@ impl Store for CosmosStore {
         stick: &StickId,
         limit: u32,
     ) -> Result<Vec<StoredCommand>, StoreError> {
-        self.x_commands_of(organization, stick, limit)
+        self.x_commands_of(organization, stick, limit, "")
+    }
+
+    fn messages_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError> {
+        self.x_commands_of(organization, stick, limit, "AND c.action = 'message'")
     }
 
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {

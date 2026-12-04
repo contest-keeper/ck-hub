@@ -672,6 +672,15 @@ pub trait Store: Send + Sync {
         limit: u32,
     ) -> Result<Vec<StoredCommand>, StoreError>;
 
+    /// The newest message commands of a stick, newest first. Other commands take no place in
+    /// `limit`.
+    fn messages_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<StoredCommand>, StoreError>;
+
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError>;
 
     /// Removes the organization's commands created before `before`.
