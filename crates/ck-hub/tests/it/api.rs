@@ -1888,6 +1888,31 @@ async fn the_page_links_to_the_legal_texts_only_when_their_address_is_set() {
     }
 }
 
+/// The dashboard feedback of 2026-12-04: one recording toggle, no Room column, no stick id in the table,
+/// and the firewall list in the Network tab.
+#[tokio::test]
+async fn the_dashboard_follows_the_ui_feedback() {
+    let setup = setup();
+    let get = |path: &'static str| Request::get(path).body(Body::empty()).expect("request");
+    let (_, script) = call(&setup.app, get("/assets/app.js")).await;
+    let (_, page) = call(&setup.app, get("/sticks")).await;
+    assert!(page.contains(">Team</th>") && !page.contains(">Room</th>"));
+    assert!(script.contains("recordingToggleHidden(stick)"));
+    assert!(!script.contains("stick.stick_id.slice(0, 8)"));
+    assert!(!script.contains("stick.site || \"—\""));
+    let network = script
+        .find("activeTab === \"network\"")
+        .expect("network tab");
+    assert!(script[network..network + 400].contains("stickSites(stick)"));
+    assert!(script.contains("last.identity_required"));
+    assert!(script.contains("stick.account_switched") && script.contains("data.activity"));
+    assert!(script.contains("data.history"));
+    assert!(script.contains("stick.network_alerts"));
+    assert!(script.contains("panel.appendChild(networkAlerts(stick))"));
+    // Each table pages on its own: two judges' histories must not share a page number.
+    assert!(script.contains("\"history:\" + name") && script.contains("\"contest:\" + key"));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
