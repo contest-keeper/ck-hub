@@ -32,6 +32,8 @@ struct Answer {
 #[serde(rename_all = "camelCase")]
 struct Row {
     id: u64,
+    /// Absent for a submission outside any contest (a user's own history); that is contest 0.
+    #[serde(default)]
     contest_id: u64,
     creation_time_seconds: i64,
     problem: Problem,
@@ -387,6 +389,20 @@ mod tests {
         {"id":10,"contestId":1900,"creationTimeSeconds":1800000000,
          "problem":{"contestId":1900,"index":"A","name":"y"},
          "author":{"members":[{"handle":"petr"}]}}]}"#;
+
+    #[test]
+    fn a_submission_without_a_contest_is_contest_zero_and_does_not_spoil_the_rest() {
+        let body = r#"{"status":"OK","result":[
+            {"id":2,"creationTimeSeconds":1800000100,"problem":{"index":"A"},
+             "author":{"members":[{"handle":"ana"}]}},
+            {"id":1,"contestId":7,"creationTimeSeconds":1800000000,"problem":{"index":"B"},
+             "author":{"members":[{"handle":"ana"}]}}]}"#;
+        let rows = parse_status(body).expect("parsed");
+        assert_eq!(
+            rows.iter().map(|r| r.contest_id).collect::<Vec<_>>(),
+            [0, 7]
+        );
+    }
 
     #[test]
     fn reads_submissions_newest_first() {
