@@ -2,7 +2,7 @@
 //! caps stay as they were: they protect the database and the hashing, this only stops one noisy
 //! source from using them up for everyone.
 
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -46,8 +46,24 @@ pub(crate) fn source_of(headers: &HeaderMap, peer: Option<SocketAddr>) -> Source
         || peer.map_or_else(|| "unknown".to_owned(), |peer| peer.ip().to_string()),
         str::to_owned,
     );
-    // A bounded key: an address is never longer than this.
-    Source(text.chars().take(64).collect())
+    bucket(&text)
+}
+
+/// What an address is counted as. One IPv6 client usually holds a whole /64 and could take a new
+/// address for every request, so the /64 counts as one source.
+fn bucket(address: &str) -> Source {
+    match address.parse::<Ipv6Addr>() {
+        // `::ffff:a.b.c.d` is an IPv4 client: masked, they would all share one counter.
+        Ok(v6) => Source(v6.to_ipv4_mapped().map_or_else(
+            || {
+                let s = v6.segments();
+                format!("{}/64", Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            },
+            |v4| v4.to_string(),
+        )),
+        // A bounded key: an address is never longer than this.
+        Err(_) => Source(address.chars().take(64).collect()),
+    }
 }
 
 /// What the proxy in front of the Hub adds to a request it passes on. They count only with the
@@ -70,8 +86,7 @@ fn behind_proxy(headers: &mut HeaderMap, secret: Option<&str>) -> Option<Source>
     if let Some(host) = host {
         headers.insert("x-forwarded-host", host);
     }
-    let client = client?.to_str().ok()?.chars().take(64).collect();
-    Some(Source(client))
+    Some(bucket(client?.to_str().ok()?))
 }
 
 /// Puts the [`Source`] of the request where the handlers can read it.
@@ -157,6 +172,14 @@ mod tests {
             assert_eq!(behind_proxy(&mut map, kept), None);
             assert!(map.is_empty());
         }
+    }
+
+    #[test]
+    fn an_ipv6_network_is_one_source_and_ipv4_clients_stay_apart() {
+        assert_eq!(bucket("2001:db8:1:2::1"), bucket("2001:db8:1:2:ffff::9"));
+        assert_ne!(bucket("2001:db8:1:2::1"), bucket("2001:db8:1:3::1"));
+        assert_eq!(bucket("::ffff:1.2.3.4"), bucket("1.2.3.4"));
+        assert_ne!(bucket("::ffff:1.2.3.4"), bucket("::ffff:5.6.7.8"));
     }
 
     #[test]
