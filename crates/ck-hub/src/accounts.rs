@@ -23,6 +23,8 @@ pub const MAX_FAILED_LOGINS_ALL: u32 = 60;
 pub const ALL_LOCKOUT_SECONDS: i64 = 60;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
+/// Keys counted at once before a new source is no longer taken; far above what real use makes.
+const MAX_COUNTERS: usize = 20_000;
 /// Mails sent to one address in [`MAIL_WINDOW_SECONDS`], and to all addresses in
 /// [`MAIL_ALL_WINDOW_SECONDS`]. Over the limit nothing is sent, and nothing says so.
 pub const MAX_MAILS_PER_ADDRESS: u32 = 3;
@@ -211,7 +213,8 @@ impl Accounts {
     }
 
     /// Counts one event for `key` when it is still under `max`, in one step so that parallel
-    /// callers cannot all pass the check before any of them counts. False when over the limit.
+    /// callers cannot all pass the check before any of them counts. False when over the limit,
+    /// and for a new key when [`MAX_COUNTERS`] are held already.
     pub(crate) fn count_if_under(
         &self,
         key: &str,
@@ -222,6 +225,14 @@ impl Accounts {
         let mut failures = self.failures.lock().expect("failures lock");
         if Self::over(&failures, key, now, max, window) {
             return false;
+        }
+        // Stops a flood from many addresses from growing the map, and the sweep of it under the
+        // lock, without end. Only here: a failure that cannot be counted would lift a lockout.
+        if failures.len() >= MAX_COUNTERS && !failures.contains_key(key) {
+            failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
+            if failures.len() >= MAX_COUNTERS {
+                return false;
+            }
         }
         Self::record(&mut failures, key, now, window);
         true
@@ -258,6 +269,12 @@ impl Accounts {
         }
         true
     }
+}
+
+/// The counter of failed logins of one email. Prefixed so that no text typed as an email can name
+/// another counter, such as the daily mail count or the limit of a source.
+pub(crate) fn login_key(email: &str) -> String {
+    format!("login:{}", email.to_lowercase())
 }
 
 pub(crate) fn hash(cost: PasswordCost, password: &str) -> Result<String, String> {
@@ -305,7 +322,7 @@ impl Hub {
         let now = (self.clock)();
         // No account has a longer email, so such a text is only counted with all the others: it
         // must not make the Hub remember text of any size a stranger sends.
-        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| email.to_lowercase());
+        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| login_key(email));
         let accounts = &self.accounts;
         // A locked email or a flood of guesses is refused before any hashing is done.
         if key
@@ -633,6 +650,37 @@ mod tests {
             2,
             "the long count is kept for its whole window"
         );
+    }
+
+    #[test]
+    fn a_login_name_cannot_touch_another_counter() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        for i in 0..MAX_MAILS_PER_DAY {
+            let at = *now.lock().expect("clock");
+            assert!(hub.accounts.mail_allowed(&format!("p{i}@example.org"), at));
+            *now.lock().expect("clock") += Duration::seconds(1);
+        }
+        *now.lock().expect("clock") += Duration::seconds(NAME_LOCKOUT_SECONDS);
+        assert!(hub.login("mail:day", "wrong").is_err());
+        let at = *now.lock().expect("clock");
+        assert!(!hub.accounts.mail_allowed("late@example.org", at));
+    }
+
+    #[test]
+    fn a_flood_of_new_sources_stops_growing_the_counters() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.lock().expect("clock");
+        for i in 0..MAX_COUNTERS {
+            assert!(hub.accounts.count_if_under(&i.to_string(), at, 3, 60));
+        }
+        assert!(!hub.accounts.count_if_under("new", at, 3, 60));
+        assert!(hub.accounts.count_if_under("0", at, 3, 60));
+        hub.accounts.count("failure", at, 60);
+        assert_eq!(remembered(&hub), MAX_COUNTERS + 1);
+        let later = at + Duration::seconds(61);
+        assert!(hub.accounts.count_if_under("new", later, 3, 60));
     }
 
     #[test]
