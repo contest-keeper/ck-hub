@@ -982,9 +982,52 @@ impl Hub {
             .map(|entry| entry.contest)
             .unwrap_or_default();
         let marked = marked_of(&self.contests(organization)?, &contest);
-        view.activity =
-            account_watch::activity(&stored, &account_watch::accounts(&stored), &marked);
+        let seen = account_watch::accounts(&stored);
+        view.activity = account_watch::activity(&stored, &seen, &marked);
+        view.history = self.history_for(JudgeKind::Codeforces, &seen, &marked, now);
+        if let Some(vjudge) = view.vjudge.as_mut() {
+            vjudge.history = self.history_for(JudgeKind::Vjudge, &seen, &marked, now);
+        }
         Ok(Some(view))
+    }
+
+    /// Everything the judge says each account of the stick submitted. A judge that cannot be asked
+    /// leaves the list empty; the submissions view says why in its own note.
+    fn history_for(
+        &self,
+        kind: JudgeKind,
+        accounts: &[account_watch::AccountView],
+        marked: &[(JudgeKind, u64)],
+        now: OffsetDateTime,
+    ) -> Vec<account_watch::HistoryRow> {
+        let Some(judge) = self.judges.get(&kind) else {
+            return Vec::new();
+        };
+        let mut found: Vec<_> = accounts
+            .iter()
+            .filter(|account| account.judge == kind)
+            .flat_map(|account| {
+                // Contest numbers are never this large, so the key cannot meet a contest's.
+                let key = (kind, u64::MAX, account.handle.to_lowercase());
+                let cached = self.judged.lock().ok().and_then(|cache| {
+                    let (at, rows) = cache.get(&key)?;
+                    (now - *at < Duration::seconds(60)).then(|| rows.clone())
+                });
+                let rows = cached.or_else(|| {
+                    let rows = judge
+                        .history_of(&account.handle)
+                        .inspect_err(|error| tracing::warn!(%error, "no history from the judge"))
+                        .ok()?;
+                    if let Ok(mut cache) = self.judged.lock() {
+                        cache.insert(key, (now, rows.clone()));
+                    }
+                    Some(rows)
+                });
+                account_watch::history(account, &rows.unwrap_or_default(), marked)
+            })
+            .collect();
+        found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
+        found
     }
 
     fn submissions_for(

@@ -58,6 +58,9 @@ pub struct SubmissionsView {
     /// Problems and messages opened on the judges, marked by whether they concern the stick's
     /// contest. Set by the Hub on the top view only.
     pub activity: Vec<crate::account_watch::ActivityRow>,
+    /// Everything the accounts used on the stick submitted on this judge, in any contest, newest
+    /// first. Set by the Hub; empty when the judge gives no history.
+    pub history: Vec<crate::account_watch::HistoryRow>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -118,6 +121,8 @@ pub enum Reason {
     NotReported,
     /// A stick reported it, but its time is not the judge's.
     TimeOff,
+    /// Made with an account used on a stick, but in a contest that is not the stick's.
+    OtherContest,
 }
 
 impl Reason {
@@ -583,6 +588,7 @@ pub fn view_of(
         site: kind.site(),
         vjudge: None,
         activity: Vec::new(),
+        history: Vec::new(),
         submissions,
         judge: rows,
         suspect,

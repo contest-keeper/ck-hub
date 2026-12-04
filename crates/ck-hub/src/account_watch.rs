@@ -11,13 +11,14 @@ use serde::Serialize;
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::judge::JudgeKind;
+use crate::judge::{JudgeKind, JudgeSubmission};
 use crate::network;
 use crate::store::StoredEvent;
-use crate::submissions::is_handle;
+use crate::submissions::{Reason, is_handle};
 
 /// The newest activity rows listed.
 const MAX_ACTIVITY: usize = 200;
+const MAX_HISTORY: usize = 500;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct AccountView {
@@ -210,6 +211,70 @@ pub fn network_flag(accounts: &[AccountView], marked: &[(JudgeKind, u64)]) -> Op
     ))
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct HistoryRow {
+    pub judge: JudgeKind,
+    pub handle: String,
+    pub submission_id: Option<u64>,
+    /// `None` for a submission outside any contest (practice).
+    pub contest_id: Option<u64>,
+    pub problem: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub submitted_at: OffsetDateTime,
+    /// In a contest of the stick's contest; `None` when no contest is known to compare with.
+    pub in_contest: Option<bool>,
+    pub suspect: bool,
+    pub reason: Option<Reason>,
+    pub detail: Option<String>,
+}
+
+/// Slack before an account's first sight on the stick, for the clocks of the stick and the judge.
+const HISTORY_SLACK: time::Duration = time::Duration::seconds(120);
+
+/// Everything the judge says `account` submitted, newest first. A submission outside the stick's
+/// contest is a suspect when it was made after the account first showed on the stick: older ones
+/// are the person's own past and only listed.
+#[must_use]
+pub fn history(
+    account: &AccountView,
+    rows: &[JudgeSubmission],
+    marked: &[(JudgeKind, u64)],
+) -> Vec<HistoryRow> {
+    let mut found: Vec<HistoryRow> = rows
+        .iter()
+        .filter(|row| {
+            row.handles
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&account.handle))
+        })
+        .map(|row| {
+            let in_contest =
+                (!marked.is_empty()).then(|| marked.contains(&(account.judge, row.contest_id)));
+            let suspect =
+                in_contest == Some(false) && row.submitted_at >= account.first_seen - HISTORY_SLACK;
+            HistoryRow {
+                judge: account.judge,
+                handle: account.handle.clone(),
+                submission_id: row.submission_id,
+                contest_id: (row.contest_id != 0).then_some(row.contest_id),
+                problem: row.problem_index.clone(),
+                submitted_at: row.submitted_at,
+                in_contest,
+                suspect,
+                reason: suspect.then_some(Reason::OtherContest),
+                detail: suspect.then(|| match row.contest_id {
+                    0 => "Submitted outside any contest while this account was used on the stick."
+                        .to_owned(),
+                    id => format!("Submitted in contest {id}, which is not this stick's contest."),
+                }),
+            }
+        })
+        .collect();
+    found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
+    found.truncate(MAX_HISTORY);
+    found
+}
+
 /// What the list of sticks shows about the accounts of one.
 pub struct Review {
     pub accounts: Vec<AccountView>,
@@ -339,6 +404,42 @@ mod tests {
             activity(&events, &seen, &[])
                 .iter()
                 .all(|r| r.contest_related.is_none())
+        );
+    }
+
+    #[test]
+    fn a_submission_in_another_contest_after_the_login_is_a_suspect() {
+        let account = &accounts(&[login(1, 0, "codeforces", "ana")])[0];
+        let row = |id, contest, seconds| JudgeSubmission {
+            submission_id: Some(id),
+            contest_id: contest,
+            handles: vec!["Ana".to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: at(seconds),
+        };
+        let marked = [(JudgeKind::Codeforces, 7)];
+        let rows = [
+            row(1, 7, 50),
+            row(2, 8, 60),
+            row(3, 8, -5000),
+            row(4, 0, 70),
+        ];
+        let found = history(account, &rows, &marked);
+        let by_id = |id| {
+            found
+                .iter()
+                .find(|r| r.submission_id == Some(id))
+                .expect("row")
+        };
+        assert!(!by_id(1).suspect && by_id(1).in_contest == Some(true));
+        assert!(by_id(2).suspect && by_id(2).reason == Some(Reason::OtherContest));
+        assert!(!by_id(3).suspect, "older than the login: listed only");
+        assert!(by_id(4).suspect && by_id(4).contest_id.is_none());
+        assert_eq!(found[0].submission_id, Some(4), "newest first");
+        assert!(
+            history(account, &rows, &[])
+                .iter()
+                .all(|r| !r.suspect && r.in_contest.is_none())
         );
     }
 

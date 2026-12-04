@@ -233,6 +233,22 @@ impl Client {
         ])
     }
 
+    /// Everything one person submitted, in any contest, newest first. One call: the newest
+    /// [`HISTORY_ROWS`] are read.
+    ///
+    /// # Errors
+    /// The same as [`Client::status`].
+    pub fn history(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        parse_status(&self.call(
+            "user.status",
+            &[
+                ("handle", handle.to_owned()),
+                ("from", "1".to_owned()),
+                ("count", HISTORY_ROWS.to_string()),
+            ],
+        )?)
+    }
+
     fn contest_status(
         &self,
         params: &[(&str, String)],
@@ -291,6 +307,9 @@ impl Client {
 
 /// How many submissions one call to the judge returns. A full answer may have left older ones out.
 pub(crate) const STATUS_PAGE: u64 = 100;
+/// How many of a person's newest submissions, in any contest, are read.
+// shortcut: one call, so a person with more is cut off at the oldest; page when that matters.
+pub(crate) const HISTORY_ROWS: u64 = 1000;
 
 /// Where the submissions of a person in a contest come from. The Codeforces client is the real one;
 /// tests use a fake.
@@ -313,6 +332,17 @@ pub trait Judge: Send + Sync {
     fn round_of(&self, _contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         Ok(None)
     }
+
+    /// Everything `handle` submitted anywhere, newest first; a submission outside any contest has
+    /// contest 0. The default says the judge cannot tell.
+    ///
+    /// # Errors
+    /// The judge cannot be asked, does not answer as expected, or has no such list.
+    fn history_of(&self, _handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        Err(CodeforcesError::Request(
+            "the judge gives no history".to_owned(),
+        ))
+    }
 }
 
 impl Judge for Client {
@@ -326,6 +356,10 @@ impl Judge for Client {
 
     fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         self.round(contest_id)
+    }
+
+    fn history_of(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        self.history(handle)
     }
 }
 
