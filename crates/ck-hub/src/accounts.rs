@@ -234,18 +234,26 @@ impl Accounts {
 
     /// Whether one more mail may go to `email`. Counts the mail when it may.
     pub(crate) fn mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
-        let key = format!("mail:{}", email.to_lowercase());
-        if self.blocked(&key, now, MAX_MAILS_PER_ADDRESS, MAIL_WINDOW_SECONDS)
-            || self.blocked("mail:*", now, MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS)
-            || self.blocked("mail:day", now, MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS)
+        let address = format!("mail:{}", email.to_lowercase());
+        let day = ("mail:day", MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS);
+        let limits = [
+            (address.as_str(), MAX_MAILS_PER_ADDRESS, MAIL_WINDOW_SECONDS),
+            ("mail:*", MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS),
+            day,
+        ];
+        // One lock for the checks and the counts, so parallel callers cannot all take the last mail.
+        let mut failures = self.failures.lock().expect("failures lock");
+        if limits
+            .iter()
+            .any(|&(key, max, window)| Self::over(&failures, key, now, max, window))
         {
             return false;
         }
-        self.fail(&key, now, MAIL_WINDOW_SECONDS);
-        self.fail("mail:*", now, MAIL_ALL_WINDOW_SECONDS);
-        self.fail("mail:day", now, MAIL_DAY_SECONDS);
+        for (key, _, window) in limits {
+            Self::record(&mut failures, key, now, window);
+        }
         // Said once, as the last mail goes: the refusals after it are silent on purpose.
-        if self.blocked("mail:day", now, MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS) {
+        if Self::over(&failures, day.0, now, day.1, day.2) {
             tracing::error!("the daily mail limit is used up: no more mail is sent for a day");
         }
         true
@@ -633,13 +641,31 @@ mod tests {
         let hub = hub(Arc::new(Mutex::new(start)));
         // A hundred a minute stays under the limit per minute.
         let at = |i: u32| start + Duration::seconds(i64::from(i / 100) * 61);
-        for i in 0..MAX_MAILS_PER_DAY {
+        for i in 0..MAX_MAILS_PER_DAY - 1 {
             assert!(
                 hub.accounts
                     .mail_allowed(&format!("p{i}@example.org"), at(i))
             );
         }
         let later = at(MAX_MAILS_PER_DAY) + Duration::seconds(61);
+        // Many ask for the last mail of the day at once; one gets it.
+        let taken = std::thread::scope(|scope| {
+            let asking: Vec<_> = (0..16)
+                .map(|i| {
+                    let hub = &hub;
+                    scope.spawn(move || {
+                        hub.accounts
+                            .mail_allowed(&format!("last{i}@example.org"), later)
+                    })
+                })
+                .collect();
+            asking
+                .into_iter()
+                .map(|one| one.join().expect("a thread"))
+                .filter(|&allowed| allowed)
+                .count()
+        });
+        assert_eq!(taken, 1);
         assert!(!hub.accounts.mail_allowed("late@example.org", later));
         let next_day = start + Duration::seconds(MAIL_DAY_SECONDS);
         assert!(hub.accounts.mail_allowed("late@example.org", next_day));
