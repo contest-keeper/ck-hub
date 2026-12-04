@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
 
+use crate::account_watch;
 use crate::accounts::{Accounts, PasswordCost};
 use crate::codeforces::{CodeforcesError, Judge};
 use crate::commands::{Features, HISTORY_DAYS};
@@ -30,7 +31,7 @@ use crate::recordings::Blobs;
 use crate::registry::Registry;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
 use crate::sites::sites_state;
-use crate::store::{BootSpan, Stick, Store, StoreError, StoredEvent};
+use crate::store::{BootSpan, Contest, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
 /// A stick that has sent nothing for longer than this is shown as offline.
@@ -151,6 +152,12 @@ pub struct StickView {
     /// show, ones on the judge the stick did not report, a time or a code that differs. Worked out
     /// from what the Hub keeps, never by asking the judge, so the list stays quick.
     pub submission_problems: usize,
+    /// The judge accounts used on this stick, per judge, oldest first.
+    pub accounts: Vec<account_watch::AccountView>,
+    /// More than one account was used on the same judge: a contestant must stay in one.
+    pub account_switched: bool,
+    /// Said when an account is used on a judge the stick's contest does not follow.
+    pub network_flag: Option<String>,
     /// Things an organizer should look at: a chain problem, two users on one stick.
     pub warnings: Vec<String>,
     /// Things worth knowing that ask nothing of anyone, like reports that waited out an outage.
@@ -968,6 +975,15 @@ impl Hub {
         let vjudge = self.submissions_for(organization, JudgeKind::Vjudge, &stored, now);
         view.vjudge = (!vjudge.handles.is_empty() || !vjudge.submissions.is_empty())
             .then(|| Box::new(vjudge));
+        let contest = self
+            .stick_entries(organization)?
+            .into_iter()
+            .find(|entry| entry.stick_id == id)
+            .map(|entry| entry.contest)
+            .unwrap_or_default();
+        let marked = marked_of(&self.contests(organization)?, &contest);
+        view.activity =
+            account_watch::activity(&stored, &account_watch::accounts(&stored), &marked);
         Ok(Some(view))
     }
 
@@ -1112,6 +1128,7 @@ impl Hub {
         let expected = self.store.expected_configs(organization)?;
         let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization), Vec::new());
+        let contests = self.contests(organization)?;
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
             let stored = self.store.events(organization, &entry.stick_id)?;
@@ -1124,6 +1141,7 @@ impl Hub {
                 .find(|(id, _)| *id == entry.stick_id)
                 .map(|(_, sha256)| sha256.as_str());
             let submission_problems = kept.problems(&stored, now);
+            let review = account_watch::review(&stored, &marked_of(&contests, &entry.contest));
             let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
             let sites_state = seen
                 .as_ref()
@@ -1183,6 +1201,9 @@ impl Hub {
                 submissions: stored.iter().filter(|s| taken(s)).count(),
                 last_submission: last_submission(&stored),
                 submission_problems,
+                accounts: review.accounts,
+                account_switched: review.switched,
+                network_flag: review.network_flag,
                 notes: outage_note(&stored)
                     .into_iter()
                     .chain(late_note(&stored))
@@ -1190,6 +1211,7 @@ impl Hub {
                 warnings: {
                     let mut found = warnings(&stored, boot.as_deref());
                     found.extend(problem_warning(submission_problems));
+                    found.extend(review.warnings);
                     found.extend(self.two_places(organization, &entry.stick_id, now)?);
                     found.extend(config_warning(wrote, reported.as_deref()));
                     found.extend(trust_warning(trust));
@@ -1432,6 +1454,15 @@ impl<'a> KeptJudge<'a> {
             })
             .sum()
     }
+}
+
+/// The (judge, round) pairs of the contest a stick belongs to.
+pub(crate) fn marked_of(contests: &[Contest], name: &str) -> Vec<(JudgeKind, u64)> {
+    contests
+        .iter()
+        .filter(|contest| contest.name == name)
+        .flat_map(|contest| contest.rounds.iter().map(|r| (r.judge, r.round_id)))
+        .collect()
 }
 
 fn problem_warning(problems: usize) -> Option<String> {

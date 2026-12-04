@@ -55,6 +55,9 @@ pub struct SubmissionsView {
     /// The same for `VJudge`, when this stick was used there. The fields above are Codeforces.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vjudge: Option<Box<SubmissionsView>>,
+    /// Problems and messages opened on the judges, marked by whether they concern the stick's
+    /// contest. Set by the Hub on the top view only.
+    pub activity: Vec<crate::account_watch::ActivityRow>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -102,6 +105,47 @@ pub struct JudgeRow {
     /// A stick reported it, but its time is further from the judge's than [`WINDOW`].
     pub time_off: bool,
     pub suspect: bool,
+    /// Why it is a suspect, for the page to badge; `None` when it is not one.
+    pub reason: Option<Reason>,
+    pub detail: Option<String>,
+}
+
+/// Why a judge submission does not match what the sticks reported.
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// No stick reported it: made from somewhere else with the same account.
+    NotReported,
+    /// A stick reported it, but its time is not the judge's.
+    TimeOff,
+}
+
+impl Reason {
+    /// The reason of a row, and a sentence saying it.
+    #[must_use]
+    pub fn of(
+        from_stick: bool,
+        time_off: bool,
+        gap_s: Option<i64>,
+    ) -> (Option<Self>, Option<String>) {
+        match (from_stick, time_off) {
+            (false, _) => (
+                Some(Self::NotReported),
+                Some(
+                    "No stick reported this submission: it was made from somewhere else."
+                        .to_owned(),
+                ),
+            ),
+            (true, true) => (
+                Some(Self::TimeOff),
+                Some(format!(
+                    "The stick reported it {} seconds away from the judge's time.",
+                    gap_s.unwrap_or(0).abs()
+                )),
+            ),
+            (true, false) => (None, None),
+        }
+    }
 }
 
 /// Handles are letters, digits and a few signs. Anything else is not asked about or linked to.
@@ -498,6 +542,7 @@ pub fn view_of(
         // An id that matches does not excuse a time that does not: both are checked, on the whole
         // duration, as the matcher does, not on the seconds shown.
         let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
+        let (reason, detail) = Reason::of(from_stick, time_off, time_gap_s);
         rows.push(JudgeRow {
             submission_id: submission.submission_id,
             stick_submission_id: match verdict {
@@ -512,6 +557,8 @@ pub fn view_of(
             time_gap_s,
             time_off,
             suspect: !from_stick || time_off,
+            reason,
+            detail,
         });
     }
     let suspect = rows.iter().filter(|r| r.suspect).count();
@@ -535,6 +582,7 @@ pub fn view_of(
         kind,
         site: kind.site(),
         vjudge: None,
+        activity: Vec::new(),
         submissions,
         judge: rows,
         suspect,
