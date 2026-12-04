@@ -6,19 +6,70 @@
 //! one person. Activity is marked `contest_related` when it is about a contest the stick's
 //! contest follows, `None` when that cannot be told.
 
-use ck_protocol::{AccountActivity, AccountActivityKind, ContestRelation, EventKind};
+use ck_protocol::{AccountActivity, AccountActivityKind, ContestRelation, EventKind, NetworkAlert};
 use serde::Serialize;
 use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::judge::{JudgeKind, JudgeSubmission};
 use crate::network;
+use crate::recordings::{Kind, Recording};
 use crate::store::StoredEvent;
 use crate::submissions::{Reason, happened_at, is_handle};
 
 /// The newest activity rows listed.
 const MAX_ACTIVITY: usize = 200;
 const MAX_HISTORY: usize = 500;
+const MAX_ALERTS: usize = 50;
+
+/// What the stick's firewall flagged, with the picture taken then.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AlertView {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    /// The host and port the firewall flagged.
+    pub what: String,
+    /// The stick's name for the picture, when it took one.
+    pub screenshot: Option<String>,
+    /// The recording that holds the picture once it has arrived, to open at
+    /// `/api/v1/orgs/{slug}/recordings/{id}/view`.
+    pub recording_id: Option<String>,
+}
+
+/// The `network_alert` events of a stick, newest first. A `what` that is not a short plain text is
+/// not shown, so nothing a stick sends reaches the page unchecked. `recordings` are the stick's.
+#[must_use]
+pub fn alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
+    let mut found: Vec<AlertView> = stored
+        .iter()
+        .filter(|item| item.event.kind == EventKind::NetworkAlert)
+        .filter_map(|item| {
+            let alert: NetworkAlert = serde_json::from_value(item.event.payload.clone()).ok()?;
+            if alert.what.is_empty()
+                || alert.what.chars().count() > 80
+                || alert.what.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let screenshot = alert.screenshot.filter(|file| file.chars().count() <= 64);
+            let recording_id = screenshot.as_ref().and_then(|file| {
+                recordings
+                    .iter()
+                    .find(|r| &r.file == file && r.kind == Kind::Snapshot && r.is_complete())
+                    .map(|r| r.id.clone())
+            });
+            Some(AlertView {
+                at: item.event.sent_at.as_offset_date_time(),
+                what: alert.what,
+                screenshot,
+                recording_id,
+            })
+        })
+        .collect();
+    found.sort_by_key(|row| std::cmp::Reverse(row.at));
+    found.truncate(MAX_ALERTS);
+    found
+}
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct AccountView {
@@ -572,6 +623,56 @@ mod tests {
         let related: Vec<_> = rows.iter().rev().map(|r| r.contest_related).collect();
         // The stick said no; none said for the message; the Hub works the last one out.
         assert_eq!(related, [Some(false), None, Some(true)]);
+    }
+
+    #[test]
+    fn alerts_are_listed_newest_first_with_the_picture_when_it_arrived() {
+        let alert = |seq, seconds, payload| stored(seq, seconds, EventKind::NetworkAlert, payload);
+        let events = [
+            alert(
+                1,
+                0,
+                json!({"what": "a.example:443", "screenshot": "shot-1.jpg"}),
+            ),
+            alert(2, 10, json!({"what": "b.example:80"})),
+            alert(
+                3,
+                20,
+                json!({"what": "bad
+host"}),
+            ),
+            alert(
+                4,
+                30,
+                json!({"what": "c.example:443", "screenshot": "shot-4.jpg"}),
+            ),
+        ];
+        let recording = |id: &str, file: &str, done: bool| Recording {
+            id: id.to_owned(),
+            stick_id: "03c9f556".to_owned(),
+            file: file.to_owned(),
+            kind: Kind::Snapshot,
+            size: 1,
+            sha256: String::new(),
+            started_at: None,
+            duration_s: None,
+            next_chunk: 1,
+            created_at: at(0),
+            completed_at: done.then(|| at(1)),
+            expires_at: None,
+        };
+        let seen = alerts(
+            &events,
+            &[
+                recording("r1", "shot-1.jpg", true),
+                recording("r4", "shot-4.jpg", false),
+            ],
+        );
+        let whats: Vec<_> = seen.iter().map(|a| a.what.as_str()).collect();
+        assert_eq!(whats, ["c.example:443", "b.example:80", "a.example:443"]);
+        // The picture of the newest has not finished uploading: no link yet.
+        assert_eq!(seen[0].recording_id, None);
+        assert_eq!(seen[2].recording_id.as_deref(), Some("r1"));
     }
 
     #[test]

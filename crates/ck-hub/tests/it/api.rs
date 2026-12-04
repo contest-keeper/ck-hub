@@ -2026,3 +2026,80 @@ async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
         "{seen}"
     );
 }
+
+#[tokio::test]
+async fn a_network_alert_and_a_name_show_on_the_stick_list() {
+    let setup = setup_with(None);
+    let sent = [
+        send_kind(
+            &setup.app,
+            1,
+            EventKind::NetworkAlert,
+            serde_json::json!({"what": "odd.example:443", "screenshot": "screenshot-alert-1.jpg"}),
+        )
+        .await,
+        send_kind(
+            &setup.app,
+            2,
+            EventKind::Name,
+            serde_json::json!({"name": "Ana Pop"}),
+        )
+        .await,
+        // Refused: an alert with no host.
+        send_kind(
+            &setup.app,
+            3,
+            EventKind::NetworkAlert,
+            serde_json::json!({"what": ""}),
+        )
+        .await,
+    ];
+    assert_eq!(sent[..2], [StatusCode::OK, StatusCode::OK]);
+    assert_ne!(sent[2], StatusCode::OK);
+    // The limits hold: a host past 80 characters and a name past the identity rule are refused.
+    let long = "h".repeat(81);
+    for (seq, kind, payload) in [
+        (
+            4,
+            EventKind::NetworkAlert,
+            serde_json::json!({ "what": long }),
+        ),
+        (
+            5,
+            EventKind::Name,
+            serde_json::json!({ "name": "x".repeat(200) }),
+        ),
+    ] {
+        assert_ne!(
+            send_kind(&setup.app, seq, kind, payload).await,
+            StatusCode::OK
+        );
+    }
+
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let sticks: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let stick = sticks
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|s| s["stick_id"] == "stick-a")
+        .expect("stick-a");
+    assert_eq!(stick["network_alerts"].as_array().expect("alerts").len(), 1);
+    assert_eq!(stick["network_alerts"][0]["what"], "odd.example:443");
+    assert_eq!(
+        stick["network_alerts"][0]["screenshot"],
+        "screenshot-alert-1.jpg"
+    );
+    assert_eq!(
+        stick["network_alerts"][0].get("recording_id"),
+        Some(&serde_json::Value::Null),
+        "the key is there, with no picture yet"
+    );
+    assert_eq!(stick["reported_person"], "Ana Pop");
+}
