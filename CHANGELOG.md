@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/contest-keeper/ck-hub/compare/v0.4.1...v0.4.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* look for old counts at most once a second ([#224](https://github.com/contest-keeper/ck-hub/issues/224)) ([e647639](https://github.com/contest-keeper/ck-hub/commit/e6476391cdb837593f4cdf9b2dcb9f6e43ea4ea9))
+
 ## [0.4.1](https://github.com/contest-keeper/ck-hub/compare/v0.4.0...v0.4.1) (2026-12-04)
 
 
