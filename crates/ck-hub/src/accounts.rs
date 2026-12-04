@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -130,6 +131,8 @@ pub struct Accounts {
     /// long to refuse as a wrong password.
     dummy_hash: String,
     failures: Mutex<HashMap<String, Failures>>,
+    /// The second in which the old counts were last dropped.
+    swept: AtomicI64,
     /// Codes the forge may trade for a session, see `forge.rs`.
     pub(crate) forge_codes: Mutex<crate::forge::OpenCodes>,
     /// Pairing codes waiting for an answer in the browser, see `forge.rs`.
@@ -142,6 +145,7 @@ impl Accounts {
             cost,
             dummy_hash: hash(cost, "a password nobody uses").expect("the dummy hash"),
             failures: Mutex::new(HashMap::new()),
+            swept: AtomicI64::new(i64::MIN),
             forge_codes: Mutex::new(HashMap::new()),
             forge_pairings: Mutex::new(HashMap::new()),
         }
@@ -165,7 +169,7 @@ impl Accounts {
     }
 
     fn fail(&self, key: &str, now: OffsetDateTime, window: i64) {
-        Self::record(
+        self.record(
             &mut self.failures.lock().expect("failures lock"),
             key,
             now,
@@ -173,16 +177,25 @@ impl Accounts {
         );
     }
 
+    /// Drops the counts whose window is over, which keeps the map from growing for ever. Each is
+    /// kept for its own window: a shorter-lived count must not cut a longer one (pairing tries last
+    /// 600 s). At most once a second: the scan holds the lock that logins and mail wait for, and a
+    /// flood of requests must not make it run for each of them.
+    fn sweep(&self, failures: &mut HashMap<String, Failures>, now: OffsetDateTime) {
+        let second = now.unix_timestamp();
+        if self.swept.swap(second, Ordering::Relaxed) != second {
+            failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
+        }
+    }
+
     fn record(
+        &self,
         failures: &mut HashMap<String, Failures>,
         key: &str,
         now: OffsetDateTime,
         window: i64,
     ) {
-        // Each count is dropped when its own window is over, not earlier: a shorter-lived count
-        // must not cut a longer one (pairing tries last 600 s). Dropping keeps the map from
-        // growing for ever.
-        failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
+        self.sweep(failures, now);
         let entry = failures.entry(key.to_owned()).or_insert(Failures {
             count: 0,
             since: now,
@@ -231,7 +244,7 @@ impl Accounts {
         // failure keep their own count.
         if key.starts_with("src-") && failures.len() >= MAX_COUNTERS && !failures.contains_key(&key)
         {
-            failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
+            self.sweep(&mut failures, now);
             if failures.len() >= MAX_COUNTERS {
                 let kind = key.split(':').next().unwrap_or_default();
                 key = format!("full-{kind}");
@@ -241,7 +254,7 @@ impl Accounts {
         if Self::over(&failures, &key, now, max, window) {
             return false;
         }
-        Self::record(&mut failures, &key, now, window);
+        self.record(&mut failures, &key, now, window);
         true
     }
 
@@ -268,7 +281,7 @@ impl Accounts {
             return false;
         }
         for (key, _, window) in limits {
-            Self::record(&mut failures, key, now, window);
+            self.record(&mut failures, key, now, window);
         }
         // Said once, as the last mail goes: the refusals after it are silent on purpose.
         if Self::over(&failures, day.0, now, day.1, day.2) {
@@ -704,6 +717,20 @@ mod tests {
         let later = at + Duration::seconds(61);
         assert!(hub.accounts.count_if_under("src-x:new", later, 1, 60));
         assert_eq!(remembered(&hub), 1);
+    }
+
+    #[test]
+    fn old_counts_are_looked_for_once_a_second() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.lock().expect("clock");
+        hub.accounts.count("first", at, 60);
+        // Over at once, but the map was already looked through in this second.
+        hub.accounts.count("gone", at, 0);
+        hub.accounts.count("second", at, 60);
+        assert_eq!(remembered(&hub), 3);
+        hub.accounts.count("third", at + Duration::seconds(1), 60);
+        assert_eq!(remembered(&hub), 3);
     }
 
     #[test]
