@@ -14,14 +14,17 @@ use ck_hub::{
     RegisterError, Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers,
     add_member, create_organization, create_user, register_sticks, router,
 };
-use ck_hub::{Inbox, Ingress, ingress_router};
+use ck_hub::{Inbox, Ingress, ingress_router, link_base};
 use clap::{Args, Parser, Subcommand};
 use time::OffsetDateTime;
+
+/// The released version. release-please raises `version.txt`, not the version in `Cargo.toml`.
+const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 
 #[derive(Parser)]
 #[command(
     name = "ck-hub",
-    version,
+    version = VERSION,
     about = "The Contest Keeper server",
     args_conflicts_with_subcommands = true
 )]
@@ -123,6 +126,18 @@ struct ServeArgs {
     /// <https://hub.dev.contestkeeper.com>
     #[arg(long, env = "CK_PUBLIC_URL")]
     public_url: Option<String>,
+    /// The address the privacy notice and the terms are published under, such as
+    /// <https://example.org/legal>: mail links to `/privacy/` and `/terms/` below it. Without it,
+    /// mail has no such links
+    #[arg(long, env = "CK_LEGAL_URL")]
+    legal_url: Option<String>,
+    /// Where replies to the Hub's mail go; the mail's footer names it too. Empty for none
+    #[arg(
+        long,
+        env = "CK_MAIL_REPLY_TO",
+        default_value = "support@contestkeeper.com"
+    )]
+    mail_reply_to: String,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -588,6 +603,20 @@ async fn import_registry(args: ImportRegistryArgs) -> Result<(), String> {
     }
 }
 
+/// The reply address of the flag. Anything that could add a mail header or markup is refused.
+fn reply_to(address: &str) -> Result<Option<String>, String> {
+    if address.is_empty() {
+        return Ok(None);
+    }
+    let plain = address
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !"<>()[],;:#?%&\\\"".contains(c));
+    if !plain || address.matches('@').count() != 1 {
+        return Err("--mail-reply-to (or CK_MAIL_REPLY_TO) is not an email address".to_owned());
+    }
+    Ok(Some(address.to_owned()))
+}
+
 /// A mailer and the address its links start with.
 type MailSetup = (Arc<dyn Mailer>, String);
 
@@ -597,6 +626,9 @@ fn mailer_from(args: &ServeArgs) -> Result<Option<MailSetup>, String> {
     let (Some(kind), Some(url)) = (&args.mail, &args.public_url) else {
         return Ok(None);
     };
+    // Real mail goes to other people, so its links must not travel in the clear.
+    let url = link_base(url, matches!(kind, MailKind::Acs))
+        .map_err(|e| format!("--public-url (or CK_PUBLIC_URL): {e}"))?;
     let mailer: Arc<dyn Mailer> = match kind {
         MailKind::Console => {
             tracing::warn!("mail goes to the console: do not use this on a shared Hub");
@@ -616,13 +648,24 @@ fn mailer_from(args: &ServeArgs) -> Result<Option<MailSetup>, String> {
             Arc::new(AcsMailer::new(endpoint, sender, &key).map_err(|e| e.to_string())?)
         }
     };
-    Ok(Some((mailer, url.clone())))
+    Ok(Some((mailer, url)))
 }
 
 #[allow(clippy::too_many_lines)] // the start-up steps in order read best in one place
 async fn run(args: ServeArgs) -> Result<(), String> {
     // Checked first, so wrong mail settings stop the program before it connects to anything.
     let mailer = mailer_from(&args)?;
+    // An empty variable means not set, as deployment templates often pass one.
+    let legal_url = args
+        .legal_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .map(|url| link_base(url, true).map_err(|e| format!("--legal-url (or CK_LEGAL_URL): {e}")))
+        .transpose()?;
+    if mailer.is_some() && legal_url.is_none() {
+        tracing::warn!("mail has no links to a privacy notice and terms: set CK_LEGAL_URL");
+    }
+    let reply_to = reply_to(&args.mail_reply_to)?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
     // stick, and every heartbeat is refused.
     let registry = match &args.registry {
@@ -684,6 +727,10 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     if let Some((mailer, url)) = mailer {
         hub = hub.with_mail(mailer, &url);
     }
+    if let Some(url) = legal_url {
+        hub = hub.with_legal_url(&url);
+    }
+    hub = hub.with_support(reply_to);
     if let Some(key) = settings_signing_key(args.config_signing_key.as_deref())? {
         hub = hub.with_config_signing_key(key);
     }
@@ -718,7 +765,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
-    tracing::info!("listening on {}", args.listen);
+    tracing::info!("ck-hub {VERSION} listening on {}", args.listen);
     axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
