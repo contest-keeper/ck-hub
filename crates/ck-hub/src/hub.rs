@@ -256,6 +256,8 @@ pub struct Hub {
     pub(crate) images: Option<Arc<dyn ImageSource>>,
     /// How mail is sent and the address its links start with, once set up.
     pub(crate) mailer: Option<(Arc<dyn Mailer>, String)>,
+    /// Where the privacy notice and the terms are, when they are published.
+    pub(crate) legal_url: Option<String>,
     pub(crate) clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
     /// Where the submissions of a person in a contest are asked, once set up.
     pub(crate) judges: HashMap<JudgeKind, Arc<dyn Judge>>,
@@ -320,6 +322,7 @@ impl Hub {
             chunk_rates: Mutex::new(HashMap::new()),
             images: None,
             mailer: None,
+            legal_url: None,
             clock,
             judges: HashMap::new(),
             follows: Follows::default(),
@@ -367,6 +370,14 @@ impl Hub {
     #[must_use]
     pub fn with_mail(mut self, mailer: Arc<dyn Mailer>, public_url: &str) -> Self {
         self.mailer = Some((mailer, public_url.trim_end_matches('/').to_owned()));
+        self
+    }
+
+    /// The address the privacy notice (`/privacy/`) and the terms (`/terms/`) are under. Mail links
+    /// to them only when this is set.
+    #[must_use]
+    pub fn with_legal_url(mut self, url: &str) -> Self {
+        self.legal_url = Some(url.trim_end_matches('/').to_owned());
         self
     }
 

@@ -94,3 +94,23 @@ fn acs_mail_needs_its_key_and_never_prints_it() {
     let all = [bad.stdout, bad.stderr].concat();
     assert!(!String::from_utf8_lossy(&all).contains(secret));
 }
+
+/// An address that would put broken or unsafe links into mail stops the program, naming the flag.
+#[test]
+fn unsafe_addresses_for_links_in_mail_stop_the_start() {
+    for (args, flag) in [
+        (
+            &["--mail", "acs", "--public-url", "http://hub.example.org"][..],
+            "--public-url",
+        ),
+        (&["--legal-url", "www.example.org/legal"][..], "--legal-url"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ck-hub"))
+            .args(["--listen", "127.0.0.1:0"])
+            .args(args)
+            .output()
+            .expect("run the program");
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(flag));
+    }
+}

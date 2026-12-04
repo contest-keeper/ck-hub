@@ -110,7 +110,9 @@ fn post(agent: &ureq::Agent, settings: &Settings, mail: &Mail) -> Result<(), Str
     let body = serde_json::json!({
         "senderAddress": settings.sender,
         "recipients": { "to": [{ "address": mail.to }] },
-        "content": { "subject": mail.subject, "plainText": mail.body },
+        "content": { "subject": mail.subject, "plainText": mail.body, "html": mail.html },
+        // No open pixel and no rewritten links, even if tracking is switched on for the domain.
+        "userEngagementTrackingDisabled": true,
     })
     .to_string();
     let date = OffsetDateTime::now_utc()
