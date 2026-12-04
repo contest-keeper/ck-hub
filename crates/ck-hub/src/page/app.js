@@ -416,6 +416,18 @@ function proofSection(box, data) {
         j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
       ], j.suspect ? "refused" : "ok"])));
   }
+  if (data.history && data.history.length) {
+    box.appendChild(el("h4", "", "Full history on " + name));
+    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Note"],
+      data.history.map((h) => [[
+        new Date(h.submitted_at).toLocaleString(),
+        handleLink(h.handle, kind, data.site),
+        h.contest_id ? contestLink(h.contest_id, data.site) : "outside any contest",
+        h.problem || "—",
+        h.submission_id ? (h.contest_id || kind === "vjudge" ? submissionLink(h.contest_id, h.submission_id, kind, data.site) : "#" + h.submission_id) : "—",
+        h.suspect ? "SUSPECT: " + (h.detail || "another contest") : h.in_contest ? "this contest" : "—",
+      ], h.suspect ? "refused" : ""])));
+  }
   if (data.activity && data.activity.length) {
     box.appendChild(el("h4", "", "Other activity on " + name));
     box.appendChild(proofTable(["Time", "Account", "What", "Contest", "Page"],
