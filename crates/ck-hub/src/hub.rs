@@ -16,10 +16,11 @@ use time::{Duration, OffsetDateTime};
 
 use crate::accounts::{Accounts, PasswordCost};
 use crate::codeforces::{CodeforcesError, Judge};
-use crate::commands::Features;
+use crate::commands::{Features, HISTORY_DAYS};
 use crate::contest::{self, ContestView};
 use crate::credentials::CredentialScope;
 use crate::download::Download;
+use crate::enrol::KEEP_DAYS;
 use crate::follow::Follows;
 use crate::images::ImageSource;
 use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
@@ -27,6 +28,7 @@ use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
 use crate::registry::Registry;
+use crate::signup::UNVERIFIED_LIFETIME_HOURS;
 use crate::sites::sites_state;
 use crate::store::{BootSpan, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
@@ -766,6 +768,28 @@ impl Hub {
             }
         }
         Ok(removed)
+    }
+
+    /// Removes what is past its time: ended sessions, mailed links and invitations, accounts never
+    /// confirmed, old commands and old enrolment codes. They also go when the next one is made, but a
+    /// quiet Hub would then keep them for ever.
+    ///
+    /// # Errors
+    /// [`StoreError`] when something cannot be read or removed.
+    pub fn purge_expired(&self) -> Result<(), StoreError> {
+        let now = (self.clock)();
+        self.store.delete_expired_sessions(now)?;
+        self.store.delete_expired_email_tokens(now)?;
+        self.store.delete_expired_invitations(now)?;
+        self.store
+            .delete_unverified_users_before(now - Duration::hours(UNVERIFIED_LIFETIME_HOURS))?;
+        for organization in self.store.organizations()? {
+            self.store
+                .delete_commands_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
+            self.store
+                .delete_enrolment_codes_before(&organization.id, now - Duration::days(KEEP_DAYS))?;
+        }
+        Ok(())
     }
 
     /// Takes in an event. A problem with the chain never makes the Hub refuse it: the stick would

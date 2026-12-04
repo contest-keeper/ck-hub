@@ -268,6 +268,19 @@ async fn activity(app: &Router, cookie: &str, method: &str) -> (StatusCode, Valu
 /// The log names people, so a viewer gets none of it; it never holds a message's text; and it
 /// cannot be emptied without saying who did.
 #[tokio::test]
+async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let (status, sent) = send(&s.app, &admin, "stick-a", &message("old words")).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    *s.now.lock().expect("clock") += Duration::days(91);
+    s.hub.purge_expired().expect("purged");
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let left = history(&s.app, &admin, "stick-a").await;
+    assert!(!left.to_string().contains("old words"), "{left}");
+}
+
+#[tokio::test]
 async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
     let s = setup();
     let admin = cookie(&s.app, "admin@example.org").await;
