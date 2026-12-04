@@ -6,6 +6,7 @@
 
 Keeper Hub is the Contest Keeper server. Sticks report to it, organizers watch their contest on it, and
 it follows the judge (Codeforces, vJudge) to flag submissions that did not come from a contest machine.
+It is for contest organizers, and for whoever runs the server for them.
 
 <p align="center">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-b7410e?style=flat-square&logo=rust">
@@ -19,6 +20,7 @@ it follows the judge (Codeforces, vJudge) to flag submissions that did not come 
 
 <p align="center">
   <a href="#run">Run it</a> &middot;
+  <a href="#how-it-fits">How it fits</a> &middot;
   <a href="docs/api.md">API</a> &middot;
   <a href="https://github.com/contest-keeper/ck-infra">Deploy</a> &middot;
   <a href="https://github.com/contest-keeper">Contest Keeper</a>
@@ -46,6 +48,41 @@ Work in progress. It works today:
 - Optional `ck-hub ingress`: a proxy that queues what sticks send in Azure Service Bus while the Hub cannot
   take it, and shows a status page.
 
+## How it fits
+
+```mermaid
+flowchart LR
+    Forge["Keeper Forge"] -->|writes| Stick["USB stick<br/>Keeper OS + ck-agent"]
+    Forge -->|registers sticks| Hub["Keeper Hub"]
+    Stick -->|signed reports| Hub
+    Hub -->|commands| Stick
+    Stick -->|submissions| Judge["Judge<br/>Codeforces, vJudge"]
+    Judge -->|submission list| Hub
+```
+
+[Keeper Forge](https://github.com/contest-keeper/ck-forge) prepares the sticks,
+[Keeper OS](https://github.com/contest-keeper/ck-os) runs on them,
+[Keeper Hub](https://github.com/contest-keeper/ck-hub) collects what they report and compares it with
+the judge. They share the code in [ck-protocol](https://github.com/contest-keeper/ck-protocol); the Hub is
+deployed with [ck-infra](https://github.com/contest-keeper/ck-infra).
+
+## Allowed sites during a contest
+
+```mermaid
+sequenceDiagram
+    actor O as Organizer
+    participant H as Keeper Hub
+    participant S as USB stick
+    O->>H: allow a site for a contest or a stick
+    S->>H: heartbeat with a hash of its list
+    H-->>S: signed command with the new list
+    Note over S: Proxy reloads, list is saved<br/>and applied again at boot
+    S->>H: result of the command
+```
+
+A stick gets the contest's list and its own list together. An image too old to report its list cannot be
+sent one.
+
 ## Run
 
 ```sh
@@ -58,7 +95,54 @@ stops, and no account exists, so nobody can sign in: [accounts](docs/accounts.md
 `cargo run -p ck-hub -- --help` lists every flag; the main ones are explained in
 [docs/configuration.md](docs/configuration.md).
 
-To deploy it, see [ck-infra](https://github.com/contest-keeper/ck-infra) (Azure).
+## Deploy and first use
+
+[ck-infra](https://github.com/contest-keeper/ck-infra) deploys it to Azure; every release also publishes the
+image `ghcr.io/contest-keeper/ck-hub`. Then:
+
+1. Make the first account and an organization from the command line ([docs/accounts.md](docs/accounts.md)).
+2. Register the sticks, from Keeper Forge or with `ck-hub import-registry`.
+3. Sign in on the page and add the contest.
+
+With the optional proxy (`ck-hub ingress`), what sticks send is kept while the Hub cannot take it:
+
+```mermaid
+flowchart LR
+    Stick["USB stick"] -->|reports| Proxy["Proxy<br/>ck-hub ingress"]
+    Proxy -->|passes on| Hub["Keeper Hub"]
+    Proxy -->|Hub cannot take them| Queue["Azure Service Bus<br/>queue"]
+    Queue -->|read later| Hub
+```
+
+The proxy also serves a public status page at `/status`.
+
+## Security and privacy
+
+- Passwords are stored only as Argon2id hashes, session tokens only as hashes. Run the Hub behind HTTPS.
+- Sticks sign what they send with their own secret. The database and the `--registry` file hold those
+  secrets: keep both private.
+- Every member of an organization, viewers included, can see its sticks' reports and recordings.
+- Uploaded recordings are deleted after 30 days unless `CK_RECORDING_RETENTION_DAYS` says otherwise. A
+  stick's reports have no time limit; archiving a stick deletes it and its data after 7 or 30 days.
+  Submissions read from the judge are not deleted with a stick.
+- What a stick records and sends is listed in [ck-os](https://github.com/contest-keeper/ck-os#security-and-privacy).
+
+## Troubleshooting
+
+| Problem | Check |
+|---|---|
+| Nobody can sign in | Without a Cosmos DB address there are no accounts ([docs/accounts.md](docs/accounts.md)). |
+| Sign-up or password reset answers `503` | Mail is not set up (`--mail`, [docs/configuration.md](docs/configuration.md)). |
+| Login answers `429` | Too many wrong passwords; wait 5 minutes. |
+| A stick's reports are refused (`401`) | The Hub does not know the stick, or its secret differs. Register it. |
+| Keeper Forge cannot get settings signed | The Hub has no `CK_CONFIG_SIGNING_KEY`. |
+
+## Known limits
+
+- Not tested end to end with a real contest on real sticks.
+- Watching Kilonova is not built.
+- Run one copy only: login lockouts are counted in memory.
+- A production deployment does not exist yet.
 
 ## Test
 
