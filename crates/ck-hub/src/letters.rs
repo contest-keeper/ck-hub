@@ -381,7 +381,9 @@ const SENT_BY: [(&str, &str); 2] = [
     ("ro", "Trimis automat de Keeper Hub de la"),
 ];
 
-fn text(content: &Content, hub: &str, legal: Option<&str>) -> String {
+const HELP: [(&str, &str); 2] = [("en", "Questions:"), ("ro", "Întrebări:")];
+
+fn text(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>) -> String {
     let mut out = String::new();
     for part in &content.parts {
         let _ = write!(out, "{}\n\n", part.title);
@@ -396,6 +398,11 @@ fn text(content: &Content, hub: &str, legal: Option<&str>) -> String {
     }
     for (_, sentence) in SENT_BY {
         let _ = writeln!(out, "{sentence} {hub}/");
+    }
+    if let Some(support) = support {
+        for (_, label) in HELP {
+            let _ = writeln!(out, "{label} {support}");
+        }
     }
     for (label, url) in legal_links(legal) {
         let _ = writeln!(out, "{label}: {url}");
@@ -422,7 +429,7 @@ const STYLE: &str = "@media (prefers-color-scheme: dark) {\
 .link{color:#66d2ce!important}\
 .button{background:#51c6c2!important;color:#001616!important}}";
 
-fn html(content: &Content, hub: &str, legal: Option<&str>) -> String {
+fn html(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>) -> String {
     let link = escape(&content.link);
     let mut body = String::new();
     for part in &content.parts {
@@ -460,6 +467,15 @@ fn html(content: &Content, hub: &str, legal: Option<&str>) -> String {
              {sentence} <a class=\"link\" href=\"{home}\" style=\"color:#005f5d\">{home}</a></p>"
         );
     }
+    if let Some(support) = support {
+        let support = escape(support);
+        for (language, label) in HELP {
+            let _ = write!(
+                body,
+                "<p lang=\"{language}\" class=\"muted\" style=\"margin:4px 0 0;font-size:12px;color:#50585f\">\n                 {label} <a class=\"link\" href=\"mailto:{support}\" style=\"color:#005f5d\">{support}</a></p>"
+            );
+        }
+    }
     let links: Vec<String> = legal_links(legal)
         .into_iter()
         .map(|(label, url)| {
@@ -496,12 +512,19 @@ fn html(content: &Content, hub: &str, legal: Option<&str>) -> String {
 
 /// The mail for `letter`. `hub` is the address people reach the Hub at and `legal` the one the
 /// privacy notice and the terms are under, both without a closing slash.
-pub(crate) fn write(letter: &Letter, to: &str, hub: &str, legal: Option<&str>) -> Mail {
+pub(crate) fn write(
+    letter: &Letter,
+    to: &str,
+    hub: &str,
+    legal: Option<&str>,
+    support: Option<&str>,
+) -> Mail {
     let content = content(letter, hub);
     Mail {
         to: to.to_owned(),
-        body: text(&content, hub, legal),
-        html: html(&content, hub, legal),
+        body: text(&content, hub, legal, support),
+        html: html(&content, hub, legal, support),
+        reply_to: support.map(str::to_owned),
         subject: content.subject,
     }
 }

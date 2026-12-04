@@ -9,6 +9,7 @@ use time::OffsetDateTime;
 const PASSWORD: &str = "correct horse battery";
 const HUB: &str = "https://hub.example";
 const LEGAL: &str = "https://www.example/legal";
+const SUPPORT: &str = "support@contestkeeper.com";
 /// Both pass the Hub's own checks of an address.
 const HOSTILE_OWNER: &str = "<img/src=x/onerror=alert(1)>&\"'@example.org";
 const HOSTILE_NAME: &str =
@@ -83,9 +84,13 @@ fn every_mail_is_bilingual_links_only_to_the_configured_addresses_and_loads_noth
         let subject = &mail.subject;
         assert!(mail.html.contains("lang=\"en\""), "{subject}");
         assert!(mail.html.contains("lang=\"ro\""), "{subject}");
+        assert_eq!(mail.reply_to.as_deref(), Some(SUPPORT), "{subject}");
+        assert!(mail.body.contains(SUPPORT), "{subject}");
         for target in targets(&mail.html) {
             assert!(
-                target.starts_with(&format!("{HUB}/")) || target.starts_with(&format!("{LEGAL}/")),
+                target == format!("mailto:{SUPPORT}")
+                    || target.starts_with(&format!("{HUB}/"))
+                    || target.starts_with(&format!("{LEGAL}/")),
                 "{subject}: {target}"
             );
         }
@@ -128,7 +133,9 @@ fn hostile_names_and_addresses_add_no_markup_and_no_lines() {
         }
         for target in targets(&mail.html) {
             assert!(
-                target.starts_with(HUB) || target.starts_with(LEGAL),
+                target == format!("mailto:{SUPPORT}")
+                    || target.starts_with(HUB)
+                    || target.starts_with(LEGAL),
                 "{subject}: {target}"
             );
         }

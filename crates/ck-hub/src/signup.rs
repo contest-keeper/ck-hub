@@ -217,8 +217,13 @@ impl Hub {
     /// depend on it.
     pub(crate) fn send(&self, to: &str, letter: &Letter) {
         if let Some((mailer, hub)) = &self.mailer
-            && let Err(error) =
-                mailer.send(letters::write(letter, to, hub, self.legal_url.as_deref()))
+            && let Err(error) = mailer.send(letters::write(
+                letter,
+                to,
+                hub,
+                self.legal_url.as_deref(),
+                self.support.as_deref(),
+            ))
         {
             tracing::error!("cannot send mail: {error}");
         }

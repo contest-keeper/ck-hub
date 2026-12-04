@@ -128,6 +128,13 @@ struct ServeArgs {
     /// mail has no such links
     #[arg(long, env = "CK_LEGAL_URL")]
     legal_url: Option<String>,
+    /// Where replies to the Hub's mail go; the mail's footer names it too. Empty for none
+    #[arg(
+        long,
+        env = "CK_MAIL_REPLY_TO",
+        default_value = "support@contestkeeper.com"
+    )]
+    mail_reply_to: String,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -593,6 +600,20 @@ async fn import_registry(args: ImportRegistryArgs) -> Result<(), String> {
     }
 }
 
+/// The reply address of the flag. Anything that could add a mail header or markup is refused.
+fn reply_to(address: &str) -> Result<Option<String>, String> {
+    if address.is_empty() {
+        return Ok(None);
+    }
+    let plain = address
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !"<>()[],;:\\\"".contains(c));
+    if !plain || address.matches('@').count() != 1 {
+        return Err("--mail-reply-to (or CK_MAIL_REPLY_TO) is not an email address".to_owned());
+    }
+    Ok(Some(address.to_owned()))
+}
+
 /// A mailer and the address its links start with.
 type MailSetup = (Arc<dyn Mailer>, String);
 
@@ -641,6 +662,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     if mailer.is_some() && legal_url.is_none() {
         tracing::warn!("mail has no links to a privacy notice and terms: set CK_LEGAL_URL");
     }
+    let reply_to = reply_to(&args.mail_reply_to)?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
     // stick, and every heartbeat is refused.
     let registry = match &args.registry {
@@ -705,6 +727,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     if let Some(url) = legal_url {
         hub = hub.with_legal_url(&url);
     }
+    hub = hub.with_support(reply_to);
     if let Some(key) = settings_signing_key(args.config_signing_key.as_deref())? {
         hub = hub.with_config_signing_key(key);
     }

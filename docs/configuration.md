@@ -26,6 +26,9 @@ Every flag also has an environment variable where noted. See also [accounts](acc
   `CK_ACS_KEY` only, never from a flag, so it is not in a process list, and it is never logged. Mail is
   queued and sent from a background thread: a slow or unavailable Azure does not slow or fail a request,
   and a mail that cannot be sent is logged with its error (never its text) and dropped.
+- Mail is answered at `--mail-reply-to` (or `CK_MAIL_REPLY_TO`), `support@contestkeeper.com` unless set:
+  it is the Reply-To and the footer's contact. Set your own address, or an empty value for none.
+  `--legal-url` (or `CK_LEGAL_URL`) adds links to the privacy notice and the terms.
 - `--codeforces-contest ID --codeforces-organization SLUG` makes the Hub poll that Codeforces contest and match its
   submissions to the organization's stick events. It works anonymously; for a gym or group contest set
   `CK_CODEFORCES_KEY` and `CK_CODEFORCES_SECRET` (environment only, never logged or stored).

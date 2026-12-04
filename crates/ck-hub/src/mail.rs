@@ -10,7 +10,11 @@ pub struct Mail {
     /// The plain text part.
     pub body: String,
     pub html: String,
+    pub reply_to: Option<String>,
 }
+
+/// Where replies go when nothing else is set.
+pub(crate) const SUPPORT: &str = "support@contestkeeper.com";
 
 // The text and the HTML carry one-time links, so they stay out of anything printed with `{:?}`.
 impl std::fmt::Debug for Mail {

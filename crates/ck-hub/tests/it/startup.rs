@@ -114,3 +114,19 @@ fn unsafe_addresses_for_links_in_mail_stop_the_start() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(flag));
     }
 }
+
+/// A reply address that could add a header or markup stops the program.
+#[test]
+fn a_reply_address_that_is_not_one_is_refused() {
+    let out = Command::new(env!("CARGO_BIN_EXE_ck-hub"))
+        .args(["--listen", "127.0.0.1:0"])
+        .env(
+            "CK_MAIL_REPLY_TO",
+            "a@b.example
+Bcc: x@example.net",
+        )
+        .output()
+        .expect("run the program");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("CK_MAIL_REPLY_TO"));
+}

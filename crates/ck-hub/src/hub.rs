@@ -258,6 +258,8 @@ pub struct Hub {
     pub(crate) mailer: Option<(Arc<dyn Mailer>, String)>,
     /// Where the privacy notice and the terms are, when they are published.
     pub(crate) legal_url: Option<String>,
+    /// The address replies to the Hub's mail go to; its footer names it.
+    pub(crate) support: Option<String>,
     pub(crate) clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
     /// Where the submissions of a person in a contest are asked, once set up.
     pub(crate) judges: HashMap<JudgeKind, Arc<dyn Judge>>,
@@ -323,6 +325,7 @@ impl Hub {
             images: None,
             mailer: None,
             legal_url: None,
+            support: Some(crate::mail::SUPPORT.to_owned()),
             clock,
             judges: HashMap::new(),
             follows: Follows::default(),
@@ -378,6 +381,13 @@ impl Hub {
     #[must_use]
     pub fn with_legal_url(mut self, url: &str) -> Self {
         self.legal_url = Some(url.trim_end_matches('/').to_owned());
+        self
+    }
+
+    /// Replaces the address replies go to; `None` sends mail without one.
+    #[must_use]
+    pub fn with_support(mut self, address: Option<String>) -> Self {
+        self.support = address;
         self
     }
 
