@@ -80,6 +80,24 @@ fn registering_sends_a_link_and_the_account_cannot_log_in_until_it_is_used() {
 }
 
 #[test]
+fn the_hourly_clean_up_removes_an_account_nobody_confirmed_without_another_sign_up() {
+    let s = setup();
+    s.hub.register_account(NEW, PASSWORD).expect("registered");
+    s.advance(Duration::hours(47));
+    s.hub.purge_expired().expect("purged");
+    assert_eq!(
+        s.hub.login(NEW, PASSWORD).err(),
+        Some(LoginError::NotVerified)
+    );
+    s.advance(Duration::hours(2));
+    s.hub.purge_expired().expect("purged");
+    assert_eq!(
+        s.hub.login(NEW, PASSWORD).err(),
+        Some(LoginError::BadCredentials)
+    );
+}
+
+#[test]
 fn a_wrong_password_is_still_a_wrong_password_for_an_unverified_account() {
     let s = setup();
     s.hub.register_account(NEW, PASSWORD).expect("registered");

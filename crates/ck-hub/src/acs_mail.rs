@@ -107,12 +107,17 @@ impl Mailer for AcsMailer {
 }
 
 fn post(agent: &ureq::Agent, settings: &Settings, mail: &Mail) -> Result<(), String> {
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "senderAddress": settings.sender,
         "recipients": { "to": [{ "address": mail.to }] },
-        "content": { "subject": mail.subject, "plainText": mail.body },
-    })
-    .to_string();
+        "content": { "subject": mail.subject, "plainText": mail.body, "html": mail.html },
+        // No open pixel and no rewritten links, even if tracking is switched on for the domain.
+        "userEngagementTrackingDisabled": true,
+    });
+    if let Some(reply_to) = &mail.reply_to {
+        body["replyTo"] = serde_json::json!([{ "address": reply_to }]);
+    }
+    let body = body.to_string();
     let date = OffsetDateTime::now_utc()
         .format(time::macros::format_description!(
             "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"

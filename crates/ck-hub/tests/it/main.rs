@@ -12,6 +12,7 @@ mod hostile;
 mod ingress;
 mod invitation_routes;
 mod invitations;
+mod letters;
 mod profiles;
 mod queue;
 mod recordings;
