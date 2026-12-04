@@ -106,7 +106,12 @@ impl Hub {
         // the whole batch again. The rest is listed as skipped instead, and nothing more is tried.
         let mut down = false;
         for id in &ids {
-            let name = self.stick_name(organization, id);
+            // The name is read from the store, so a stick left out after a failure goes by its id.
+            let name = if down {
+                format!("stick {id}")
+            } else {
+                self.stick_name(organization, id)
+            };
             let item = |action: &Action, command: Result<String, String>| {
                 let (status, reason, command_id) = match command {
                     Ok(command_id) => ("queued", None, Some(command_id)),
