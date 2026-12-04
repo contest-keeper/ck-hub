@@ -41,7 +41,7 @@
 - Create `crates/ck-hub/tests/codeforces_watcher.rs`.
 - Modify `crates/ck-hub/tests/store.rs`: judge submission checks shared by both stores.
 
-All commands run from `/Users/robertpopa/projects/ck-wt/ck-hub`.
+All commands run from `/path/to/ck-wt/ck-hub`.
 
 ---
 
