@@ -125,7 +125,7 @@ The proxy also serves a public status page at `/status`.
 - Uploaded recordings are deleted after 30 days unless `CK_RECORDING_RETENTION_DAYS` says otherwise. A
   stick's reports have no time limit; archiving a stick deletes it and its data after 7 or 30 days.
   Submissions read from the judge are not deleted with a stick.
-- What a stick records and sends is listed in [ck-os](https://github.com/contest-keeper/ck-os#security-and-privacy).
+- What a stick records and sends is listed in [ck-os](https://github.com/contest-keeper/ck-os/blob/develop/README.md#security-and-privacy).
 
 ## Troubleshooting
 
