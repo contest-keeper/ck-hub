@@ -2056,6 +2056,25 @@ async fn a_network_alert_and_a_name_show_on_the_stick_list() {
     ];
     assert_eq!(sent[..2], [StatusCode::OK, StatusCode::OK]);
     assert_ne!(sent[2], StatusCode::OK);
+    // The limits hold: a host past 80 characters and a name past the identity rule are refused.
+    let long = "h".repeat(81);
+    for (seq, kind, payload) in [
+        (
+            4,
+            EventKind::NetworkAlert,
+            serde_json::json!({ "what": long }),
+        ),
+        (
+            5,
+            EventKind::Name,
+            serde_json::json!({ "name": "x".repeat(200) }),
+        ),
+    ] {
+        assert_ne!(
+            send_kind(&setup.app, seq, kind, payload).await,
+            StatusCode::OK
+        );
+    }
 
     let cookie = organizer_cookie(&setup.app).await;
     let request = Request::get("/api/v1/orgs/default/sticks")
@@ -2078,8 +2097,9 @@ async fn a_network_alert_and_a_name_show_on_the_stick_list() {
         "screenshot-alert-1.jpg"
     );
     assert_eq!(
-        stick["network_alerts"][0]["recording_id"],
-        serde_json::Value::Null
+        stick["network_alerts"][0].get("recording_id"),
+        Some(&serde_json::Value::Null),
+        "the key is there, with no picture yet"
     );
     assert_eq!(stick["reported_person"], "Ana Pop");
 }
