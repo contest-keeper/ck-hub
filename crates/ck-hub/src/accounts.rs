@@ -183,7 +183,8 @@ impl Accounts {
     /// flood of requests must not make it run for each of them.
     fn sweep(&self, failures: &mut HashMap<String, Failures>, now: OffsetDateTime) {
         let second = now.unix_timestamp();
-        if self.swept.swap(second, Ordering::Relaxed) != second {
+        // fetch_max: a request that captured its time earlier must not move the marker back.
+        if self.swept.fetch_max(second, Ordering::Relaxed) < second {
             failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
         }
     }
@@ -650,6 +651,35 @@ mod tests {
 
     fn remembered(hub: &Hub) -> usize {
         hub.accounts.failures.lock().expect("failures lock").len()
+    }
+
+    #[test]
+    fn an_older_request_does_not_make_the_sweep_run_again() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let accounts = &hub.accounts;
+        let start = *now.lock().expect("clock");
+        let mut failures = accounts.failures.lock().expect("failures lock");
+        let stale = || Failures {
+            count: 1,
+            since: start - Duration::seconds(1000),
+            window: 1,
+        };
+        // Times 100, 101, 100, 101 (seconds from start): only the first two may scan.
+        accounts.sweep(&mut failures, start);
+        accounts.sweep(&mut failures, start + Duration::seconds(1));
+        failures.insert("stale".to_owned(), stale());
+        accounts.sweep(&mut failures, start);
+        accounts.sweep(&mut failures, start + Duration::seconds(1));
+        assert!(
+            failures.contains_key("stale"),
+            "no second scan in the same second"
+        );
+        accounts.sweep(&mut failures, start + Duration::seconds(2));
+        assert!(
+            !failures.contains_key("stale"),
+            "the next second still cleans up"
+        );
     }
 
     #[test]
