@@ -21,6 +21,10 @@ pub(crate) const ENROL_WINDOW_SECONDS: i64 = 60;
 /// Forge codes and pairings one source may start in a minute.
 pub(crate) const MAX_FORGE_STARTS: u32 = 10;
 pub(crate) const FORGE_WINDOW_SECONDS: i64 = 60;
+/// Sign-ups and reset requests one source may make in an hour. Anyone can send them, and each can
+/// cost a password hash and a paid mail.
+pub(crate) const MAX_ACCOUNT_REQUESTS: u32 = 10;
+pub(crate) const ACCOUNT_WINDOW_SECONDS: i64 = 3600;
 
 /// The address a request is counted under.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -357,6 +357,29 @@ mod http {
     }
 
     #[tokio::test]
+    async fn one_source_cannot_keep_asking_for_mail() {
+        let s = setup();
+        let app = ck_hub::router(Arc::clone(&s.hub));
+        let ask = |i: u32| serde_json::json!({ "email": format!("p{i}@example.org") });
+        for i in 0..10 {
+            let (status, _, _) = post(&app, "/api/v1/password-reset", ask(i)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "request {i}");
+        }
+        // Sign-up shares the allowance, and nothing more is mailed or made.
+        let (status, _, _) = post(
+            &app,
+            "/api/v1/register",
+            serde_json::json!({ "email": NEW, "password": PASSWORD }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(s.mailer.sent().len(), 0);
+        s.advance(Duration::hours(1));
+        let (status, _, _) = post(&app, "/api/v1/password-reset", ask(11)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
     async fn without_mail_sign_up_and_reset_are_closed() {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let app = ck_hub::router(Arc::new(hub_with(&now)));
