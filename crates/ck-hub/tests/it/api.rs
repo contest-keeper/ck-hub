@@ -799,6 +799,26 @@ impl Judge for FakeJudge {
             row(800, "A", "2026-11-12T10:05:10Z"),
         ])
     }
+
+    fn history_of(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<ck_hub::JudgeSubmission>, ck_hub::CodeforcesError> {
+        let row = |id, contest_id, when: &str| ck_hub::JudgeSubmission {
+            submission_id: Some(id),
+            contest_id,
+            handles: vec![handle.to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: when
+                .parse::<ck_protocol::Timestamp>()
+                .expect("time")
+                .as_offset_date_time(),
+        };
+        Ok(vec![
+            row(5, 77, "2026-11-12T10:30:00Z"),
+            row(800, 2285, "2026-11-12T10:05:10Z"),
+        ])
+    }
 }
 
 async fn send_kind(
@@ -1865,4 +1885,118 @@ async fn the_page_links_to_the_legal_texts_only_when_their_address_is_set() {
         }
         assert!(!page.contains("<!--legal-links-->"));
     }
+}
+
+#[tokio::test]
+async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
+    let setup = setup_with(Some(Arc::new(FakeJudge)));
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization")
+        .id;
+    setup
+        .store
+        .put_contest(
+            &organization,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+            },
+        )
+        .expect("contest");
+    // Another contest the Hub follows: what the watcher kept of it is part of the history even
+    // when the judge's own list does not show it.
+    setup
+        .store
+        .put_contest(
+            &organization,
+            &ck_hub::Contest {
+                name: "Other".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 99,
+                }],
+            },
+        )
+        .expect("contest");
+    setup
+        .store
+        .add_judge_submissions(
+            &organization,
+            "codeforces",
+            &[ck_hub::JudgeSubmission {
+                submission_id: Some(77),
+                contest_id: 99,
+                handles: vec!["Ana".to_owned()],
+                problem_index: "B".to_owned(),
+                submitted_at: "2026-11-12T10:40:00Z"
+                    .parse::<ck_protocol::Timestamp>()
+                    .expect("time")
+                    .as_offset_date_time(),
+            }],
+            "2026-11-12T10:41:00Z"
+                .parse::<ck_protocol::Timestamp>()
+                .expect("time")
+                .as_offset_date_time(),
+        )
+        .expect("kept");
+    send_kind(
+        &setup.app,
+        1,
+        EventKind::Login,
+        serde_json::json!({"platform": "codeforces", "username": "ana"}),
+    )
+    .await;
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/sticks/stick-a/submissions")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        seen["history"][0]["contest_id"], 99,
+        "kept from a followed contest"
+    );
+    assert_eq!(seen["history"][0]["reason"], "other_contest");
+    assert_eq!(seen["history"][1]["contest_id"], 77);
+    assert_eq!(seen["history"][1]["suspect"], true);
+    assert_eq!(seen["history"][2]["suspect"], false);
+    assert_eq!(seen["history"][2]["in_contest"], true);
+    assert_eq!(seen["history_note"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
+    let setup = setup_with(Some(Arc::new(DownJudge)));
+    send_kind(
+        &setup.app,
+        1,
+        EventKind::Login,
+        serde_json::json!({"platform": "codeforces", "username": "ana"}),
+    )
+    .await;
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/sticks/stick-a/submissions")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(seen["history"].as_array().expect("history").len(), 0);
+    assert!(
+        seen["history_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("1 account")),
+        "{seen}"
+    );
 }

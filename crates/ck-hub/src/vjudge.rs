@@ -31,6 +31,9 @@ struct Row {
     contest_id: Option<u64>,
     /// The problem's letter in the contest.
     contest_num: Option<String>,
+    /// The problem's origin judge and number, for a run outside any contest.
+    oj: Option<String>,
+    prob_num: Option<String>,
 }
 
 /// Reads the answer of `/status/data`, newest first. A row that is not in a contest, or has no
@@ -65,6 +68,29 @@ pub fn parse_page(body: &str) -> Result<Page, CodeforcesError> {
         })
         .collect();
     Ok(Page { rows, raw })
+}
+
+/// Reads the answer of `/status/data?contestId=0`: one person's runs outside any contest. They have
+/// no contest, so they are contest 0, and the problem is named by its origin judge.
+///
+/// # Errors
+/// [`CodeforcesError::Malformed`] when the body is not the expected JSON.
+fn parse_outside(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+    let answer: Answer = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    Ok(answer
+        .data
+        .into_iter()
+        .filter_map(|row| {
+            Some(JudgeSubmission {
+                submission_id: Some(row.run_id),
+                contest_id: row.contest_id.unwrap_or(0),
+                handles: vec![row.user_name],
+                problem_index: format!("{} {}", row.oj?, row.prob_num?),
+                submitted_at: OffsetDateTime::from_unix_timestamp(row.time / 1000).ok()?,
+            })
+        })
+        .collect())
 }
 
 /// How long what was learned about a contest's ranking is used again, so following many people in
@@ -317,6 +343,16 @@ impl Judge for Client {
         self.status_of(contest_id, handle, STATUS_PAGE)
     }
 
+    // shortcut: only runs outside any contest are listed; the list has no way to ask for the
+    // contests a person took part in, so those are only known for contests the Hub follows.
+    fn history_of(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        parse_outside(&self.get(&format!(
+            "{}/status/data?draw=1&start=0&length={STATUS_PAGE}&un={}&OJId=All&probNum=&res=0             &language=&onlyFollowee=false&orderBy=run_id&contestId=0",
+            self.base,
+            encode(handle)
+        ))?)
+    }
+
     fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         parse_round(
             &self.get(&format!("{}/contest/rank/single/{contest_id}", self.base))?,
@@ -336,6 +372,19 @@ mod tests {
          "contestId":null,"contestNum":null,"oj":"CSES","probNum":"1094"},
         {"runId":74476990,"time":9223372036854775807,"userName":"x","contestId":871412,"contestNum":"A"}
     ],"recordsTotal":9999999}"#;
+
+    #[test]
+    fn runs_outside_any_contest_are_contest_zero() {
+        let body = r#"{"data":[{"runId":5,"time":1795797584000,"userName":"ana","oj":"CSES",
+            "probNum":"1094","status":"Accepted"},
+            {"runId":6,"time":1795797584000,"userName":"ana"}]}"#;
+        let rows = parse_outside(body).expect("parsed");
+        assert_eq!(rows.len(), 1, "a row that names no problem is left out");
+        assert_eq!(
+            (rows[0].contest_id, rows[0].problem_index.as_str()),
+            (0, "CSES 1094")
+        );
+    }
 
     #[test]
     fn reads_when_a_ranking_says_the_contest_runs() {

@@ -1,6 +1,7 @@
 //! Keeper Hub: the server the sticks report to. It receives their signed heartbeats and events and
 //! shows organizers the state of every stick.
 
+mod account_watch;
 mod accounts;
 mod acs_mail;
 mod activity;
