@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/contest-keeper/ck-hub/compare/v0.4.3...v0.5.0) (2026-12-05)
+
+
+### Features
+
+* check the last 10 submissions of every account and show when history cannot be read ([#234](https://github.com/contest-keeper/ck-hub/issues/234)) ([aabca31](https://github.com/contest-keeper/ck-hub/commit/aabca31636d353e421b61c74d78c00f0b3cf58b3))
+* list a stick's network alerts and show the name it reported ([#232](https://github.com/contest-keeper/ck-hub/issues/232)) ([2255d42](https://github.com/contest-keeper/ck-hub/commit/2255d421237974f299e87e7f9508fc3724362eaa))
+* read the account event and show identity required per stick ([#231](https://github.com/contest-keeper/ck-hub/issues/231)) ([d0c8274](https://github.com/contest-keeper/ck-hub/commit/d0c8274386046a9915fa2ece2f88872e0a552d81))
+* say why a submission is a suspect and show accounts and activity per stick ([#230](https://github.com/contest-keeper/ck-hub/issues/230)) ([d80e2a6](https://github.com/contest-keeper/ck-hub/commit/d80e2a6946604cf9da89e65aa158c6b1f4d1bafd))
+* tidy dashboard tables, recording toggle and firewall tab ([#229](https://github.com/contest-keeper/ck-hub/issues/229)) ([4fa9be3](https://github.com/contest-keeper/ck-hub/commit/4fa9be3437ebddbc1c06e5a2126293d2c06f64a9))
+
 ## [0.4.3](https://github.com/contest-keeper/ck-hub/compare/v0.4.2...v0.4.3) (2026-12-04)
 
 
