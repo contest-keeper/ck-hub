@@ -230,11 +230,6 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 :root[data-look="classic"] .dialog > .pad{padding:14px 16px 16px;display:flex;flex-direction:column;gap:14px}
 .dialog:not([open]){display:none} /* .dialog sets display:flex, which beats the browser's closed-dialog rule */
 .dialog::backdrop{background:rgba(0,0,0,.45)}
-#site-dialog{width:min(460px,94vw);border:0;color:inherit}
-#site-dialog h2,#site-dialog .site-line{flex:1;margin:0}
-#site-dialog .xbtn{margin-left:0}
-:root[data-look="classic"] #site-dialog .xbtn{border-radius:0;min-height:26px;width:26px}
-:root[data-look="classic"] #site-dialog h2{display:none}
 .dialog > .pad{display:contents}
 :root[data-look="classic"] .dialog > .pad{display:flex}
 
@@ -529,7 +524,6 @@ a.card b { font-size: 24px; }
 /* The stick details are a panel on the right, as in the design. */
 #detail-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 520px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; }
 #detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
-#site-dialog { width: min(460px, 94vw); }
 #media-dialog { max-width: min(96vw, 1100px); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 :root { --k-proto-h: 0px; }
@@ -584,14 +578,15 @@ a.card b { font-size: 24px; }
 :root[data-look="classic"] .ck-h1, :root[data-look="classic"] .ck-h2 { font-weight: 400; }
 :root[data-look="classic"] .ck-crumbs, :root[data-look="classic"] .ck-crumbs a, :root[data-look="classic"] .ck-pagehead .ck-muted, :root[data-look="classic"] .ck-pagehead h1 { color: var(--k-desk-text); }
 :root[data-look="classic"] .ck-sidebar { box-shadow: 1px 0 #fff; }
-#detail-dialog, #media-dialog, #help-dialog, #site-dialog { background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); }
+#detail-dialog, #media-dialog, #help-dialog { background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); }
 #detail-dialog { padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); }
 #detail-dialog[open] { display: flex; }
 /* The Close bar stays at the bottom of the panel, not under a short tab. */
 #detail-dialog > .ck-dialog-foot { margin-top: auto; }
-#detail-dialog::backdrop, #media-dialog::backdrop, #help-dialog::backdrop, #site-dialog::backdrop { background: var(--k-backdrop); }
+#detail-dialog::backdrop, #media-dialog::backdrop, #help-dialog::backdrop { background: var(--k-backdrop); }
 :root[data-look="classic"] .ck-crumbs [aria-current], :root[data-look="classic"] .ck-live { color: var(--k-desk-text); }
 
+textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; }
 #notif-menu { max-height: 70vh; overflow-y: auto; }
 
 /* One X, top right, closes a dialog (Esc too); the content leaves room for it. */

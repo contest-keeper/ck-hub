@@ -37,7 +37,7 @@ Work in progress. It works today:
 - Sticks: signed heartbeats and events, status and warnings (such as lost or late reports, or one stick
   heard from two places), network history, and one-time enrolment codes for new sticks.
 - Control: messages to and from sticks, lock or unlock the screen, shut down, take a screenshot and start or
-  stop recording, on one stick or a batch, and extra allowed sites per contest or stick.
+  stop recording, on one stick or a batch, and the whole firewall list edited per contest or stick.
 - Contests: a Codeforces or vJudge round per contest, a stick admin password for each, and matching of judge
   submissions to stick events. Whoever logged in to a judge on a stick is also checked without naming a
   contest. Watching Kilonova is not built.

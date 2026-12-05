@@ -23,7 +23,13 @@ pub(super) async fn allowed_sites_of(
     Query(asked): Query<Asked>,
     headers: HeaderMap,
 ) -> Response {
-    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+    // Profiles are for admins, the sites in them too.
+    let role = if asked.profile_of.is_some() {
+        Role::Admin
+    } else {
+        Role::Viewer
+    };
+    let access = match require_in(&hub, &headers, slug, role).await {
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };

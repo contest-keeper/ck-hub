@@ -1630,9 +1630,37 @@ async fn a_firewall_list_replaces_the_profile_and_a_sticks_own_wins() {
         send(&s.app, &admin, "stick-a", &manual).await.0,
         StatusCode::BAD_REQUEST
     );
-    let request = Request::get("/api/v1/orgs/default/allowed-sites?profile_of=Spring")
-        .header("cookie", &viewer)
-        .body(Body::empty())
+    let profile = |cookie: &str| {
+        Request::get("/api/v1/orgs/default/allowed-sites?profile_of=Spring")
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .expect("request")
+    };
+    assert_eq!(
+        call(&s.app, profile(&viewer)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&s.app, profile(&admin)).await.1,
+        json!({ "profile": null })
+    );
+    let body = json!({ "name": "Lab", "settings": { "allowed_domains": ["A.org", ".b.org"] } });
+    let request = Request::put("/api/v1/profiles/p-1")
+        .header("cookie", &admin)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
         .expect("request");
-    assert_eq!(call(&s.app, request).await.1, json!({ "profile": null }));
+    let (status, answer) = call(&s.app, request).await;
+    assert!(status.is_success(), "{status} {answer}");
+    let request = Request::put("/api/v1/orgs/default/contests/Spring")
+        .header("cookie", &admin)
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"default_profile_id":"p-1","rounds":[]}"#))
+        .expect("request");
+    assert_eq!(call(&s.app, request).await.0, StatusCode::NO_CONTENT);
+    // As a stick enforces them: every settings entry with its subdomains.
+    assert_eq!(
+        call(&s.app, profile(&admin)).await.1,
+        json!({ "profile": { "name": "Lab", "sites": ["*.a.org", "*.b.org"] } })
+    );
 }
