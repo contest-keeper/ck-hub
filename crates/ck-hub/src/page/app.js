@@ -1312,13 +1312,13 @@ async function sendMessage(ids, state) {
 
 // The conversation with one stick, as the Messages page and the stick's popup show it. Showing it
 // marks it read.
-function threadLog(stick) {
+function threadLog(stick, surface) {
   const cached = threads.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
   // A new element has no height until it is on the page: the key lets keepFocus place it then.
-  log.dataset.scroll = "thread:" + stick.stick_id + (cached && cached.data ? "" : ":loading");
+  log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
     log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
@@ -1343,7 +1343,7 @@ function stickMessages(stick, key = "reply", quick = false) {
   const panel = el("div", "stack");
   if (!replies.has(stick.stick_id)) replies.set(stick.stick_id, { text: "", busy: false, note: "", bad: false });
   const reply = replies.get(stick.stick_id);
-  panel.appendChild(threadLog(stick));
+  panel.appendChild(threadLog(stick, key));
   if (!isAdmin()) {
     panel.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
     return panel;
