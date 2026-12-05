@@ -36,6 +36,7 @@ jobs:
   # signing key, never develop's. CLOUDFLARE_API_TOKEN is a secret of the "production" environment.
   deploy:
     needs: [release-please, image]
+    if: needs.release-please.outputs.release_created == 'true'
     permissions:
       contents: read
       id-token: write

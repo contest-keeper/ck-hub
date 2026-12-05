@@ -7,11 +7,16 @@ RUN apk add --no-cache musl-dev
 # try to download extra components).
 ENV RUSTUP_TOOLCHAIN=1.100.0
 WORKDIR /src
+# Prebuild dependencies in a separate layer so BuildKit type=gha caches them across source edits.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ck-hub/Cargo.toml crates/ck-hub/Cargo.toml
+RUN mkdir -p crates/ck-hub/src \
+ && printf 'fn main() {}\n' > crates/ck-hub/src/main.rs \
+ && touch crates/ck-hub/src/lib.rs \
+ && cargo build --release --locked -p ck-hub \
+ && rm -rf crates/ck-hub/src target/release/ck-hub target/release/deps/ck_hub* target/release/deps/libck_hub* target/release/.fingerprint/ck-hub-*
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p ck-hub \
+RUN cargo build --release --locked -p ck-hub \
  && cp target/release/ck-hub /ck-hub
 
 FROM gcr.io/distroless/static-debian12:nonroot

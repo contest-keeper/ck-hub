@@ -17,6 +17,8 @@ jobs:
     uses: contest-keeper/.github/.github/workflows/common-ci.yml@main
   rust:
     uses: contest-keeper/.github/.github/workflows/rust-ci.yml@main
+    with:
+      nextest: true
   # THIRD-PARTY-LICENSES ships in the Hub image, so it must match Cargo.lock.
   licences:
     runs-on: ubuntu-latest
