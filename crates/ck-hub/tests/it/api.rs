@@ -1968,15 +1968,19 @@ async fn an_action_that_ends_something_asks_first() {
     assert!(script.contains(
         "BATCH_CONFIRM = new Set([\"shutdown\", \"unlock_screen\", \"stop_recording\"])"
     ));
-    assert!(script.contains("else if (BATCH_CONFIRM.has(type)) { batch.asking = type;"));
+    assert!(script.contains("if (BATCH_CONFIRM.has(type)) { batch.asking = type;"));
     // The buttons and the retry go through that question; only its yes and the message box do not.
     assert!(
-        script.contains("() => startBatch(type)") && script.contains("startBatch(batch.ran.type);")
+        script.contains("() => startBatch(type)")
+            && script.contains("startBatch(batch.ran.type, batch.ran.text)")
     );
     assert_eq!(script.matches("void runBatch(").count(), 3);
     // The outcome is spoken, and one that arrives after the organization changed is dropped.
     assert!(script.contains("getElementById(\"batch-status\")"));
     assert!(script.contains("if (batch.states !== states) return;"));
+    // A message goes only from the box that shows it, and a retry sends what was sent.
+    assert!(script.contains("batch.writing = true; render(\"batch-text\")"));
+    assert!(script.contains("batch.result.queued + \" queued, \""));
 }
 
 #[tokio::test]

@@ -1587,9 +1587,10 @@ function resetBatch() {
 const batchSticks = () => sticks.filter((s) => !isInactive(s));
 const batchTargets = () => batchSticks().filter((s) => batch.picked.has(s.stick_id));
 
-async function runBatch(type) {
+// `words` is what a message says: the draft, or what was sent before when it is retried.
+async function runBatch(type, words = batch.text.trim()) {
   const targets = batchTargets();
-  const action = type === "message" ? { type, text: batch.text.trim() } : { type };
+  const action = type === "message" ? { type, text: words } : { type };
   batch.busy = true;
   batch.asking = null;
   batch.note = "";
@@ -1610,9 +1611,10 @@ async function runBatch(type) {
     batch.bad = true;
   } else if (result.ok) {
     batch.result = result.data;
-    batch.ran = { type, text: batch.text, at: new Date() };
-    // The message is on its way: the box closes, so it is not sent twice by habit.
-    if (type === "message") { batch.writing = false; batch.text = ""; }
+    batch.ran = { type, text: action.text, at: new Date() };
+    // The message is on its way: the box closes, so it is not sent twice by habit. What was typed
+    // since is not it, and stays.
+    if (type === "message" && batch.text.trim() === action.text) { batch.writing = false; batch.text = ""; }
     batch.states = new Map();
     batch.note = "";
     batch.bad = false;
@@ -1621,7 +1623,7 @@ async function runBatch(type) {
     batch.note = (result.data && result.data.error) || "The actions could not be sent (HTTP " + result.status + ").";
     batch.bad = true;
   }
-  speak(batch.note || batchLabel(type) + ": sent to " + targets.length + (targets.length === 1 ? " stick." : " sticks."));
+  speak(batch.note || batchLabel(type) + ": " + batch.result.queued + " queued, " + batch.result.skipped + " skipped.");
   render();
 }
 
@@ -1651,11 +1653,10 @@ function batchStatus(item) {
 }
 
 // Runs an action, or asks first when it ends something. A message is written first.
-function startBatch(type) {
+function startBatch(type, words) {
   batch.note = "";
-  if (type === "message" && !batch.text.trim()) { batch.writing = true; batch.asking = null; render("batch-text"); }
-  else if (BATCH_CONFIRM.has(type)) { batch.asking = type; batch.writing = false; render("act:batch-cancel"); }
-  else void runBatch(type);
+  if (BATCH_CONFIRM.has(type)) { batch.asking = type; batch.writing = false; render("act:batch-cancel"); }
+  else void runBatch(type, words);
 }
 
 const waitingSites = (stick) => stick.sites_state === "pending";
@@ -1799,7 +1800,8 @@ function batchPanel(targets, hidden) {
     if (targets.length || !flags.length) group.appendChild(el("span", "act-sub", notes.join(" · ")));
     const bar = el("div", "cmd-bar");
     for (const [type, label, flag] of actions) {
-      const button = act(label, "batch-do:" + type, () => startBatch(type), type === "shutdown" ? "btn sm danger" : type === "message" ? "btn sm pri" : "btn sm");
+      const start = type === "message" ? () => { batch.note = ""; batch.asking = null; batch.writing = true; render("batch-text"); } : () => startBatch(type);
+      const button = act(label, "batch-do:" + type, start, type === "shutdown" ? "btn sm danger" : type === "message" ? "btn sm pri" : "btn sm");
       button.disabled = batch.busy || !targets.length || (!!flag && !targets.some((s) => s.last && s.last[flag] === true));
       bar.appendChild(button);
     }
@@ -1843,8 +1845,7 @@ function batchResult(result) {
     const retry = act("Retry the " + failed.length + " not done", "batch-retry", () => {
       // Only the sticks that did not do it; an action that ends something asks again, with the new number.
       batch.picked = new Set(failed.map((i) => i.stick_id));
-      batch.text = batch.ran.text;
-      startBatch(batch.ran.type);
+      startBatch(batch.ran.type, batch.ran.text);
     });
     retry.disabled = batch.busy;
     head.appendChild(retry);
