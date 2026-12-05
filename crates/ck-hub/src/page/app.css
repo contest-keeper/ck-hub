@@ -721,6 +721,16 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .attn-sub { font-size: .86em; opacity: .85; }
 #notif-menu .attn-item { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; height: auto; white-space: normal; text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--k-line); }
 @media (max-width: 700px) { .attn-row { grid-template-columns: minmax(0, 1fr) auto; } .attn-row > .attn-text { grid-column: 1 / -1; grid-row: 2; } .attn-row > button { grid-column: 1 / -1; justify-self: start; } }
+.rec-hour { margin: 6px 0 0; font-size: 1em; }
+.rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.rec-card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--k-line); border-radius: var(--r); background: var(--k-face); }
+.rec-card.flagged { border: 2px solid var(--k-danger); }
+.rec-face { display: flex; align-items: center; justify-content: center; height: 116px; overflow: hidden; background: var(--k-neutral-bg); color: var(--k-text); font-weight: 600; text-decoration: none; }
+.rec-face > img { width: 100%; height: 100%; object-fit: cover; }
+.rec-body { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; }
+.rec-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-self: stretch; }
+.rec-sub { font-size: .86em; opacity: .85; }
+.rec-body .ck-pill { white-space: normal; }
 .act-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; }
 .act-tools > .input { flex: 1 1 240px; width: auto; }
 .act-tools > select.input { flex: 0 1 220px; }
