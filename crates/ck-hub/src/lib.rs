@@ -105,7 +105,7 @@ pub use signup::{
     RESET_LIFETIME_MINUTES, SignupError, TokenError, UNVERIFIED_LIFETIME_HOURS,
     VERIFY_LIFETIME_HOURS,
 };
-pub use sites::{SiteChangeError, SiteLists, SiteScope};
+pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use store::{
     BootSpan, Contest, Hardware, Invitation, Member, Membership, MemoryStore, NewProfile, NewUser,
     Organization, Profile, ProfileSummary, Removal, Role, RoleChange, Round, SeenHeartbeat, Stick,

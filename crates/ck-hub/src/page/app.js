@@ -634,7 +634,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { set_allowed_sites: "Allowed sites", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -693,6 +693,8 @@ function commandText(command) {
   const action = command.action || {};
   if (action.type === "message") return "Message: " + action.text;
   if (action.type === "set_allowed_sites") return action.sites.length ? "Allowed sites: " + action.sites.join(", ") : "Allowed sites: none";
+  if (action.type === "replace_allowed_sites") return action.sites.length ? "Firewall: only " + action.sites.join(", ") : "Firewall: every site blocked";
+  if (action.type === "reset_allowed_sites") return "Firewall: back to the profile list";
   return ACTION_NAMES[action.type] || String(action.type);
 }
 
@@ -1837,14 +1839,20 @@ function saveContest(name, change) {
   return contestSaves;
 }
 
-// Extra allowed sites: a list per contest and per stick, kept by the Hub, which sends each stick both
-// together. `siteLists` holds what was set; a stick's `allowed_sites` is what it should have.
-let siteLists = { contests: {}, sticks: {} };
-const siteErrors = new Map();
+// The firewall: the whole allowlist of a contest or a stick, edited as text. `siteLists` holds what
+// was saved; a stick's `firewall` is what it should have and what it reports. The older added lists
+// (`contests`, `sticks`) are all a stick with an older image can take; a reset drops them.
+const noSites = () => ({ contests: {}, sticks: {}, contest_firewalls: {}, stick_firewalls: {} });
+let siteLists = noSites();
+// The editors that are open, by organization and target. A redraw keeps what is being typed.
+const editors = new Map();
+// The contests and sticks with a save on its way. A second one, from either text box, could arrive
+// first and be overwritten by it, so nothing of that target is saved, opened or closed meanwhile.
+const savingWalls = new Set();
 // A contest may be named "constructor": only what the map itself holds counts.
-const ownSites = (map, key) => (Object.hasOwn(map, key) ? map[key] : []);
+const ownSites = (map, key) => (map && Object.hasOwn(map, key) ? map[key] : null);
 const sitesUrl = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/allowed-sites";
-const SITE_STATES = { applied: ["Sites applied", "on"], pending: ["Sites pending", "new"], unsupported: ["Sites not supported", "off"] };
+const WALL_STATES = { applied: ["applied", "on"], pending: ["waiting for next report", "warn"], unsupported: ["needs a newer image", "new"] };
 
 async function loadSites() {
   const asked = org;
@@ -1858,77 +1866,261 @@ async function loadSites() {
   }
 }
 
-// `asked` is the organization the change was made in: another one may have been selected since.
-async function changeSites(asked, key, change) {
-  if (asked !== org) {
-    notice("The sites were not changed because another organization was selected.", false);
-    return;
-  }
-  try {
-    const result = await call("POST", sitesUrl(), change);
-    if (result.ok) siteErrors.delete(key);
-    else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
-  } catch (error) {
-    siteErrors.set(key, "The Hub could not be reached, so the change may not have been saved.");
-  }
-  await refresh();
+const siteLines = (text) => [...new Set(text.split("\n").map((line) => line.trim().toLowerCase()).filter(Boolean))];
+
+// The sites of the default profile of a contest, or null when there is none to read.
+async function profileSites(contest) {
+  if (!contest) return null;
+  const response = await fetch(sitesUrl() + "?profile_of=" + encodeURIComponent(contest), { cache: "no-store" });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return (await response.json()).profile;
 }
 
-// The list of one contest or stick (`target` is {contest} or {stick}), editable by an admin.
-function sitesEditor(target, sites) {
+// The list an editor starts from, and in words where it came from. A guess is never passed off as
+// what a stick really allows.
+async function fromProfile(contest, added) {
+  const profile = await profileSites(contest);
+  if (!profile || !profile.sites.length) {
+    return { list: added, from: "The Hub does not know what is allowed now: no stick has reported its list" + (added.length ? ". Shown: only the sites added earlier." : ".") + " What you save replaces the whole list." };
+  }
+  return { list: [...new Set([...profile.sites, ...added])], from: "From the profile \"" + profile.name + "\", the default of the contest. No stick has reported its own list, so this may differ from what is allowed now." };
+}
+
+async function stickStart(stick) {
+  const wall = stick.firewall;
+  if (wall.saved && wall.saved_for === "stick") return { list: wall.saved, from: "This stick's own list, saved here." };
+  if (wall.saved) return { list: wall.saved, from: "The list of the contest, saved here. Saving gives this stick its own list." };
+  if (wall.reported) return { list: wall.reported, from: "What this stick reports it allows now.", cannot: wall.cannot_keep };
+  return fromProfile(stick.contest, stick.allowed_sites);
+}
+
+async function contestStart(name, members) {
+  const saved = ownSites(siteLists.contest_firewalls, name);
+  if (saved) return { list: saved, from: "The list of this contest, saved here." };
+  const reporting = members.filter((s) => s.firewall.reported && s.firewall.saved_for !== "stick");
+  const groups = new Map();
+  for (const s of reporting) {
+    const same = JSON.stringify(s.firewall.reported);
+    groups.set(same, [...(groups.get(same) || []), s]);
+  }
+  const most = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  if (!most) return fromProfile(name, ownSites(siteLists.contests, name) || []);
+  const from = groups.size === 1
+    ? "What " + most.length + (most.length === 1 ? " stick reports it allows now." : " sticks report they allow now.")
+    : "The sticks report different lists. Shown: the one " + most.length + " of " + reporting.length + " report. Saving gives all of them the same list.";
+  return { list: most[0].firewall.reported, from, cannot: most[0].firewall.cannot_keep };
+}
+
+function sitePills(list, none) {
+  const box = el("ul", "chiplist");
+  for (const site of list) box.appendChild(el("li", "", site));
+  if (!list.length) box.appendChild(el("li", "", none));
+  return box;
+}
+
+async function openEditor(key, start) {
+  const editor = { loading: true };
+  editors.set(key, editor);
+  render();
+  try {
+    const found = await start();
+    Object.assign(editor, found, { loading: false, text: found.list.join("\n") });
+  } catch (error) {
+    Object.assign(editor, { loading: false, failed: "The list could not be loaded." });
+  }
+  if (editors.get(key) === editor) render("wall-text:" + key);
+}
+
+// `asked` is the organization the editor was drawn for: another one may have been selected since.
+async function saveWall(asked, key, lock, change) {
+  const editor = editors.get(key);
+  if (asked !== org) {
+    notice("The firewall was not changed because another organization was selected.", false);
+    return;
+  }
+  if (savingWalls.has(lock)) return;
+  savingWalls.add(lock);
+  const sent = editor.text;
+  try {
+    const result = await call("POST", sitesUrl(), change);
+    // Only the editor that saved is closed, and not over what was typed since.
+    if (result.ok && editors.get(key) === editor && editor.text === sent) editors.delete(key);
+    else if (result.ok) Object.assign(editor, { list: siteLines(sent), error: null });
+    // A reset also drops the added sites, so the other text box of this target would save from a stale baseline: it reloads.
+    if (result.ok && change.reset) for (const other of [lock, "added:" + lock]) if (other !== key) editors.delete(other);
+    else editor.error = (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").";
+  } catch (error) {
+    editor.error = "The Hub could not be reached, so the change may not have been saved.";
+  }
+  savingWalls.delete(lock);
+  await refresh();
+  // A redraw leaves alone a text box in use, so its buttons are switched back on here.
+  for (const open of editors.values()) if (open.draw) open.draw();
+}
+
+function wallButton(label, key, className, onClick) {
+  const button = el("button", className, label);
+  button.type = "button";
+  button.dataset.key = key;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+// The two lists a text box edits: everything a stick can open, and for an older image the sites on
+// top of what it already allows, which is all it can take.
+const WHOLE_LIST = {
+  id: "", open: "Edit firewall", title: "Everything that can be opened", label: "Allowed sites, one per line",
+  help: "One site per line. *.example.com includes subdomains. Add, change or delete any line.",
+  change: (now) => ({ set: now }),
+};
+const ADDED_LIST = {
+  id: "added:", open: "Edit added sites", title: "Sites added for older images", label: "Added sites, one per line",
+  help: "One site per line. They are allowed on top of the stick's own list. Deleting a line takes an added site away.",
+  change: (now, before) => ({ add: now.filter((s) => !before.includes(s)), remove: before.filter((s) => !now.includes(s)) }),
+};
+
+// `target` is {contest} or {stick}; `count` the sticks a save reaches; `canReset` whether there is
+// something saved to take away; `start` gives the list to edit.
+function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
   const asked = org;
-  const key = asked + ":" + JSON.stringify(target);
+  const lock = asked + ":" + JSON.stringify(target);
+  const key = kind.id + lock;
   const box = el("div", "stack");
-  const list = el("ul", "chiplist");
-  for (const site of sites) {
-    const item = el("li", "", site);
-    if (isAdmin()) {
-      const drop = el("button", "btn sm", "Remove");
-      drop.type = "button";
-      drop.dataset.key = "site-drop:" + key + site;
-      drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => void changeSites(asked, key, { ...target, remove: [site] }));
-      item.appendChild(drop);
-    }
-    list.appendChild(item);
-  }
-  if (!sites.length) list.appendChild(el("li", "", "None"));
-  box.appendChild(list);
-  if (isAdmin()) {
-    const add = el("button", "btn sm", "Add a site");
-    add.type = "button";
-    add.dataset.key = "site-add:" + key;
-    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(asked, key, { ...target, add: [name] }), true));
+  const editor = editors.get(key);
+  if (!isAdmin()) return box;
+  if (!editor) {
     const row = el("div", "row");
-    row.appendChild(add);
+    const opener = wallButton(kind.open, "wall-open:" + key, "btn sm", () => void openEditor(key, start));
+    opener.disabled = savingWalls.has(lock);
+    row.appendChild(opener);
     box.appendChild(row);
+    return box;
   }
-  if (siteErrors.has(key)) {
-    const error = el("p", "hint", siteErrors.get(key));
+  const close = () => { editors.delete(key); render("wall-open:" + key); };
+  if (editor.loading || editor.failed) {
+    box.appendChild(el("p", "muted", editor.failed || "Loading the list…"));
+    box.appendChild(wallButton("Cancel", "wall-cancel:" + key, "btn sm", close));
+    return box;
+  }
+  box.appendChild(el("b", "", kind.title));
+  box.appendChild(el("p", "muted", kind.help));
+  box.appendChild(el("p", "hint", editor.from));
+  const text = el("textarea", "input sitesbox");
+  text.value = editor.text;
+  text.spellcheck = false;
+  text.dataset.key = "wall-text:" + key;
+  text.setAttribute("aria-label", kind.label);
+  const changes = el("div", "stack");
+  changes.setAttribute("aria-live", "polite");
+  const save = wallButton("", "wall-save:" + key, "btn sm pri", () => {
+    const set = siteLines(editor.text);
+    // An empty list is a real choice, so it is asked for twice rather than refused.
+    if (kind === WHOLE_LIST && !set.length && !editor.sure) { editor.sure = true; draw(); return; }
+    save.disabled = true;
+    void saveWall(asked, key, lock, { ...target, ...kind.change(set, editor.list) });
+  });
+  const reset = canReset ? wallButton("Reset to the profile list", "wall-reset:" + key, "btn sm", () => void saveWall(asked, key, lock, { ...target, reset: true })) : null;
+  const cancel = wallButton("Cancel", "wall-cancel:" + key, "btn sm", close);
+  const draw = () => {
+    cancel.disabled = savingWalls.has(lock);
+    if (reset) reset.disabled = cancel.disabled;
+    const now = siteLines(editor.text);
+    // Grows with the list, so a redraw never moves a scroll position inside it.
+    text.rows = Math.max(10, editor.text.split("\n").length + 1);
+    const added = now.filter((site) => !editor.list.includes(site));
+    const removed = editor.list.filter((site) => !now.includes(site));
+    const counts = el("div", "row");
+    counts.append(el("span", "pill on", "+" + added.length + " added"), el("span", "pill off", removed.length + " removed"));
+    changes.replaceChildren(counts);
+    for (const [word, tone, sites] of [["added", "on", added], ["removed", "off", removed]]) {
+      for (const site of sites) {
+        const line = el("div", "row");
+        line.append(el("span", "pill " + tone, word), el("span", "", site));
+        changes.appendChild(line);
+      }
+    }
+    const cannot = (editor.cannot || []).filter((site) => now.includes(site));
+    if (cannot.length) changes.appendChild(el("p", "hint", "These lines are in the stick's own list but cannot be saved here, so delete them before saving: " + cannot.join(", ") + ". Reset keeps them."));
+    const blocks = kind === WHOLE_LIST && !now.length;
+    if (blocks) changes.appendChild(el("p", "hint", "The list is empty: every site will be blocked."));
+    const sticksText = count + (count === 1 ? " stick" : " sticks");
+    save.textContent = blocks && editor.sure ? "Yes, block every site" : "Save for " + sticksText;
+    save.disabled = cancel.disabled;
+  };
+  text.addEventListener("input", () => { editor.text = text.value; editor.sure = false; draw(); });
+  const buttons = el("div", "row");
+  if (reset) buttons.appendChild(reset);
+  buttons.append(cancel, save);
+  editor.draw = draw;
+  draw();
+  box.append(text, changes, buttons);
+  if (editor.error) {
+    const error = el("p", "hint", editor.error);
     error.setAttribute("role", "alert");
     box.appendChild(error);
   }
   return box;
 }
 
-// Whether the stick has the list it should. Nothing to say when there is no list and nothing to undo.
+// Whether the stick has the saved list. Nothing to say when nothing was saved and its image can take one.
 function sitesPill(stick) {
-  if (!stick.sites_state || (!stick.allowed_sites.length && stick.sites_state !== "pending")) return null;
-  const [text, tone] = SITE_STATES[stick.sites_state];
-  return el("span", "pill " + tone, text);
+  const known = WALL_STATES[stick.firewall.state];
+  return known ? el("span", "pill " + known[1], "Firewall " + known[0]) : null;
 }
 
 function stickSites(stick) {
   const box = el("div", "stack");
+  const wall = stick.firewall;
   const head = el("div", "row");
-  head.appendChild(el("h3", "", "Firewall: extra allowed sites"));
+  head.appendChild(el("h3", "", "Firewall: everything this stick can open"));
   const pill = sitesPill(stick);
   if (pill) head.appendChild(pill);
   box.appendChild(head);
-  box.appendChild(el("p", "muted", stick.allowed_sites.length ? "This stick should allow: " + stick.allowed_sites.join(", ") : "No extra sites for this stick or its contest."));
-  if (stick.allowed_sites.length && stick.sites_state === "unsupported") box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take the list. Create the stick again with a newer image."));
-  box.appendChild(el("p", "muted", "Only for this stick:"));
-  box.appendChild(sitesEditor({ stick: stick.stick_id }, ownSites(siteLists.sticks, stick.stick_id)));
+  if (wall.saved) {
+    box.appendChild(el("p", "muted", wall.saved_for === "stick" ? "This stick's own list. It ignores the list of the contest until you reset it." : "The list of the contest \"" + stick.contest + "\"."));
+    box.appendChild(sitePills(wall.saved, "Nothing: every site is blocked"));
+  } else if (wall.reported) {
+    box.appendChild(el("p", "muted", "What this stick reports it allows now."));
+    box.appendChild(sitePills(wall.reported, "Nothing: every site is blocked"));
+  } else {
+    box.appendChild(el("p", "muted", "This stick has not reported its list."));
+  }
+  if (wall.state === "unsupported") {
+    box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take a whole list, so a saved list does not reach it. Until it is created again with a newer image, it only takes added sites."));
+    if (stick.allowed_sites.length) box.appendChild(el("p", "hint", "Added now, on top of its own list: " + stick.allowed_sites.join(", ")));
+    const added = ownSites(siteLists.sticks, stick.stick_id) || [];
+    box.appendChild(wallEditor({ stick: stick.stick_id }, 1, false, async () => ({ list: added, from: "The sites added for this stick." }), ADDED_LIST));
+  }
+  const canReset = !!(ownSites(siteLists.stick_firewalls, stick.stick_id) || ownSites(siteLists.sticks, stick.stick_id));
+  if (canReset && ownSites(siteLists.contest_firewalls, stick.contest)) box.appendChild(el("p", "muted", "After a reset this stick follows the list of the contest."));
+  box.appendChild(wallEditor({ stick: stick.stick_id }, 1, canReset, () => stickStart(stick)));
+  return box;
+}
+
+function contestSites(name, members) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Firewall for every stick of the contest"));
+  const live = members.filter((s) => !isInactive(s));
+  const follow = live.filter((s) => s.firewall.saved_for !== "stick");
+  const counts = el("div", "row");
+  for (const [state, [words, tone]] of Object.entries(WALL_STATES)) {
+    const n = follow.filter((s) => s.firewall.state === state).length;
+    if (n) counts.appendChild(el("span", "pill " + tone, n + " " + words));
+  }
+  if (counts.childElementCount) box.appendChild(counts);
+  const saved = ownSites(siteLists.contest_firewalls, name);
+  if (saved) box.appendChild(sitePills(saved, "Nothing: every site is blocked"));
+  else box.appendChild(el("p", "muted", "No list saved: each stick keeps the list of its profile."));
+  const own = live.length - follow.length;
+  if (own) box.appendChild(el("p", "muted", own + (own === 1 ? " stick has its own list" : " sticks have their own lists") + " and ignores this one until reset."));
+  const canReset = !!(saved || ownSites(siteLists.contests, name));
+  box.appendChild(wallEditor({ contest: name }, follow.length, canReset, () => contestStart(name, live)));
+  const older = live.filter((s) => s.firewall.state === "unsupported").length;
+  if (older) {
+    const added = ownSites(siteLists.contests, name) || [];
+    box.appendChild(el("p", "hint", older + (older === 1 ? " stick runs an older image, which only takes" : " sticks run an older image, which only takes") + " added sites." + (added.length ? " Added now: " + added.join(", ") : "")));
+    box.appendChild(wallEditor({ contest: name }, live.length, false, async () => ({ list: added, from: "The sites added for this contest." }), ADDED_LIST));
+  }
   return box;
 }
 
@@ -1975,70 +2167,20 @@ function siteName(text) {
   return host.slice(start, end);
 }
 
-// The allowed sites as a list with a remove button on each and an Add button that opens a pop-up.
-// `sites` is changed in place.
+// The sites of a profile as text, one per line. `read` gives the list to keep.
 function siteList(sites) {
   const box = el("div", "stack");
-  const list = el("ul", "chiplist");
-  const draw = () => {
-    list.replaceChildren(...sites.map((site, i) => {
-      const li = el("li", "", site);
-      const drop = el("button", "btn sm", "Remove");
-      drop.type = "button";
-      drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => { sites.splice(i, 1); draw(); });
-      li.appendChild(drop);
-      return li;
-    }));
-    if (!sites.length) list.appendChild(el("li", "", "No sites have been added, so all sites are blocked."));
-  };
-  const add = el("button", "btn sm", "Add a site");
-  add.type = "button";
-  add.addEventListener("click", () => openSiteDialog((name) => { if (!sites.includes(name)) sites.push(name); draw(); }));
-  draw();
-  box.append(list, add);
-  return box;
+  const text = el("textarea", "input sitesbox");
+  text.value = sites.join("\n");
+  text.rows = Math.max(6, sites.length + 1);
+  text.spellcheck = false;
+  text.setAttribute("aria-label", "Allowed sites, one per line");
+  box.append(text, el("p", "muted", "One site per line, such as example.com; each includes its subdomains. With no lines, a stick keeps the list its image came with."));
+  // A line left as it was is kept as it was; a typed address is cut down to its site name.
+  const read = () => [...new Set(text.value.split("\n").map((line) => line.trim()).filter(Boolean)
+    .map((line) => (sites.includes(line) ? line : siteName(line.replace(/^\*\./, "")) || line)))];
+  return { box, text, read };
 }
-
-const siteDialog = document.getElementById("site-dialog");
-let siteDone = null;
-let siteReturn = null;
-let siteExact = false;
-// `exact` keeps the entry as typed, for the Hub to check: an extra allowed site may be "*.example.com",
-// and "www.example.com" and "example.com" are two different entries there.
-function openSiteDialog(done, exact = false) {
-  siteDone = done;
-  siteExact = exact;
-  document.getElementById("site-line").hidden = exact;
-  document.getElementById("site-exact-line").hidden = !exact;
-  document.getElementById("site-info").hidden = exact;
-  siteReturn = document.activeElement;
-  document.getElementById("site-help").hidden = true;
-  document.getElementById("site-info").setAttribute("aria-expanded", "false");
-  document.getElementById("site-input").value = "";
-  document.getElementById("site-msg").textContent = "";
-  siteDialog.showModal();
-  document.getElementById("site-input").focus();
-}
-document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
-closeOnBackdrop(siteDialog);
-siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
-document.getElementById("site-info").addEventListener("click", (event) => {
-  const help = document.getElementById("site-help");
-  help.hidden = !help.hidden;
-  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
-});
-document.getElementById("site-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const typed = document.getElementById("site-input").value;
-  const name = siteExact ? typed.trim().toLowerCase() : siteName(typed);
-  if (!siteExact && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
-    document.getElementById("site-msg").textContent = "This does not appear to be a valid site name. Please use a format such as example.com.";
-    return;
-  }
-  siteDone(name);
-  siteDialog.close();
-});
 
 function choice(values, current) {
   const select = el("select", "input");
@@ -2062,8 +2204,7 @@ function profileForm(profile) {
   const round = el("input", "input"); round.value = contest.contest_id || "";
   const team = el("input", "input"); team.value = settings.team || "";
   const site = el("input", "input"); site.value = settings.site || "";
-  const sites = [...(settings.allowed_domains || [])];
-  const domains = siteList(sites);
+  const domains = siteList(settings.allowed_domains || []);
   const mode = choice(RECORDING_CHOICES, recording.mode || "off");
   const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
@@ -2072,7 +2213,7 @@ function profileForm(profile) {
     profileField("Profile name", name), profileField("Contest name", contestName),
     ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
     profileField("Team", team), profileField("Site", site),
-    profileField("Allowed sites", domains), profileField("Screen recording", mode),
+    profileField("Allowed sites", domains.box), profileField("Screen recording", mode),
     profileField("Wi-Fi network name", ssid),
   );
   const blocked = el("label", "check");
@@ -2096,7 +2237,7 @@ function profileForm(profile) {
     }
     settings.team = team.value.trim();
     settings.site = site.value.trim();
-    settings.allowed_domains = sites;
+    settings.allowed_domains = domains.read();
     recording.mode = mode.value;
     settings.block_bluetooth = bluetooth.checked;
     if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
@@ -2314,8 +2455,7 @@ function contestCard(contest) {
   } else {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
-  card.appendChild(el("h4", "", "Extra allowed sites for every stick of the contest"));
-  card.appendChild(sitesEditor({ contest: contest.name }, ownSites(siteLists.contests, contest.name)));
+  card.appendChild(contestSites(contest.name, members));
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
@@ -2413,7 +2553,7 @@ function drawContests() {
   const box = document.getElementById("contests");
   // A redraw every few seconds must not throw away what the admin is typing.
   const active = document.activeElement;
-  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
+  if (box.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
   box.replaceChildren(...contests.map(contestCard));
   document.getElementById("contest-form").hidden = !isAdmin();
   document.getElementById("contests-empty").hidden = contests.length > 0 || isAdmin();
@@ -3179,8 +3319,8 @@ async function refresh() {
       sticksLoaded = false;
       activity = [];
       contests = [];
-      siteLists = { contests: {}, sticks: {} };
-      siteErrors.clear();
+      siteLists = noSites();
+      editors.clear();
       profiles = [];
       contestsLoaded = false;
       drawTools();
@@ -3336,7 +3476,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   activity = [];
   confirmingClear = false;
   contests = [];
-  siteLists = { contests: {}, sticks: {} };
+  siteLists = noSites();
   profiles = [];
   editingProfile = null;
   contestsLoaded = false;

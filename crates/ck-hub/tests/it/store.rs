@@ -49,6 +49,7 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         screenshot: false,
         recording_control: false,
         allowed_sites_sha256: None,
+        firewall: None,
         identity_required: None,
         config_trust: None,
     }
@@ -107,6 +108,9 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
     let (a, b) = (a.to_owned(), b.to_owned());
     // Heartbeats: the latest one is kept and they are counted, for each stick on its own.
     assert!(store.last_heartbeat(&org, &a_id).expect("read").is_none());
+    store
+        .put_site_list(&org, &SiteScope::StickFirewall(a.clone()), Some(&[]))
+        .expect("write");
     store
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
         .expect("write");
@@ -1175,27 +1179,54 @@ fn allowed_sites_contract(store: &dyn Store) {
     let contest = SiteScope::Contest(format!("{id} / ? #"));
     let stick = SiteScope::Stick(format!("{id} / ? #"));
     let list = vec!["a.example.org".to_owned(), "b.example.org".to_owned()];
-    store.put_site_list(&one, &contest, &list).expect("write");
     store
-        .put_site_list(&one, &stick, &list[..1])
+        .put_site_list(&one, &contest, Some(&list))
         .expect("write");
-    assert_eq!(store.site_list(&one, &contest).expect("read"), list);
-    assert_eq!(store.site_list(&one, &stick).expect("read"), list[..1]);
+    store
+        .put_site_list(&one, &stick, Some(&list[..1]))
+        .expect("write");
     assert_eq!(
-        store.site_list(&two, &contest).expect("read"),
-        Vec::<String>::new()
+        store.site_list(&one, &contest).expect("read"),
+        Some(list.clone())
     );
+    assert_eq!(
+        store.site_list(&one, &stick).expect("read"),
+        Some(list[..1].to_vec())
+    );
+    assert_eq!(store.site_list(&two, &contest).expect("read"), None);
     assert_eq!(store.site_lists(&one).expect("read").len(), 2);
     assert_eq!(store.site_lists(&two).expect("read"), []);
     store
-        .put_site_list(&one, &contest, &list[1..])
+        .put_site_list(&one, &contest, Some(&list[1..]))
         .expect("replace");
-    assert_eq!(store.site_list(&one, &contest).expect("read"), list[1..]);
-    store.put_site_list(&one, &contest, &[]).expect("remove");
+    assert_eq!(
+        store.site_list(&one, &contest).expect("read"),
+        Some(list[1..].to_vec())
+    );
+    store.put_site_list(&one, &contest, None).expect("remove");
     store
-        .put_site_list(&one, &contest, &[])
+        .put_site_list(&one, &contest, None)
         .expect("remove again");
     assert_eq!(store.site_lists(&one).expect("read").len(), 1);
+    // An empty firewall list is a list (it blocks everything), not the lack of one.
+    for whole in [
+        SiteScope::ContestFirewall(format!("{id} / ? #")),
+        SiteScope::StickFirewall(format!("{id} / ? #")),
+    ] {
+        store.put_site_list(&one, &whole, Some(&[])).expect("write");
+        assert_eq!(
+            store.site_list(&one, &whole).expect("read"),
+            Some(Vec::new())
+        );
+        assert!(
+            store
+                .site_lists(&one)
+                .expect("read")
+                .contains(&(whole.clone(), Vec::new()))
+        );
+        store.put_site_list(&one, &whole, None).expect("remove");
+        assert_eq!(store.site_list(&one, &whole).expect("read"), None);
+    }
 }
 
 fn activity_contract(store: &dyn Store) {
@@ -2077,8 +2108,11 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .put_site_list(
                 &org,
                 &SiteScope::Stick(id.clone()),
-                &["a.example.org".to_owned()],
+                Some(&["a.example.org".to_owned()]),
             )
+            .expect("write");
+        store
+            .put_site_list(&org, &SiteScope::StickFirewall(id.clone()), Some(&[]))
             .expect("write");
     }
     store
@@ -2210,13 +2244,18 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
-    assert_eq!(
-        store.site_lists(&org).expect("read"),
-        [(
+    // Only the other stick's lists are left.
+    let left = store.site_lists(&org).expect("read");
+    assert_eq!(left.len(), 2, "{left:?}");
+    for kept in [
+        (
             SiteScope::Stick(b.clone()),
-            vec!["a.example.org".to_owned()]
-        )]
-    );
+            vec!["a.example.org".to_owned()],
+        ),
+        (SiteScope::StickFirewall(b.clone()), Vec::new()),
+    ] {
+        assert!(left.contains(&kept), "{left:?}");
+    }
     if with_commands {
         assert_eq!(
             store.commands_of(&org, &a_id, 10).expect("read"),

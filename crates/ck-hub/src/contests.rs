@@ -90,8 +90,15 @@ impl Hub {
         let _no_site_changes = self.site_changes.lock().expect("sites lock");
         // First, so a failed delete cannot leave sites a new contest of this name would inherit.
         self.store
-            .put_site_list(organization, &SiteScope::Contest(name.to_owned()), &[])?;
+            .put_site_list(organization, &SiteScope::Contest(name.to_owned()), None)?;
         let deleted = self.store.delete_contest(organization, name)?;
+        // Last: this list may block more than a profile does, so a contest that stays keeps it.
+        // Deleting again removes one a failure left behind.
+        self.store.put_site_list(
+            organization,
+            &SiteScope::ContestFirewall(name.to_owned()),
+            None,
+        )?;
         if let Some(watchers) = &self.watchers {
             watchers.sync(organization)?;
         }
