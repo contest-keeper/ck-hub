@@ -1956,6 +1956,29 @@ async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
     assert!(script.contains("if (state !== msg) { state.busy = false; render(); }"));
 }
 
+/// One button runs one action. What ends something asks first with the number of sticks, also when
+/// it is retried for the sticks that did not do it.
+#[tokio::test]
+async fn an_action_that_ends_something_asks_first() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains(
+        "BATCH_CONFIRM = new Set([\"shutdown\", \"unlock_screen\", \"stop_recording\"])"
+    ));
+    assert!(script.contains("else if (BATCH_CONFIRM.has(type)) { batch.asking = type;"));
+    // The buttons and the retry go through that question; only its yes and the message box do not.
+    assert!(
+        script.contains("() => startBatch(type)") && script.contains("startBatch(batch.ran.type);")
+    );
+    assert_eq!(script.matches("void runBatch(").count(), 3);
+    // The outcome is spoken, and one that arrives after the organization changed is dropped.
+    assert!(script.contains("getElementById(\"batch-status\")"));
+    assert!(script.contains("if (batch.states !== states) return;"));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
