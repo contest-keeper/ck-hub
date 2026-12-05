@@ -3497,6 +3497,10 @@ async function refresh() {
       // The unsent draft and the chosen sticks are not for the next account to see.
       replies.clear();
       threads.clear();
+      // Nor are the recordings and their pictures.
+      recordingLists.clear();
+      recordingViews.clear();
+      thumbs.clear();
       resetBatch();
       drawMyInvitations([]);
       downloadsLoaded = false;

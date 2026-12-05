@@ -2028,6 +2028,7 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
     let (_, script) = call(&setup.app, request).await;
     assert!(script.contains("(stick.network_alerts || []).map((a) => a.recording_id)"));
     assert!(script.contains("flagged: [\"Flagged\", (r) => flagged.has(r.id)]"));
+    assert!(script.contains("thumbs.clear();"));
 }
 
 #[tokio::test]
