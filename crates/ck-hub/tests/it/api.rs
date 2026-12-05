@@ -1997,6 +1997,23 @@ async fn an_action_that_ends_something_asks_first() {
     );
 }
 
+/// The bell and the overview draw one list of what needs a person, by kind. The page has no
+/// JavaScript test runner, so this checks the served script only.
+#[tokio::test]
+async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert_eq!(script.matches("const items = attention();").count(), 2);
+    for kind in ["blocked", "verify", "warning", "message", "offline"] {
+        assert!(script.contains(&format!("add(\"{kind}\", ")), "{kind}");
+    }
+    // The read marks are removed at logout with the rest of what this browser kept.
+    assert!(script.contains("key.startsWith(\"ck-attn:\")"));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));

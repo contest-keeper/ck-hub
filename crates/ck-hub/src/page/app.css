@@ -706,6 +706,21 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 /* The table scrolls inside its box; without this it widens the page on a phone. */
 #actions { grid-template-columns: minmax(0, 1fr); }
 #actions > * { min-width: 0; }
+.attn-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.attn-rows { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.attn-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto auto; align-items: center; gap: 10px 14px; }
+.attn-row > .ck-pill { justify-self: start; }
+/* The colour of a kind runs down the side; the pill names it, so colour is never the only sign. */
+.attn-row.attn-blocked, .attn-item.attn-blocked { border-left: 4px solid var(--k-danger); }
+.attn-row.attn-verify, .attn-row.attn-warning, .attn-item.attn-verify, .attn-item.attn-warning { border-left: 4px solid var(--k-warn); }
+.attn-row.attn-message, .attn-item.attn-message { border-left: 4px solid var(--k-info); }
+.attn-row.attn-offline, .attn-item.attn-offline { border-left: 4px solid var(--k-line-strong); }
+.attn-row b { font-weight: 500; }
+.attn-row.unread b { font-weight: 700; }
+.attn-text { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.attn-sub { font-size: .86em; opacity: .85; }
+#notif-menu .attn-item { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; height: auto; white-space: normal; text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--k-line); }
+@media (max-width: 700px) { .attn-row { grid-template-columns: minmax(0, 1fr) auto; } .attn-row > .attn-text { grid-column: 1 / -1; grid-row: 2; } .attn-row > button { grid-column: 1 / -1; justify-self: start; } }
 .act-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; }
 .act-tools > .input { flex: 1 1 240px; width: auto; }
 .act-tools > select.input { flex: 0 1 220px; }

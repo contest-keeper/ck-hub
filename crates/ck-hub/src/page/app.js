@@ -915,6 +915,8 @@ async function fetchRecordings(stick) {
   render();
 }
 
+const recordingUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(id) + "/view";
+
 const mediaDialog = document.getElementById("media-dialog");
 // A click on the backdrop closes a dialog; one on its padding, or a drag that starts inside it, does not.
 function closeOnBackdrop(dialog) {
@@ -947,20 +949,19 @@ function recordingPanel(stick) {
     box.appendChild(el("p", "muted", "No recordings are available."));
     return box;
   }
-  const recordingUrl = (r) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(r.id) + "/view";
   const watch = (r) => {
     if (!r.complete) return document.createTextNode("uploading " + r.chunks_received + " of " + r.chunks_total);
     const cell = el("span", "actions");
     // Opens in a pop-up on the page; the link still works in a new tab for a click with a modifier key.
-    const watchLink = link("Watch", recordingUrl(r));
+    const watchLink = link("Watch", recordingUrl(r.id));
     watchLink.addEventListener("click", (event) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
       event.preventDefault();
-      showMedia(r, recordingUrl(r));
+      showMedia(r, recordingUrl(r.id));
     });
     cell.appendChild(watchLink);
     // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
-    const save = link("Save", recordingUrl(r) + "?download=1");
+    const save = link("Save", recordingUrl(r.id) + "?download=1");
     save.removeAttribute("target");
     save.download = r.file;
     cell.appendChild(save);
@@ -977,7 +978,7 @@ function recordingPanel(stick) {
   const preview = (r) => {
     if (r.kind === "video" || !r.complete) return r.file;
     const picture = el("img", "thumb");
-    picture.src = recordingUrl(r);
+    picture.src = recordingUrl(r.id);
     picture.alt = r.file;
     picture.title = r.file;
     picture.loading = "lazy";
@@ -1052,7 +1053,6 @@ async function changeStick(stick, method, suffix, body, done) {
 }
 
 const ICON_MAIL = "M3 5h18v14H3zM3 7l9 6 9-6";
-const ICON_WARN = "M12 3 2 20h20L12 3zM12 10v4M12 17.5v.5";
 
 function icon(path) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -2776,23 +2776,7 @@ function drawSticks() {
   navCount.setAttribute("aria-label", counts.attn + " need a look");
   drawTools();
 
-  const list = document.getElementById("attn-list");
-  list.replaceChildren();
-  const problems = sticks.filter(needsLook).sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
-  list.hidden = problems.length === 0;
-  for (const stick of problems) {
-    const issue = issuesOf(stick)[0];
-    const item = el("div", "attn" + (issue.bad ? " bad" : ""));
-    item.appendChild(icon(ICON_WARN));
-    const why = el("div", "why");
-    why.appendChild(el("b", "", teamName(stick) + ": " + issue.text));
-    why.appendChild(el("span", "", issue.fix));
-    item.appendChild(why);
-    const view = act("View", "view-" + stick.stick_id, () => selectStick(stick.stick_id));
-    view.setAttribute("aria-label", "View " + teamName(stick));
-    item.appendChild(view);
-    list.appendChild(item);
-  }
+  drawAttention();
 
   const shown = sticks.filter(matches).sort((a, b) =>
     rank(a) - rank(b) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
@@ -3862,21 +3846,39 @@ function drawTools() {
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
   const events = newsRows();
-  const unread = events.filter((item) => item.unread).length;
+  const items = attention();
+  const read = readItems();
+  const unread = events.filter((item) => item.unread).length + items.filter((item) => !read.has(item.key)).length;
   const count = document.getElementById("notif-count");
   count.hidden = unread === 0;
   count.textContent = unread;
   document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
-  const issues = notices();
   const menu = document.getElementById("notif-menu");
-  // The offline time in an issue ticks, so the signature changes with it, as before.
   const clearable = isAdmin() && activity.length > 0;
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), issues, clearable, confirmingClear]);
+  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label]), clearable, confirmingClear]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
-  menu.replaceChildren(el("h2", "menu-head", "Notifications"));
-  if (!events.length && !issues.length) menu.append(el("p", "muted menu-empty", "There is nothing new."));
+  // What needs a person comes first, in colour; the record of what happened follows.
+  menu.replaceChildren(el("h2", "menu-head", "Needs attention"));
+  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
+  for (const item of items.slice(0, BELL_LIMIT)) {
+    const [, words, tone] = attentionKind(item.kind);
+    const row = el("button", "menu-item attn-item attn-" + item.kind);
+    row.type = "button";
+    row.setAttribute("role", "menuitem");
+    row.append(el("span", "pill " + tone, words), el("b", "", item.title), el("span", "attn-sub", [when(item.at), item.label].filter(Boolean).join(" · ")));
+    row.addEventListener("click", () => { closeMenus(); item.run(); });
+    menu.append(row);
+  }
+  if (items.length > BELL_LIMIT) {
+    const all = el("button", "menu-item", "See all " + items.length + " on the overview");
+    all.type = "button";
+    all.setAttribute("role", "menuitem");
+    all.addEventListener("click", () => { closeMenus(); navigate("/"); });
+    menu.append(all);
+  }
+  if (events.length) menu.append(el("h2", "menu-head", "Recent activity"));
   const add = (id, text) => {
     const row = el("button", "menu-item", text);
     row.type = "button";
@@ -3890,8 +3892,6 @@ function drawTools() {
     menu.append(row);
   };
   for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text);
-  if (issues.length) menu.append(el("h2", "menu-head", "Needs a look now"));
-  for (const item of issues) add(item.id, item.text);
   const clear = clearable ? el("button", "menu-item", confirmingClear ? "Yes, delete everything" : "Delete all activity…") : null;
   if (clear) {
     clear.type = "button";
@@ -3989,10 +3989,128 @@ function newsRows() {
   return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
-function notices() {
+// What needs a person now, worked out from the sticks as they are: the bell and the overview show the
+// same list, worst first.
+const ATTENTION = [
+  // [kind, pill, tone, filter]
+  ["blocked", "Blocked site", "off", "Blocked sites"],
+  ["verify", "Verify contestant", "warn", "Verify"],
+  ["warning", "Warning", "warn", "Warnings"],
+  ["message", "Message", "info", "Messages"],
+  ["offline", "Offline", "new", "Offline"],
+];
+const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
+let attentionShow = "all";
+const BELL_LIMIT = 30;
+const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
+
+function openStick(id) {
+  if (currentPage() !== "overview") navigate("/sticks");
+  detailTab = "overview";
+  selectStick(id);
+}
+
+function attentionOf(stick) {
+  if (isInactive(stick)) return [];
   const list = [];
-  for (const stick of sticks) for (const issue of issuesOf(stick)) list.push({ id: stick.stick_id, text: teamName(stick) + ": " + issue.text });
+  const name = teamName(stick);
+  const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
+  // `mark` says which occurrence this is, so a new one counts as unread again.
+  const add = (kind, mark, at, title, detail, label = "Open stick", run = () => openStick(stick.stick_id)) =>
+    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, title, detail, label, run });
+  const [alert, ...earlier] = stick.network_alerts || [];
+  if (alert) {
+    const picture = alert.recording_id ? "Screenshot taken" : alert.screenshot ? "Screenshot on its way" : "No screenshot";
+    const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
+    const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
+    add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
+  }
+  if (stick.account_switched) {
+    for (const judge of new Set(stick.accounts.map((a) => a.judge))) {
+      const used = stick.accounts.filter((a) => a.judge === judge);
+      if (used.length < 2) continue;
+      add("verify", judge + ":" + used.map((a) => a.handle).join(","), used.map((a) => a.first_seen).sort().pop(),
+        name + ": a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
+    }
+  }
+  // The Hub's warning about two accounts says what the "verify" item above already says.
+  const said = (warning) => stick.account_switched && /^More than one .* account was used/.test(warning);
+  for (const warning of (stick.network_flag ? [...stick.warnings, stick.network_flag] : stick.warnings).filter((w) => !said(w))) {
+    add("warning", warning, null, name + ": " + warning, fixFor(warning));
+  }
+  if (unreadMessages(stick)) {
+    add("message", stick.last_message_at, stick.last_message_at, name + " wrote to you", place,
+      "Reply", () => navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)));
+  }
+  if (isOffline(stick)) {
+    add("offline", stick.last.received_at, stick.last.received_at, name + " stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "));
+  }
   return list;
+}
+
+function attention() {
+  const rank = (item) => ATTENTION.indexOf(attentionKind(item.kind));
+  return sticks.flatMap(attentionOf).sort((a, b) => rank(a) - rank(b) || b.at - a.at);
+}
+
+// Which items were read is kept in this browser, as their keys; they hold no names of people.
+const readKey = () => "ck-attn:" + myEmail + ":" + org;
+const readFallback = new Map();
+
+function readItems() {
+  if (readFallback.has(readKey())) return readFallback.get(readKey());
+  try {
+    const kept = JSON.parse(localStorage.getItem(readKey()));
+    if (Array.isArray(kept)) return new Set(kept);
+  } catch (error) { /* storage blocked or damaged: nothing counts as read */ }
+  return new Set();
+}
+
+function markAttentionRead() {
+  const keys = attention().map((item) => item.key);
+  try {
+    localStorage.setItem(readKey(), JSON.stringify(keys));
+    readFallback.delete(readKey());
+  } catch (error) { readFallback.set(readKey(), new Set(keys)); }
+}
+
+// The list on the overview, with a filter for each kind.
+function drawAttention() {
+  const box = document.getElementById("attn-list");
+  box.hidden = !sticksLoaded;
+  box.replaceChildren();
+  const items = attention();
+  const read = readItems();
+  if (!items.some((item) => item.kind === attentionShow)) attentionShow = "all";
+  const head = el("div", "attn-head");
+  head.appendChild(el("h2", "ck-h2 grow", "Needs attention"));
+  if (items.some((item) => !read.has(item.key))) {
+    head.appendChild(act("Mark all as read", "attn-read", () => { markAttentionRead(); render("act:attn-show:" + attentionShow); }));
+  }
+  box.appendChild(head);
+  if (!items.length) { box.appendChild(el("p", "muted", "Nothing needs attention.")); return; }
+  const bar = el("div", "cmd-bar");
+  for (const [kind, , , filterName] of [["all", "", "", "All"], ...ATTENTION]) {
+    const found = kind === "all" ? items.length : items.filter((item) => item.kind === kind).length;
+    if (!found) continue;
+    const button = act(filterName + " · " + found, "attn-show:" + kind, () => { attentionShow = kind; render(); }, attentionShow === kind ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(attentionShow === kind));
+    bar.appendChild(button);
+  }
+  box.appendChild(bar);
+  const list = el("ul", "attn-rows");
+  for (const item of items.filter((i) => attentionShow === "all" || i.kind === attentionShow)) {
+    const [, words, tone] = attentionKind(item.kind);
+    const fresh = !read.has(item.key);
+    const row = list.appendChild(el("li", "card attn-row attn-" + item.kind + (fresh ? " unread" : "")));
+    const text = el("div", "attn-text");
+    text.append(el("b", "", item.title), el("span", "attn-sub", item.detail));
+    if (fresh) text.appendChild(el("span", "sr", "Unread"));
+    const open = act(item.label, "attn-open:" + item.key, item.run);
+    open.setAttribute("aria-label", item.label + ": " + item.title);
+    row.append(el("span", "pill " + tone, words), text, el("span", "attn-sub", when(item.at)), open);
+  }
+  box.appendChild(list);
 }
 
 // What changed since the list this browser saw last. With nothing seen before there is nothing to
@@ -4055,7 +4173,7 @@ function writeNews(news) {
 function forgetNews() {
   for (const key in newsUnsaved) delete newsUnsaved[key];
   try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:")) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:") || key.startsWith("ck-attn:")) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
 }
 
@@ -4100,7 +4218,7 @@ notifBtn.addEventListener("click", () => {
   closeMenus();
   notifMenu.hidden = !open;
   notifBtn.setAttribute("aria-expanded", String(open));
-  if (open) markNewsRead();
+  if (open) { markNewsRead(); markAttentionRead(); render(); }
 });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
