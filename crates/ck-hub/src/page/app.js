@@ -1286,7 +1286,7 @@ async function sendMessage(ids, state) {
   // A reply's draft outlives the reset, so it must not stay waiting. The announcement's draft was
   // reset, and its flag may already belong to a newer send.
   if (msg.era !== era) {
-    if (state !== msg) state.busy = false;
+    if (state !== msg) { state.busy = false; render(); }
     return;
   }
   state.busy = false;
