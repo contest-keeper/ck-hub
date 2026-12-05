@@ -307,6 +307,7 @@ mod tests {
                 screenshot: false,
                 recording_control: false,
                 allowed_sites_sha256: None,
+                firewall: None,
                 identity_required: None,
                 config_trust: None,
             };
@@ -366,6 +367,7 @@ mod tests {
             screenshot: true,
             recording_control: true,
             allowed_sites: false,
+            firewall: false,
         };
         assert!(all.missing(&Action::StartRecording).is_none());
     }

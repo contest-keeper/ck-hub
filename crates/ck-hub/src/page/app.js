@@ -127,7 +127,7 @@ const CK_CLASS = {
   mono: "ck-mono", sr: "ck-sr", field: "ck-field", "menu-item": "ck-menu-item", "menu-head": "ck-menu-head",
   "menu-empty": "ck-hint",
 };
-const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", new: "" };
+const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", info: "ck-pill--info", new: "" };
 function ck(className) {
   const names = className.split(" ");
   const pill = names.includes("pill");
@@ -634,7 +634,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { set_allowed_sites: "Allowed sites", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -693,6 +693,8 @@ function commandText(command) {
   const action = command.action || {};
   if (action.type === "message") return "Message: " + action.text;
   if (action.type === "set_allowed_sites") return action.sites.length ? "Allowed sites: " + action.sites.join(", ") : "Allowed sites: none";
+  if (action.type === "replace_allowed_sites") return action.sites.length ? "Firewall: only " + action.sites.join(", ") : "Firewall: every site blocked";
+  if (action.type === "reset_allowed_sites") return "Firewall: back to the profile list";
   return ACTION_NAMES[action.type] || String(action.type);
 }
 
@@ -1192,7 +1194,15 @@ function keepFocus(draw, goto) {
   const active = document.activeElement;
   const key = active && active.dataset ? active.dataset.key : null;
   const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
+  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
+    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
   draw();
+  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
+  for (const n of document.querySelectorAll("[data-scroll]")) {
+    const was = scrolled.get(n.dataset.scroll);
+    const follow = n.getAttribute("role") === "log" && (!was || was.end);
+    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
   const want = goto || key;
   if (!want) return;
@@ -1207,7 +1217,14 @@ function keepFocus(draw, goto) {
 // Messages: one thread per stick. The page learns of a new message with the list of sticks, a
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
 const threads = new Map();
-const msg = { want: null, open: null, picked: new Set(), query: "", to: "stick", text: "", busy: false, note: "", bad: false };
+// `text` is the draft of an announcement to the ticked sticks; a reply to one stick has its own, in `replies`.
+const msg = { want: null, open: null, picked: new Set(), query: "", unread: false, text: "", busy: false, note: "", bad: false, era: 0 };
+// Another organization or account starts clean, and an answer still on its way is not shown there.
+function resetMessages() {
+  Object.assign(msg, { open: null, picked: new Set(), query: "", text: "", busy: false, note: "", bad: false, era: msg.era + 1 });
+  document.getElementById("msg-status").textContent = "";
+  document.getElementById("messages").replaceChildren();
+}
 const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
 let seenFallback = {};
 
@@ -1252,16 +1269,28 @@ async function fetchThread(stick) {
   render();
 }
 
-// `state` is the draft being sent: the Messages page's, or the popup's of one stick; `open` is the
-// stick whose thread is shown, so it is loaded again.
-async function sendMessage(ids, state = msg, open = msg.open) {
+// `state` is the draft being sent: the announcement's, or the reply to one stick.
+async function sendMessage(ids, state) {
   state.busy = true;
   const sent = state.text;
+  const era = msg.era;
+  // The panel is rebuilt on every draw, so an announcement is spoken from a region that stays in the page.
+  const speak = (text) => { if (state === msg) document.getElementById("msg-status").textContent = text; };
+  // The outcome of an announcement says whom it is about: another conversation may be open by then.
+  const named = state === msg ? sticks.filter((s) => ids.includes(s.stick_id)).map(teamName) : [];
+  const about = named.length ? "To " + named.slice(0, 5).join(", ") + (named.length > 5 ? " and " + (named.length - 5) + " more" : "") + ": " : "";
+  speak("Sending the announcement…");
   render();
   let result = null;
   try {
     result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
   } catch (error) { /* the Hub could not be reached; the draft stays */ }
+  // A reply's draft outlives the reset, so it must not stay waiting. The announcement's draft was
+  // reset, and its flag may already belong to a newer send.
+  if (msg.era !== era) {
+    if (state !== msg) { state.busy = false; render(); }
+    return;
+  }
   state.busy = false;
   if (!result) {
     state.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
@@ -1273,21 +1302,25 @@ async function sendMessage(ids, state = msg, open = msg.open) {
     state.bad = skipped > 0;
     state.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
       (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
-    threads.delete(open);
+    for (const id of ids) threads.delete(id);
   } else {
     state.note = (result.data && result.data.error) || "The message could not be sent (HTTP " + result.status + ").";
     state.bad = true;
   }
+  if (about) state.note = about + state.note;
+  speak(state.note);
   render();
 }
 
 // The conversation with one stick, as the Messages page and the stick's popup show it. Showing it
 // marks it read.
-function threadLog(stick) {
+function threadLog(stick, surface) {
   const cached = threads.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
+  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
     log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
@@ -1304,34 +1337,130 @@ function threadLog(stick) {
   return log;
 }
 
-// The Messages tab of a stick's popup: its conversation and a box to reply to it.
+// A conversation and a box to reply to it: the Messages tab of a stick's popup, and the Messages page.
 // One draft per stick, so a send still on its way never touches another stick's draft.
 const replies = new Map();
-function stickMessages(stick) {
+const QUICK_REPLIES = ["We are coming to you.", "Please check the statement again.", "Received."];
+function stickMessages(stick, key = "reply", quick = false) {
   const panel = el("div", "stack");
   if (!replies.has(stick.stick_id)) replies.set(stick.stick_id, { text: "", busy: false, note: "", bad: false });
   const reply = replies.get(stick.stick_id);
-  panel.appendChild(threadLog(stick));
+  panel.appendChild(threadLog(stick, key));
   if (!isAdmin()) {
     panel.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
     return panel;
   }
-  const text = el("textarea");
+  const text = el("textarea", "input");
   text.maxLength = 500;
   text.rows = 3;
   text.value = reply.text;
-  text.dataset.key = "reply-text";
+  text.dataset.key = key + "-text";
+  text.placeholder = "Write a reply to this team…";
   text.setAttribute("aria-label", "Reply to " + teamName(stick));
   const send = el("button", "btn pri", "Send");
   send.type = "button";
-  send.dataset.key = "reply-send";
+  send.dataset.key = key + "-send";
   send.disabled = reply.busy || !reply.text.trim();
   text.addEventListener("input", () => { reply.text = text.value; send.disabled = reply.busy || !reply.text.trim(); });
-  send.addEventListener("click", () => sendMessage([stick.stick_id], reply, stick.stick_id));
+  send.addEventListener("click", () => sendMessage([stick.stick_id], reply));
+  if (quick) {
+    const bar = el("div", "cmd-bar");
+    // A ready answer fills an empty box, or is added to what is there: nothing is sent or lost.
+    QUICK_REPLIES.forEach((words, n) => bar.appendChild(act(words, key + "-quick:" + n, () => {
+      reply.text = (reply.text.trim() ? reply.text.trim() + " " + words : words).slice(0, 500);
+      render(key + "-text");
+    })));
+    panel.appendChild(bar);
+  }
   panel.appendChild(text);
   panel.appendChild(send);
   if (reply.note) panel.appendChild(el("p", reply.bad ? "bad" : "hint", reply.note));
   return panel;
+}
+
+// What the stick is recording, from its latest report; an offline stick's last word may be old.
+function recorderPill(stick) {
+  if (!stick.online || !stick.last) return el("span", "pill new", "Recording unknown");
+  const { recorder, recording_mode: mode } = stick.last;
+  if (recorder === "recording") return el("span", "pill info", mode === "snapshots" ? "Screenshots only" : "Recording video");
+  if (recorder === "off") return el("span", "pill new", "Not recording");
+  return el("span", "pill warn", "Recorder " + recorder);
+}
+
+const machineOf = (stick) => (stick.machine_number ? "Machine " + stick.machine_number : "");
+
+// One stick in the list of conversations.
+function messageRow(stick, ticked) {
+  const row = el("div", "msg-row" + (ticked ? " ticked" : ""));
+  if (isAdmin()) {
+    const pick = el("input");
+    pick.type = "checkbox";
+    pick.checked = ticked;
+    pick.dataset.key = "msg-check:" + stick.stick_id;
+    pick.setAttribute("aria-label", "Select " + teamName(stick));
+    pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(stick.stick_id); else msg.picked.delete(stick.stick_id); msg.note = ""; render(); });
+    row.appendChild(pick);
+  }
+  const open = el("button", "msg-pick");
+  open.type = "button";
+  open.dataset.key = "msg-open:" + stick.stick_id;
+  if (stick.stick_id === msg.open && !msg.picked.size) open.setAttribute("aria-current", "true");
+  const top = el("span", "msg-line");
+  top.appendChild(el("b", "", teamName(stick)));
+  if (unreadMessages(stick)) top.appendChild(el("span", "pill info", "New message"));
+  open.appendChild(top);
+  open.appendChild(el("span", "msg-meta", [stick.reported_person, stick.site, machineOf(stick)].filter(Boolean).join(" · ")));
+  if (stick.last_message_at) open.appendChild(el("span", "msg-meta", "Wrote " + new Date(stick.last_message_at).toLocaleString([], DAY_FORMAT)));
+  open.addEventListener("click", () => {
+    // Opening one conversation ends an announcement, so what is typed next goes only where it shows.
+    msg.open = stick.stick_id; msg.picked.clear(); msg.note = "";
+    // The address names the thread, so it can be shared or reloaded.
+    history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(stick.stick_id));
+    render("msg-open:" + stick.stick_id);
+  });
+  row.appendChild(open);
+  return row;
+}
+
+// One message for every ticked stick.
+function announcement(targets) {
+  const box = el("div", "stack");
+  const head = el("div", "msg-announce");
+  head.appendChild(el("h2", "ck-h2", targets.length === 1 ? "Message to " + teamName(targets[0]) : "Announcement to " + targets.length + " sticks"));
+  head.appendChild(el("p", "", "Each team gets it in its own conversation. Replies come back one by one."));
+  box.appendChild(head);
+  const chips = el("div", "msg-chips");
+  for (const stick of targets) {
+    const chip = el("span", "ck-chip", teamName(stick) + (stick.machine_number ? " · " + stick.machine_number : ""));
+    const drop = el("button", "msg-drop", "×");
+    drop.type = "button";
+    drop.dataset.key = "msg-drop:" + stick.stick_id;
+    drop.setAttribute("aria-label", "Remove " + teamName(stick));
+    drop.addEventListener("click", () => { msg.picked.delete(stick.stick_id); msg.note = ""; render(msg.picked.size ? "msg-text" : "msg-all"); });
+    chip.appendChild(drop);
+    chips.appendChild(chip);
+  }
+  box.appendChild(chips);
+  const text = el("textarea", "input");
+  text.maxLength = 500;
+  text.rows = 5;
+  text.value = msg.text;
+  text.dataset.key = "msg-text";
+  text.placeholder = "Write the announcement…";
+  text.setAttribute("aria-label", "Announcement");
+  const send = el("button", "btn pri", "Send to " + targets.length + (targets.length === 1 ? " stick" : " sticks"));
+  send.type = "button";
+  send.dataset.key = "msg-send";
+  send.disabled = msg.busy || !msg.text.trim();
+  text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim(); });
+  // The ticked sticks and nothing else, read when the button is pressed.
+  send.addEventListener("click", () => sendMessage([...msg.picked], msg));
+  box.appendChild(text);
+  const bar = el("div", "cmd-bar");
+  bar.append(send, act("Cancel", "msg-cancel", () => { msg.picked.clear(); msg.note = ""; render("msg-all"); }));
+  box.appendChild(bar);
+  if (msg.note) box.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
+  return box;
 }
 
 function drawMessages() {
@@ -1346,107 +1475,84 @@ function drawMessages() {
   box.replaceChildren();
   // A link to /messages?stick=<id> opens that thread once the sticks are known.
   if (msg.want && sticksLoaded) {
-    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.note = ""; msg.to = "stick"; }
+    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.picked.clear(); msg.note = ""; }
     msg.want = null;
   }
+  // A stick that was archived or belongs to another organization is no longer a recipient.
+  if (sticksLoaded) for (const id of [...msg.picked]) if (!active.some((s) => s.stick_id === id)) msg.picked.delete(id);
   const stick = active.find((s) => s.stick_id === msg.open) || null;
   if (!stick && !msg.want) msg.open = null;
 
-  const side = el("div", "msg-side");
+  const side = el("div", "card msg-side");
+  if (isAdmin()) {
+    side.appendChild(act("Announce to everyone", "msg-everyone", () => {
+      for (const s of active) msg.picked.add(s.stick_id);
+      msg.note = "";
+      render("msg-text");
+    }, "btn pri"));
+  }
   const search = el("input", "input");
   search.type = "search";
   search.value = msg.query;
   search.dataset.key = "msg-search";
   search.setAttribute("aria-label", "Search sticks");
-  search.placeholder = "Search";
+  search.placeholder = "Search team, person or machine";
   search.addEventListener("input", () => { msg.query = search.value; render(); });
   side.appendChild(search);
+  const filters = el("div", "cmd-bar");
+  for (const [only, label] of [[false, "All"], [true, "Unread · " + unread]]) {
+    const button = act(label, "msg-filter:" + only, () => { msg.unread = only; render(); }, msg.unread === only ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(msg.unread === only));
+    filters.appendChild(button);
+  }
+  side.appendChild(filters);
   const query = msg.query.trim().toLowerCase();
-  const shown = active.filter((s) => !query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query))
-    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  // Unread first, then whoever wrote last.
+  const wrote = (s) => Date.parse(s.last_message_at) || 0;
+  const shown = active.filter((s) => (!msg.unread || unreadMessages(s) || s.stick_id === msg.open) &&
+    (!query || [teamName(s), s.reported_person, s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query)))
+    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || wrote(b) - wrote(a) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
   if (isAdmin()) {
-    const all = el("label", "check", " Select all");
+    const all = el("label", "check", " Select all shown");
     const check = el("input");
     check.type = "checkbox";
     check.checked = shown.length > 0 && shown.every((s) => msg.picked.has(s.stick_id));
     check.dataset.key = "msg-all";
     check.addEventListener("change", () => {
       for (const s of shown) if (check.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id);
+      msg.note = "";
       render();
     });
     all.prepend(check);
     side.appendChild(all);
   }
   const list = el("div", "msg-list");
-  for (const s of shown) {
-    const row = el("div", "msg-row");
-    if (isAdmin()) {
-      const pick = el("input");
-      pick.type = "checkbox";
-      pick.checked = msg.picked.has(s.stick_id);
-      pick.dataset.key = "msg-check:" + s.stick_id;
-      pick.setAttribute("aria-label", "Select " + teamName(s));
-      pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id); render(); });
-      row.appendChild(pick);
-    }
-    const open = el("button", "msg-pick", withPerson(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
-    open.type = "button";
-    open.dataset.key = "msg-open:" + s.stick_id;
-    if (s.stick_id === msg.open) open.setAttribute("aria-current", "true");
-    open.addEventListener("click", () => {
-      msg.open = s.stick_id; msg.note = ""; msg.to = "stick";
-      // The address names the thread, so it can be shared or reloaded.
-      history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(s.stick_id));
-      render();
-    });
-    row.appendChild(open);
-    if (unreadMessages(s)) {
-      const dot = el("span", "msg-unread");
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", "Unread");
-      row.appendChild(dot);
-    }
-    list.appendChild(row);
-  }
-  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  list.dataset.scroll = "msg-list";
+  for (const s of shown) list.appendChild(messageRow(s, msg.picked.has(s.stick_id)));
+  if (!shown.length) list.appendChild(el("p", "muted", !sticksLoaded ? "Loading…" : msg.unread ? "Nothing unread." : "No sticks."));
   side.appendChild(list);
+  if (isAdmin()) side.appendChild(el("p", "hint", "Tick teams to write them all one message."));
   box.appendChild(side);
 
-  const main = el("div", "msg-main");
-  if (stick) {
-    main.appendChild(el("h2", "", teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "")));
-    main.appendChild(threadLog(stick));
+  const main = el("div", "card msg-main");
+  const targets = active.filter((s) => msg.picked.has(s.stick_id));
+  // An announcement left while on its way still says how it went: some sticks may not have got it.
+  if (!targets.length && (msg.busy || msg.note)) {
+    main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.busy ? "Sending the announcement…" : msg.note));
+  }
+  if (targets.length) {
+    main.appendChild(announcement(targets));
+  } else if (stick) {
+    const head = el("div", "msg-head");
+    const who = el("div", "grow");
+    who.appendChild(el("h2", "ck-h2", teamName(stick)));
+    const person = stick.reported_person || stick.current_user;
+    who.appendChild(el("span", "msg-meta", [stick.site, machineOf(stick), person ? "signed in as " + person : ""].filter(Boolean).join(" · ")));
+    head.append(who, statusPill(stick), recorderPill(stick), act("Open stick", "msg-stick", () => { navigate("/sticks"); selectStick(stick.stick_id); }));
+    main.append(head, stickMessages(stick, "msg-reply", true));
   } else {
     main.appendChild(el("p", "muted", "Please select a stick to read its messages."));
-  }
-  if (isAdmin()) {
-    const to = el("select", "input");
-    to.dataset.key = "msg-to";
-    to.setAttribute("aria-label", "Send to");
-    const choices = [["selected", "Selected sticks (" + msg.picked.size + ")"], ["all", "All sticks (" + active.length + ")"]];
-    if (stick) choices.unshift(["stick", teamName(stick)]);
-    if (!choices.some(([id]) => id === msg.to)) msg.to = choices[0][0];
-    for (const [id, label] of choices) to.appendChild(new Option(label, id, false, id === msg.to));
-    to.addEventListener("change", () => { msg.to = to.value; render(); });
-    const text = el("textarea");
-    text.maxLength = 500;
-    text.rows = 3;
-    text.value = msg.text;
-    text.dataset.key = "msg-text";
-    text.setAttribute("aria-label", "Message");
-    const ids = () => (msg.to === "stick" ? [msg.open] : msg.to === "all" ? active.map((s) => s.stick_id) : active.filter((s) => msg.picked.has(s.stick_id)).map((s) => s.stick_id));
-    const send = el("button", "btn pri", "Send");
-    send.type = "button";
-    send.dataset.key = "msg-send";
-    send.disabled = msg.busy || !msg.text.trim() || ids().length === 0;
-    text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim() || ids().length === 0; });
-    send.addEventListener("click", () => sendMessage(ids()));
-    main.appendChild(to);
-    main.appendChild(text);
-    main.appendChild(send);
-    if (msg.note) main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
-  } else {
-    main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
+    if (!isAdmin()) main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
   }
   box.appendChild(main);
 }
@@ -1469,6 +1575,7 @@ const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
 function resetBatch() {
+  resetMessages();
   clearTimeout(batch.timer);
   Object.assign(batch, emptyBatch());
   // The rows drawn from it too: the view may be shown again before anything redraws it.
@@ -1732,14 +1839,20 @@ function saveContest(name, change) {
   return contestSaves;
 }
 
-// Extra allowed sites: a list per contest and per stick, kept by the Hub, which sends each stick both
-// together. `siteLists` holds what was set; a stick's `allowed_sites` is what it should have.
-let siteLists = { contests: {}, sticks: {} };
-const siteErrors = new Map();
+// The firewall: the whole allowlist of a contest or a stick, edited as text. `siteLists` holds what
+// was saved; a stick's `firewall` is what it should have and what it reports. The older added lists
+// (`contests`, `sticks`) are all a stick with an older image can take; a reset drops them.
+const noSites = () => ({ contests: {}, sticks: {}, contest_firewalls: {}, stick_firewalls: {} });
+let siteLists = noSites();
+// The editors that are open, by organization and target. A redraw keeps what is being typed.
+const editors = new Map();
+// The contests and sticks with a save on its way. A second one, from either text box, could arrive
+// first and be overwritten by it, so nothing of that target is saved, opened or closed meanwhile.
+const savingWalls = new Set();
 // A contest may be named "constructor": only what the map itself holds counts.
-const ownSites = (map, key) => (Object.hasOwn(map, key) ? map[key] : []);
+const ownSites = (map, key) => (map && Object.hasOwn(map, key) ? map[key] : null);
 const sitesUrl = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/allowed-sites";
-const SITE_STATES = { applied: ["Sites applied", "on"], pending: ["Sites pending", "new"], unsupported: ["Sites not supported", "off"] };
+const WALL_STATES = { applied: ["applied", "on"], pending: ["waiting for next report", "warn"], unsupported: ["needs a newer image", "new"] };
 
 async function loadSites() {
   const asked = org;
@@ -1753,77 +1866,261 @@ async function loadSites() {
   }
 }
 
-// `asked` is the organization the change was made in: another one may have been selected since.
-async function changeSites(asked, key, change) {
-  if (asked !== org) {
-    notice("The sites were not changed because another organization was selected.", false);
-    return;
-  }
-  try {
-    const result = await call("POST", sitesUrl(), change);
-    if (result.ok) siteErrors.delete(key);
-    else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
-  } catch (error) {
-    siteErrors.set(key, "The Hub could not be reached, so the change may not have been saved.");
-  }
-  await refresh();
+const siteLines = (text) => [...new Set(text.split("\n").map((line) => line.trim().toLowerCase()).filter(Boolean))];
+
+// The sites of the default profile of a contest, or null when there is none to read.
+async function profileSites(contest) {
+  if (!contest) return null;
+  const response = await fetch(sitesUrl() + "?profile_of=" + encodeURIComponent(contest), { cache: "no-store" });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return (await response.json()).profile;
 }
 
-// The list of one contest or stick (`target` is {contest} or {stick}), editable by an admin.
-function sitesEditor(target, sites) {
+// The list an editor starts from, and in words where it came from. A guess is never passed off as
+// what a stick really allows.
+async function fromProfile(contest, added) {
+  const profile = await profileSites(contest);
+  if (!profile || !profile.sites.length) {
+    return { list: added, from: "The Hub does not know what is allowed now: no stick has reported its list" + (added.length ? ". Shown: only the sites added earlier." : ".") + " What you save replaces the whole list." };
+  }
+  return { list: [...new Set([...profile.sites, ...added])], from: "From the profile \"" + profile.name + "\", the default of the contest. No stick has reported its own list, so this may differ from what is allowed now." };
+}
+
+async function stickStart(stick) {
+  const wall = stick.firewall;
+  if (wall.saved && wall.saved_for === "stick") return { list: wall.saved, from: "This stick's own list, saved here." };
+  if (wall.saved) return { list: wall.saved, from: "The list of the contest, saved here. Saving gives this stick its own list." };
+  if (wall.reported) return { list: wall.reported, from: "What this stick reports it allows now.", cannot: wall.cannot_keep };
+  return fromProfile(stick.contest, stick.allowed_sites);
+}
+
+async function contestStart(name, members) {
+  const saved = ownSites(siteLists.contest_firewalls, name);
+  if (saved) return { list: saved, from: "The list of this contest, saved here." };
+  const reporting = members.filter((s) => s.firewall.reported && s.firewall.saved_for !== "stick");
+  const groups = new Map();
+  for (const s of reporting) {
+    const same = JSON.stringify(s.firewall.reported);
+    groups.set(same, [...(groups.get(same) || []), s]);
+  }
+  const most = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  if (!most) return fromProfile(name, ownSites(siteLists.contests, name) || []);
+  const from = groups.size === 1
+    ? "What " + most.length + (most.length === 1 ? " stick reports it allows now." : " sticks report they allow now.")
+    : "The sticks report different lists. Shown: the one " + most.length + " of " + reporting.length + " report. Saving gives all of them the same list.";
+  return { list: most[0].firewall.reported, from, cannot: most[0].firewall.cannot_keep };
+}
+
+function sitePills(list, none) {
+  const box = el("ul", "chiplist");
+  for (const site of list) box.appendChild(el("li", "", site));
+  if (!list.length) box.appendChild(el("li", "", none));
+  return box;
+}
+
+async function openEditor(key, start) {
+  const editor = { loading: true };
+  editors.set(key, editor);
+  render();
+  try {
+    const found = await start();
+    Object.assign(editor, found, { loading: false, text: found.list.join("\n") });
+  } catch (error) {
+    Object.assign(editor, { loading: false, failed: "The list could not be loaded." });
+  }
+  if (editors.get(key) === editor) render("wall-text:" + key);
+}
+
+// `asked` is the organization the editor was drawn for: another one may have been selected since.
+async function saveWall(asked, key, lock, change) {
+  const editor = editors.get(key);
+  if (asked !== org) {
+    notice("The firewall was not changed because another organization was selected.", false);
+    return;
+  }
+  if (savingWalls.has(lock)) return;
+  savingWalls.add(lock);
+  const sent = editor.text;
+  try {
+    const result = await call("POST", sitesUrl(), change);
+    // Only the editor that saved is closed, and not over what was typed since.
+    if (result.ok && editors.get(key) === editor && editor.text === sent) editors.delete(key);
+    else if (result.ok) Object.assign(editor, { list: siteLines(sent), error: null });
+    // A reset also drops the added sites, so the other text box of this target would save from a stale baseline: it reloads.
+    if (result.ok && change.reset) for (const other of [lock, "added:" + lock]) if (other !== key) editors.delete(other);
+    else editor.error = (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").";
+  } catch (error) {
+    editor.error = "The Hub could not be reached, so the change may not have been saved.";
+  }
+  savingWalls.delete(lock);
+  await refresh();
+  // A redraw leaves alone a text box in use, so its buttons are switched back on here.
+  for (const open of editors.values()) if (open.draw) open.draw();
+}
+
+function wallButton(label, key, className, onClick) {
+  const button = el("button", className, label);
+  button.type = "button";
+  button.dataset.key = key;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+// The two lists a text box edits: everything a stick can open, and for an older image the sites on
+// top of what it already allows, which is all it can take.
+const WHOLE_LIST = {
+  id: "", open: "Edit firewall", title: "Everything that can be opened", label: "Allowed sites, one per line",
+  help: "One site per line. *.example.com includes subdomains. Add, change or delete any line.",
+  change: (now) => ({ set: now }),
+};
+const ADDED_LIST = {
+  id: "added:", open: "Edit added sites", title: "Sites added for older images", label: "Added sites, one per line",
+  help: "One site per line. They are allowed on top of the stick's own list. Deleting a line takes an added site away.",
+  change: (now, before) => ({ add: now.filter((s) => !before.includes(s)), remove: before.filter((s) => !now.includes(s)) }),
+};
+
+// `target` is {contest} or {stick}; `count` the sticks a save reaches; `canReset` whether there is
+// something saved to take away; `start` gives the list to edit.
+function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
   const asked = org;
-  const key = asked + ":" + JSON.stringify(target);
+  const lock = asked + ":" + JSON.stringify(target);
+  const key = kind.id + lock;
   const box = el("div", "stack");
-  const list = el("ul", "chiplist");
-  for (const site of sites) {
-    const item = el("li", "", site);
-    if (isAdmin()) {
-      const drop = el("button", "btn sm", "Remove");
-      drop.type = "button";
-      drop.dataset.key = "site-drop:" + key + site;
-      drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => void changeSites(asked, key, { ...target, remove: [site] }));
-      item.appendChild(drop);
-    }
-    list.appendChild(item);
-  }
-  if (!sites.length) list.appendChild(el("li", "", "None"));
-  box.appendChild(list);
-  if (isAdmin()) {
-    const add = el("button", "btn sm", "Add a site");
-    add.type = "button";
-    add.dataset.key = "site-add:" + key;
-    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(asked, key, { ...target, add: [name] }), true));
+  const editor = editors.get(key);
+  if (!isAdmin()) return box;
+  if (!editor) {
     const row = el("div", "row");
-    row.appendChild(add);
+    const opener = wallButton(kind.open, "wall-open:" + key, "btn sm", () => void openEditor(key, start));
+    opener.disabled = savingWalls.has(lock);
+    row.appendChild(opener);
     box.appendChild(row);
+    return box;
   }
-  if (siteErrors.has(key)) {
-    const error = el("p", "hint", siteErrors.get(key));
+  const close = () => { editors.delete(key); render("wall-open:" + key); };
+  if (editor.loading || editor.failed) {
+    box.appendChild(el("p", "muted", editor.failed || "Loading the list…"));
+    box.appendChild(wallButton("Cancel", "wall-cancel:" + key, "btn sm", close));
+    return box;
+  }
+  box.appendChild(el("b", "", kind.title));
+  box.appendChild(el("p", "muted", kind.help));
+  box.appendChild(el("p", "hint", editor.from));
+  const text = el("textarea", "input sitesbox");
+  text.value = editor.text;
+  text.spellcheck = false;
+  text.dataset.key = "wall-text:" + key;
+  text.setAttribute("aria-label", kind.label);
+  const changes = el("div", "stack");
+  changes.setAttribute("aria-live", "polite");
+  const save = wallButton("", "wall-save:" + key, "btn sm pri", () => {
+    const set = siteLines(editor.text);
+    // An empty list is a real choice, so it is asked for twice rather than refused.
+    if (kind === WHOLE_LIST && !set.length && !editor.sure) { editor.sure = true; draw(); return; }
+    save.disabled = true;
+    void saveWall(asked, key, lock, { ...target, ...kind.change(set, editor.list) });
+  });
+  const reset = canReset ? wallButton("Reset to the profile list", "wall-reset:" + key, "btn sm", () => void saveWall(asked, key, lock, { ...target, reset: true })) : null;
+  const cancel = wallButton("Cancel", "wall-cancel:" + key, "btn sm", close);
+  const draw = () => {
+    cancel.disabled = savingWalls.has(lock);
+    if (reset) reset.disabled = cancel.disabled;
+    const now = siteLines(editor.text);
+    // Grows with the list, so a redraw never moves a scroll position inside it.
+    text.rows = Math.max(10, editor.text.split("\n").length + 1);
+    const added = now.filter((site) => !editor.list.includes(site));
+    const removed = editor.list.filter((site) => !now.includes(site));
+    const counts = el("div", "row");
+    counts.append(el("span", "pill on", "+" + added.length + " added"), el("span", "pill off", removed.length + " removed"));
+    changes.replaceChildren(counts);
+    for (const [word, tone, sites] of [["added", "on", added], ["removed", "off", removed]]) {
+      for (const site of sites) {
+        const line = el("div", "row");
+        line.append(el("span", "pill " + tone, word), el("span", "", site));
+        changes.appendChild(line);
+      }
+    }
+    const cannot = (editor.cannot || []).filter((site) => now.includes(site));
+    if (cannot.length) changes.appendChild(el("p", "hint", "These lines are in the stick's own list but cannot be saved here, so delete them before saving: " + cannot.join(", ") + ". Reset keeps them."));
+    const blocks = kind === WHOLE_LIST && !now.length;
+    if (blocks) changes.appendChild(el("p", "hint", "The list is empty: every site will be blocked."));
+    const sticksText = count + (count === 1 ? " stick" : " sticks");
+    save.textContent = blocks && editor.sure ? "Yes, block every site" : "Save for " + sticksText;
+    save.disabled = cancel.disabled;
+  };
+  text.addEventListener("input", () => { editor.text = text.value; editor.sure = false; draw(); });
+  const buttons = el("div", "row");
+  if (reset) buttons.appendChild(reset);
+  buttons.append(cancel, save);
+  editor.draw = draw;
+  draw();
+  box.append(text, changes, buttons);
+  if (editor.error) {
+    const error = el("p", "hint", editor.error);
     error.setAttribute("role", "alert");
     box.appendChild(error);
   }
   return box;
 }
 
-// Whether the stick has the list it should. Nothing to say when there is no list and nothing to undo.
+// Whether the stick has the saved list. Nothing to say when nothing was saved and its image can take one.
 function sitesPill(stick) {
-  if (!stick.sites_state || (!stick.allowed_sites.length && stick.sites_state !== "pending")) return null;
-  const [text, tone] = SITE_STATES[stick.sites_state];
-  return el("span", "pill " + tone, text);
+  const known = WALL_STATES[stick.firewall.state];
+  return known ? el("span", "pill " + known[1], "Firewall " + known[0]) : null;
 }
 
 function stickSites(stick) {
   const box = el("div", "stack");
+  const wall = stick.firewall;
   const head = el("div", "row");
-  head.appendChild(el("h3", "", "Firewall: extra allowed sites"));
+  head.appendChild(el("h3", "", "Firewall: everything this stick can open"));
   const pill = sitesPill(stick);
   if (pill) head.appendChild(pill);
   box.appendChild(head);
-  box.appendChild(el("p", "muted", stick.allowed_sites.length ? "This stick should allow: " + stick.allowed_sites.join(", ") : "No extra sites for this stick or its contest."));
-  if (stick.allowed_sites.length && stick.sites_state === "unsupported") box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take the list. Create the stick again with a newer image."));
-  box.appendChild(el("p", "muted", "Only for this stick:"));
-  box.appendChild(sitesEditor({ stick: stick.stick_id }, ownSites(siteLists.sticks, stick.stick_id)));
+  if (wall.saved) {
+    box.appendChild(el("p", "muted", wall.saved_for === "stick" ? "This stick's own list. It ignores the list of the contest until you reset it." : "The list of the contest \"" + stick.contest + "\"."));
+    box.appendChild(sitePills(wall.saved, "Nothing: every site is blocked"));
+  } else if (wall.reported) {
+    box.appendChild(el("p", "muted", "What this stick reports it allows now."));
+    box.appendChild(sitePills(wall.reported, "Nothing: every site is blocked"));
+  } else {
+    box.appendChild(el("p", "muted", "This stick has not reported its list."));
+  }
+  if (wall.state === "unsupported") {
+    box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take a whole list, so a saved list does not reach it. Until it is created again with a newer image, it only takes added sites."));
+    if (stick.allowed_sites.length) box.appendChild(el("p", "hint", "Added now, on top of its own list: " + stick.allowed_sites.join(", ")));
+    const added = ownSites(siteLists.sticks, stick.stick_id) || [];
+    box.appendChild(wallEditor({ stick: stick.stick_id }, 1, false, async () => ({ list: added, from: "The sites added for this stick." }), ADDED_LIST));
+  }
+  const canReset = !!(ownSites(siteLists.stick_firewalls, stick.stick_id) || ownSites(siteLists.sticks, stick.stick_id));
+  if (canReset && ownSites(siteLists.contest_firewalls, stick.contest)) box.appendChild(el("p", "muted", "After a reset this stick follows the list of the contest."));
+  box.appendChild(wallEditor({ stick: stick.stick_id }, 1, canReset, () => stickStart(stick)));
+  return box;
+}
+
+function contestSites(name, members) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Firewall for every stick of the contest"));
+  const live = members.filter((s) => !isInactive(s));
+  const follow = live.filter((s) => s.firewall.saved_for !== "stick");
+  const counts = el("div", "row");
+  for (const [state, [words, tone]] of Object.entries(WALL_STATES)) {
+    const n = follow.filter((s) => s.firewall.state === state).length;
+    if (n) counts.appendChild(el("span", "pill " + tone, n + " " + words));
+  }
+  if (counts.childElementCount) box.appendChild(counts);
+  const saved = ownSites(siteLists.contest_firewalls, name);
+  if (saved) box.appendChild(sitePills(saved, "Nothing: every site is blocked"));
+  else box.appendChild(el("p", "muted", "No list saved: each stick keeps the list of its profile."));
+  const own = live.length - follow.length;
+  if (own) box.appendChild(el("p", "muted", own + (own === 1 ? " stick has its own list" : " sticks have their own lists") + " and ignores this one until reset."));
+  const canReset = !!(saved || ownSites(siteLists.contests, name));
+  box.appendChild(wallEditor({ contest: name }, follow.length, canReset, () => contestStart(name, live)));
+  const older = live.filter((s) => s.firewall.state === "unsupported").length;
+  if (older) {
+    const added = ownSites(siteLists.contests, name) || [];
+    box.appendChild(el("p", "hint", older + (older === 1 ? " stick runs an older image, which only takes" : " sticks run an older image, which only takes") + " added sites." + (added.length ? " Added now: " + added.join(", ") : "")));
+    box.appendChild(wallEditor({ contest: name }, live.length, false, async () => ({ list: added, from: "The sites added for this contest." }), ADDED_LIST));
+  }
   return box;
 }
 
@@ -1870,70 +2167,20 @@ function siteName(text) {
   return host.slice(start, end);
 }
 
-// The allowed sites as a list with a remove button on each and an Add button that opens a pop-up.
-// `sites` is changed in place.
+// The sites of a profile as text, one per line. `read` gives the list to keep.
 function siteList(sites) {
   const box = el("div", "stack");
-  const list = el("ul", "chiplist");
-  const draw = () => {
-    list.replaceChildren(...sites.map((site, i) => {
-      const li = el("li", "", site);
-      const drop = el("button", "btn sm", "Remove");
-      drop.type = "button";
-      drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => { sites.splice(i, 1); draw(); });
-      li.appendChild(drop);
-      return li;
-    }));
-    if (!sites.length) list.appendChild(el("li", "", "No sites have been added, so all sites are blocked."));
-  };
-  const add = el("button", "btn sm", "Add a site");
-  add.type = "button";
-  add.addEventListener("click", () => openSiteDialog((name) => { if (!sites.includes(name)) sites.push(name); draw(); }));
-  draw();
-  box.append(list, add);
-  return box;
+  const text = el("textarea", "input sitesbox");
+  text.value = sites.join("\n");
+  text.rows = Math.max(6, sites.length + 1);
+  text.spellcheck = false;
+  text.setAttribute("aria-label", "Allowed sites, one per line");
+  box.append(text, el("p", "muted", "One site per line, such as example.com; each includes its subdomains. With no lines, a stick keeps the list its image came with."));
+  // A line left as it was is kept as it was; a typed address is cut down to its site name.
+  const read = () => [...new Set(text.value.split("\n").map((line) => line.trim()).filter(Boolean)
+    .map((line) => (sites.includes(line) ? line : siteName(line.replace(/^\*\./, "")) || line)))];
+  return { box, text, read };
 }
-
-const siteDialog = document.getElementById("site-dialog");
-let siteDone = null;
-let siteReturn = null;
-let siteExact = false;
-// `exact` keeps the entry as typed, for the Hub to check: an extra allowed site may be "*.example.com",
-// and "www.example.com" and "example.com" are two different entries there.
-function openSiteDialog(done, exact = false) {
-  siteDone = done;
-  siteExact = exact;
-  document.getElementById("site-line").hidden = exact;
-  document.getElementById("site-exact-line").hidden = !exact;
-  document.getElementById("site-info").hidden = exact;
-  siteReturn = document.activeElement;
-  document.getElementById("site-help").hidden = true;
-  document.getElementById("site-info").setAttribute("aria-expanded", "false");
-  document.getElementById("site-input").value = "";
-  document.getElementById("site-msg").textContent = "";
-  siteDialog.showModal();
-  document.getElementById("site-input").focus();
-}
-document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
-closeOnBackdrop(siteDialog);
-siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
-document.getElementById("site-info").addEventListener("click", (event) => {
-  const help = document.getElementById("site-help");
-  help.hidden = !help.hidden;
-  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
-});
-document.getElementById("site-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const typed = document.getElementById("site-input").value;
-  const name = siteExact ? typed.trim().toLowerCase() : siteName(typed);
-  if (!siteExact && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
-    document.getElementById("site-msg").textContent = "This does not appear to be a valid site name. Please use a format such as example.com.";
-    return;
-  }
-  siteDone(name);
-  siteDialog.close();
-});
 
 function choice(values, current) {
   const select = el("select", "input");
@@ -1957,8 +2204,7 @@ function profileForm(profile) {
   const round = el("input", "input"); round.value = contest.contest_id || "";
   const team = el("input", "input"); team.value = settings.team || "";
   const site = el("input", "input"); site.value = settings.site || "";
-  const sites = [...(settings.allowed_domains || [])];
-  const domains = siteList(sites);
+  const domains = siteList(settings.allowed_domains || []);
   const mode = choice(RECORDING_CHOICES, recording.mode || "off");
   const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
@@ -1967,7 +2213,7 @@ function profileForm(profile) {
     profileField("Profile name", name), profileField("Contest name", contestName),
     ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
     profileField("Team", team), profileField("Site", site),
-    profileField("Allowed sites", domains), profileField("Screen recording", mode),
+    profileField("Allowed sites", domains.box), profileField("Screen recording", mode),
     profileField("Wi-Fi network name", ssid),
   );
   const blocked = el("label", "check");
@@ -1991,7 +2237,7 @@ function profileForm(profile) {
     }
     settings.team = team.value.trim();
     settings.site = site.value.trim();
-    settings.allowed_domains = sites;
+    settings.allowed_domains = domains.read();
     recording.mode = mode.value;
     settings.block_bluetooth = bluetooth.checked;
     if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
@@ -2209,8 +2455,7 @@ function contestCard(contest) {
   } else {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
-  card.appendChild(el("h4", "", "Extra allowed sites for every stick of the contest"));
-  card.appendChild(sitesEditor({ contest: contest.name }, ownSites(siteLists.contests, contest.name)));
+  card.appendChild(contestSites(contest.name, members));
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
@@ -2308,7 +2553,7 @@ function drawContests() {
   const box = document.getElementById("contests");
   // A redraw every few seconds must not throw away what the admin is typing.
   const active = document.activeElement;
-  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
+  if (box.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
   box.replaceChildren(...contests.map(contestCard));
   document.getElementById("contest-form").hidden = !isAdmin();
   document.getElementById("contests-empty").hidden = contests.length > 0 || isAdmin();
@@ -3062,7 +3307,6 @@ async function refresh() {
       sessionEnds += 1;
       autoAccepted.clear();
       // The unsent draft and the chosen sticks are not for the next account to see.
-      Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
       replies.clear();
       threads.clear();
       resetBatch();
@@ -3075,8 +3319,8 @@ async function refresh() {
       sticksLoaded = false;
       activity = [];
       contests = [];
-      siteLists = { contests: {}, sticks: {} };
-      siteErrors.clear();
+      siteLists = noSites();
+      editors.clear();
       profiles = [];
       contestsLoaded = false;
       drawTools();
@@ -3232,7 +3476,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   activity = [];
   confirmingClear = false;
   contests = [];
-  siteLists = { contests: {}, sticks: {} };
+  siteLists = noSites();
   profiles = [];
   editingProfile = null;
   contestsLoaded = false;

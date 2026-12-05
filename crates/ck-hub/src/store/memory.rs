@@ -1068,7 +1068,9 @@ impl Store for MemoryStore {
         self.site_lists
             .lock()
             .expect("sites lock")
-            .remove(&(organization.to_owned(), SiteScope::Stick(id.to_string())));
+            .retain(|(owner, scope), _| {
+                owner != organization || scope.stick() != Some(id.as_str())
+            });
         codes.retain(|_, kept| {
             !(kept.organization == organization
                 && kept.code.stick_id.as_ref() == Some(id)
@@ -1379,22 +1381,25 @@ impl Store for MemoryStore {
         &self,
         organization: &str,
         scope: &SiteScope,
-        sites: &[String],
+        sites: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let key = (organization.to_owned(), scope.clone());
         let mut lists = self.site_lists.lock().expect("sites lock");
-        if sites.is_empty() {
-            lists.remove(&key);
-        } else {
-            lists.insert(key, sites.to_vec());
-        }
+        match sites {
+            Some(sites) => lists.insert(key, sites.to_vec()),
+            None => lists.remove(&key),
+        };
         Ok(())
     }
 
-    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError> {
+    fn site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+    ) -> Result<Option<Vec<String>>, StoreError> {
         let lists = self.site_lists.lock().expect("sites lock");
         let key = (organization.to_owned(), scope.clone());
-        Ok(lists.get(&key).cloned().unwrap_or_default())
+        Ok(lists.get(&key).cloned())
     }
 
     fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError> {

@@ -22,6 +22,8 @@ fn doc_id(scope: &SiteScope) -> String {
     let (kind, name) = match scope {
         SiteScope::Contest(name) => ("contest", name),
         SiteScope::Stick(id) => ("stick", id),
+        SiteScope::ContestFirewall(name) => ("contest-firewall", name),
+        SiteScope::StickFirewall(id) => ("stick-firewall", id),
     };
     format!(
         "sites:{}",
@@ -34,20 +36,23 @@ impl CosmosStore {
         &self,
         organization: &str,
         scope: &SiteScope,
-        sites: &[String],
+        sites: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let id = doc_id(scope);
-        if sites.is_empty() {
+        let Some(sites) = sites else {
             return self.delete_doc(organization, &id).map(|_| ());
-        }
+        };
         let doc = SitesDoc {
             id: id.clone(),
             pk: organization.to_owned(),
-            kind: "sites".to_owned(),
-            stick: match scope {
-                SiteScope::Stick(stick) => Some(stick.clone()),
-                SiteScope::Contest(_) => None,
-            },
+            // Its own kind, so a Hub from before the firewall lists does not try to read them.
+            kind: if scope.is_firewall() {
+                "firewall"
+            } else {
+                "sites"
+            }
+            .to_owned(),
+            stick: scope.stick().map(str::to_owned),
             scope: scope.clone(),
             sites: sites.to_vec(),
         };
@@ -58,11 +63,10 @@ impl CosmosStore {
         &self,
         organization: &str,
         scope: &SiteScope,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<Option<Vec<String>>, StoreError> {
         Ok(self
             .read::<SitesDoc>(organization, &doc_id(scope))?
-            .map(|(doc, _)| doc.sites)
-            .unwrap_or_default())
+            .map(|(doc, _)| doc.sites))
     }
 
     pub(super) fn x_site_lists(
@@ -72,7 +76,7 @@ impl CosmosStore {
         Ok(self
             .query_docs::<SitesDoc>(
                 organization,
-                "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'sites'",
+                "SELECT * FROM c WHERE c.pk = @pk AND c.kind IN ('sites', 'firewall')",
                 &[("@pk", organization.into())],
             )?
             .into_iter()
