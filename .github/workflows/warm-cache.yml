@@ -12,17 +12,18 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 concurrency:
   group: warm-cache
   cancel-in-progress: true
 
 jobs:
+  # The job id must stay `check`: rust-cache keys on it, and the reusable Rust CI job that pull requests run is `check`.
   check:
     runs-on: ubuntu-latest
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: rustup toolchain install --profile minimal

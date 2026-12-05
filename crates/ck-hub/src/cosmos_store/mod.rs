@@ -918,12 +918,16 @@ impl Store for CosmosStore {
         &self,
         organization: &str,
         scope: &SiteScope,
-        sites: &[String],
+        sites: Option<&[String]>,
     ) -> Result<(), StoreError> {
         self.x_put_site_list(organization, scope, sites)
     }
 
-    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError> {
+    fn site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+    ) -> Result<Option<Vec<String>>, StoreError> {
         self.x_site_list(organization, scope)
     }
 

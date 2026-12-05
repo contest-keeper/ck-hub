@@ -260,6 +260,7 @@ async fn heartbeat(app: &Router, stick: &str, token: &str) -> StatusCode {
         screenshot: false,
         recording_control: false,
         allowed_sites_sha256: None,
+        firewall: None,
         identity_required: None,
         config_trust: None,
     })

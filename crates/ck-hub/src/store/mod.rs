@@ -607,17 +607,21 @@ pub trait Store: Send + Sync {
         fresh: &str,
     ) -> Result<String, StoreError>;
 
-    /// Keeps the allowed sites of a contest or stick of the organization, replacing what was kept.
-    /// An empty list removes it. Deleting a stick removes its list.
+    /// Keeps a list of sites of a contest or stick of the organization, replacing what was kept;
+    /// `None` removes it. Deleting a stick removes its lists.
     fn put_site_list(
         &self,
         organization: &str,
         scope: &SiteScope,
-        sites: &[String],
+        sites: Option<&[String]>,
     ) -> Result<(), StoreError>;
 
-    /// The kept list of one contest or stick; empty when there is none.
-    fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Vec<String>, StoreError>;
+    /// One kept list. An empty one is a list too: as a firewall it blocks every site.
+    fn site_list(
+        &self,
+        organization: &str,
+        scope: &SiteScope,
+    ) -> Result<Option<Vec<String>>, StoreError>;
 
     /// Every kept list of the organization.
     fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
