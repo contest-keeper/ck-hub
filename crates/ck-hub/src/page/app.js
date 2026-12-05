@@ -949,6 +949,8 @@ function thumbOf(recording) {
     picture.src = recordingUrl(recording.id);
     picture.alt = "";
     picture.loading = "lazy";
+    // One that failed to load is asked for again at a later draw, not kept broken.
+    picture.addEventListener("error", () => thumbs.delete(recording.id));
     thumbs.set(recording.id, picture);
   }
   return thumbs.get(recording.id);
