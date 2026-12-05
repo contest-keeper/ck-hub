@@ -1701,6 +1701,30 @@ async fn a_reset_waits_until_the_stick_dropped_the_added_sites_it_should_not_hav
         [Action::SetAllowedSites { sites: Vec::new() }]
     );
     assert!(actions(report(2, &[]).await).contains(&Action::ResetAllowedSites));
+    let more = json!({ "stick": "stick-a", "add": ["new.org"] });
+    assert_eq!(change_sites(&s.app, &admin, more).await.0, StatusCode::OK);
+    let held = actions(report(3, &[]).await);
+    assert!(!held.contains(&Action::ResetAllowedSites), "{held:?}");
+    assert!(actions(report(4, &["new.org"]).await).contains(&Action::ResetAllowedSites));
+    // A report without the added list's hash takes no whole list at all.
+    let firewall = Firewall {
+        allowed: None,
+        replaced_sha256: None,
+    };
+    heartbeat_walling(
+        &s.app,
+        "stick-a",
+        TOKEN_A,
+        5,
+        (false, false, false),
+        None,
+        Some(firewall),
+    )
+    .await;
+    assert_eq!(
+        firewall_of(&s, &admin, "stick-a").await["state"],
+        "unsupported"
+    );
 }
 
 #[tokio::test]
@@ -1727,7 +1751,7 @@ async fn a_reported_firewall_larger_than_a_stick_may_send_is_not_shown() {
             TOKEN_A,
             seq,
             (false, false, false),
-            None,
+            Some(ck_protocol::allowed_sites_sha256(&[])),
             Some(firewall),
         )
         .await;

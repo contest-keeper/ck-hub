@@ -1729,7 +1729,8 @@ const noSites = () => ({ contests: {}, sticks: {}, contest_firewalls: {}, stick_
 let siteLists = noSites();
 // The editors that are open, by organization and target. A redraw keeps what is being typed.
 const editors = new Map();
-// The lists with a save on its way: a second one could arrive first and be overwritten by it.
+// The contests and sticks with a save on its way. A second one, from either text box, could arrive
+// first and be overwritten by it, so nothing of that target is saved, opened or closed meanwhile.
 const savingWalls = new Set();
 // A contest may be named "constructor": only what the map itself holds counts.
 const ownSites = (map, key) => (map && Object.hasOwn(map, key) ? map[key] : null);
@@ -1814,14 +1815,14 @@ async function openEditor(key, start) {
 }
 
 // `asked` is the organization the editor was drawn for: another one may have been selected since.
-async function saveWall(asked, key, change) {
+async function saveWall(asked, key, lock, change) {
   const editor = editors.get(key);
   if (asked !== org) {
     notice("The firewall was not changed because another organization was selected.", false);
     return;
   }
-  if (savingWalls.has(key)) return;
-  savingWalls.add(key);
+  if (savingWalls.has(lock)) return;
+  savingWalls.add(lock);
   const sent = editor.text;
   try {
     const result = await call("POST", sitesUrl(), change);
@@ -1832,11 +1833,10 @@ async function saveWall(asked, key, change) {
   } catch (error) {
     editor.error = "The Hub could not be reached, so the change may not have been saved.";
   }
-  savingWalls.delete(key);
+  savingWalls.delete(lock);
   await refresh();
   // A redraw leaves alone a text box in use, so its buttons are switched back on here.
-  const open = editors.get(key);
-  if (open && open.draw) open.draw();
+  for (const open of editors.values()) if (open.draw) open.draw();
 }
 
 function wallButton(label, key, className, onClick) {
@@ -1864,13 +1864,16 @@ const ADDED_LIST = {
 // something saved to take away; `start` gives the list to edit.
 function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
   const asked = org;
-  const key = asked + ":" + kind.id + JSON.stringify(target);
+  const lock = asked + ":" + JSON.stringify(target);
+  const key = kind.id + lock;
   const box = el("div", "stack");
   const editor = editors.get(key);
   if (!isAdmin()) return box;
   if (!editor) {
     const row = el("div", "row");
-    row.appendChild(wallButton(kind.open, "wall-open:" + key, "btn sm", () => void openEditor(key, start)));
+    const opener = wallButton(kind.open, "wall-open:" + key, "btn sm", () => void openEditor(key, start));
+    opener.disabled = savingWalls.has(lock);
+    row.appendChild(opener);
     box.appendChild(row);
     return box;
   }
@@ -1895,11 +1898,13 @@ function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
     // An empty list is a real choice, so it is asked for twice rather than refused.
     if (kind === WHOLE_LIST && !set.length && !editor.sure) { editor.sure = true; draw(); return; }
     save.disabled = true;
-    void saveWall(asked, key, { ...target, ...kind.change(set, editor.list) });
+    void saveWall(asked, key, lock, { ...target, ...kind.change(set, editor.list) });
   });
-  const reset = canReset ? wallButton("Reset to the profile list", "wall-reset:" + key, "btn sm", () => void saveWall(asked, key, { ...target, reset: true })) : null;
+  const reset = canReset ? wallButton("Reset to the profile list", "wall-reset:" + key, "btn sm", () => void saveWall(asked, key, lock, { ...target, reset: true })) : null;
+  const cancel = wallButton("Cancel", "wall-cancel:" + key, "btn sm", close);
   const draw = () => {
-    if (reset) reset.disabled = savingWalls.has(key);
+    cancel.disabled = savingWalls.has(lock);
+    if (reset) reset.disabled = cancel.disabled;
     const now = siteLines(editor.text);
     // Grows with the list, so a redraw never moves a scroll position inside it.
     text.rows = Math.max(10, editor.text.split("\n").length + 1);
@@ -1921,12 +1926,12 @@ function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
     if (blocks) changes.appendChild(el("p", "hint", "The list is empty: every site will be blocked."));
     const sticksText = count + (count === 1 ? " stick" : " sticks");
     save.textContent = blocks && editor.sure ? "Yes, block every site" : "Save for " + sticksText;
-    save.disabled = savingWalls.has(key);
+    save.disabled = cancel.disabled;
   };
   text.addEventListener("input", () => { editor.text = text.value; editor.sure = false; draw(); });
   const buttons = el("div", "row");
   if (reset) buttons.appendChild(reset);
-  buttons.append(wallButton("Cancel", "wall-cancel:" + key, "btn sm", close), save);
+  buttons.append(cancel, save);
   editor.draw = draw;
   draw();
   box.append(text, changes, buttons);

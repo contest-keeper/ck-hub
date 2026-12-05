@@ -477,7 +477,7 @@ impl Hub {
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
         let commands = self
-            .commands_for_reply(&organization, &id, features)
+            .commands_for_reply(&organization, &id, features, sites_sha256.as_deref())
             .unwrap_or_default();
         Ok((seq, commands))
     }
@@ -530,10 +530,10 @@ impl Hub {
             screenshot: heartbeat.screenshot,
             recording_control: heartbeat.recording_control,
             allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
-            firewall: heartbeat.firewall.is_some(),
+            firewall: heartbeat.firewall.is_some() && heartbeat.allowed_sites_sha256.is_some(),
         };
         let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
-        let firewall = heartbeat.firewall.clone();
+        let firewall = heartbeat.firewall.clone().filter(|_| features.firewall);
         let boot = heartbeat.boot_id.clone();
         if let Some(top) = self
             .store

@@ -373,6 +373,7 @@ impl Hub {
         organization: &str,
         stick: &StickId,
         features: Features,
+        reported_added: Option<&str>,
     ) -> Result<Vec<SignedCommand>, StoreError> {
         let now = (self.clock)();
         let mut open = self.store.pending_commands(organization, stick, now)?;
@@ -398,8 +399,18 @@ impl Hub {
             let added = self
                 .expected_sites(organization, stick)
                 .map(|sites| Action::SetAllowedSites { sites });
-            let current: Vec<String> = [added, self.expected_firewall(organization, stick)]
+            // A reset queued earlier waits too, when the added list has changed since.
+            let firewall = self
+                .expected_firewall(organization, stick)
+                .and_then(|wanted| {
+                    let waits = wanted == Action::ResetAllowedSites
+                        && !self.may_reset(organization, stick, reported_added)?;
+                    Ok((!waits).then_some(wanted))
+                })
+                .transpose();
+            let current: Vec<String> = [Some(added), firewall]
                 .into_iter()
+                .flatten()
                 .filter_map(|wanted| {
                     wanted
                         .inspect_err(|error| {

@@ -411,15 +411,22 @@ impl Hub {
         if holds {
             return Ok(());
         }
-        // A reset brings the added sites back, so the stick must hold today's list of them first:
-        // an older one may allow what was just taken away.
-        if action == Action::ResetAllowedSites {
-            let today = allowed_sites_sha256(&self.expected_sites(organization, stick)?);
-            if !added.is_some_and(|hash| hash.eq_ignore_ascii_case(&today)) {
-                return Ok(());
-            }
+        if action == Action::ResetAllowedSites && !self.may_reset(organization, stick, added)? {
+            return Ok(());
         }
         self.queue_own(organization, stick, action)
+    }
+
+    /// A reset brings the added sites back, so the stick must report today's list of them first
+    /// (`added`, its hash): an older one may allow what was just taken away.
+    pub(crate) fn may_reset(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        added: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let today = allowed_sites_sha256(&self.expected_sites(organization, stick)?);
+        Ok(added.is_some_and(|hash| hash.eq_ignore_ascii_case(&today)))
     }
 
     /// Queues a list command the Hub sends by itself, unless the same one is on its way or was just
@@ -533,7 +540,10 @@ pub(crate) fn firewall_view(
     saved: Option<(&[String], &'static str)>,
     heartbeat: Option<&Heartbeat>,
 ) -> FirewallView {
-    let report = heartbeat.and_then(|h| h.firewall.as_ref());
+    // Without the added list's hash a stick is never sent a whole list (docs/commands.md).
+    let report = heartbeat
+        .filter(|h| h.allowed_sites_sha256.is_some())
+        .and_then(|h| h.firewall.as_ref());
     let replaced = report.and_then(|f| f.replaced_sha256.as_deref());
     let state = match saved {
         _ if heartbeat.is_some() && report.is_none() => Some("unsupported"),
