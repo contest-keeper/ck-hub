@@ -1952,7 +1952,7 @@ async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
     assert!(script.contains("Sending the announcement…"));
     assert!(script.contains("getElementById(\"msg-status\")"));
     assert!(script.contains("if (about) state.note = about + state.note;"));
-    assert!(script.contains("if (msg.era !== era) return;"));
+    assert!(script.contains("if (state !== msg) state.busy = false;"));
 }
 
 #[tokio::test]

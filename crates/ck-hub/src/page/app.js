@@ -1271,7 +1271,12 @@ async function sendMessage(ids, state) {
   try {
     result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
   } catch (error) { /* the Hub could not be reached; the draft stays */ }
-  if (msg.era !== era) return;
+  // A reply's draft outlives the reset, so it must not stay waiting. The announcement's draft was
+  // reset, and its flag may already belong to a newer send.
+  if (msg.era !== era) {
+    if (state !== msg) state.busy = false;
+    return;
+  }
   state.busy = false;
   if (!result) {
     state.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
