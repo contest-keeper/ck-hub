@@ -1956,6 +1956,85 @@ async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
     assert!(script.contains("if (state !== msg) { state.busy = false; render(); }"));
 }
 
+/// One button runs one action. What ends something asks first with the number of sticks, also when
+/// it is retried for the sticks that did not do it.
+#[tokio::test]
+async fn an_action_that_ends_something_asks_first() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains(
+        "BATCH_CONFIRM = new Set([\"shutdown\", \"unlock_screen\", \"stop_recording\"])"
+    ));
+    assert!(script.contains("if (BATCH_CONFIRM.has(type)) { batch.asking = type;"));
+    // The buttons and the retry go through that question; only its yes and the message box do not.
+    assert!(
+        script.contains("() => startBatch(type)")
+            && script.contains("startBatch(batch.ran.type, batch.ran.text)")
+    );
+    assert_eq!(script.matches("void runBatch(").count(), 3);
+    // The outcome is spoken, and one that arrives after the organization changed is dropped.
+    assert!(script.contains("getElementById(\"batch-status\")"));
+    assert!(script.contains("if (batch.states !== states) return;"));
+    // A message goes only from the box that shows it, and a retry sends what was sent.
+    assert!(script.contains("batch.writing = true; render(\"batch-text\")"));
+    assert!(script.contains("batch.result.queued + \" queued, \""));
+    // What was sent is what a retry sends again, and only that text is cleared from the box.
+    assert!(script.contains("else void runBatch(type, words);"));
+    assert!(
+        script.contains("const action = type === \"message\" ? { type, text: words } : { type };")
+    );
+    assert!(script.contains("batch.ran = { type, text: action.text, at: new Date() };"));
+    assert!(script.contains(
+        "batch.text.trim() === action.text) { batch.writing = false; batch.text = \"\"; }"
+    ));
+    // A whole firewall still on its way counts as waiting, as added sites do.
+    assert!(
+        script
+            .contains("stick.sites_state === \"pending\" || stick.firewall.state === \"pending\"")
+    );
+}
+
+/// The bell and the overview draw one list of what needs a person, by kind. The page has no
+/// JavaScript test runner, so this checks the served script only.
+#[tokio::test]
+async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert_eq!(script.matches("const items = attention();").count(), 2);
+    for kind in ["blocked", "verify", "warning", "message", "offline"] {
+        assert!(script.contains(&format!("add(\"{kind}\", ")), "{kind}");
+    }
+    // The read marks are removed at logout with the rest of what this browser kept.
+    assert!(script.contains("key.startsWith(\"ck-attn:\")"));
+    // Marks that storage refused are forgotten at logout too, and no warning is listed twice.
+    assert!(script.contains("readFallback.clear();"));
+    assert!(!script.contains("stick.warnings, stick.network_flag"));
+}
+
+/// "Flagged" means the pictures the Hub links to a firewall alert, never a guess by time. The page
+/// has no JavaScript test runner, so this checks the served script only.
+#[tokio::test]
+async fn the_script_flags_the_recordings_an_alert_links_to() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("cached.data.filter((r) => r.flagged)"));
+    // Signing out closes what is open and drops a list still on its way.
+    assert!(script.contains("detailDialog.close();"));
+    assert!(script.contains("if (session !== sessionEnds) return;"));
+    assert!(script.contains("flagged: [\"Flagged\", (r) => flagged.has(r.id)]"));
+    assert!(script.contains("thumbs.clear();"));
+    assert!(script.contains("() => thumbs.delete(recording.id)"));
+}
+
 /// As above, only the served script is looked at: the experimental light image has its own name and is
 /// never marked "Recommended", while the other families still can be.
 #[tokio::test]
