@@ -376,6 +376,16 @@ function stickSubmissionId(s, kind, site) {
 const CODEFORCES_LANGUAGES = { 31: "Python 3", 36: "Java 8", 43: "GNU GCC C11", 54: "GNU G++17", 70: "PyPy 3", 73: "GNU G++20", 87: "Java 21", 89: "GNU G++20", 91: "GNU G++23" };
 const languageName = (language, kind) => (kind === "codeforces" && CODEFORCES_LANGUAGES[language]) || language;
 
+const ACTIVITY_WHAT = {
+  problem_opened: "Opened a problem",
+  message_opened: "Opened a message",
+  profile_viewed: "Viewed a profile",
+  submissions_viewed: "Viewed submissions",
+  standings_viewed: "Viewed standings",
+  contest_opened: "Opened a contest",
+  contest_registration: "Registration for a contest",
+};
+
 function proofSection(box, data) {
   const kind = data.kind;
   const name = judgeName(kind);
@@ -432,16 +442,18 @@ function proofSection(box, data) {
         h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick") : h.in_contest ? "this contest" : "—",
       ], h.suspect ? "refused" : ""]), "history:" + name));
   }
+  // One list for both judges (the API sends it on the first view only), so each row names its judge.
   if (data.activity && data.activity.length) {
-    box.appendChild(el("h4", "", "Other activity on " + name));
-    box.appendChild(proofTable(["Time", "Account", "What", "Contest", "Page"],
+    box.appendChild(el("h4", "", "Other activity on the judges"));
+    box.appendChild(proofTable(["Time", "Judge", "Account", "What", "Contest", "Page"],
       data.activity.map((a) => [[
         new Date(a.at).toLocaleTimeString(),
+        judgeName(a.judge),
         a.handle || "—",
-        a.kind === "message_opened" ? "Opened a message" : "Opened a problem",
-        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : "unknown",
+        (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : ""),
+        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : "no contest named",
         a.path || "—",
-      ], a.contest_related === false ? "refused" : ""]), "activity:" + name));
+      ], a.contest_related === false ? "refused" : ""]), "activity"));
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
 }

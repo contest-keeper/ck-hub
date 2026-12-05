@@ -88,6 +88,11 @@ pub struct AccountView {
 pub enum ActivityKind {
     ProblemOpened,
     MessageOpened,
+    ProfileViewed,
+    SubmissionsViewed,
+    StandingsViewed,
+    ContestOpened,
+    ContestRegistration,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -102,6 +107,8 @@ pub struct ActivityRow {
     /// `None` when no contest is known to compare with, or the page names none.
     pub contest_related: Option<bool>,
     pub path: String,
+    /// The user whose profile or submissions were looked at.
+    pub target: Option<String>,
 }
 
 /// Each time an account was used on a judge (a login, a submit or an `account` event), in the order stored. The time
@@ -181,53 +188,108 @@ pub fn switched(accounts: &[AccountView]) -> Vec<JudgeKind> {
         .collect()
 }
 
-/// The judge a host belongs to, and what the path of a page on it is about.
-fn classify(host: &str, path: &str) -> Option<(JudgeKind, ActivityKind, Option<u64>)> {
+/// What a page on a judge is about, as far as its address tells.
+struct Page {
+    judge: JudgeKind,
+    kind: ActivityKind,
+    contest_id: Option<u64>,
+    /// The user a profile or submissions page is about.
+    target: Option<String>,
+}
+
+/// The judge a host belongs to, and what the path of a page on it is about. A registration is
+/// sent with POST, everything else is read with GET.
+fn classify(host: &str, method: &str, path: &str) -> Option<Page> {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
     let number = |rest: &str| {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         digits.parse().ok()
     };
+    let user = |rest: &str| {
+        let name = rest.split('/').next().unwrap_or_default();
+        is_handle(name).then(|| name.to_owned())
+    };
     let on = |name: &str| host == name || host.ends_with(&format!(".{name}"));
+    let page = |judge, kind, contest_id, target| {
+        Some(Page {
+            judge,
+            kind,
+            contest_id,
+            target,
+        })
+    };
     if on("codeforces.com") {
+        // A contest of a group is the same page under `/group/<name>/`.
+        let path = path
+            .strip_prefix("/group/")
+            .and_then(|rest| rest.find('/').map(|slash| &rest[slash..]))
+            .unwrap_or(path);
+        let cf = JudgeKind::Codeforces;
+        if let Some(rest) = path.strip_prefix("/contestRegistration/") {
+            return page(cf, ActivityKind::ContestRegistration, number(rest), None);
+        }
+        if method != "GET" {
+            return None;
+        }
         for prefix in ["/contest/", "/gym/"] {
-            if let Some(rest) = path.strip_prefix(prefix)
-                && let Some((id, tail)) = rest.split_once('/')
-                && tail.starts_with("problem/")
-            {
-                return Some((
-                    JudgeKind::Codeforces,
-                    ActivityKind::ProblemOpened,
-                    number(id),
-                ));
+            if let Some(rest) = path.strip_prefix(prefix) {
+                let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+                let kind = match tail.split('/').next().unwrap_or_default() {
+                    "problem" if tail.len() > "problem/".len() => ActivityKind::ProblemOpened,
+                    "standings" => ActivityKind::StandingsViewed,
+                    "status" | "my" | "submission" => ActivityKind::SubmissionsViewed,
+                    "" => ActivityKind::ContestOpened,
+                    _ => return None,
+                };
+                return page(cf, kind, number(id), None);
             }
         }
         if let Some(rest) = path.strip_prefix("/problemset/problem/") {
-            return Some((
-                JudgeKind::Codeforces,
-                ActivityKind::ProblemOpened,
-                number(rest),
-            ));
+            return page(cf, ActivityKind::ProblemOpened, number(rest), None);
         }
+        if path.starts_with("/problemset/status") {
+            return page(cf, ActivityKind::SubmissionsViewed, None, None);
+        }
+        if let Some(rest) = path.strip_prefix("/profile/") {
+            return page(cf, ActivityKind::ProfileViewed, None, user(rest));
+        }
+        if let Some(rest) = path.strip_prefix("/submissions/") {
+            return page(cf, ActivityKind::SubmissionsViewed, None, user(rest));
+        }
+        // Not checked against the live site (it refuses scripts): `/usertalk` is the inbox,
+        // `/talks` and `/messages` are kept in case a page uses them.
         if ["/usertalk", "/talks", "/messages"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
         {
-            return Some((JudgeKind::Codeforces, ActivityKind::MessageOpened, None));
+            return page(cf, ActivityKind::MessageOpened, None, None);
         }
-    } else if on("vjudge.net") {
+    } else if on("vjudge.net") && method == "GET" {
+        let vj = JudgeKind::Vjudge;
         // shortcut: the contest of a VJudge problem is in the page's fragment, which a browser
         // never sends, so only its own `/problem/` pages and messages are told.
         if path.starts_with("/problem/") {
-            return Some((JudgeKind::Vjudge, ActivityKind::ProblemOpened, None));
+            return page(vj, ActivityKind::ProblemOpened, None, None);
         }
         if path.starts_with("/message") {
-            return Some((JudgeKind::Vjudge, ActivityKind::MessageOpened, None));
+            return page(vj, ActivityKind::MessageOpened, None, None);
+        }
+        if let Some(rest) = path.strip_prefix("/user/") {
+            return page(vj, ActivityKind::ProfileViewed, None, user(rest));
+        }
+        if path == "/status" {
+            return page(vj, ActivityKind::SubmissionsViewed, None, None);
+        }
+        if let Some(rest) = path.strip_prefix("/contest/")
+            && let Some(id) = number(rest)
+        {
+            return page(vj, ActivityKind::ContestOpened, Some(id), None);
         }
     }
     None
 }
 
-/// Problems and messages opened on the judges, newest first. `marked` are the (judge, contest)
+/// What was opened on the judges (problems, messages, profiles, submissions, standings, contests), newest first. `marked` are the (judge, contest)
 /// pairs of the stick's contest; with none, nothing is told as related or not.
 #[must_use]
 pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<ActivityRow> {
@@ -277,6 +339,7 @@ pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<Acti
                 contest_id,
                 contest_related: related(contest_id, judge, a.contest_related),
                 path: a.reference.unwrap_or_default().chars().take(64).collect(),
+                target: None,
             })
         })
         .collect();
@@ -284,9 +347,14 @@ pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<Acti
         network::view(stored)
             .entries
             .iter()
-            .filter(|entry| !entry.blocked && entry.method == "GET")
+            .filter(|entry| !entry.blocked)
             .filter_map(|entry| {
-                let (judge, kind, contest_id) = classify(&entry.host, &entry.path)?;
+                let Page {
+                    judge,
+                    kind,
+                    contest_id,
+                    target,
+                } = classify(&entry.host, &entry.method, &entry.path)?;
                 let at = OffsetDateTime::from_unix_timestamp(entry.t).ok()?;
                 let contest_related = match (contest_id, marked.is_empty()) {
                     (Some(id), false) => Some(marked.contains(&(judge, id))),
@@ -306,10 +374,17 @@ pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<Acti
                     contest_id,
                     contest_related,
                     path: entry.path.clone(),
+                    target,
                 })
             }),
     );
     told.sort_by_key(|row| std::cmp::Reverse(row.at));
+    // A standings or status page reloads itself: one row per minute is enough, or it fills the list.
+    told.dedup_by(|older, newer| {
+        (older.judge, older.kind, &older.path, &older.handle)
+            == (newer.judge, newer.kind, &newer.path, &newer.handle)
+            && newer.at - older.at < time::Duration::minutes(1)
+    });
     told.truncate(MAX_ACTIVITY);
     told
 }
@@ -542,16 +617,82 @@ mod tests {
                 .filter(|r| r.kind == kind && r.contest_related == related)
                 .count()
         };
-        assert_eq!(rows.len(), 3, "a standings page is not activity");
+        assert_eq!(rows.len(), 4);
         assert_eq!(by(ActivityKind::ProblemOpened, Some(true)), 1);
         assert_eq!(by(ActivityKind::ProblemOpened, Some(false)), 1);
         assert_eq!(by(ActivityKind::MessageOpened, None), 1);
+        assert_eq!(by(ActivityKind::StandingsViewed, Some(true)), 1);
         assert_eq!(rows[0].handle.as_deref(), Some("ana"));
         // With no contest known, nothing is called related or not.
         assert!(
             activity(&events, &[])
                 .iter()
                 .all(|r| r.contest_related.is_none())
+        );
+    }
+
+    #[test]
+    fn other_pages_a_user_opens_are_recorded_and_marked() {
+        let post = |seq, seconds, path: &str| {
+            stored(
+                seq,
+                seconds,
+                EventKind::Network,
+                json!({"entries": [{"t": 1_800_000_000 + seconds, "method": "POST",
+                    "host": "codeforces.com", "path": path, "status": 200,
+                    "result": "TCP_MISS", "type": "text/html"}]}),
+            )
+        };
+        let events = [
+            page(1, 0, "codeforces.com", "/profile/bob"),
+            page(2, 10, "www.codeforces.com", "/submissions/bob?x=1"),
+            page(3, 20, "codeforces.com", "/contest/8/status"),
+            page(4, 30, "codeforces.com", "/group/abc/contest/7/standings"),
+            post(5, 40, "/contestRegistration/9"),
+            page(6, 50, "vjudge.net", "/user/carol"),
+            page(7, 60, "vjudge.net", "/status"),
+            page(8, 70, "vjudge.net", "/contest/12"),
+            page(9, 80, "codeforces.com", "/contest/7"),
+            page(10, 90, "codeforces.com", "/contest/7/problems"),
+            // Reloading the standings does not add a row each time.
+            page(11, 95, "codeforces.com", "/group/abc/contest/7/standings"),
+            page(12, 100, "evil.example", "/profile/bob"),
+        ];
+        let rows = activity(&events, &[(JudgeKind::Codeforces, 7)]);
+        let find = |kind, id| {
+            rows.iter()
+                .find(|r| r.kind == kind && r.contest_id == id)
+                .unwrap_or_else(|| panic!("{kind:?} {id:?} in {rows:?}"))
+        };
+        let profile = find(ActivityKind::ProfileViewed, None);
+        assert!(profile.target.is_some() && profile.contest_related.is_none());
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.target.as_deref() == Some("bob"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            find(ActivityKind::SubmissionsViewed, Some(8)).contest_related,
+            Some(false)
+        );
+        assert_eq!(
+            find(ActivityKind::StandingsViewed, Some(7)).contest_related,
+            Some(true)
+        );
+        assert_eq!(
+            find(ActivityKind::ContestRegistration, Some(9)).contest_related,
+            Some(false)
+        );
+        assert_eq!(
+            find(ActivityKind::ContestOpened, Some(7)).judge,
+            JudgeKind::Codeforces
+        );
+        find(ActivityKind::ContestOpened, Some(12));
+        assert_eq!(
+            rows.len(),
+            9,
+            "the problem list, the reload and a foreign host are left out: {rows:?}"
         );
     }
 
