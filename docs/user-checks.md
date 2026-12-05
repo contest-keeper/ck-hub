@@ -10,7 +10,7 @@ the develop ones; see `docs/azure.md` in ck-infra.
   storage self-tests answer `404` (the signature was accepted).
 - The identity `id-ckhubdev-10lhs` has exactly: Storage Blob Delegator on the account, Storage Blob Data Reader on
   `downloads`, Storage Blob Data Contributor on `recordings`, Key Vault Secrets User on the vault.
-- `GET /download/forge` redirects to a signed blob link and that link answers `200`.
+- `GET /download/forge` and `GET /download/forge/macos` redirect to a signed blob link and that link answers `200`.
 - The database firewall has only the four `app-outbound-N` rules (one address); there is no `0.0.0.0` rule.
 - `max_replicas` is 1 (login lockouts are still per replica; see `docs/replicas.md`).
 - Not set: blob soft delete (`deleteRetentionPolicy` is off) and no lifecycle policy, so "retention" below means

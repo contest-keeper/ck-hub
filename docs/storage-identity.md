@@ -22,7 +22,7 @@ At start the Hub reads a blob that does not exist in each container with a fresh
 
 1. Deploy a Hub without `CK_DOWNLOAD_KEY` (ck-infra#47 removed the variable and its secret; the next ck-hub develop deploy applies it).
 2. The log says `storage links are signed with the managed identity` and no `delegation key` error.
-3. Open `/download/forge` and an image link: both redirect to a `...blob.core.windows.net/...?sv=...&skoid=...` link that downloads.
+3. Open `/download/forge`, `/download/forge/macos` and an image link: both redirect to a `...blob.core.windows.net/...?sv=...&skoid=...` link that downloads.
 4. Upload a recording from a stick (Put Block, Put Block List), play it from the dashboard, delete it (retention).
 5. If a link answers 403 `AuthorizationPermissionMismatch` or `AuthenticationFailed`, the signature format or a role is
    wrong: roll back by setting `CK_DOWNLOAD_KEY` again.

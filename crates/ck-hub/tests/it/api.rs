@@ -1060,16 +1060,15 @@ async fn every_answer_forbids_framing_and_outside_resources() {
 #[tokio::test]
 async fn the_forge_download_is_not_found_until_a_container_is_set() {
     let setup = setup();
-    let response = setup
-        .app
-        .oneshot(
-            Request::get("/download/forge")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for path in ["/download/forge", "/download/forge/macos"] {
+        let response = setup
+            .app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1090,21 +1089,23 @@ async fn the_forge_download_sends_the_visitor_to_a_short_lived_link() {
         }),
     )
     .with_download(download);
-    let response = router(Arc::new(hub))
-        .oneshot(
-            Request::get("/download/forge")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::FOUND);
-    let location = response.headers()["location"].to_str().expect("text");
-    assert!(location.starts_with(
-        "https://ckdlabc12.blob.core.windows.net/downloads/forge/keeper-forge-setup-x64.exe?sv="
-    ));
-    assert!(location.contains("&se=2026-11-14T12%3A05%3A00Z&"));
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    let app = router(Arc::new(hub));
+    for (path, file) in [
+        ("/download/forge", "keeper-forge-setup-x64.exe"),
+        ("/download/forge/macos", "keeper-forge-macos-universal.dmg"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::FOUND, "{path}");
+        let location = response.headers()["location"].to_str().expect("text");
+        let start = format!("https://ckdlabc12.blob.core.windows.net/downloads/forge/{file}?sv=");
+        assert!(location.starts_with(&start), "{path}: {location}");
+        assert!(location.contains("&se=2026-11-14T12%3A05%3A00Z&"), "{path}");
+        assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1127,7 +1128,7 @@ async fn the_image_list_and_download_need_a_login() {
 #[tokio::test]
 async fn an_unknown_page_answers_with_a_page_and_the_api_keeps_its_bare_404() {
     let setup = setup();
-    for path in ["/nope", "/download/forge"] {
+    for path in ["/nope", "/download/forge", "/download/forge/macos"] {
         let response = setup
             .app
             .clone()
