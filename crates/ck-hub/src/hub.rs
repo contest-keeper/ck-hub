@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use ck_protocol::Firewall;
 use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, SignedCommand, StickId,
     StickMessage, TeamName, Token,
@@ -30,7 +31,7 @@ use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
 use crate::registry::Registry;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
-use crate::sites::sites_state;
+use crate::sites::{FirewallView, firewall_view, sites_state};
 use crate::store::{BootSpan, Contest, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
@@ -129,6 +130,8 @@ pub struct StickView {
     /// `applied`, `pending` or `unsupported`, once the stick has sent a heartbeat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites_state: Option<&'static str>,
+    /// The whole allowlist: what was saved, what the stick reports and how the two compare.
+    pub firewall: FirewallView,
     /// Events received from this stick since the Hub started.
     pub events: usize,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -232,6 +235,7 @@ struct Checked {
     id: StickId,
     features: Features,
     sites_sha256: Option<String>,
+    firewall: Option<Firewall>,
 }
 
 pub struct Hub {
@@ -452,12 +456,19 @@ impl Hub {
             id,
             features,
             sites_sha256,
+            firewall,
         } = result?;
         // Before the reply is put together, so a changed list goes out with it.
         if let Some(reported) = sites_sha256
             && let Err(error) = self.sync_allowed_sites(&organization, &id, &reported)
         {
             tracing::error!("the allowed sites were not queued: {error}");
+        }
+        if let Some(firewall) = firewall
+            && let Err(error) =
+                self.sync_firewall(&organization, &id, firewall.replaced_sha256.as_deref())
+        {
+            tracing::error!("the firewall list was not queued: {error}");
         }
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
@@ -515,8 +526,10 @@ impl Hub {
             screenshot: heartbeat.screenshot,
             recording_control: heartbeat.recording_control,
             allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
+            firewall: heartbeat.firewall.is_some(),
         };
         let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
+        let firewall = heartbeat.firewall.clone();
         let boot = heartbeat.boot_id.clone();
         if let Some(top) = self
             .store
@@ -538,6 +551,7 @@ impl Hub {
             id,
             features,
             sites_sha256,
+            firewall,
         })
     }
 
@@ -1252,6 +1266,7 @@ impl Hub {
     }
 
     /// Every stick of the organization, with its last heartbeat when it has sent one.
+    #[allow(clippy::too_many_lines)] // One view per stick, field by field.
     pub fn sticks(&self, organization: &str) -> Result<Vec<StickView>, StoreError> {
         let now = (self.clock)();
         let entries = self.stick_entries(organization)?;
@@ -1277,6 +1292,10 @@ impl Hub {
             let sites_state = seen
                 .as_ref()
                 .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));
+            let firewall = firewall_view(
+                sites.firewall(&entry.contest, entry.stick_id.as_str()),
+                seen.as_ref().map(|s| &s.heartbeat),
+            );
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -1322,6 +1341,7 @@ impl Hub {
                 last,
                 allowed_sites,
                 sites_state,
+                firewall,
                 events: stored.len(),
                 last_event_at: stored.last().map(|s| s.received_at),
                 current_user: users_of_boot(&stored, boot.as_deref()).pop(),

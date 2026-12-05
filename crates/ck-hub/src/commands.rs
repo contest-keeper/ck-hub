@@ -12,6 +12,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::accounts::Account;
 use crate::hub::Hub;
+use crate::sites::is_list;
 use crate::store::StoreError;
 
 /// What a sender gets when they ask for no lifetime.
@@ -41,6 +42,7 @@ pub(crate) struct Features {
     pub screenshot: bool,
     pub recording_control: bool,
     pub allowed_sites: bool,
+    pub firewall: bool,
 }
 
 impl Features {
@@ -65,6 +67,9 @@ impl Features {
             }
             Action::SetAllowedSites { .. } if !self.allowed_sites => {
                 Some("This stick has not reported support for allowed sites.")
+            }
+            Action::ReplaceAllowedSites { .. } | Action::ResetAllowedSites if !self.firewall => {
+                Some("This stick has not reported support for editing its firewall.")
             }
             _ => None,
         }
@@ -194,6 +199,8 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
         Action::SetAllowedSites { .. } => "set_allowed_sites",
+        Action::ReplaceAllowedSites { .. } => "replace_allowed_sites",
+        Action::ResetAllowedSites => "reset_allowed_sites",
         _ => "other",
     }
 }
@@ -244,7 +251,7 @@ impl Hub {
     ) -> Result<CommandView, CommandError> {
         // The Hub sends this one itself from the kept lists; one sent by hand would be undone at the
         // next heartbeat, and a stick that does not know it would drop the whole reply.
-        if matches!(action, Action::SetAllowedSites { .. }) {
+        if is_list(&action) {
             return Err(CommandError::BadRequest(
                 "Allowed sites are set on the contest or the stick, not sent as a command."
                     .to_owned(),
@@ -273,6 +280,7 @@ impl Hub {
                 screenshot: seen.heartbeat.screenshot,
                 recording_control: seen.heartbeat.recording_control,
                 allowed_sites: seen.heartbeat.allowed_sites_sha256.is_some(),
+                firewall: seen.heartbeat.firewall.is_some(),
             });
             if let Some(why) = features.missing(&action) {
                 return Err(CommandError::BadRequest(why.to_owned()));
@@ -303,7 +311,7 @@ impl Hub {
         // The Hub's own site lists take no place from what people send.
         let waiting = open
             .iter()
-            .filter(|c| !matches!(c.signed.command.action, Action::SetAllowedSites { .. }))
+            .filter(|c| !is_list(&c.signed.command.action))
             .count();
         if waiting >= MAX_OPEN_PER_STICK {
             return Err(CommandError::TooManyOpen);
@@ -385,19 +393,29 @@ impl Hub {
         open.retain(|command| features.allow(&command.signed.command.action));
         // A list that was replaced stays open until it expires; sending it would bring back sites
         // that were taken away. So only the list the stick should have now goes out, once.
-        let is_list =
-            |c: &StoredCommand| matches!(c.signed.command.action, Action::SetAllowedSites { .. });
-        if open.iter().any(is_list) {
-            // Not knowing the list holds back only the lists, never the other commands.
-            let wanted = self
+        if open.iter().any(|c| is_list(&c.signed.command.action)) {
+            // Not knowing a list holds back only that list, never the other commands.
+            let added = self
                 .expected_sites(organization, stick)
-                .inspect_err(|error| tracing::error!("the allowed sites were not read: {error}"))
-                .ok();
-            let current = open
-                .iter()
-                .rfind(|c| matches!(&c.signed.command.action, Action::SetAllowedSites { sites } if Some(sites) == wanted.as_ref()))
-                .map(|c| c.id().to_owned());
-            open.retain(|c| !is_list(c) || current.as_deref() == Some(c.id()));
+                .map(|sites| Action::SetAllowedSites { sites });
+            let current: Vec<String> = [added, self.expected_firewall(organization, stick)]
+                .into_iter()
+                .filter_map(|wanted| {
+                    wanted
+                        .inspect_err(|error| {
+                            tracing::error!("the allowed sites were not read: {error}");
+                        })
+                        .ok()
+                })
+                .filter_map(|wanted| {
+                    open.iter()
+                        .rfind(|c| c.signed.command.action == wanted)
+                        .map(|c| c.id().to_owned())
+                })
+                .collect();
+            open.retain(|c| {
+                !is_list(&c.signed.command.action) || current.iter().any(|id| id == c.id())
+            });
         }
         let fresh: Vec<String> = open
             .iter()

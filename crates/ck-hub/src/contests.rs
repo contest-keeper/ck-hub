@@ -89,8 +89,10 @@ impl Hub {
         // Held to the end, so a change waiting here finds the contest gone and keeps nothing.
         let _no_site_changes = self.site_changes.lock().expect("sites lock");
         // First, so a failed delete cannot leave sites a new contest of this name would inherit.
-        self.store
-            .put_site_list(organization, &SiteScope::Contest(name.to_owned()), &[])?;
+        for scope in [SiteScope::Contest, SiteScope::ContestFirewall] {
+            self.store
+                .put_site_list(organization, &scope(name.to_owned()), None)?;
+        }
         let deleted = self.store.delete_contest(organization, name)?;
         if let Some(watchers) = &self.watchers {
             watchers.sync(organization)?;
