@@ -1401,7 +1401,7 @@ function announcement(targets) {
     drop.type = "button";
     drop.dataset.key = "msg-drop:" + stick.stick_id;
     drop.setAttribute("aria-label", "Remove " + teamName(stick));
-    drop.addEventListener("click", () => { msg.picked.delete(stick.stick_id); msg.note = ""; render("msg-text"); });
+    drop.addEventListener("click", () => { msg.picked.delete(stick.stick_id); msg.note = ""; render(msg.picked.size ? "msg-text" : "msg-all"); });
     chip.appendChild(drop);
     chips.appendChild(chip);
   }
@@ -1501,6 +1501,10 @@ function drawMessages() {
 
   const main = el("div", "card msg-main");
   const targets = active.filter((s) => msg.picked.has(s.stick_id));
+  // An announcement left while on its way still says how it went: some sticks may not have got it.
+  if (!targets.length && (msg.busy || msg.note)) {
+    main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.busy ? "Sending the announcement…" : msg.note));
+  }
   if (targets.length) {
     main.appendChild(announcement(targets));
   } else if (stick) {

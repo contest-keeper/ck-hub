@@ -1933,10 +1933,11 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     );
 }
 
-/// Ticking several people once still sent to the one open conversation. An announcement now goes
-/// to the ticked sticks, and no other choice of recipient exists beside them.
+/// The page has no JavaScript test runner, so this only checks that the served script still holds
+/// the call sites: an announcement is sent to the ticked sticks, a reply to its one stick, and the
+/// old choice of recipient is gone. It does not run them.
 #[tokio::test]
-async fn an_announcement_goes_to_the_ticked_sticks() {
+async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
     let setup = setup();
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
