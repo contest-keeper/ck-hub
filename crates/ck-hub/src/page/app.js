@@ -2759,7 +2759,7 @@ const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Over
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed shows its own name capitalised.
-const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
+const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint", "debian-light": "Debian Light (experimental, C, C++ and Python only)" };
 const isDevBuild = (image) => image.version.includes("-");
 
 // The version may end in a build date: keeper-os-0.3.0-dev.20261130.2 was built on 30 Nov 2026.
