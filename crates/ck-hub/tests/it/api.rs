@@ -1913,6 +1913,26 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("\"history:\" + name") && script.contains("\"contest:\" + key"));
 }
 
+/// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
+/// The filter matches the Hub's own wording, so a reworded entry must fail here.
+#[tokio::test]
+async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("const ROUTINE = /^(saved|edited) the profile /;"));
+    assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
+    // Both lists read the filtered entries, and the definition is the third mention.
+    assert!(script.contains("const entries = worthTelling();"));
+    assert!(script.contains("const logged = worthTelling().map("));
+    let routes = include_str!("../../src/routes/profiles.rs");
+    assert!(
+        routes.contains("\"saved the profile {}\"") && routes.contains("\"edited the profile {}\"")
+    );
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
