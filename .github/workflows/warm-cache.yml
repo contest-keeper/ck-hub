@@ -21,7 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
+  # The job id must stay `check`: rust-cache keys on it, and the reusable Rust CI job that pull requests run is `check`.
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
