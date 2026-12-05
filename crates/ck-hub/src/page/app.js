@@ -900,6 +900,7 @@ function commandHistory(stick) {
 const recordingLists = new Map();
 
 async function fetchRecordings(stick) {
+  const session = sessionEnds;
   const before = recordingLists.get(stick.stick_id);
   recordingLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
   let data = before ? before.data : null;
@@ -911,6 +912,8 @@ async function fetchRecordings(stick) {
   } catch (error) {
     failed = true;
   }
+  // Signed out while it was on its way: the list is not for whoever is next.
+  if (session !== sessionEnds) return;
   recordingLists.set(stick.stick_id, { at: Date.now(), data, failed });
   render();
 }
@@ -937,6 +940,72 @@ function showMedia(recording, address) {
   mediaDialog.showModal();
 }
 
+// How one stick's recordings are shown: which ones, how far back, in what order and how many.
+const recordingViews = new Map();
+const RECORDING_STEP = 60;
+// A redraw reuses each picture's element: a new one would ask the Hub for the file again.
+const thumbs = new Map();
+
+function thumbOf(recording) {
+  if (!thumbs.has(recording.id)) {
+    const picture = el("img");
+    picture.src = recordingUrl(recording.id);
+    picture.alt = "";
+    picture.loading = "lazy";
+    // One that failed to load is asked for again at a later draw, not kept broken.
+    picture.addEventListener("error", () => thumbs.delete(recording.id));
+    thumbs.set(recording.id, picture);
+  }
+  return thumbs.get(recording.id);
+}
+
+const recordedAt = (r) => Date.parse(r.started_at || r.created_at);
+
+function recordingCard(r, flagged) {
+  const video = r.kind === "video";
+  const time = new Date(recordedAt(r)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const what = (video ? "video" : "screenshot") + " of " + time;
+  const card = el("li", "rec-card" + (flagged ? " flagged" : ""));
+  const opens = (node) => node.addEventListener("click", (event) => {
+    // A click with a modifier key still opens the file in its own tab.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    showMedia(r, recordingUrl(r.id));
+  });
+  const face = r.complete ? link("", recordingUrl(r.id)) : el("span");
+  face.className = "rec-face";
+  if (r.complete && !video) face.appendChild(thumbOf(r));
+  else face.textContent = !r.complete ? "Uploading " + r.chunks_received + " of " + r.chunks_total : "▶ Video";
+  const top = el("div", "rec-line");
+  top.append(el("b", "", time), el("span", "rec-sub", [r.duration_s ? span(r.duration_s) : "", bytesText(r.size)].filter(Boolean).join(" · ")));
+  const body = el("div", "rec-body");
+  const [words, tone] = flagged ? ["Taken at a blocked site", "off"] : video ? ["Video", "info"] : ["Screenshot", "new"];
+  const kind = el("span", "pill " + tone, words);
+  body.append(top, kind, el("span", "rec-sub", r.expires_at ? "Kept until " + new Date(r.expires_at).toLocaleDateString() : ""));
+  if (r.complete) {
+    face.setAttribute("aria-label", "View " + what);
+    face.dataset.key = "rec-face:" + r.id;
+    opens(face);
+    const view = link("View", recordingUrl(r.id));
+    view.dataset.key = "rec-view:" + r.id;
+    view.setAttribute("aria-label", "View " + what);
+    opens(view);
+    // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
+    const save = link("Save", recordingUrl(r.id) + "?download=1");
+    save.removeAttribute("target");
+    save.download = r.file;
+    save.dataset.key = "rec-save:" + r.id;
+    save.setAttribute("aria-label", "Save " + what);
+    const bar = el("div", "cmd-bar");
+    view.className = save.className = ck("btn sm");
+    bar.append(view, save);
+    body.appendChild(bar);
+  }
+  card.append(face, body);
+  return card;
+}
+
+// Recordings as a grid of pictures, newest first, in groups of one hour.
 function recordingPanel(stick) {
   const box = el("div", "net");
   const cached = recordingLists.get(stick.stick_id);
@@ -949,51 +1018,55 @@ function recordingPanel(stick) {
     box.appendChild(el("p", "muted", "No recordings are available."));
     return box;
   }
-  const watch = (r) => {
-    if (!r.complete) return document.createTextNode("uploading " + r.chunks_received + " of " + r.chunks_total);
-    const cell = el("span", "actions");
-    // Opens in a pop-up on the page; the link still works in a new tab for a click with a modifier key.
-    const watchLink = link("Watch", recordingUrl(r.id));
-    watchLink.addEventListener("click", (event) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
-      event.preventDefault();
-      showMedia(r, recordingUrl(r.id));
-    });
-    cell.appendChild(watchLink);
-    // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
-    const save = link("Save", recordingUrl(r.id) + "?download=1");
-    save.removeAttribute("target");
-    save.download = r.file;
-    cell.appendChild(save);
-    return cell;
+  if (!recordingViews.has(stick.stick_id)) recordingViews.set(stick.stick_id, { show: "all", hour: false, oldest: false, rows: RECORDING_STEP });
+  const view = recordingViews.get(stick.stick_id);
+  // The Hub marks the pictures taken at an alert, also at alerts too old for the stick's list.
+  const flagged = new Set(cached.data.filter((r) => r.flagged).map((r) => r.id));
+  const kinds = {
+    all: ["All", () => true], videos: ["Videos", (r) => r.kind === "video"],
+    pictures: ["Screenshots", (r) => r.kind !== "video"], flagged: ["Flagged", (r) => flagged.has(r.id)],
   };
+  const recent = cached.data.filter((r) => !view.hour || Date.now() - recordedAt(r) < 3600000);
+  const chip = (label, key, on, pick) => {
+    const button = act(label, "rec:" + key, () => { pick(); view.rows = RECORDING_STEP; render(); }, on ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(on));
+    return button;
+  };
+  const filters = el("div", "cmd-bar");
+  for (const [id, [label, wanted]] of Object.entries(kinds)) {
+    filters.appendChild(chip(label + " · " + recent.filter(wanted).length, id, view.show === id, () => { view.show = id; }));
+  }
+  const when = el("div", "cmd-bar");
+  when.append(chip("Last hour", "hour", view.hour, () => { view.hour = true; }), chip("All time", "ever", !view.hour, () => { view.hour = false; }),
+    act(view.oldest ? "Oldest first" : "Newest first", "rec:order", () => { view.oldest = !view.oldest; render(); }));
   const ready = cached.data.filter((r) => r.complete);
   if (ready.length) {
     const all = link("Download all (" + ready.length + " files, .zip)", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/recordings/archive");
     all.removeAttribute("target");
     all.className = ck("btn sm");
     all.download = "recordings.zip";
-    box.appendChild(all);
+    when.appendChild(all);
   }
-  const preview = (r) => {
-    if (r.kind === "video" || !r.complete) return r.file;
-    const picture = el("img", "thumb");
-    picture.src = recordingUrl(r.id);
-    picture.alt = r.file;
-    picture.title = r.file;
-    picture.loading = "lazy";
-    return picture;
-  };
-  box.appendChild(proofTable(["Time", "File", "Kind", "Length", "Size", "Kept until", ""],
-    cached.data.map((r) => [[
-      new Date(r.started_at || r.created_at).toLocaleString(),
-      preview(r),
-      r.kind === "video" ? "video" : "picture",
-      r.duration_s ? span(r.duration_s) : "—",
-      bytesText(r.size),
-      r.expires_at ? new Date(r.expires_at).toLocaleDateString() : "—",
-      watch(r),
-    ], ""])));
+  box.append(filters, when);
+  const shown = recent.filter(kinds[view.show][1]).sort((a, b) => (view.oldest ? 1 : -1) * (recordedAt(a) - recordedAt(b)));
+  if (!shown.length) box.appendChild(el("p", "muted", "Nothing matches these filters."));
+  let hour = null;
+  let grid = null;
+  for (const r of shown.slice(0, view.rows)) {
+    const start = new Date(recordedAt(r));
+    start.setMinutes(0, 0, 0);
+    if (start.getTime() !== hour) {
+      hour = start.getTime();
+      const end = new Date(hour + 3600000);
+      const clock = { hour: "2-digit", minute: "2-digit" };
+      box.appendChild(el("h4", "rec-hour", start.toLocaleDateString([], { day: "numeric", month: "short" }) + ", " + start.toLocaleTimeString([], clock) + " – " + end.toLocaleTimeString([], clock)));
+      grid = box.appendChild(el("ul", "rec-grid"));
+    }
+    grid.appendChild(recordingCard(r, flagged.has(r.id)));
+  }
+  if (shown.length > view.rows) {
+    box.appendChild(act("Show more (" + (shown.length - view.rows) + " left)", "rec:more", () => { view.rows += RECORDING_STEP; render(); }));
+  }
   return box;
 }
 
@@ -1112,6 +1185,8 @@ function detailPanel(stick) {
     box.appendChild(el("p", "muted", "Please select a stick to view its details."));
     return;
   }
+  // The details stay scrolled across redraws, for the same stick and tab.
+  box.dataset.scroll = "detail:" + stick.stick_id + ":" + detailTab;
   const head = el("div", "row");
   const machine = [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : ""].filter(Boolean).join(" · ");
   head.appendChild(el("h2", "", teamName(stick)));
@@ -1210,7 +1285,8 @@ function keepFocus(draw, goto) {
   // If the opener went disabled (the stick dropped offline), use an enabled control in the same panel.
   const target = again && !again.disabled ? again : goto || again ? document.querySelector("#detail button:not([disabled])") : null;
   if (!target) return;
-  target.focus();
+  // Giving the focus back after a redraw must not move what the person scrolled to.
+  target.focus({ preventScroll: !goto });
   if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
 }
 
@@ -3426,6 +3502,15 @@ async function refresh() {
       // The unsent draft and the chosen sticks are not for the next account to see.
       replies.clear();
       threads.clear();
+      // Nor are the recordings and their pictures.
+      recordingLists.clear();
+      recordingViews.clear();
+      thumbs.clear();
+      // An open stick or picture would stay on top of the sign-in page.
+      mediaDialog.close();
+      detailDialog.close();
+      document.getElementById("media-box").replaceChildren();
+      document.getElementById("detail").replaceChildren();
       resetBatch();
       drawMyInvitations([]);
       downloadsLoaded = false;

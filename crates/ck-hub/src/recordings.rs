@@ -14,6 +14,7 @@ use ck_protocol::{Action, StickId, screenshot_file};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
+use crate::account_watch::flagged_recordings;
 use crate::download::{Download, encode};
 use crate::hub::Hub;
 use crate::store::StoreError;
@@ -132,6 +133,8 @@ impl Recording {
 #[derive(Debug, Clone, Serialize)]
 pub struct RecordingView {
     pub id: String,
+    /// A picture taken at a firewall alert.
+    pub flagged: bool,
     pub file: String,
     pub kind: Kind,
     pub size: u64,
@@ -155,6 +158,7 @@ impl From<&Recording> for RecordingView {
     fn from(r: &Recording) -> Self {
         Self {
             id: r.id.clone(),
+            flagged: false,
             file: r.file.clone(),
             kind: r.kind,
             size: r.size,
@@ -794,7 +798,12 @@ impl Hub {
             return Ok(None);
         };
         let list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
-        Ok(Some(list.iter().map(RecordingView::from).collect()))
+        let flagged = flagged_recordings(&self.store.events(organization, &id)?, &list);
+        let view = |r: &Recording| RecordingView {
+            flagged: flagged.contains(&r.id),
+            ..RecordingView::from(r)
+        };
+        Ok(Some(list.iter().map(view).collect()))
     }
 
     /// A complete recording of the organization, ready to be read, or `None` when there is no

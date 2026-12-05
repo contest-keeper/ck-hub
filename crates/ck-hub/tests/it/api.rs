@@ -2017,6 +2017,24 @@ async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
     assert!(!script.contains("stick.warnings, stick.network_flag"));
 }
 
+/// "Flagged" means the pictures the Hub links to a firewall alert, never a guess by time. The page
+/// has no JavaScript test runner, so this checks the served script only.
+#[tokio::test]
+async fn the_script_flags_the_recordings_an_alert_links_to() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("cached.data.filter((r) => r.flagged)"));
+    // Signing out closes what is open and drops a list still on its way.
+    assert!(script.contains("detailDialog.close();"));
+    assert!(script.contains("if (session !== sessionEnds) return;"));
+    assert!(script.contains("flagged: [\"Flagged\", (r) => flagged.has(r.id)]"));
+    assert!(script.contains("thumbs.clear();"));
+    assert!(script.contains("() => thumbs.delete(recording.id)"));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
