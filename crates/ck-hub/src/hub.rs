@@ -993,6 +993,11 @@ impl Hub {
             organization,
             accounts: &seen,
             marked: &marked,
+            events: stored
+                .iter()
+                .filter_map(crate::judge::submit_event)
+                .filter(|event| event.accepted)
+                .collect(),
             now,
         };
         let rounds = |kind| rounds_of(&contests, kind);
@@ -1040,11 +1045,27 @@ impl Hub {
         kind: JudgeKind,
         rounds: &[u64],
     ) -> (Vec<account_watch::HistoryRow>, Option<String>) {
+        let accounts: Vec<&account_watch::AccountView> =
+            target.accounts.iter().filter(|a| a.judge == kind).collect();
         let Some(judge) = self.judges.get(&kind) else {
-            return (Vec::new(), None);
+            // Said, not left empty: an empty list would read as "this account submitted nothing".
+            let note = (!accounts.is_empty()).then(|| {
+                format!(
+                    "The Hub cannot read {}: could not read history for {}.",
+                    kind.label(),
+                    names(&accounts)
+                )
+            });
+            return (Vec::new(), note);
         };
-        let (mut found, mut failed) = (Vec::new(), 0);
-        for account in target.accounts.iter().filter(|a| a.judge == kind) {
+        let events: Vec<SubmitEvent> = target
+            .events
+            .iter()
+            .filter(|e| e.judge == kind)
+            .cloned()
+            .collect();
+        let (mut found, mut failed) = (Vec::new(), Vec::new());
+        for account in accounts {
             // Contest numbers are never this large, so the key cannot meet a contest's.
             let key = (kind, u64::MAX, account.handle.to_lowercase());
             let cached = self.judged.lock().ok().and_then(|cache| {
@@ -1062,7 +1083,7 @@ impl Hub {
                 Some(rows)
             });
             let mut rows = fetched.unwrap_or_else(|| {
-                failed += 1;
+                failed.push(account);
                 Vec::new()
             });
             for round in rounds {
@@ -1078,13 +1099,20 @@ impl Hub {
                 row.submission_id
                     .is_none_or(|id| seen_ids.insert((row.contest_id, id)))
             });
-            found.extend(account_watch::history(account, &rows, target.marked));
+            found.extend(account_watch::history(
+                account,
+                &rows,
+                target.marked,
+                &events,
+                target.now,
+            ));
         }
         found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
-        let note = (failed > 0).then(|| {
+        let note = (!failed.is_empty()).then(|| {
             format!(
-                "{} could not give the history of {failed} account(s): the list may be incomplete.",
-                kind.label()
+                "{}: could not read history for {}. The list may be incomplete.",
+                kind.label(),
+                names(&failed)
             )
         });
         (found, note)
@@ -1582,7 +1610,17 @@ struct HistoryOf<'a> {
     organization: &'a str,
     accounts: &'a [account_watch::AccountView],
     marked: &'a [(JudgeKind, u64)],
+    /// What the stick reported as submitted, on every judge.
+    events: Vec<SubmitEvent>,
     now: OffsetDateTime,
+}
+
+fn names(accounts: &[&account_watch::AccountView]) -> String {
+    accounts
+        .iter()
+        .map(|a| a.handle.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Every round of the organization's contests that is on this judge.
