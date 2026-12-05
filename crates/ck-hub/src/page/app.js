@@ -1204,7 +1204,13 @@ function keepFocus(draw, goto) {
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
 const threads = new Map();
 // `text` is the draft of an announcement to the ticked sticks; a reply to one stick has its own, in `replies`.
-const msg = { want: null, open: null, picked: new Set(), query: "", unread: false, text: "", busy: false, note: "", bad: false };
+const msg = { want: null, open: null, picked: new Set(), query: "", unread: false, text: "", busy: false, note: "", bad: false, era: 0 };
+// Another organization or account starts clean, and an answer still on its way is not shown there.
+function resetMessages() {
+  Object.assign(msg, { open: null, picked: new Set(), query: "", text: "", busy: false, note: "", bad: false, era: msg.era + 1 });
+  document.getElementById("msg-status").textContent = "";
+  document.getElementById("messages").replaceChildren();
+}
 const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
 let seenFallback = {};
 
@@ -1253,11 +1259,19 @@ async function fetchThread(stick) {
 async function sendMessage(ids, state) {
   state.busy = true;
   const sent = state.text;
+  const era = msg.era;
+  // The panel is rebuilt on every draw, so an announcement is spoken from a region that stays in the page.
+  const speak = (text) => { if (state === msg) document.getElementById("msg-status").textContent = text; };
+  // The outcome of an announcement says whom it is about: another conversation may be open by then.
+  const named = state === msg ? sticks.filter((s) => ids.includes(s.stick_id)).map(teamName) : [];
+  const about = named.length ? "To " + named.slice(0, 5).join(", ") + (named.length > 5 ? " and " + (named.length - 5) + " more" : "") + ": " : "";
+  speak("Sending the announcement…");
   render();
   let result = null;
   try {
     result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
   } catch (error) { /* the Hub could not be reached; the draft stays */ }
+  if (msg.era !== era) return;
   state.busy = false;
   if (!result) {
     state.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
@@ -1274,6 +1288,8 @@ async function sendMessage(ids, state) {
     state.note = (result.data && result.data.error) || "The message could not be sent (HTTP " + result.status + ").";
     state.bad = true;
   }
+  if (about) state.note = about + state.note;
+  speak(state.note);
   render();
 }
 
@@ -1540,6 +1556,7 @@ const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
 function resetBatch() {
+  resetMessages();
   clearTimeout(batch.timer);
   Object.assign(batch, emptyBatch());
   // The rows drawn from it too: the view may be shown again before anything redraws it.
@@ -3133,7 +3150,6 @@ async function refresh() {
       sessionEnds += 1;
       autoAccepted.clear();
       // The unsent draft and the chosen sticks are not for the next account to see.
-      Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
       replies.clear();
       threads.clear();
       resetBatch();

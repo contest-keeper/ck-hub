@@ -1948,6 +1948,11 @@ async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
     assert!(!script.contains("msg.to"));
     // The redraw every few seconds keeps what was scrolled.
     assert!(script.contains("log.dataset.scroll") && script.contains("list.dataset.scroll"));
+    // How it went is shown and spoken with the teams it is about, and stays in its organization.
+    assert!(script.contains("Sending the announcement…"));
+    assert!(script.contains("getElementById(\"msg-status\")"));
+    assert!(script.contains("if (about) state.note = about + state.note;"));
+    assert!(script.contains("if (msg.era !== era) return;"));
 }
 
 #[tokio::test]
