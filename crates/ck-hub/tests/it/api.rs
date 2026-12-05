@@ -2012,6 +2012,9 @@ async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
     }
     // The read marks are removed at logout with the rest of what this browser kept.
     assert!(script.contains("key.startsWith(\"ck-attn:\")"));
+    // Marks that storage refused are forgotten at logout too, and no warning is listed twice.
+    assert!(script.contains("readFallback.clear();"));
+    assert!(!script.contains("stick.warnings, stick.network_flag"));
 }
 
 #[tokio::test]

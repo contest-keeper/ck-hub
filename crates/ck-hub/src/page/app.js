@@ -4035,7 +4035,8 @@ function attentionOf(stick) {
   }
   // The Hub's warning about two accounts says what the "verify" item above already says.
   const said = (warning) => stick.account_switched && /^More than one .* account was used/.test(warning);
-  for (const warning of (stick.network_flag ? [...stick.warnings, stick.network_flag] : stick.warnings).filter((w) => !said(w))) {
+  // The network flag is one of the warnings already.
+  for (const warning of stick.warnings.filter((w) => !said(w))) {
     add("warning", warning, null, name + ": " + warning, fixFor(warning));
   }
   if (unreadMessages(stick)) {
@@ -4172,6 +4173,7 @@ function writeNews(news) {
 // Team names and user names must not stay behind on a shared computer.
 function forgetNews() {
   for (const key in newsUnsaved) delete newsUnsaved[key];
+  readFallback.clear();
   try {
     for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:") || key.startsWith("ck-attn:")) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
