@@ -9,6 +9,7 @@
 use ck_protocol::{AccountActivity, AccountActivityKind, ContestRelation, EventKind, NetworkAlert};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use time::OffsetDateTime;
 
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
@@ -40,6 +41,21 @@ pub struct AlertView {
 /// not shown, so nothing a stick sends reaches the page unchecked. `recordings` are the stick's.
 #[must_use]
 pub fn alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
+    let mut found = every_alert(stored, recordings);
+    found.truncate(MAX_ALERTS);
+    found
+}
+
+/// The pictures taken at any alert of the stick, however old: [`alerts`] lists only the newest.
+#[must_use]
+pub fn flagged_recordings(stored: &[StoredEvent], recordings: &[Recording]) -> HashSet<String> {
+    every_alert(stored, recordings)
+        .into_iter()
+        .filter_map(|alert| alert.recording_id)
+        .collect()
+}
+
+fn every_alert(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
     let mut found: Vec<AlertView> = stored
         .iter()
         .filter(|item| item.event.kind == EventKind::NetworkAlert)
@@ -67,7 +83,6 @@ pub fn alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView
         })
         .collect();
     found.sort_by_key(|row| std::cmp::Reverse(row.at));
-    found.truncate(MAX_ALERTS);
     found
 }
 
@@ -889,6 +904,42 @@ host"}),
         // The picture of the newest has not finished uploading: no link yet.
         assert_eq!(seen[0].recording_id, None);
         assert_eq!(seen[2].recording_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn a_picture_stays_flagged_after_its_alert_left_the_list() {
+        let events: Vec<_> = (0..=MAX_ALERTS)
+            .map(|n| {
+                let n = i64::try_from(n).expect("small");
+                stored(
+                    n.unsigned_abs() + 1,
+                    n,
+                    EventKind::NetworkAlert,
+                    json!({"what": "a.example:443", "screenshot": format!("shot-{n}.jpg")}),
+                )
+            })
+            .collect();
+        let oldest = Recording {
+            id: "r0".to_owned(),
+            stick_id: "03c9f556".to_owned(),
+            file: "shot-0.jpg".to_owned(),
+            kind: Kind::Snapshot,
+            size: 1,
+            sha256: String::new(),
+            started_at: None,
+            duration_s: None,
+            next_chunk: 1,
+            created_at: at(0),
+            completed_at: Some(at(1)),
+            expires_at: None,
+        };
+        let kept = std::slice::from_ref(&oldest);
+        assert!(
+            alerts(&events, kept)
+                .iter()
+                .all(|a| a.recording_id.is_none())
+        );
+        assert!(flagged_recordings(&events, kept).contains("r0"));
     }
 
     #[test]

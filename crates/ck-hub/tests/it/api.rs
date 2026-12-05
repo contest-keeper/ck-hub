@@ -2026,7 +2026,10 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
         .body(Body::empty())
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
-    assert!(script.contains("(stick.network_alerts || []).map((a) => a.recording_id)"));
+    assert!(script.contains("cached.data.filter((r) => r.flagged)"));
+    // Signing out closes what is open and drops a list still on its way.
+    assert!(script.contains("detailDialog.close();"));
+    assert!(script.contains("if (session !== sessionEnds) return;"));
     assert!(script.contains("flagged: [\"Flagged\", (r) => flagged.has(r.id)]"));
     assert!(script.contains("thumbs.clear();"));
     assert!(script.contains("() => thumbs.delete(recording.id)"));

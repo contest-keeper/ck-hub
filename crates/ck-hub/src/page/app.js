@@ -900,6 +900,7 @@ function commandHistory(stick) {
 const recordingLists = new Map();
 
 async function fetchRecordings(stick) {
+  const session = sessionEnds;
   const before = recordingLists.get(stick.stick_id);
   recordingLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
   let data = before ? before.data : null;
@@ -911,6 +912,8 @@ async function fetchRecordings(stick) {
   } catch (error) {
     failed = true;
   }
+  // Signed out while it was on its way: the list is not for whoever is next.
+  if (session !== sessionEnds) return;
   recordingLists.set(stick.stick_id, { at: Date.now(), data, failed });
   render();
 }
@@ -1017,8 +1020,8 @@ function recordingPanel(stick) {
   }
   if (!recordingViews.has(stick.stick_id)) recordingViews.set(stick.stick_id, { show: "all", hour: false, oldest: false, rows: RECORDING_STEP });
   const view = recordingViews.get(stick.stick_id);
-  // The Hub links an alert to the picture taken at it: those are the flagged ones.
-  const flagged = new Set((stick.network_alerts || []).map((a) => a.recording_id).filter(Boolean));
+  // The Hub marks the pictures taken at an alert, also at alerts too old for the stick's list.
+  const flagged = new Set(cached.data.filter((r) => r.flagged).map((r) => r.id));
   const kinds = {
     all: ["All", () => true], videos: ["Videos", (r) => r.kind === "video"],
     pictures: ["Screenshots", (r) => r.kind !== "video"], flagged: ["Flagged", (r) => flagged.has(r.id)],
@@ -3503,6 +3506,11 @@ async function refresh() {
       recordingLists.clear();
       recordingViews.clear();
       thumbs.clear();
+      // An open stick or picture would stay on top of the sign-in page.
+      mediaDialog.close();
+      detailDialog.close();
+      document.getElementById("media-box").replaceChildren();
+      document.getElementById("detail").replaceChildren();
       resetBatch();
       drawMyInvitations([]);
       downloadsLoaded = false;
