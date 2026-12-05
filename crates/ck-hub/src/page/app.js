@@ -2283,9 +2283,10 @@ function drawOverviewContests(live) {
 // The latest things done in the organization, for admins, who are the ones the Hub tells.
 function drawOverviewActivity() {
   const box = document.getElementById("overview-activity");
-  if (!isAdmin() || !activity.length) { box.replaceChildren(); return; }
+  const entries = worthTelling();
+  if (!isAdmin() || !entries.length) { box.replaceChildren(); return; }
   const list = el("ul", "ck-list");
-  for (const entry of [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
+  for (const entry of entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
     list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
   }
   box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
@@ -3575,11 +3576,15 @@ async function clearActivity() {
   drawTools();
 }
 
+// Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
+const ROUTINE = /^(saved|edited) the profile /;
+const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
+
 // The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
 function newsRows() {
   const kept = readNews();
   if (!isAdmin()) return kept.events;
-  const logged = activity.map((entry) => {
+  const logged = worthTelling().map((entry) => {
     const at = Date.parse(entry.at);
     return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what,
       unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail };
