@@ -2022,7 +2022,7 @@ async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
     assert!(
         seen["history_note"]
             .as_str()
-            .is_some_and(|note| note.contains("1 account")),
+            .is_some_and(|note| note.contains("could not read history for ana")),
         "{seen}"
     );
 }

@@ -418,8 +418,10 @@ function proofSection(box, data) {
         j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
       ], j.suspect ? "refused" : "ok"]), "seen:" + name));
   }
+  // Said even when the list is empty: an empty list alone reads as "submitted nothing".
+  if (data.history_note) box.appendChild(el("p", "bad", data.history_note));
   if (data.history && data.history.length) {
-    box.appendChild(el("h4", "", "Full history on " + name));
+    box.appendChild(el("h4", "", "Last 10 submissions per account on " + name));
     box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Note"],
       data.history.map((h) => [[
         new Date(h.submitted_at).toLocaleString(),
@@ -427,7 +429,7 @@ function proofSection(box, data) {
         h.contest_id ? contestLink(h.contest_id, data.site) : "outside any contest",
         h.problem || "—",
         h.submission_id ? (h.contest_id || kind === "vjudge" ? submissionLink(h.contest_id, h.submission_id, kind, data.site) : "#" + h.submission_id) : "—",
-        h.suspect ? "SUSPECT: " + (h.detail || "another contest") : h.in_contest ? "this contest" : "—",
+        h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick") : h.in_contest ? "this contest" : "—",
       ], h.suspect ? "refused" : ""]), "history:" + name));
   }
   if (data.activity && data.activity.length) {
