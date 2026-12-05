@@ -1659,7 +1659,16 @@ function startBatch(type, words) {
   else void runBatch(type, words);
 }
 
-const waitingSites = (stick) => stick.sites_state === "pending";
+// The added sites and a replaced whole list are applied, and reported, separately.
+const waitingSites = (stick) => stick.sites_state === "pending" || stick.firewall.state === "pending";
+function batchSitesCell(stick) {
+  if (waitingSites(stick)) return el("span", "pill warn", "Firewall " + WALL_STATES.pending[0]);
+  const whole = sitesPill(stick);
+  if (whole) return whole;
+  if (!stick.sites_state) return "Unknown";
+  if (!stick.allowed_sites.length) return "No extra sites";
+  return stick.sites_state === "applied" ? el("span", "pill on", "Extra sites applied") : el("span", "pill new", "Extra sites need a newer image");
+}
 const notRecording = (stick) => stick.online && stick.last?.recorder !== "recording";
 const BATCH_SHOW = { all: () => true, online: (s) => s.online, offline: isOffline, recording: (s) => s.online && s.last?.recorder === "recording", quiet: notRecording, sites: waitingSites };
 
@@ -1768,7 +1777,7 @@ function batchTable(shown) {
     team.append(el("b", "", teamName(s)), el("span", "act-sub", [s.site, machineOf(s)].filter(Boolean).join(" · ")));
     // The label is what a phone shows, where the row is a card and the column headings are gone.
     for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)],
-      ["Firewall", sitesPill(s) || (s.sites_state ? "No extra sites" : "Unknown")],
+      ["Firewall", batchSitesCell(s)],
       ["Signed in", s.reported_person || s.current_user || "Nobody signed in"], ["Last report", s.last ? ago(s.last.seconds_ago) : "Never"]]) {
       cell(row, value).dataset.label = label;
     }

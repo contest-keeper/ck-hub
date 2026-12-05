@@ -1981,6 +1981,20 @@ async fn an_action_that_ends_something_asks_first() {
     // A message goes only from the box that shows it, and a retry sends what was sent.
     assert!(script.contains("batch.writing = true; render(\"batch-text\")"));
     assert!(script.contains("batch.result.queued + \" queued, \""));
+    // What was sent is what a retry sends again, and only that text is cleared from the box.
+    assert!(script.contains("else void runBatch(type, words);"));
+    assert!(
+        script.contains("const action = type === \"message\" ? { type, text: words } : { type };")
+    );
+    assert!(script.contains("batch.ran = { type, text: action.text, at: new Date() };"));
+    assert!(script.contains(
+        "batch.text.trim() === action.text) { batch.writing = false; batch.text = \"\"; }"
+    ));
+    // A whole firewall still on its way counts as waiting, as added sites do.
+    assert!(
+        script
+            .contains("stick.sites_state === \"pending\" || stick.firewall.state === \"pending\"")
+    );
 }
 
 #[tokio::test]
