@@ -2035,6 +2035,24 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
     assert!(script.contains("() => thumbs.delete(recording.id)"));
 }
 
+/// As above, only the served script is looked at: the experimental light image has its own name and is
+/// never marked "Recommended", while the other families still can be.
+#[tokio::test]
+async fn the_script_never_recommends_the_experimental_light_image() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(
+        script
+            .contains("\"debian-light\": \"Debian Light (experimental, C, C++ and Python only)\"")
+    );
+    assert!(script.contains(
+        "const recommended = image.latest && !isDevBuild(image) && image.family !== \"debian-light\";"
+    ));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
