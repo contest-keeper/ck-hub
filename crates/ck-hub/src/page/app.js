@@ -2772,7 +2772,7 @@ function imageDate(image) {
 function imageItem(image) {
   const item = el("section", "card");
   const linux = LINUX_NAMES[image.family] || image.family.charAt(0).toUpperCase() + image.family.slice(1);
-  const recommended = image.latest && !isDevBuild(image);
+  const recommended = image.latest && !isDevBuild(image) && image.family !== "debian-light"; // experimental: never recommended
   const head = el("div", "row");
   head.appendChild(el("h2", "", "Keeper OS " + image.version));
   if (recommended) head.appendChild(el("span", "pill on", "Recommended"));
