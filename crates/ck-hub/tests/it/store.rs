@@ -2111,6 +2111,9 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
                 Some(&["a.example.org".to_owned()]),
             )
             .expect("write");
+        store
+            .put_site_list(&org, &SiteScope::StickFirewall(id.clone()), Some(&[]))
+            .expect("write");
     }
     store
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
@@ -2241,13 +2244,18 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
-    assert_eq!(
-        store.site_lists(&org).expect("read"),
-        [(
+    // Only the other stick's lists are left.
+    let left = store.site_lists(&org).expect("read");
+    assert_eq!(left.len(), 2, "{left:?}");
+    for kept in [
+        (
             SiteScope::Stick(b.clone()),
-            vec!["a.example.org".to_owned()]
-        )]
-    );
+            vec!["a.example.org".to_owned()],
+        ),
+        (SiteScope::StickFirewall(b.clone()), Vec::new()),
+    ] {
+        assert!(left.contains(&kept), "{left:?}");
+    }
     if with_commands {
         assert_eq!(
             store.commands_of(&org, &a_id, 10).expect("read"),

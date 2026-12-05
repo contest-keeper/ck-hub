@@ -459,14 +459,18 @@ impl Hub {
             firewall,
         } = result?;
         // Before the reply is put together, so a changed list goes out with it.
-        if let Some(reported) = sites_sha256
-            && let Err(error) = self.sync_allowed_sites(&organization, &id, &reported)
+        if let Some(reported) = &sites_sha256
+            && let Err(error) = self.sync_allowed_sites(&organization, &id, reported)
         {
             tracing::error!("the allowed sites were not queued: {error}");
         }
         if let Some(firewall) = firewall
-            && let Err(error) =
-                self.sync_firewall(&organization, &id, firewall.replaced_sha256.as_deref())
+            && let Err(error) = self.sync_firewall(
+                &organization,
+                &id,
+                firewall.replaced_sha256.as_deref(),
+                sites_sha256.as_deref(),
+            )
         {
             tracing::error!("the firewall list was not queued: {error}");
         }

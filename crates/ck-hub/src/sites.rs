@@ -249,8 +249,9 @@ impl Hub {
             if old.is_none() && self.store.site_list(organization, scope)?.is_none() {
                 return Ok(None);
             }
-            self.store.put_site_list(organization, &whole, None)?;
+            // The added list first: if the second write fails, the replacement is still in force.
             self.store.put_site_list(organization, scope, None)?;
+            self.store.put_site_list(organization, &whole, None)?;
             format!("reset the firewall of {target} to the profile list")
         };
         self.note(organization, actor, what, stick);
@@ -391,12 +392,14 @@ impl Hub {
     }
 
     /// Like [`Hub::sync_allowed_sites`] for the firewall list; `replaced` is the hash of the one
-    /// the stick reports in force, if any. Only for a stick that reported a firewall.
+    /// the stick reports in force, if any, `added` the hash of its added list. Only for a stick that
+    /// reported a firewall.
     pub(crate) fn sync_firewall(
         &self,
         organization: &str,
         stick: &StickId,
         replaced: Option<&str>,
+        added: Option<&str>,
     ) -> Result<(), StoreError> {
         let action = self.expected_firewall(organization, stick)?;
         let holds = match &action {
@@ -407,6 +410,14 @@ impl Hub {
         };
         if holds {
             return Ok(());
+        }
+        // A reset brings the added sites back, so the stick must hold today's list of them first:
+        // an older one may allow what was just taken away.
+        if action == Action::ResetAllowedSites {
+            let today = allowed_sites_sha256(&self.expected_sites(organization, stick)?);
+            if !added.is_some_and(|hash| hash.eq_ignore_ascii_case(&today)) {
+                return Ok(());
+            }
         }
         self.queue_own(organization, stick, action)
     }
@@ -505,8 +516,8 @@ pub struct FirewallView {
     /// `stick` or `contest`: whose `saved` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_for: Option<&'static str>,
-    /// `applied`, `pending` or `unsupported`; left out when nothing was saved and the stick has its
-    /// own list.
+    /// `applied`, `pending` or `unsupported` (also with nothing saved); left out when nothing was
+    /// saved and the stick has its own list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
     /// Everything the stick last said its proxy allows.
@@ -525,7 +536,7 @@ pub(crate) fn firewall_view(
     let report = heartbeat.and_then(|h| h.firewall.as_ref());
     let replaced = report.and_then(|f| f.replaced_sha256.as_deref());
     let state = match saved {
-        Some(_) if heartbeat.is_some() && report.is_none() => Some("unsupported"),
+        _ if heartbeat.is_some() && report.is_none() => Some("unsupported"),
         Some((sites, _))
             if replaced.is_some_and(|h| h.eq_ignore_ascii_case(&allowed_sites_sha256(sites))) =>
         {

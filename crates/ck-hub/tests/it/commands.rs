@@ -1603,6 +1603,7 @@ async fn a_firewall_list_replaces_the_profile_and_a_sticks_own_wins() {
     assert_eq!(change_sites(&s.app, &admin, added).await.0, StatusCode::OK);
     let back = json!({ "contest": "Spring", "reset": true });
     assert_eq!(change_sites(&s.app, &admin, back).await.0, StatusCode::OK);
+    // The stick reports no added sites, which is what it should hold now that `old.org` is gone.
     assert_eq!(
         walled(&s, 7, Some(&["c.org"])).await,
         [Action::ResetAllowedSites]
@@ -1663,4 +1664,75 @@ async fn a_firewall_list_replaces_the_profile_and_a_sticks_own_wins() {
         call(&s.app, profile(&admin)).await.1,
         json!({ "profile": { "name": "Lab", "sites": ["*.a.org", "*.b.org"] } })
     );
+}
+
+#[tokio::test]
+async fn a_reset_waits_until_the_stick_dropped_the_added_sites_it_should_not_have() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    make_contest(&s.app, &admin, "PUT").await;
+    let whole = json!({ "stick": "stick-a", "set": ["a.org"] });
+    assert_eq!(change_sites(&s.app, &admin, whole).await.0, StatusCode::OK);
+    let back = json!({ "stick": "stick-a", "reset": true });
+    assert_eq!(change_sites(&s.app, &admin, back).await.0, StatusCode::OK);
+    let report = |seq, added: &[&str]| {
+        let hash = |list: &[&str]| ck_protocol::allowed_sites_sha256(&names(list));
+        let firewall = Firewall {
+            allowed: None,
+            replaced_sha256: Some(hash(&["a.org"])),
+        };
+        let added = Some(hash(added));
+        heartbeat_walling(
+            &s.app,
+            "stick-a",
+            TOKEN_A,
+            seq,
+            (false, false, false),
+            added,
+            Some(firewall),
+        )
+    };
+    let actions = |commands: Vec<SignedCommand>| -> Vec<Action> {
+        commands.into_iter().map(|c| c.command.action).collect()
+    };
+    // It still holds a site the Hub no longer lists: that is taken away first.
+    assert_eq!(
+        actions(report(1, &["old.org"]).await),
+        [Action::SetAllowedSites { sites: Vec::new() }]
+    );
+    assert!(actions(report(2, &[]).await).contains(&Action::ResetAllowedSites));
+}
+
+#[tokio::test]
+async fn a_reported_firewall_larger_than_a_stick_may_send_is_not_shown() {
+    let s = setup();
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let many = |n| (0..n).map(|i| format!("a{i}.org")).collect::<Vec<_>>();
+    let long = |n| vec!["a".repeat(n)];
+    let limit = ck_protocol::MAX_ALLOWED_SITES;
+    let length = ck_protocol::MAX_ALLOWED_SITE_LENGTH;
+    for (seq, list, shown) in [
+        (1, many(limit), true),
+        (2, many(limit + 1), false),
+        (3, long(length), true),
+        (4, long(length + 1), false),
+    ] {
+        let firewall = Firewall {
+            allowed: Some(list.clone()),
+            replaced_sha256: None,
+        };
+        heartbeat_walling(
+            &s.app,
+            "stick-a",
+            TOKEN_A,
+            seq,
+            (false, false, false),
+            None,
+            Some(firewall),
+        )
+        .await;
+        let view = firewall_of(&s, &admin, "stick-a").await;
+        let expected = if shown { json!(list) } else { Value::Null };
+        assert_eq!(view["reported"], expected, "report {seq}");
+    }
 }
