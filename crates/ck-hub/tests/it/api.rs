@@ -1934,6 +1934,28 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     );
 }
 
+/// The page has no JavaScript test runner, so this only checks that the served script still holds
+/// the call sites: an announcement is sent to the ticked sticks, a reply to its one stick, and the
+/// old choice of recipient is gone. It does not run them.
+#[tokio::test]
+async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("sendMessage([...msg.picked], msg)"));
+    assert!(script.contains("sendMessage([stick.stick_id], reply)"));
+    assert!(!script.contains("msg.to"));
+    // The redraw every few seconds keeps what was scrolled.
+    assert!(script.contains("log.dataset.scroll") && script.contains("list.dataset.scroll"));
+    // How it went is shown and spoken with the teams it is about, and stays in its organization.
+    assert!(script.contains("Sending the announcement…"));
+    assert!(script.contains("getElementById(\"msg-status\")"));
+    assert!(script.contains("if (about) state.note = about + state.note;"));
+    assert!(script.contains("if (state !== msg) { state.busy = false; render(); }"));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));

@@ -127,7 +127,7 @@ const CK_CLASS = {
   mono: "ck-mono", sr: "ck-sr", field: "ck-field", "menu-item": "ck-menu-item", "menu-head": "ck-menu-head",
   "menu-empty": "ck-hint",
 };
-const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", new: "" };
+const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", info: "ck-pill--info", new: "" };
 function ck(className) {
   const names = className.split(" ");
   const pill = names.includes("pill");
@@ -1194,7 +1194,15 @@ function keepFocus(draw, goto) {
   const active = document.activeElement;
   const key = active && active.dataset ? active.dataset.key : null;
   const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
+  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
+    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
   draw();
+  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
+  for (const n of document.querySelectorAll("[data-scroll]")) {
+    const was = scrolled.get(n.dataset.scroll);
+    const follow = n.getAttribute("role") === "log" && (!was || was.end);
+    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
   const want = goto || key;
   if (!want) return;
@@ -1209,7 +1217,14 @@ function keepFocus(draw, goto) {
 // Messages: one thread per stick. The page learns of a new message with the list of sticks, a
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
 const threads = new Map();
-const msg = { want: null, open: null, picked: new Set(), query: "", to: "stick", text: "", busy: false, note: "", bad: false };
+// `text` is the draft of an announcement to the ticked sticks; a reply to one stick has its own, in `replies`.
+const msg = { want: null, open: null, picked: new Set(), query: "", unread: false, text: "", busy: false, note: "", bad: false, era: 0 };
+// Another organization or account starts clean, and an answer still on its way is not shown there.
+function resetMessages() {
+  Object.assign(msg, { open: null, picked: new Set(), query: "", text: "", busy: false, note: "", bad: false, era: msg.era + 1 });
+  document.getElementById("msg-status").textContent = "";
+  document.getElementById("messages").replaceChildren();
+}
 const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
 let seenFallback = {};
 
@@ -1254,16 +1269,28 @@ async function fetchThread(stick) {
   render();
 }
 
-// `state` is the draft being sent: the Messages page's, or the popup's of one stick; `open` is the
-// stick whose thread is shown, so it is loaded again.
-async function sendMessage(ids, state = msg, open = msg.open) {
+// `state` is the draft being sent: the announcement's, or the reply to one stick.
+async function sendMessage(ids, state) {
   state.busy = true;
   const sent = state.text;
+  const era = msg.era;
+  // The panel is rebuilt on every draw, so an announcement is spoken from a region that stays in the page.
+  const speak = (text) => { if (state === msg) document.getElementById("msg-status").textContent = text; };
+  // The outcome of an announcement says whom it is about: another conversation may be open by then.
+  const named = state === msg ? sticks.filter((s) => ids.includes(s.stick_id)).map(teamName) : [];
+  const about = named.length ? "To " + named.slice(0, 5).join(", ") + (named.length > 5 ? " and " + (named.length - 5) + " more" : "") + ": " : "";
+  speak("Sending the announcement…");
   render();
   let result = null;
   try {
     result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
   } catch (error) { /* the Hub could not be reached; the draft stays */ }
+  // A reply's draft outlives the reset, so it must not stay waiting. The announcement's draft was
+  // reset, and its flag may already belong to a newer send.
+  if (msg.era !== era) {
+    if (state !== msg) { state.busy = false; render(); }
+    return;
+  }
   state.busy = false;
   if (!result) {
     state.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
@@ -1275,21 +1302,25 @@ async function sendMessage(ids, state = msg, open = msg.open) {
     state.bad = skipped > 0;
     state.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
       (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
-    threads.delete(open);
+    for (const id of ids) threads.delete(id);
   } else {
     state.note = (result.data && result.data.error) || "The message could not be sent (HTTP " + result.status + ").";
     state.bad = true;
   }
+  if (about) state.note = about + state.note;
+  speak(state.note);
   render();
 }
 
 // The conversation with one stick, as the Messages page and the stick's popup show it. Showing it
 // marks it read.
-function threadLog(stick) {
+function threadLog(stick, surface) {
   const cached = threads.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
+  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
     log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
@@ -1306,34 +1337,130 @@ function threadLog(stick) {
   return log;
 }
 
-// The Messages tab of a stick's popup: its conversation and a box to reply to it.
+// A conversation and a box to reply to it: the Messages tab of a stick's popup, and the Messages page.
 // One draft per stick, so a send still on its way never touches another stick's draft.
 const replies = new Map();
-function stickMessages(stick) {
+const QUICK_REPLIES = ["We are coming to you.", "Please check the statement again.", "Received."];
+function stickMessages(stick, key = "reply", quick = false) {
   const panel = el("div", "stack");
   if (!replies.has(stick.stick_id)) replies.set(stick.stick_id, { text: "", busy: false, note: "", bad: false });
   const reply = replies.get(stick.stick_id);
-  panel.appendChild(threadLog(stick));
+  panel.appendChild(threadLog(stick, key));
   if (!isAdmin()) {
     panel.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
     return panel;
   }
-  const text = el("textarea");
+  const text = el("textarea", "input");
   text.maxLength = 500;
   text.rows = 3;
   text.value = reply.text;
-  text.dataset.key = "reply-text";
+  text.dataset.key = key + "-text";
+  text.placeholder = "Write a reply to this team…";
   text.setAttribute("aria-label", "Reply to " + teamName(stick));
   const send = el("button", "btn pri", "Send");
   send.type = "button";
-  send.dataset.key = "reply-send";
+  send.dataset.key = key + "-send";
   send.disabled = reply.busy || !reply.text.trim();
   text.addEventListener("input", () => { reply.text = text.value; send.disabled = reply.busy || !reply.text.trim(); });
-  send.addEventListener("click", () => sendMessage([stick.stick_id], reply, stick.stick_id));
+  send.addEventListener("click", () => sendMessage([stick.stick_id], reply));
+  if (quick) {
+    const bar = el("div", "cmd-bar");
+    // A ready answer fills an empty box, or is added to what is there: nothing is sent or lost.
+    QUICK_REPLIES.forEach((words, n) => bar.appendChild(act(words, key + "-quick:" + n, () => {
+      reply.text = (reply.text.trim() ? reply.text.trim() + " " + words : words).slice(0, 500);
+      render(key + "-text");
+    })));
+    panel.appendChild(bar);
+  }
   panel.appendChild(text);
   panel.appendChild(send);
   if (reply.note) panel.appendChild(el("p", reply.bad ? "bad" : "hint", reply.note));
   return panel;
+}
+
+// What the stick is recording, from its latest report; an offline stick's last word may be old.
+function recorderPill(stick) {
+  if (!stick.online || !stick.last) return el("span", "pill new", "Recording unknown");
+  const { recorder, recording_mode: mode } = stick.last;
+  if (recorder === "recording") return el("span", "pill info", mode === "snapshots" ? "Screenshots only" : "Recording video");
+  if (recorder === "off") return el("span", "pill new", "Not recording");
+  return el("span", "pill warn", "Recorder " + recorder);
+}
+
+const machineOf = (stick) => (stick.machine_number ? "Machine " + stick.machine_number : "");
+
+// One stick in the list of conversations.
+function messageRow(stick, ticked) {
+  const row = el("div", "msg-row" + (ticked ? " ticked" : ""));
+  if (isAdmin()) {
+    const pick = el("input");
+    pick.type = "checkbox";
+    pick.checked = ticked;
+    pick.dataset.key = "msg-check:" + stick.stick_id;
+    pick.setAttribute("aria-label", "Select " + teamName(stick));
+    pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(stick.stick_id); else msg.picked.delete(stick.stick_id); msg.note = ""; render(); });
+    row.appendChild(pick);
+  }
+  const open = el("button", "msg-pick");
+  open.type = "button";
+  open.dataset.key = "msg-open:" + stick.stick_id;
+  if (stick.stick_id === msg.open && !msg.picked.size) open.setAttribute("aria-current", "true");
+  const top = el("span", "msg-line");
+  top.appendChild(el("b", "", teamName(stick)));
+  if (unreadMessages(stick)) top.appendChild(el("span", "pill info", "New message"));
+  open.appendChild(top);
+  open.appendChild(el("span", "msg-meta", [stick.reported_person, stick.site, machineOf(stick)].filter(Boolean).join(" · ")));
+  if (stick.last_message_at) open.appendChild(el("span", "msg-meta", "Wrote " + new Date(stick.last_message_at).toLocaleString([], DAY_FORMAT)));
+  open.addEventListener("click", () => {
+    // Opening one conversation ends an announcement, so what is typed next goes only where it shows.
+    msg.open = stick.stick_id; msg.picked.clear(); msg.note = "";
+    // The address names the thread, so it can be shared or reloaded.
+    history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(stick.stick_id));
+    render("msg-open:" + stick.stick_id);
+  });
+  row.appendChild(open);
+  return row;
+}
+
+// One message for every ticked stick.
+function announcement(targets) {
+  const box = el("div", "stack");
+  const head = el("div", "msg-announce");
+  head.appendChild(el("h2", "ck-h2", targets.length === 1 ? "Message to " + teamName(targets[0]) : "Announcement to " + targets.length + " sticks"));
+  head.appendChild(el("p", "", "Each team gets it in its own conversation. Replies come back one by one."));
+  box.appendChild(head);
+  const chips = el("div", "msg-chips");
+  for (const stick of targets) {
+    const chip = el("span", "ck-chip", teamName(stick) + (stick.machine_number ? " · " + stick.machine_number : ""));
+    const drop = el("button", "msg-drop", "×");
+    drop.type = "button";
+    drop.dataset.key = "msg-drop:" + stick.stick_id;
+    drop.setAttribute("aria-label", "Remove " + teamName(stick));
+    drop.addEventListener("click", () => { msg.picked.delete(stick.stick_id); msg.note = ""; render(msg.picked.size ? "msg-text" : "msg-all"); });
+    chip.appendChild(drop);
+    chips.appendChild(chip);
+  }
+  box.appendChild(chips);
+  const text = el("textarea", "input");
+  text.maxLength = 500;
+  text.rows = 5;
+  text.value = msg.text;
+  text.dataset.key = "msg-text";
+  text.placeholder = "Write the announcement…";
+  text.setAttribute("aria-label", "Announcement");
+  const send = el("button", "btn pri", "Send to " + targets.length + (targets.length === 1 ? " stick" : " sticks"));
+  send.type = "button";
+  send.dataset.key = "msg-send";
+  send.disabled = msg.busy || !msg.text.trim();
+  text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim(); });
+  // The ticked sticks and nothing else, read when the button is pressed.
+  send.addEventListener("click", () => sendMessage([...msg.picked], msg));
+  box.appendChild(text);
+  const bar = el("div", "cmd-bar");
+  bar.append(send, act("Cancel", "msg-cancel", () => { msg.picked.clear(); msg.note = ""; render("msg-all"); }));
+  box.appendChild(bar);
+  if (msg.note) box.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
+  return box;
 }
 
 function drawMessages() {
@@ -1348,107 +1475,84 @@ function drawMessages() {
   box.replaceChildren();
   // A link to /messages?stick=<id> opens that thread once the sticks are known.
   if (msg.want && sticksLoaded) {
-    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.note = ""; msg.to = "stick"; }
+    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.picked.clear(); msg.note = ""; }
     msg.want = null;
   }
+  // A stick that was archived or belongs to another organization is no longer a recipient.
+  if (sticksLoaded) for (const id of [...msg.picked]) if (!active.some((s) => s.stick_id === id)) msg.picked.delete(id);
   const stick = active.find((s) => s.stick_id === msg.open) || null;
   if (!stick && !msg.want) msg.open = null;
 
-  const side = el("div", "msg-side");
+  const side = el("div", "card msg-side");
+  if (isAdmin()) {
+    side.appendChild(act("Announce to everyone", "msg-everyone", () => {
+      for (const s of active) msg.picked.add(s.stick_id);
+      msg.note = "";
+      render("msg-text");
+    }, "btn pri"));
+  }
   const search = el("input", "input");
   search.type = "search";
   search.value = msg.query;
   search.dataset.key = "msg-search";
   search.setAttribute("aria-label", "Search sticks");
-  search.placeholder = "Search";
+  search.placeholder = "Search team, person or machine";
   search.addEventListener("input", () => { msg.query = search.value; render(); });
   side.appendChild(search);
+  const filters = el("div", "cmd-bar");
+  for (const [only, label] of [[false, "All"], [true, "Unread · " + unread]]) {
+    const button = act(label, "msg-filter:" + only, () => { msg.unread = only; render(); }, msg.unread === only ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(msg.unread === only));
+    filters.appendChild(button);
+  }
+  side.appendChild(filters);
   const query = msg.query.trim().toLowerCase();
-  const shown = active.filter((s) => !query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query))
-    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  // Unread first, then whoever wrote last.
+  const wrote = (s) => Date.parse(s.last_message_at) || 0;
+  const shown = active.filter((s) => (!msg.unread || unreadMessages(s) || s.stick_id === msg.open) &&
+    (!query || [teamName(s), s.reported_person, s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query)))
+    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || wrote(b) - wrote(a) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
   if (isAdmin()) {
-    const all = el("label", "check", " Select all");
+    const all = el("label", "check", " Select all shown");
     const check = el("input");
     check.type = "checkbox";
     check.checked = shown.length > 0 && shown.every((s) => msg.picked.has(s.stick_id));
     check.dataset.key = "msg-all";
     check.addEventListener("change", () => {
       for (const s of shown) if (check.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id);
+      msg.note = "";
       render();
     });
     all.prepend(check);
     side.appendChild(all);
   }
   const list = el("div", "msg-list");
-  for (const s of shown) {
-    const row = el("div", "msg-row");
-    if (isAdmin()) {
-      const pick = el("input");
-      pick.type = "checkbox";
-      pick.checked = msg.picked.has(s.stick_id);
-      pick.dataset.key = "msg-check:" + s.stick_id;
-      pick.setAttribute("aria-label", "Select " + teamName(s));
-      pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id); render(); });
-      row.appendChild(pick);
-    }
-    const open = el("button", "msg-pick", withPerson(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
-    open.type = "button";
-    open.dataset.key = "msg-open:" + s.stick_id;
-    if (s.stick_id === msg.open) open.setAttribute("aria-current", "true");
-    open.addEventListener("click", () => {
-      msg.open = s.stick_id; msg.note = ""; msg.to = "stick";
-      // The address names the thread, so it can be shared or reloaded.
-      history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(s.stick_id));
-      render();
-    });
-    row.appendChild(open);
-    if (unreadMessages(s)) {
-      const dot = el("span", "msg-unread");
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", "Unread");
-      row.appendChild(dot);
-    }
-    list.appendChild(row);
-  }
-  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  list.dataset.scroll = "msg-list";
+  for (const s of shown) list.appendChild(messageRow(s, msg.picked.has(s.stick_id)));
+  if (!shown.length) list.appendChild(el("p", "muted", !sticksLoaded ? "Loading…" : msg.unread ? "Nothing unread." : "No sticks."));
   side.appendChild(list);
+  if (isAdmin()) side.appendChild(el("p", "hint", "Tick teams to write them all one message."));
   box.appendChild(side);
 
-  const main = el("div", "msg-main");
-  if (stick) {
-    main.appendChild(el("h2", "", teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "")));
-    main.appendChild(threadLog(stick));
+  const main = el("div", "card msg-main");
+  const targets = active.filter((s) => msg.picked.has(s.stick_id));
+  // An announcement left while on its way still says how it went: some sticks may not have got it.
+  if (!targets.length && (msg.busy || msg.note)) {
+    main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.busy ? "Sending the announcement…" : msg.note));
+  }
+  if (targets.length) {
+    main.appendChild(announcement(targets));
+  } else if (stick) {
+    const head = el("div", "msg-head");
+    const who = el("div", "grow");
+    who.appendChild(el("h2", "ck-h2", teamName(stick)));
+    const person = stick.reported_person || stick.current_user;
+    who.appendChild(el("span", "msg-meta", [stick.site, machineOf(stick), person ? "signed in as " + person : ""].filter(Boolean).join(" · ")));
+    head.append(who, statusPill(stick), recorderPill(stick), act("Open stick", "msg-stick", () => { navigate("/sticks"); selectStick(stick.stick_id); }));
+    main.append(head, stickMessages(stick, "msg-reply", true));
   } else {
     main.appendChild(el("p", "muted", "Please select a stick to read its messages."));
-  }
-  if (isAdmin()) {
-    const to = el("select", "input");
-    to.dataset.key = "msg-to";
-    to.setAttribute("aria-label", "Send to");
-    const choices = [["selected", "Selected sticks (" + msg.picked.size + ")"], ["all", "All sticks (" + active.length + ")"]];
-    if (stick) choices.unshift(["stick", teamName(stick)]);
-    if (!choices.some(([id]) => id === msg.to)) msg.to = choices[0][0];
-    for (const [id, label] of choices) to.appendChild(new Option(label, id, false, id === msg.to));
-    to.addEventListener("change", () => { msg.to = to.value; render(); });
-    const text = el("textarea");
-    text.maxLength = 500;
-    text.rows = 3;
-    text.value = msg.text;
-    text.dataset.key = "msg-text";
-    text.setAttribute("aria-label", "Message");
-    const ids = () => (msg.to === "stick" ? [msg.open] : msg.to === "all" ? active.map((s) => s.stick_id) : active.filter((s) => msg.picked.has(s.stick_id)).map((s) => s.stick_id));
-    const send = el("button", "btn pri", "Send");
-    send.type = "button";
-    send.dataset.key = "msg-send";
-    send.disabled = msg.busy || !msg.text.trim() || ids().length === 0;
-    text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim() || ids().length === 0; });
-    send.addEventListener("click", () => sendMessage(ids()));
-    main.appendChild(to);
-    main.appendChild(text);
-    main.appendChild(send);
-    if (msg.note) main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
-  } else {
-    main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
+    if (!isAdmin()) main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
   }
   box.appendChild(main);
 }
@@ -1471,6 +1575,7 @@ const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
 function resetBatch() {
+  resetMessages();
   clearTimeout(batch.timer);
   Object.assign(batch, emptyBatch());
   // The rows drawn from it too: the view may be shown again before anything redraws it.
@@ -3200,7 +3305,6 @@ async function refresh() {
       sessionEnds += 1;
       autoAccepted.clear();
       // The unsent draft and the chosen sticks are not for the next account to see.
-      Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
       replies.clear();
       threads.clear();
       resetBatch();
