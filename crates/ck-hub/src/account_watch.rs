@@ -83,7 +83,7 @@ pub struct AccountView {
     pub last_seen: OffsetDateTime,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
     ProblemOpened,
@@ -378,13 +378,22 @@ pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<Acti
                 })
             }),
     );
-    told.sort_by_key(|row| std::cmp::Reverse(row.at));
-    // A standings or status page reloads itself: one row per minute is enough, or it fills the list.
-    told.dedup_by(|older, newer| {
-        (older.judge, older.kind, &older.path, &older.handle)
-            == (newer.judge, newer.kind, &newer.path, &newer.handle)
-            && newer.at - older.at < time::Duration::minutes(1)
+    told.sort_by_key(|row| row.at);
+    // A standings or status page reloads itself: one row per page per minute is enough, or it
+    // fills the list. Compared without the query, and not only with the row just before.
+    let mut last: std::collections::HashMap<_, OffsetDateTime> = std::collections::HashMap::new();
+    told.retain(|row| {
+        let page = row.path.split(['?', '#']).next().unwrap_or_default();
+        let key = (row.judge, row.kind, page.to_owned(), row.handle.clone());
+        let repeat = last
+            .get(&key)
+            .is_some_and(|before| row.at - *before < time::Duration::minutes(1));
+        if !repeat {
+            last.insert(key, row.at);
+        }
+        !repeat
     });
+    told.reverse();
     told.truncate(MAX_ACTIVITY);
     told
 }
@@ -653,9 +662,15 @@ mod tests {
             page(7, 60, "vjudge.net", "/status"),
             page(8, 70, "vjudge.net", "/contest/12"),
             page(9, 80, "codeforces.com", "/contest/7"),
+            page(13, 32, "codeforces.com", "/profile/zed"),
             page(10, 90, "codeforces.com", "/contest/7/problems"),
             // Reloading the standings does not add a row each time.
-            page(11, 95, "codeforces.com", "/group/abc/contest/7/standings"),
+            page(
+                11,
+                35,
+                "codeforces.com",
+                "/group/abc/contest/7/standings?reload=1",
+            ),
             page(12, 100, "evil.example", "/profile/bob"),
         ];
         let rows = activity(&events, &[(JudgeKind::Codeforces, 7)]);
@@ -691,7 +706,7 @@ mod tests {
         find(ActivityKind::ContestOpened, Some(12));
         assert_eq!(
             rows.len(),
-            9,
+            10,
             "the problem list, the reload and a foreign host are left out: {rows:?}"
         );
     }

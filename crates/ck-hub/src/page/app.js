@@ -451,7 +451,7 @@ function proofSection(box, data) {
         judgeName(a.judge),
         a.handle || "—",
         (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : ""),
-        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : "no contest named",
+        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : a.contest_id ? "contest " + a.contest_id + " (stick has no contest to compare)" : "no contest named",
         a.path || "—",
       ], a.contest_related === false ? "refused" : ""]), "activity"));
   }
