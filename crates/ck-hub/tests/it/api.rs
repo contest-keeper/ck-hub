@@ -1933,6 +1933,20 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     );
 }
 
+/// Ticking several people once still sent to the one open conversation. An announcement now goes
+/// to the ticked sticks, and no other choice of recipient exists beside them.
+#[tokio::test]
+async fn an_announcement_goes_to_the_ticked_sticks() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("sendMessage([...msg.picked], msg)"));
+    assert!(script.contains("sendMessage([stick.stick_id], reply)"));
+    assert!(!script.contains("msg.to"));
+}
+
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
