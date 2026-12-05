@@ -1945,6 +1945,8 @@ async fn an_announcement_goes_to_the_ticked_sticks() {
     assert!(script.contains("sendMessage([...msg.picked], msg)"));
     assert!(script.contains("sendMessage([stick.stick_id], reply)"));
     assert!(!script.contains("msg.to"));
+    // The redraw every few seconds keeps what was scrolled.
+    assert!(script.contains("log.dataset.scroll") && script.contains("list.dataset.scroll"));
 }
 
 #[tokio::test]

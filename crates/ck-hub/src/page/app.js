@@ -1180,7 +1180,15 @@ function keepFocus(draw, goto) {
   const active = document.activeElement;
   const key = active && active.dataset ? active.dataset.key : null;
   const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
+  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
+    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
   draw();
+  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
+  for (const n of document.querySelectorAll("[data-scroll]")) {
+    const was = scrolled.get(n.dataset.scroll);
+    const follow = n.getAttribute("role") === "log" && (!was || was.end);
+    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
   const want = goto || key;
   if (!want) return;
@@ -1276,6 +1284,8 @@ function threadLog(stick) {
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
+  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  log.dataset.scroll = "thread:" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
     log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
@@ -1482,6 +1492,7 @@ function drawMessages() {
     side.appendChild(all);
   }
   const list = el("div", "msg-list");
+  list.dataset.scroll = "msg-list";
   for (const s of shown) list.appendChild(messageRow(s, msg.picked.has(s.stick_id)));
   if (!shown.length) list.appendChild(el("p", "muted", !sticksLoaded ? "Loading…" : msg.unread ? "Nothing unread." : "No sticks."));
   side.appendChild(list);
