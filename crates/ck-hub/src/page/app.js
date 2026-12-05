@@ -1946,6 +1946,8 @@ async function saveWall(asked, key, lock, change) {
     // Only the editor that saved is closed, and not over what was typed since.
     if (result.ok && editors.get(key) === editor && editor.text === sent) editors.delete(key);
     else if (result.ok) Object.assign(editor, { list: siteLines(sent), error: null });
+    // A reset also drops the added sites, so the other text box of this target would save from a stale baseline: it reloads.
+    if (result.ok && change.reset) for (const other of [lock, "added:" + lock]) if (other !== key) editors.delete(other);
     else editor.error = (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").";
   } catch (error) {
     editor.error = "The Hub could not be reached, so the change may not have been saved.";

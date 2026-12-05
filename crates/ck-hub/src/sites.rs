@@ -411,22 +411,12 @@ impl Hub {
         if holds {
             return Ok(());
         }
-        if action == Action::ResetAllowedSites && !self.may_reset(organization, stick, added)? {
+        if action == Action::ResetAllowedSites
+            && !reports_added(&self.expected_sites(organization, stick)?, added)
+        {
             return Ok(());
         }
         self.queue_own(organization, stick, action)
-    }
-
-    /// A reset brings the added sites back, so the stick must report today's list of them first
-    /// (`added`, its hash): an older one may allow what was just taken away.
-    pub(crate) fn may_reset(
-        &self,
-        organization: &str,
-        stick: &StickId,
-        added: Option<&str>,
-    ) -> Result<bool, StoreError> {
-        let today = allowed_sites_sha256(&self.expected_sites(organization, stick)?);
-        Ok(added.is_some_and(|hash| hash.eq_ignore_ascii_case(&today)))
     }
 
     /// Queues a list command the Hub sends by itself, unless the same one is on its way or was just
@@ -533,6 +523,13 @@ pub struct FirewallView {
     /// Entries of `reported` that no saved list can hold.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cannot_keep: Vec<String>,
+}
+
+/// A reset brings the added sites back, so the stick must report today's list of them (`reported`,
+/// its hash) first: an older one may allow what was just taken away. `today` is one snapshot, shared
+/// with the `SetAllowedSites` it is sent beside.
+pub(crate) fn reports_added(today: &[String], reported: Option<&str>) -> bool {
+    reported.is_some_and(|hash| hash.eq_ignore_ascii_case(&allowed_sites_sha256(today)))
 }
 
 /// `heartbeat` is the stick's last one, if any.

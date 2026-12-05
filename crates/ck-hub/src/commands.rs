@@ -396,17 +396,16 @@ impl Hub {
         // that were taken away. So only the list the stick should have now goes out, once.
         if open.iter().any(|c| is_list(&c.signed.command.action)) {
             // Not knowing a list holds back only that list, never the other commands.
-            let added = self
-                .expected_sites(organization, stick)
-                .map(|sites| Action::SetAllowedSites { sites });
-            // A reset queued earlier waits too, when the added list has changed since.
+            let sites = self.expected_sites(organization, stick);
+            // A reset queued earlier waits too, when the added list has changed since. One read of
+            // the added list serves both, so a reply never pairs an old list with a newer reset.
+            let waits = sites.as_ref().map_or(true, |sites| {
+                !crate::sites::reports_added(sites, reported_added)
+            });
+            let added = sites.map(|sites| Action::SetAllowedSites { sites });
             let firewall = self
                 .expected_firewall(organization, stick)
-                .and_then(|wanted| {
-                    let waits = wanted == Action::ResetAllowedSites
-                        && !self.may_reset(organization, stick, reported_added)?;
-                    Ok((!waits).then_some(wanted))
-                })
+                .map(|wanted| (!(wanted == Action::ResetAllowedSites && waits)).then_some(wanted))
                 .transpose();
             let current: Vec<String> = [Some(added), firewall]
                 .into_iter()
