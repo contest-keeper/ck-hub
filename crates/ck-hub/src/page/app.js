@@ -1910,7 +1910,7 @@ function wallEditor(target, count, canReset, start) {
 }
 
 // Whether the stick has the saved list. Nothing to say when nothing was saved and its image can take one.
-function wallPill(stick) {
+function sitesPill(stick) {
   const known = WALL_STATES[stick.firewall.state];
   return known ? el("span", "pill " + known[1], "Firewall " + known[0]) : null;
 }
@@ -1920,7 +1920,7 @@ function stickSites(stick) {
   const wall = stick.firewall;
   const head = el("div", "row");
   head.appendChild(el("h3", "", "Firewall: everything this stick can open"));
-  const pill = wallPill(stick);
+  const pill = sitesPill(stick);
   if (pill) head.appendChild(pill);
   box.appendChild(head);
   if (wall.saved) {
@@ -2286,7 +2286,7 @@ function contestCard(contest) {
     for (const s of members) {
       const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
       item.appendChild(statusPill(s));
-      const pill = wallPill(s);
+      const pill = sitesPill(s);
       if (pill) item.appendChild(pill);
       list.appendChild(item);
     }

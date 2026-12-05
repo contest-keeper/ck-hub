@@ -466,7 +466,8 @@ impl Hub {
 
 /// What the activity log says about a saved firewall list.
 fn saved_note(target: &str, old: Option<&[String]>, kept: &[String]) -> String {
-    let mut what = format!("set the firewall of {target} to {} sites", kept.len());
+    let sites = if kept.len() == 1 { "site" } else { "sites" };
+    let mut what = format!("set the firewall of {target} to {} {sites}", kept.len());
     // A first save has nothing the Hub knows to compare with.
     let Some(old) = old else {
         return what;

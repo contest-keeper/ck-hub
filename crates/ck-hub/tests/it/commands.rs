@@ -1621,7 +1621,7 @@ async fn a_firewall_list_replaces_the_profile_and_a_sticks_own_wins() {
     let log = activity(&s.app, &admin, "GET").await.1.to_string();
     assert!(
         log.contains(
-            "set the firewall of the contest Spring to 1 sites, added c.org, removed a.org, b.org"
+            "set the firewall of the contest Spring to 1 site, added c.org, removed a.org, b.org"
         ),
         "{log}"
     );
