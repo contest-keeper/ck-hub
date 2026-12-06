@@ -2,11 +2,12 @@
 
 use super::{
     Activity, AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest,
-    EnrolledStick, Event, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation, JudgeSubmission,
-    Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser, OffsetDateTime, Ordering,
-    Organization, Profile, ProfileSummary, Recording, Redemption, Removal, Role, RoleChange,
-    SeenHeartbeat, SiteScope, Stick, StickHardware, StickId, Store, StoreError, StoredCommand,
-    StoredEvent, SubmitEvent, Token, TokenPurpose, User, Wallpaper, settled, submit_event,
+    EnrolledStick, Event, EventCursor, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation,
+    JudgeSubmission, Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser,
+    OffsetDateTime, Ordering, Organization, Profile, ProfileSummary, Recording, Redemption,
+    Removal, Role, RoleChange, SeenHeartbeat, SiteScope, Stick, StickHardware, StickId, Store,
+    StoreError, StoredCommand, StoredEvent, SubmitEvent, Token, TokenPurpose, User, Wallpaper,
+    settled, submit_event,
 };
 use crate::lock::Locked;
 
@@ -26,7 +27,10 @@ pub struct MemoryStore {
     events: Mutex<HashMap<(String, StickId), Vec<StoredEvent>>>,
     /// (organization, stick, boot, seq) of every stored event, to drop a repeat as the database does.
     event_keys: Mutex<std::collections::HashSet<(String, StickId, String, u64)>>,
+    #[cfg(test)]
+    pub(crate) event_reads: std::sync::atomic::AtomicUsize,
     judge_submissions: Mutex<Vec<(String, String, JudgeSubmission)>>,
+    judge_revisions: Mutex<HashMap<String, u64>>,
     users: Mutex<Vec<User>>,
     sessions: Mutex<HashMap<String, (String, OffsetDateTime)>>,
     email_tokens: Mutex<Vec<MailedToken>>,
@@ -361,7 +365,26 @@ impl Store for MemoryStore {
             .map_or(0, |kept| kept.len() as u64))
     }
 
+    fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError> {
+        let events = self.events.locked();
+        let Some(kept) = events.get(&(organization.to_owned(), stick.clone())) else {
+            return Ok(EventCursor { len: 0, last: None });
+        };
+        Ok(EventCursor {
+            len: kept.len() as u64,
+            last: kept.last().map(|s| {
+                (
+                    s.event.boot_id.clone(),
+                    s.event.seq,
+                    s.received_at.unix_timestamp_nanos(),
+                )
+            }),
+        })
+    }
+
     fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError> {
+        #[cfg(test)]
+        self.event_reads.fetch_add(1, Ordering::Relaxed);
         Ok(self
             .events
             .locked()
@@ -397,7 +420,23 @@ impl Store for MemoryStore {
                 added += 1;
             }
         }
+        if added > 0 {
+            *self
+                .judge_revisions
+                .locked()
+                .entry(organization.to_owned())
+                .or_insert(0) += 1;
+        }
         Ok(added)
+    }
+
+    fn judge_revision(&self, organization: &str) -> Result<u64, StoreError> {
+        Ok(self
+            .judge_revisions
+            .locked()
+            .get(organization)
+            .copied()
+            .unwrap_or(0))
     }
 
     fn judge_submissions(

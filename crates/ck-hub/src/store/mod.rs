@@ -224,6 +224,13 @@ pub struct BootSpan {
     pub last_seen: OffsetDateTime,
 }
 
+/// Lightweight cursor describing a stick's stored event stream without loading all events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventCursor {
+    pub len: u64,
+    pub last: Option<(String, u64, i128)>,
+}
+
 /// An event as the Hub received it, with what was wrong with its place in the chain, if anything.
 #[derive(Debug, Clone)]
 pub struct StoredEvent {
@@ -318,6 +325,9 @@ pub trait Store: Send + Sync {
     /// How many events the stick has stored.
     fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError>;
 
+    /// Returns the stored event count and a marker for the latest event of `stick`.
+    fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
+
     /// Keeps the submissions the judge reported that are not kept yet. Returns how many were new.
     fn add_judge_submissions(
         &self,
@@ -326,6 +336,9 @@ pub trait Store: Send + Sync {
         submissions: &[JudgeSubmission],
         received_at: OffsetDateTime,
     ) -> Result<usize, StoreError>;
+
+    /// Monotonic per-organization counter incremented when new judge submissions are persisted.
+    fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;
 
     /// Every kept submission of one contest, oldest first.
     fn judge_submissions(

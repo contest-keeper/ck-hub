@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 
 use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
+use crate::lock::Locked;
 use crate::store::{Contest, NewProfile, Profile, ProfileSummary, Round, StoreError, Wallpaper};
 
 /// A document is limited to 2 MB, a wallpaper to 5 MB: the picture is kept as base64 text in
@@ -384,6 +385,13 @@ impl CosmosStore {
             if self.create_doc(organization, &id, &doc)? {
                 added += 1;
             }
+        }
+        if added > 0 {
+            *self
+                .judge_revisions
+                .locked()
+                .entry(organization.to_owned())
+                .or_insert(0) += 1;
         }
         Ok(added)
     }

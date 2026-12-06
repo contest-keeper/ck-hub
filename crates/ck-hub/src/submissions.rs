@@ -509,6 +509,15 @@ pub fn view_of(
     ask: Option<&Ask>,
     now: OffsetDateTime,
 ) -> SubmissionsView {
+    view_with_grace(kind, all, ask, now).0
+}
+
+pub(crate) fn view_with_grace(
+    kind: JudgeKind,
+    all: &[StoredEvent],
+    ask: Option<&Ask>,
+    now: OffsetDateTime,
+) -> (SubmissionsView, Option<OffsetDateTime>) {
     let mine = of_judge(kind, all);
     let stored = &mine[..];
     let (handles, contests) = compared(stored);
@@ -521,28 +530,7 @@ pub fn view_of(
         .cloned()
         .collect();
     let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &events);
-    judged.sort_by(|a, b| {
-        (
-            a.contest_id,
-            a.submission_id,
-            a.submitted_at,
-            &a.problem_index,
-            &a.handles,
-        )
-            .cmp(&(
-                b.contest_id,
-                b.submission_id,
-                b.submitted_at,
-                &b.problem_index,
-                &b.handles,
-            ))
-    });
-    // Two rows without an id are one only when they say the same in everything.
-    judged.dedup_by(|a, b| {
-        a.contest_id == b.contest_id
-            && a.submission_id == b.submission_id
-            && (a.submission_id.is_some() || a == b)
-    });
+    dedup_judged(&mut judged);
 
     let verdicts = match_submissions(&judged, &events, WINDOW);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
@@ -600,7 +588,11 @@ pub fn view_of(
     submissions.reverse();
     submissions.truncate(MAX_ROWS);
 
-    SubmissionsView {
+    let next_grace_at = ask
+        .is_some()
+        .then(|| next_grace_deadline(&events, &explained, &covered, now))
+        .flatten();
+    let view = SubmissionsView {
         kind,
         site: kind.site(),
         vjudge: None,
@@ -614,7 +606,57 @@ pub fn view_of(
         contests,
         handles: handles.into_iter().map(|(handle, _)| handle).collect(),
         judge_note: note,
-    }
+    };
+    (view, next_grace_at)
+}
+
+/// Earliest instant at which an unexplained covered submission will pass its grace window.
+fn next_grace_deadline(
+    events: &[SubmitEvent],
+    explained: &HashMap<EventKey, Option<u64>>,
+    covered: &HashMap<(u64, String), Coverage>,
+    now: OffsetDateTime,
+) -> Option<OffsetDateTime> {
+    events
+        .iter()
+        .filter(|event| {
+            !explained.contains_key(&event.key)
+                && now - event.at <= WINDOW + GRACE
+                && covered
+                    .get(&(event.contest_id, event.handle.to_lowercase()))
+                    .is_some_and(|c| {
+                        c.from.is_none_or(|from| event.at - WINDOW >= from)
+                            && c.to - event.at >= WINDOW
+                    })
+        })
+        .map(|event| event.at + WINDOW + GRACE)
+        .min()
+}
+
+/// Sort judge rows deterministically and collapse duplicate rows.
+fn dedup_judged(judged: &mut Vec<JudgeSubmission>) {
+    judged.sort_by(|a, b| {
+        (
+            a.contest_id,
+            a.submission_id,
+            a.submitted_at,
+            &a.problem_index,
+            &a.handles,
+        )
+            .cmp(&(
+                b.contest_id,
+                b.submission_id,
+                b.submitted_at,
+                &b.problem_index,
+                &b.handles,
+            ))
+    });
+    // Two rows without an id are one only when they say the same in everything.
+    judged.dedup_by(|a, b| {
+        a.contest_id == b.contest_id
+            && a.submission_id == b.submission_id
+            && (a.submission_id.is_some() || a == b)
+    });
 }
 
 #[cfg(test)]

@@ -31,12 +31,13 @@ use crate::activity::Activity;
 use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeSubmission, SubmitEvent};
+use crate::lock::Locked;
 use crate::recordings::Recording;
 use crate::sites::SiteScope;
 use crate::store::{
-    BootSpan, Contest, Hardware, Invitation, Member, Membership, NewProfile, NewUser, Organization,
-    Profile, ProfileSummary, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store,
-    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
+    Organization, Profile, ProfileSummary, Removal, Role, RoleChange, SeenHeartbeat, Stick,
+    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -59,6 +60,7 @@ const ATTEMPTS: usize = 8;
 pub struct CosmosStore {
     runtime: tokio::runtime::Runtime,
     container: ContainerClient,
+    judge_revisions: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
 fn failed(error: impl std::fmt::Display) -> StoreError {
@@ -122,7 +124,11 @@ impl CosmosStore {
                 .await
                 .map_err(failed)
         })?;
-        Ok(Self { runtime, container })
+        Ok(Self {
+            runtime,
+            container,
+            judge_revisions: std::sync::Mutex::default(),
+        })
     }
 
     /// Makes the database and container of a local emulator, so a test starts from nothing.
@@ -557,6 +563,32 @@ impl Store for CosmosStore {
         Ok(count.unwrap_or(0))
     }
 
+    fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError> {
+        let len = self.event_count(organization, stick)?;
+        if len == 0 {
+            return Ok(EventCursor { len: 0, last: None });
+        }
+        let last = self
+            .events_of(
+                organization,
+                stick,
+                " AND STARTSWITH(c.id, 'ev:')",
+                None,
+                true,
+            )?
+            .into_iter()
+            .next()
+            .map(|doc| -> Result<_, StoreError> {
+                Ok((
+                    doc.boot,
+                    doc.seq,
+                    from_micros(doc.received_us)?.unix_timestamp_nanos(),
+                ))
+            })
+            .transpose()?;
+        Ok(EventCursor { len, last })
+    }
+
     fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError> {
         self.events_of(
             organization,
@@ -578,6 +610,15 @@ impl Store for CosmosStore {
         received_at: OffsetDateTime,
     ) -> Result<usize, StoreError> {
         self.x_add_judge_submissions(organization, judge, submissions, received_at)
+    }
+
+    fn judge_revision(&self, organization: &str) -> Result<u64, StoreError> {
+        Ok(self
+            .judge_revisions
+            .locked()
+            .get(organization)
+            .copied()
+            .unwrap_or(0))
     }
 
     fn judge_submissions(
