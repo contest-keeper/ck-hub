@@ -11,6 +11,7 @@ use time::{Duration, OffsetDateTime};
 use crate::accounts::{AccessError, Account, SESSION_LIFETIME_HOURS, token_hash, unavailable};
 use crate::hub::Hub;
 use crate::signup::TokenError;
+use crate::store::{StoreError, User};
 
 pub const FORGE_CODE_LIFETIME_SECONDS: i64 = 60;
 /// More codes than this at once are not people signing in.
@@ -156,14 +157,21 @@ impl Hub {
             .user(&user_id)
             .map_err(store_failed)?
             .ok_or(TokenError::Invalid)?;
+        self.open_session(user, now).map_err(store_failed)
+    }
+
+    /// A new session for `user`: its token, which is shown only here, and the account.
+    fn open_session(
+        &self,
+        user: User,
+        now: OffsetDateTime,
+    ) -> Result<(String, Account), StoreError> {
         let token = ck_crypto::generate_stick_token().expose().to_owned();
-        self.store
-            .create_session(
-                &token_hash(&token),
-                &user.id,
-                now + Duration::hours(SESSION_LIFETIME_HOURS),
-            )
-            .map_err(store_failed)?;
+        self.store.create_session(
+            &token_hash(&token),
+            &user.id,
+            now + Duration::hours(SESSION_LIFETIME_HOURS),
+        )?;
         Ok((
             token,
             Account {
@@ -285,21 +293,7 @@ impl Hub {
             .user(&user_id)
             .map_err(store_failed)?
             .ok_or(PairingError::Ended)?;
-        let token = ck_crypto::generate_stick_token().expose().to_owned();
-        self.store
-            .create_session(
-                &token_hash(&token),
-                &user.id,
-                now + Duration::hours(SESSION_LIFETIME_HOURS),
-            )
-            .map_err(store_failed)?;
-        Ok(PairingState::Approved(
-            token,
-            Account {
-                id: user.id,
-                email: user.email,
-                staff: user.is_platform_staff,
-            },
-        ))
+        let (token, account) = self.open_session(user, now).map_err(store_failed)?;
+        Ok(PairingState::Approved(token, account))
     }
 }
