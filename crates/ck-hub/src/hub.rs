@@ -1939,27 +1939,60 @@ mod tests {
         assert!(warnings[0].contains("6 distinct boot IDs"));
     }
 
-    #[test]
-    fn submissions_view_caps_live_judge_calls_and_falls_back_to_kept_rows() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingJudge(std::sync::atomic::AtomicUsize);
 
-        struct CountingJudge(AtomicUsize);
-        impl Judge for CountingJudge {
-            fn submissions_of(
-                &self,
-                _contest_id: u64,
-                _handle: &str,
-            ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Ok(Vec::new())
-            }
-
-            fn history_of(&self, _handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Ok(Vec::new())
-            }
+    impl Judge for CountingJudge {
+        fn submissions_of(
+            &self,
+            _contest_id: u64,
+            _handle: &str,
+        ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Vec::new())
         }
 
+        fn history_of(&self, _handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Vec::new())
+        }
+    }
+
+    fn append_test_event(
+        store: &crate::store::MemoryStore,
+        org: &str,
+        stick: &StickId,
+        seq: u64,
+        kind: EventKind,
+        payload: serde_json::Value,
+        now: OffsetDateTime,
+    ) {
+        store
+            .append_event(
+                org,
+                Event {
+                    stick_id: stick.clone(),
+                    boot_id: "boot-1".to_owned(),
+                    seq,
+                    prev_hash: FIRST_PREV_HASH.to_owned(),
+                    sent_at: now.into(),
+                    kind,
+                    payload,
+                },
+                now,
+                None,
+            )
+            .expect("append");
+    }
+
+    fn setup_counting_hub(
+        now: OffsetDateTime,
+    ) -> (
+        tempfile::TempDir,
+        Hub,
+        Arc<crate::store::MemoryStore>,
+        Arc<CountingJudge>,
+        String,
+    ) {
         let dir = tempfile::TempDir::new().expect("temp dir");
         std::fs::write(
             dir.path().join("registry.json"),
@@ -1969,55 +2002,44 @@ mod tests {
         .expect("registry");
         let registry = Registry::open(dir.path().join("registry.json")).expect("open");
         let store = Arc::new(crate::store::MemoryStore::default());
-        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
-        let judge = Arc::new(CountingJudge(AtomicUsize::new(0)));
+        let judge = Arc::new(CountingJudge(std::sync::atomic::AtomicUsize::new(0)));
         let hub = Hub::new(registry, store.clone(), None, Box::new(move || now))
             .with_judge(judge.clone());
         let org = store
             .ensure_organization("default", "Default")
             .expect("org")
             .id;
+        (dir, hub, store, judge, org)
+    }
 
+    #[test]
+    fn submissions_view_caps_live_judge_calls_and_falls_back_to_kept_rows() {
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let (_dir, hub, store, judge, org) = setup_counting_hub(now);
         let stick = StickId::parse("stick-a").expect("id");
         // 3 handles x 4 contests = 12 pairs, exceeding MAX_LIVE_JUDGE_CALLS (8).
         for (i, handle) in ["h1", "h2", "h3"].into_iter().enumerate() {
-            let seq = u64::try_from(i + 1).expect("small");
-            store
-                .append_event(
-                    &org,
-                    Event {
-                        stick_id: stick.clone(),
-                        boot_id: "boot-1".to_owned(),
-                        seq,
-                        prev_hash: FIRST_PREV_HASH.to_owned(),
-                        sent_at: now.into(),
-                        kind: EventKind::Login,
-                        payload: json!({"platform": "codeforces", "username": handle}),
-                    },
-                    now,
-                    None,
-                )
-                .expect("append");
+            append_test_event(
+                &store,
+                &org,
+                &stick,
+                u64::try_from(i + 1).expect("small"),
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": handle}),
+                now,
+            );
         }
         for (i, contest) in [101_u64, 102, 103, 104].into_iter().enumerate() {
-            let seq = u64::try_from(i + 4).expect("small");
-            store
-                .append_event(
-                    &org,
-                    Event {
-                        stick_id: stick.clone(),
-                        boot_id: "boot-1".to_owned(),
-                        seq,
-                        prev_hash: FIRST_PREV_HASH.to_owned(),
-                        sent_at: now.into(),
-                        kind: EventKind::Submission,
-                        payload: json!({"platform": "codeforces", "username": "h1",
-                                        "contest_id": contest, "problem": "A", "accepted": true}),
-                    },
-                    now,
-                    None,
-                )
-                .expect("append");
+            append_test_event(
+                &store,
+                &org,
+                &stick,
+                u64::try_from(i + 4).expect("small"),
+                EventKind::Submission,
+                json!({"platform": "codeforces", "username": "h1",
+                        "contest_id": contest, "problem": "A", "accepted": true}),
+                now,
+            );
         }
         // Seed kept rows for contest 101 so the budget-exhausted fallback returns them.
         store
@@ -2039,7 +2061,10 @@ mod tests {
             .submissions_of(&org, "stick-a")
             .expect("read")
             .expect("stick");
-        assert_eq!(judge.0.load(Ordering::Relaxed), MAX_LIVE_JUDGE_CALLS);
+        assert_eq!(
+            judge.0.load(std::sync::atomic::Ordering::Relaxed),
+            MAX_LIVE_JUDGE_CALLS
+        );
         assert!(
             view.judge.iter().any(|row| row.submission_id == Some(999)),
             "kept rows are still surfaced when live budget is exhausted"
