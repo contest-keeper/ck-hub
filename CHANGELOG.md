@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.1](https://github.com/contest-keeper/ck-hub/compare/v0.5.0...v0.5.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* harden submission matching, history depth, and timestamp validation ([#260](https://github.com/contest-keeper/ck-hub/issues/260)) ([fbe5c20](https://github.com/contest-keeper/ck-hub/commit/fbe5c204ccc361e3c2028fe8d68aedf953babaa3))
+* remove plaintext wifi leak on legacy profile routes and check registry org ([#262](https://github.com/contest-keeper/ck-hub/issues/262)) ([edf377f](https://github.com/contest-keeper/ck-hub/commit/edf377feae5578c4986d65cd179004d767b1e10f))
+* show a submission as a card in the stick details instead of a squeezed table row ([#264](https://github.com/contest-keeper/ck-hub/issues/264)) ([3359be7](https://github.com/contest-keeper/ck-hub/commit/3359be71f5a7b26be2824b0443b4782d4c334d7a))
+
+
+### Performance Improvements
+
+* memoize per-stick event summaries between new events ([#263](https://github.com/contest-keeper/ck-hub/issues/263)) ([9544ec4](https://github.com/contest-keeper/ck-hub/commit/9544ec4de7488aaecf2bed08d31914ad49e0e6bb))
+
 ## [0.5.0](https://github.com/contest-keeper/ck-hub/compare/v0.4.3...v0.5.0) (2026-12-06)
 
 
