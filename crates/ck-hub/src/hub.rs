@@ -1364,7 +1364,7 @@ impl Hub {
         let hardware = self.store.hardware(organization)?;
         let expected = self.store.expected_configs(organization)?;
         let sites = self.allowed_sites(organization)?;
-        let (kept, mut views) = (KeptJudge::for_hub(self, organization), Vec::new());
+        let (kept, mut views) = (KeptJudge::for_hub(self, organization)?, Vec::new());
         let contests = self.contests(organization)?;
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
@@ -1478,14 +1478,13 @@ impl Hub {
         now: OffsetDateTime,
     ) -> Result<StickEventSummary, StoreError> {
         let cursor = self.store.event_cursor(organization, stick)?;
-        let judge_revision = self.store.judge_revision(organization)?;
         let map_key = (organization.to_owned(), stick.clone());
         let cache_key = StickSummaryKey {
             org_id: organization.to_owned(),
             stick_id: stick.clone(),
             event_len: cursor.len,
             last_event_marker: cursor.last,
-            judge_revision,
+            judge_revision: kept.revision,
             boot_id: boot.map(str::to_owned),
             marked: marked.to_vec(),
         };
@@ -1503,7 +1502,8 @@ impl Hub {
             last_event_marker: stored.last().map(event_marker),
             ..cache_key
         };
-        let (submission_problems, next_grace_at) = kept.problems_with_grace(&stored, now);
+        let (submission_problems, next_grace_at, read_failed) =
+            kept.problems_with_grace(&stored, now);
         let (network_requests, blocked_requests) = network::counts(&stored);
         let review = account_watch::review(&stored, marked);
         let mut found_warnings = warnings(&stored, boot);
@@ -1539,11 +1539,13 @@ impl Hub {
         #[cfg(test)]
         self.summary_recomputes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut cache = self.stick_summaries.locked();
-        if !cache.contains_key(&map_key) && cache.len() >= MAX_STICK_SUMMARY_ENTRIES {
-            cache.clear();
+        if !read_failed {
+            let mut cache = self.stick_summaries.locked();
+            if !cache.contains_key(&map_key) && cache.len() >= MAX_STICK_SUMMARY_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(map_key, (actual_key, summary.clone()));
         }
-        cache.insert(map_key, (actual_key, summary.clone()));
         Ok(summary)
     }
 
@@ -1737,39 +1739,60 @@ struct KeptJudge<'a> {
     organization: &'a str,
     /// Without a live judge the details page compares nothing, so the list counts nothing either.
     live: Vec<JudgeKind>,
+    /// Revision snapshot captured before any shared rows are memoized in `rows`.
+    revision: u64,
     rows: RefCell<HashMap<(JudgeKind, u64), Vec<JudgeSubmission>>>,
 }
 
 impl<'a> KeptJudge<'a> {
-    fn for_hub(hub: &'a Hub, organization: &'a str) -> Self {
-        Self::new(
+    fn for_hub(hub: &'a Hub, organization: &'a str) -> Result<Self, StoreError> {
+        let revision = hub.store.judge_revision(organization)?;
+        Ok(Self::new(
             &*hub.store,
             organization,
             JudgeKind::ALL
                 .into_iter()
                 .filter(|kind| hub.judges.contains_key(kind))
                 .collect(),
-        )
+            revision,
+        ))
     }
 
-    fn new(store: &'a dyn Store, organization: &'a str, live: Vec<JudgeKind>) -> Self {
+    fn new(
+        store: &'a dyn Store,
+        organization: &'a str,
+        live: Vec<JudgeKind>,
+        revision: u64,
+    ) -> Self {
         Self {
             store,
             organization,
             live,
+            revision,
             rows: RefCell::default(),
         }
     }
 
-    fn rows(&self, kind: JudgeKind, contest: u64) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+    fn rows(
+        &self,
+        kind: JudgeKind,
+        contest: u64,
+        read_failed: &std::cell::Cell<bool>,
+    ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
         let mut known = self.rows.borrow_mut();
         if let Some(rows) = known.get(&(kind, contest)) {
             return Ok(rows.clone());
         }
-        let rows = self
+        let rows = match self
             .store
             .judge_submissions(self.organization, kind.key(), contest)
-            .map_err(|error| CodeforcesError::Request(error.to_string()))?;
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                read_failed.set(true);
+                return Err(CodeforcesError::Request(error.to_string()));
+            }
+        };
         // No watcher for this contest: nothing is known, so nothing is flagged.
         if rows.is_empty() {
             return Err(CodeforcesError::Request(
@@ -1780,20 +1803,22 @@ impl<'a> KeptJudge<'a> {
         Ok(rows)
     }
 
-    /// How many submissions of a stick disagree with what the watcher kept of the judges, and the
-    /// earliest grace deadline after which an unmatched accepted submit could flip to missing.
+    /// How many submissions of a stick disagree with what the watcher kept of the judges, the
+    /// earliest grace deadline after which an unmatched accepted submit could flip to missing, and
+    /// whether any judge-row read from the store failed.
     fn problems_with_grace(
         &self,
         stored: &[StoredEvent],
         now: OffsetDateTime,
-    ) -> (usize, Option<OffsetDateTime>) {
+    ) -> (usize, Option<OffsetDateTime>, bool) {
         let mut problems = 0;
         let mut next_grace_at: Option<OffsetDateTime> = None;
+        let read_failed = std::cell::Cell::new(false);
         for kind in &self.live {
             let (seen, grace) = submissions::view_with_grace(
                 *kind,
                 stored,
-                Some(&|contest, _| self.rows(*kind, contest)),
+                Some(&|contest, _| self.rows(*kind, contest, &read_failed)),
                 now,
             );
             problems += seen.suspect + seen.not_on_judge;
@@ -1801,7 +1826,7 @@ impl<'a> KeptJudge<'a> {
                 next_grace_at = Some(next_grace_at.map_or(deadline, |d| d.min(deadline)));
             }
         }
-        (problems, next_grace_at)
+        (problems, next_grace_at, read_failed.get())
     }
 }
 
@@ -2448,5 +2473,175 @@ mod tests {
             reads_before_grace + 1
         );
         assert_eq!(after_grace[0].submission_problems, 2);
+    }
+
+    #[test]
+    fn stick_summary_snapshot_revision_prevents_stale_kept_rows() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let t_poll = t0 + Duration::seconds(200);
+        let (_dir, hub, store, _now, org) = setup_cache_test_hub(t_poll);
+        let stick_a = StickId::parse("stick-a").expect("id");
+        let stick_b = StickId::parse("stick-b").expect("id");
+
+        append_test_event(
+            &store,
+            &org,
+            &stick_a,
+            1,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": "ana"}),
+            t0,
+        );
+        append_test_event(
+            &store,
+            &org,
+            &stick_a,
+            2,
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "ana", "contest_id": 2285,
+                   "problem": "A", "accepted": true}),
+            t0,
+        );
+        append_test_event(
+            &store,
+            &org,
+            &stick_b,
+            1,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": "bob"}),
+            t0,
+        );
+        append_test_event(
+            &store,
+            &org,
+            &stick_b,
+            2,
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "bob", "contest_id": 2285,
+                   "problem": "B", "accepted": true}),
+            t0,
+        );
+        store
+            .add_judge_submissions(
+                &org,
+                "codeforces",
+                &[JudgeSubmission {
+                    submission_id: Some(500),
+                    contest_id: 2285,
+                    handles: vec!["ana".to_owned()],
+                    problem_index: "A".to_owned(),
+                    submitted_at: t0,
+                }],
+                t0,
+            )
+            .expect("seed ana");
+
+        let rev0 = store.judge_revision(&org).expect("rev0");
+        let kept = KeptJudge::for_hub(&hub, &org).expect("kept");
+        assert_eq!(kept.revision, rev0);
+        hub.stick_summary(&org, &stick_a, None, &[], &kept, t_poll)
+            .expect("summary a");
+
+        // Concurrent judge write happens after `kept` memoized contest 2285 for stick A.
+        store
+            .add_judge_submissions(
+                &org,
+                "codeforces",
+                &[JudgeSubmission {
+                    submission_id: Some(501),
+                    contest_id: 2285,
+                    handles: vec!["bob".to_owned()],
+                    problem_index: "Z".to_owned(),
+                    submitted_at: t_poll,
+                }],
+                t_poll,
+            )
+            .expect("seed bob");
+        let rev1 = store.judge_revision(&org).expect("rev1");
+        assert!(rev1 > rev0);
+
+        // Using the snapshot `kept` (rev0) records stick B under `rev0`, never `rev1`.
+        let b_snapshot = hub
+            .stick_summary(&org, &stick_b, None, &[], &kept, t_poll)
+            .expect("summary b snapshot");
+        assert_eq!(b_snapshot.submission_problems, 0);
+        let recomputes = hub.summary_recomputes.load(Ordering::Relaxed);
+
+        // Next poll uses a fresh `KeptJudge` (`rev1`), misses the `rev0` cache, and sees the problem.
+        let fresh_kept = KeptJudge::for_hub(&hub, &org).expect("fresh kept");
+        assert_eq!(fresh_kept.revision, rev1);
+        let b_updated = hub
+            .stick_summary(&org, &stick_b, None, &[], &fresh_kept, t_poll)
+            .expect("summary b updated");
+        assert_eq!(
+            hub.summary_recomputes.load(Ordering::Relaxed),
+            recomputes + 1
+        );
+        assert_eq!(b_updated.submission_problems, 2);
+    }
+
+    #[test]
+    fn stick_summary_skips_cache_when_judge_store_read_fails() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let t_poll = t0 + Duration::seconds(200);
+        let (_dir, hub, store, _now, org) = setup_cache_test_hub(t_poll);
+        let stick = StickId::parse("stick-a").expect("id");
+
+        append_test_event(
+            &store,
+            &org,
+            &stick,
+            1,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": "ana"}),
+            t0,
+        );
+        append_test_event(
+            &store,
+            &org,
+            &stick,
+            2,
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "ana", "contest_id": 2285,
+                   "problem": "A", "accepted": true}),
+            t0,
+        );
+        store
+            .add_judge_submissions(
+                &org,
+                "codeforces",
+                &[JudgeSubmission {
+                    submission_id: Some(501),
+                    contest_id: 2285,
+                    handles: vec!["ana".to_owned()],
+                    problem_index: "B".to_owned(),
+                    submitted_at: t_poll,
+                }],
+                t_poll,
+            )
+            .expect("seed");
+
+        store.fail_judge_reads.store(true, Ordering::Relaxed);
+        let failed = hub.sticks(&org).expect("sticks with failed judge read");
+        assert_eq!(store.event_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 1);
+        assert_eq!(failed[0].submission_problems, 0);
+
+        // Next unchanged poll retries after recovery because the failed read was not cached.
+        store.fail_judge_reads.store(false, Ordering::Relaxed);
+        let recovered = hub.sticks(&org).expect("sticks after recovery");
+        assert_eq!(store.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
+        assert_eq!(recovered[0].submission_problems, 2);
+
+        // Subsequent unchanged poll hits the cache populated by the successful read.
+        let cached = hub.sticks(&org).expect("sticks cached");
+        assert_eq!(store.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
+        assert_eq!(cached[0].submission_problems, 2);
     }
 }

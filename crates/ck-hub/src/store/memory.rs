@@ -31,6 +31,8 @@ pub struct MemoryStore {
     pub(crate) event_reads: std::sync::atomic::AtomicUsize,
     judge_submissions: Mutex<Vec<(String, String, JudgeSubmission)>>,
     judge_revisions: Mutex<HashMap<String, u64>>,
+    #[cfg(test)]
+    pub(crate) fail_judge_reads: std::sync::atomic::AtomicBool,
     users: Mutex<Vec<User>>,
     sessions: Mutex<HashMap<String, (String, OffsetDateTime)>>,
     email_tokens: Mutex<Vec<MailedToken>>,
@@ -445,6 +447,10 @@ impl Store for MemoryStore {
         judge: &str,
         contest_id: u64,
     ) -> Result<Vec<JudgeSubmission>, StoreError> {
+        #[cfg(test)]
+        if self.fail_judge_reads.load(Ordering::Relaxed) {
+            return Err(StoreError("judge store read failed".to_owned()));
+        }
         let kept = self.judge_submissions.locked();
         let mut found: Vec<JudgeSubmission> = kept
             .iter()
