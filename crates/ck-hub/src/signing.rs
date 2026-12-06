@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::accounts::Account;
 use crate::hub::Hub;
+use crate::lock::Locked;
 use crate::store::StoreError;
 
 /// The agent reads at most this much of a settings file, so signing more is useless.
@@ -99,6 +100,15 @@ impl Hub {
         if let Some((owner, known)) = self.store.stick(&stick)?
             && (owner != organization || known.deleted_at.is_some())
         {
+            return Err(SignError::NotYours);
+        }
+        // Guard: sticks in the registry file belong only to the default organization.
+        let in_registry = {
+            let mut registry = self.registry.locked();
+            registry.refresh();
+            registry.find(&stick).is_some()
+        };
+        if in_registry && organization != self.default_org_id()? {
             return Err(SignError::NotYours);
         }
         let signature = key.sign(bytes);
