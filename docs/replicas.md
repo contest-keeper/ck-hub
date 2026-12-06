@@ -8,9 +8,9 @@ State that lives only in the memory of one Hub process:
 
 | What | Where | What goes wrong with two copies |
 |---|---|---|
-| Login lockouts, mail limits | `accounts.rs` `failures` | Each copy counts separately: an attacker gets the limit once per copy. |
+| Every windowed count: login lockouts, mail limits, per-source request limits, and the per-minute limits for heartbeats, commands, signing, enrolment and chunks | `limiter.rs` `Limiter`, held in `accounts.rs` `Accounts.limiter` | Each copy counts separately: an attacker gets the limit once per copy. A restart or a deploy also starts every count again. |
 | Codes Keeper Forge trades for a session | `accounts.rs` `forge_codes` | A code issued by one copy is unknown to the other, so the trade fails. |
-| Rate limits for heartbeats, commands, signing, enrolment, chunks | `hub.rs` `rates`, `command_rates`, `sign_rates`, `enrol_mints`, `enrol_failures`, `chunk_rates` | Limits multiply by the number of copies. |
+| Keeper Forge pairings waiting for an answer | `accounts.rs` `forge_pairings` | A pairing started on one copy is unknown to the other, so the answer or the poll fails. Lost at every restart too (10 minutes). |
 | The stick registry | `hub.rs` `registry`, read from `registry.json` on disk | Each copy has its own file. |
 | Judge result cache | `hub.rs` `judged` | Only a cost, not a fault. |
 
