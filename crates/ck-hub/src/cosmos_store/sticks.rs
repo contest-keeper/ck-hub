@@ -654,8 +654,16 @@ impl CosmosStore {
             .map_err(failed)?;
             if self.commit(batch)? {
                 if let Some(hardware) = hardware {
-                    // The write counts now, when the stick that was written trades its code.
-                    self.x_record_hardware_write(&code.org, &hardware, Some(stick), now)?;
+                    // The write counts now, when the stick that was written trades its code. The
+                    // code is used up and the stick exists: a counter that fails must not turn
+                    // that into an error the stick cannot retry.
+                    if let Err(error) =
+                        self.x_record_hardware_write(&code.org, &hardware, Some(stick), now)
+                    {
+                        tracing::error!(
+                            "a disk write could not be counted after enrolment: {error}"
+                        );
+                    }
                 }
                 return Ok(Redemption::Done(enrolled));
             }
