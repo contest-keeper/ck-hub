@@ -33,6 +33,9 @@ pub const MAIL_ALL_WINDOW_SECONDS: i64 = 60;
 /// Mails sent to all addresses in a day. Each one is paid for, and the per-minute limit alone allows
 /// 170 000 a day. Counted in memory, so a restart starts the day again.
 pub const MAX_MAILS_PER_DAY: u32 = 500;
+/// The part of the day's mail that sign-ups may use. Anyone can send a sign-up, so a flood of them
+/// must not use up the mail that password resets and invitations need.
+pub const MAX_SIGNUP_MAILS_PER_DAY: u32 = 300;
 const MAIL_DAY_SECONDS: i64 = 24 * 3600;
 
 /// How much work hashing a password takes. The default is the minimum OWASP recommends for
@@ -140,13 +143,29 @@ impl Accounts {
 
     /// Whether one more mail may go to `email`. Counts the mail when it may.
     pub(crate) fn mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
+        self.take_mail(email, now, None)
+    }
+
+    /// [`mail_allowed`](Self::mail_allowed) for mail that a stranger's sign-up makes the Hub send:
+    /// it also counts against [`MAX_SIGNUP_MAILS_PER_DAY`].
+    pub(crate) fn signup_mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
+        let signups = (
+            "mail:signup-day",
+            MAX_SIGNUP_MAILS_PER_DAY,
+            MAIL_DAY_SECONDS,
+        );
+        self.take_mail(email, now, Some(signups))
+    }
+
+    fn take_mail(&self, email: &str, now: OffsetDateTime, extra: Option<(&str, u32, i64)>) -> bool {
         let address = format!("mail:{}", email.to_lowercase());
         let day = ("mail:day", MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS);
-        let limits = [
+        let mut limits = vec![
             (address.as_str(), MAX_MAILS_PER_ADDRESS, MAIL_WINDOW_SECONDS),
             ("mail:*", MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS),
             day,
         ];
+        limits.extend(extra);
         if !self.limiter.take_all(&limits, now) {
             return false;
         }
@@ -674,6 +693,32 @@ mod tests {
         assert!(!hub.accounts.mail_allowed("late@example.org", later));
         let next_day = start + Duration::seconds(MAIL_DAY_SECONDS);
         assert!(hub.accounts.mail_allowed("late@example.org", next_day));
+    }
+
+    #[test]
+    fn a_flood_of_sign_ups_leaves_mail_for_resets_and_invitations() {
+        let start = OffsetDateTime::now_utc();
+        let hub = hub(Arc::new(Mutex::new(start)));
+        // A hundred a minute stays under the limit per minute.
+        let at = |i: u32| start + Duration::seconds(i64::from(i / 100) * 61);
+        for i in 0..MAX_SIGNUP_MAILS_PER_DAY {
+            assert!(
+                hub.accounts
+                    .signup_mail_allowed(&format!("s{i}@example.org"), at(i))
+            );
+        }
+        let later = at(MAX_SIGNUP_MAILS_PER_DAY) + Duration::seconds(61);
+        assert!(
+            !hub.accounts
+                .signup_mail_allowed("one-more@example.org", later)
+        );
+        for i in 0..MAX_MAILS_PER_DAY - MAX_SIGNUP_MAILS_PER_DAY {
+            assert!(hub.accounts.mail_allowed(
+                &format!("r{i}@example.org"),
+                at(MAX_SIGNUP_MAILS_PER_DAY + i)
+            ));
+        }
+        assert!(!hub.accounts.mail_allowed("late@example.org", later));
     }
 
     #[test]
