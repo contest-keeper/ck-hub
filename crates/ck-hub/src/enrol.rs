@@ -276,7 +276,14 @@ impl Hub {
             )));
         }
         let now = (self.clock)();
-        window_count(&self.enrol_mints, &creator.id, now, MAX_MINTS_PER_MINUTE)?;
+        let key = format!("mint:{}", creator.id);
+        if !self
+            .accounts
+            .limiter
+            .take(&key, now, MAX_MINTS_PER_MINUTE, 60)
+        {
+            return Err(EnrolError::RateLimited);
+        }
         if let Some(hardware) = &spec.hardware {
             check_hardware(hardware)?;
         }
@@ -394,44 +401,20 @@ impl Hub {
     }
 
     fn refuse_when_flooded(&self, now: OffsetDateTime) -> Result<(), EnrolError> {
-        let failed = self.enrol_failures.locked();
-        match *failed {
-            (since, count)
-                if (now - since).whole_seconds() < 60 && count >= MAX_FAILED_PER_MINUTE =>
-            {
-                Err(EnrolError::RateLimited)
-            }
-            _ => Ok(()),
+        if self
+            .accounts
+            .limiter
+            .blocked("enrol-failed", now, MAX_FAILED_PER_MINUTE, 60)
+        {
+            return Err(EnrolError::RateLimited);
         }
+        Ok(())
     }
 
     fn failed_attempt(&self, now: OffsetDateTime) -> EnrolError {
-        let mut failed = self.enrol_failures.locked();
-        if (now - failed.0).whole_seconds() >= 60 {
-            *failed = (now, 0);
-        }
-        failed.1 += 1;
+        self.accounts.limiter.count("enrol-failed", now, 60);
         EnrolError::Invalid
     }
-}
-
-/// Counts one more in the person's current minute; refuses past `max`.
-pub(crate) fn window_count(
-    rates: &std::sync::Mutex<std::collections::HashMap<String, (OffsetDateTime, u32)>>,
-    key: &str,
-    now: OffsetDateTime,
-    max: u32,
-) -> Result<(), EnrolError> {
-    let mut rates = rates.locked();
-    let (since, count) = rates.entry(key.to_owned()).or_insert((now, 0));
-    if (now - *since).whole_seconds() >= 60 {
-        (*since, *count) = (now, 0);
-    }
-    *count += 1;
-    if *count > max {
-        return Err(EnrolError::RateLimited);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

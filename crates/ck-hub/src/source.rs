@@ -110,7 +110,7 @@ impl Hub {
         max: u32,
         window: i64,
     ) -> bool {
-        !self.accounts.under_limit(
+        self.accounts.limiter.blocked(
             &format!("src-{scope}:{}", source.0),
             (self.clock)(),
             max,
@@ -121,12 +121,13 @@ impl Hub {
     /// Counts a failure of `source` for `scope`.
     pub(crate) fn source_failed(&self, scope: &str, source: &Source, window: i64) {
         self.accounts
+            .limiter
             .count(&format!("src-{scope}:{}", source.0), (self.clock)(), window);
     }
 
     /// Counts a start by `source` for `scope`; false once it is over `max`.
     pub(crate) fn source_take(&self, scope: &str, source: &Source, max: u32, window: i64) -> bool {
-        self.accounts.count_if_under(
+        self.accounts.limiter.take(
             &format!("src-{scope}:{}", source.0),
             (self.clock)(),
             max,

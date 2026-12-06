@@ -2,16 +2,15 @@
 //!
 //! Sticks do not use this. They sign their messages with their own secret.
 
-use crate::lock::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
 use time::{Duration, OffsetDateTime};
 
 use crate::hub::Hub;
+use crate::limiter::Limiter;
 use crate::store::{Membership, NewUser, Organization, Role, Store, StoreError, User};
 
 /// A session ends this long after the login, used or not.
@@ -25,10 +24,6 @@ pub const MAX_FAILED_LOGINS_ALL: u32 = 60;
 pub const ALL_LOCKOUT_SECONDS: i64 = 60;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
-/// Keys held at once before a new source is no longer remembered; far above what real use makes.
-const MAX_COUNTERS: usize = 20_000;
-/// How many times the allowance of one source all sources that are not remembered share.
-const SHARED_ALLOWANCES: u32 = 10;
 /// Mails sent to one address in [`MAIL_WINDOW_SECONDS`], and to all addresses in
 /// [`MAIL_ALL_WINDOW_SECONDS`]. Over the limit nothing is sent, and nothing says so.
 pub const MAX_MAILS_PER_ADDRESS: u32 = 3;
@@ -118,22 +113,14 @@ pub struct Access {
     pub role: Role,
 }
 
-struct Failures {
-    count: u32,
-    since: OffsetDateTime,
-    /// How long this count lasts; counters with different windows share the map.
-    window: i64,
-}
-
 /// What the Hub keeps for accounts besides the database.
 pub struct Accounts {
     pub(crate) cost: PasswordCost,
     /// A hash nobody can match, checked when the name is unknown so that an unknown name takes as
     /// long to refuse as a wrong password.
     dummy_hash: String,
-    failures: Mutex<HashMap<String, Failures>>,
-    /// The second in which the old counts were last dropped.
-    swept: AtomicI64,
+    /// Failed logins, mail and every other count of events in a window.
+    pub(crate) limiter: Limiter,
     /// Codes the forge may trade for a session, see `forge.rs`.
     pub(crate) forge_codes: Mutex<crate::forge::OpenCodes>,
     /// Pairing codes waiting for an answer in the browser, see `forge.rs`.
@@ -145,119 +132,10 @@ impl Accounts {
         Self {
             cost,
             dummy_hash: hash(cost, "a password nobody uses").expect("the dummy hash"),
-            failures: Mutex::new(HashMap::new()),
-            swept: AtomicI64::new(i64::MIN),
+            limiter: Limiter::new(),
             forge_codes: Mutex::new(HashMap::new()),
             forge_pairings: Mutex::new(HashMap::new()),
         }
-    }
-
-    fn blocked(&self, key: &str, now: OffsetDateTime, max: u32, window: i64) -> bool {
-        let failures = self.failures.locked();
-        Self::over(&failures, key, now, max, window)
-    }
-
-    fn over(
-        failures: &HashMap<String, Failures>,
-        key: &str,
-        now: OffsetDateTime,
-        max: u32,
-        window: i64,
-    ) -> bool {
-        failures
-            .get(key)
-            .is_some_and(|f| f.count >= max && now < f.since + Duration::seconds(window))
-    }
-
-    fn fail(&self, key: &str, now: OffsetDateTime, window: i64) {
-        self.record(&mut self.failures.locked(), key, now, window);
-    }
-
-    /// Drops the counts whose window is over, which keeps the map from growing for ever. Each is
-    /// kept for its own window: a shorter-lived count must not cut a longer one (pairing tries last
-    /// 600 s). At most once a second: the scan holds the lock that logins and mail wait for, and a
-    /// flood of requests must not make it run for each of them.
-    fn sweep(&self, failures: &mut HashMap<String, Failures>, now: OffsetDateTime) {
-        let second = now.unix_timestamp();
-        // fetch_max: a request that captured its time earlier must not move the marker back.
-        if self.swept.fetch_max(second, Ordering::Relaxed) < second {
-            failures.retain(|_, f| now < f.since + Duration::seconds(f.window));
-        }
-    }
-
-    fn record(
-        &self,
-        failures: &mut HashMap<String, Failures>,
-        key: &str,
-        now: OffsetDateTime,
-        window: i64,
-    ) {
-        self.sweep(failures, now);
-        let entry = failures.entry(key.to_owned()).or_insert(Failures {
-            count: 0,
-            since: now,
-            window,
-        });
-        // A new window starts when the old one is over.
-        if now >= entry.since + Duration::seconds(window) {
-            *entry = Failures {
-                count: 0,
-                since: now,
-                window,
-            };
-        }
-        entry.count += 1;
-    }
-
-    pub(crate) fn clear(&self, key: &str) {
-        self.failures.locked().remove(key);
-    }
-
-    /// Whether `key` is still under `max` counted events in `window` seconds. Does not count.
-    pub(crate) fn under_limit(
-        &self,
-        key: &str,
-        now: OffsetDateTime,
-        max: u32,
-        window: i64,
-    ) -> bool {
-        !self.blocked(key, now, max, window)
-    }
-
-    /// Counts one event for `key` when it is still under `max`, in one step so that parallel
-    /// callers cannot all pass the check before any of them counts. False when over the limit.
-    pub(crate) fn count_if_under(
-        &self,
-        key: &str,
-        now: OffsetDateTime,
-        max: u32,
-        window: i64,
-    ) -> bool {
-        let mut failures = self.failures.locked();
-        let (mut key, mut max) = (key.to_owned(), max);
-        // Stops a flood from many addresses from growing the map, and the sweep of it under the
-        // lock, without end. New sources then share one count for each kind of request: still
-        // limited, and one kind cannot use up another's. Only source starts: a global cap and a
-        // failure keep their own count.
-        if key.starts_with("src-") && failures.len() >= MAX_COUNTERS && !failures.contains_key(&key)
-        {
-            self.sweep(&mut failures, now);
-            if failures.len() >= MAX_COUNTERS {
-                let kind = key.split(':').next().unwrap_or_default();
-                key = format!("full-{kind}");
-                max = max.saturating_mul(SHARED_ALLOWANCES);
-            }
-        }
-        if Self::over(&failures, &key, now, max, window) {
-            return false;
-        }
-        self.record(&mut failures, &key, now, window);
-        true
-    }
-
-    /// Counts one event for `key`.
-    pub(crate) fn count(&self, key: &str, now: OffsetDateTime, window: i64) {
-        self.fail(key, now, window);
     }
 
     /// Whether one more mail may go to `email`. Counts the mail when it may.
@@ -269,19 +147,11 @@ impl Accounts {
             ("mail:*", MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS),
             day,
         ];
-        // One lock for the checks and the counts, so parallel callers cannot all take the last mail.
-        let mut failures = self.failures.locked();
-        if limits
-            .iter()
-            .any(|&(key, max, window)| Self::over(&failures, key, now, max, window))
-        {
+        if !self.limiter.take_all(&limits, now) {
             return false;
         }
-        for (key, _, window) in limits {
-            self.record(&mut failures, key, now, window);
-        }
         // Said once, as the last mail goes: the refusals after it are silent on purpose.
-        if Self::over(&failures, day.0, now, day.1, day.2) {
+        if self.limiter.blocked(day.0, now, day.1, day.2) {
             tracing::error!("the daily mail limit is used up: no more mail is sent for a day");
         }
         true
@@ -342,10 +212,13 @@ impl Hub {
         let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| login_key(email));
         let accounts = &self.accounts;
         // A locked email or a flood of guesses is refused before any hashing is done.
-        if key
-            .as_deref()
-            .is_some_and(|key| accounts.blocked(key, now, MAX_FAILED_LOGINS, NAME_LOCKOUT_SECONDS))
-            || accounts.blocked("*", now, MAX_FAILED_LOGINS_ALL, ALL_LOCKOUT_SECONDS)
+        if key.as_deref().is_some_and(|key| {
+            accounts
+                .limiter
+                .blocked(key, now, MAX_FAILED_LOGINS, NAME_LOCKOUT_SECONDS)
+        }) || accounts
+            .limiter
+            .blocked("*", now, MAX_FAILED_LOGINS_ALL, ALL_LOCKOUT_SECONDS)
         {
             return Err(LoginError::TooManyAttempts);
         }
@@ -362,13 +235,13 @@ impl Hub {
             .is_ok();
         let Some(user) = user.filter(|_| matches) else {
             if let Some(key) = &key {
-                accounts.fail(key, now, NAME_LOCKOUT_SECONDS);
+                accounts.limiter.count(key, now, NAME_LOCKOUT_SECONDS);
             }
-            accounts.fail("*", now, ALL_LOCKOUT_SECONDS);
+            accounts.limiter.count("*", now, ALL_LOCKOUT_SECONDS);
             return Err(LoginError::BadCredentials);
         };
         if let Some(key) = &key {
-            accounts.clear(key);
+            accounts.limiter.clear(key);
         }
         if user.email_verified_at.is_none() {
             return Err(LoginError::NotVerified);
@@ -628,6 +501,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::limiter::{Counted, MAX_COUNTERS, SHARED_ALLOWANCES};
+    use crate::lock::Locked;
     use crate::registry::Registry;
     use crate::store::MemoryStore;
 
@@ -646,7 +521,7 @@ mod tests {
     }
 
     fn remembered(hub: &Hub) -> usize {
-        hub.accounts.failures.locked().len()
+        hub.accounts.limiter.counts.locked().len()
     }
 
     #[test]
@@ -655,23 +530,29 @@ mod tests {
         let hub = hub(Arc::clone(&now));
         let accounts = &hub.accounts;
         let start = *now.locked();
-        let mut failures = accounts.failures.locked();
-        let stale = || Failures {
+        let mut failures = accounts.limiter.counts.locked();
+        let stale = || Counted {
             count: 1,
             since: start - Duration::seconds(1000),
             window: 1,
         };
         // Times 100, 101, 100, 101 (seconds from start): only the first two may scan.
-        accounts.sweep(&mut failures, start);
-        accounts.sweep(&mut failures, start + Duration::seconds(1));
+        accounts.limiter.sweep(&mut failures, start);
+        accounts
+            .limiter
+            .sweep(&mut failures, start + Duration::seconds(1));
         failures.insert("stale".to_owned(), stale());
-        accounts.sweep(&mut failures, start);
-        accounts.sweep(&mut failures, start + Duration::seconds(1));
+        accounts.limiter.sweep(&mut failures, start);
+        accounts
+            .limiter
+            .sweep(&mut failures, start + Duration::seconds(1));
         assert!(
             failures.contains_key("stale"),
             "no second scan in the same second"
         );
-        accounts.sweep(&mut failures, start + Duration::seconds(2));
+        accounts
+            .limiter
+            .sweep(&mut failures, start + Duration::seconds(2));
         assert!(
             !failures.contains_key("stale"),
             "the next second still cleans up"
@@ -686,13 +567,13 @@ mod tests {
         let start = *now.locked();
 
         for _ in 0..2 {
-            accounts.count("long", start, 600);
+            accounts.limiter.count("long", start, 600);
         }
         // A count with a window shorter than the long one starts after the shorter lockout time.
         let later = start + Duration::seconds(NAME_LOCKOUT_SECONDS + 1);
-        accounts.count("short", later, 60);
+        accounts.limiter.count("short", later, 60);
         assert_eq!(
-            accounts.failures.locked()["long"].count,
+            accounts.limiter.counts.locked()["long"].count,
             2,
             "the long count is kept for its whole window"
         );
@@ -719,29 +600,27 @@ mod tests {
         let hub = hub(Arc::clone(&now));
         let at = *now.locked();
         for i in 0..MAX_COUNTERS {
-            assert!(
-                hub.accounts
-                    .count_if_under(&format!("src-x:{i}"), at, 1, 60)
-            );
+            assert!(hub.accounts.limiter.take(&format!("src-x:{i}"), at, 1, 60));
         }
         // New sources are not remembered and share one allowance; a known one keeps its own.
         for i in 0..SHARED_ALLOWANCES {
             assert!(
                 hub.accounts
-                    .count_if_under(&format!("src-x:new{i}"), at, 1, 60)
+                    .limiter
+                    .take(&format!("src-x:new{i}"), at, 1, 60)
             );
         }
-        assert!(!hub.accounts.count_if_under("src-x:more", at, 1, 60));
-        assert!(hub.accounts.count_if_under("src-y:more", at, 1, 60));
+        assert!(!hub.accounts.limiter.take("src-x:more", at, 1, 60));
+        assert!(hub.accounts.limiter.take("src-y:more", at, 1, 60));
         assert_eq!(remembered(&hub), MAX_COUNTERS + 2);
-        assert!(!hub.accounts.count_if_under("src-x:0", at, 1, 60));
+        assert!(!hub.accounts.limiter.take("src-x:0", at, 1, 60));
         // Global caps and failures are counted all the same.
-        assert!(hub.accounts.count_if_under("pair-start:*", at, 1, 60));
-        assert!(!hub.accounts.count_if_under("pair-start:*", at, 1, 60));
-        hub.accounts.count("failure", at, 60);
+        assert!(hub.accounts.limiter.take("pair-start:*", at, 1, 60));
+        assert!(!hub.accounts.limiter.take("pair-start:*", at, 1, 60));
+        hub.accounts.limiter.count("failure", at, 60);
         assert_eq!(remembered(&hub), MAX_COUNTERS + 4);
         let later = at + Duration::seconds(61);
-        assert!(hub.accounts.count_if_under("src-x:new", later, 1, 60));
+        assert!(hub.accounts.limiter.take("src-x:new", later, 1, 60));
         assert_eq!(remembered(&hub), 1);
     }
 
@@ -750,12 +629,14 @@ mod tests {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
         let at = *now.locked();
-        hub.accounts.count("first", at, 60);
+        hub.accounts.limiter.count("first", at, 60);
         // Over at once, but the map was already looked through in this second.
-        hub.accounts.count("gone", at, 0);
-        hub.accounts.count("second", at, 60);
+        hub.accounts.limiter.count("gone", at, 0);
+        hub.accounts.limiter.count("second", at, 60);
         assert_eq!(remembered(&hub), 3);
-        hub.accounts.count("third", at + Duration::seconds(1), 60);
+        hub.accounts
+            .limiter
+            .count("third", at + Duration::seconds(1), 60);
         assert_eq!(remembered(&hub), 3);
     }
 
@@ -801,7 +682,7 @@ mod tests {
         let hub = hub(Arc::clone(&now));
         let at = *now.locked();
         let allowed = (0..5)
-            .filter(|_| hub.accounts.count_if_under("k", at, 3, 60))
+            .filter(|_| hub.accounts.limiter.take("k", at, 3, 60))
             .count();
         assert_eq!(allowed, 3);
     }

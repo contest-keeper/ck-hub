@@ -178,7 +178,7 @@ impl Hub {
     /// about the answer with; nothing is tied to an account yet.
     pub fn start_pairing(&self) -> Result<(String, String), PairingError> {
         let now = (self.clock)();
-        if !self.accounts.count_if_under(
+        if !self.accounts.limiter.take(
             "pair-start:*",
             now,
             MAX_PAIRING_STARTS,
@@ -223,9 +223,10 @@ impl Hub {
         // The pairings lock is taken before the limit is checked and kept until a wrong code is
         // counted, so parallel answers cannot all pass the check before any of them counts.
         let mut open = self.accounts.forge_pairings.locked();
-        if !self
+        if self
             .accounts
-            .under_limit(&key, now, MAX_WRONG_CODES, WRONG_CODE_WINDOW_SECONDS)
+            .limiter
+            .blocked(&key, now, MAX_WRONG_CODES, WRONG_CODE_WINDOW_SECONDS)
         {
             return Err(PairingError::TooManyAttempts);
         }
@@ -241,7 +242,9 @@ impl Hub {
                 Ok(())
             }
             _ => {
-                self.accounts.count(&key, now, WRONG_CODE_WINDOW_SECONDS);
+                self.accounts
+                    .limiter
+                    .count(&key, now, WRONG_CODE_WINDOW_SECONDS);
                 Err(PairingError::Ended)
             }
         }

@@ -247,20 +247,10 @@ pub struct Hub {
     /// cannot both pass the sequence check. Sticks share a fixed set of locks by their id, so
     /// different sticks are almost never held up by each other.
     write: Vec<Mutex<()>>,
-    /// Per stick: when the current minute started and how many messages it has seen.
-    rates: Mutex<HashMap<StickId, (OffsetDateTime, u32)>>,
-    /// Per user: when the current minute of commands started and how many they sent in it.
-    pub(crate) command_rates: Mutex<HashMap<String, (OffsetDateTime, u32)>>,
-    /// Per user: when the current minute of settings signing started and how many they had signed.
-    pub(crate) sign_rates: Mutex<HashMap<String, (OffsetDateTime, u32)>>,
     /// The key stick settings are signed with, when the Hub has one.
     pub(crate) config_key: Option<ck_crypto::ConfigSigningKey>,
     /// Keeps the Wi-Fi password of a profile encrypted, when the Hub has a key.
     pub(crate) secrets: Option<crate::secrets::SecretBox>,
-    /// Per user: enrolment codes made in the current minute.
-    pub(crate) enrol_mints: Mutex<HashMap<String, (OffsetDateTime, u32)>>,
-    /// Failed enrolments of everyone together: when the current minute started and how many.
-    pub(crate) enrol_failures: Mutex<(OffsetDateTime, u32)>,
     /// Per stick: how many events are stored, read from the store at the first event after a start.
     event_totals: Mutex<HashMap<StickId, u64>>,
     log: Option<Mutex<File>>,
@@ -268,8 +258,6 @@ pub struct Hub {
     pub(crate) download: Option<Download>,
     /// Where recordings are kept and for how many days, once set up.
     pub(crate) recordings: Option<(Arc<dyn Blobs>, i64)>,
-    /// Per stick: when the current minute of upload calls started and how many it has seen.
-    pub(crate) chunk_rates: Mutex<HashMap<StickId, (OffsetDateTime, u32)>>,
     /// The images organizers may download, once set up.
     pub(crate) images: Option<Arc<dyn ImageSource>>,
     /// How mail is sent and the address its links start with, once set up.
@@ -330,16 +318,11 @@ impl Hub {
             store,
             accounts: Accounts::new(PasswordCost::default()),
             write: (0..WRITE_LOCKS).map(|_| Mutex::new(())).collect(),
-            rates: Mutex::new(HashMap::new()),
-            command_rates: Mutex::new(HashMap::new()),
-            enrol_mints: Mutex::new(HashMap::new()),
-            enrol_failures: Mutex::new((OffsetDateTime::UNIX_EPOCH, 0)),
             event_totals: Mutex::new(HashMap::new()),
             log: log.map(Mutex::new),
             default_org: OnceLock::new(),
             download: None,
             recordings: None,
-            chunk_rates: Mutex::new(HashMap::new()),
             images: None,
             mailer: None,
             legal_url: None,
@@ -352,7 +335,6 @@ impl Hub {
             rounds: Mutex::new(HashMap::new()),
             watchers: None,
             site_changes: Mutex::new(()),
-            sign_rates: Mutex::new(HashMap::new()),
             config_key: None,
             secrets: None,
         }
@@ -571,17 +553,16 @@ impl Hub {
 
     /// Counts a message of `id` in the current minute and refuses it past the limit.
     fn rate_limit(&self, id: &StickId) -> Result<(), Rejection> {
-        let now = (self.clock)();
-        let mut rates = self.rates.locked();
-        let (since, count) = rates.entry(id.clone()).or_insert((now, 0));
-        if (now - *since).whole_seconds() >= 60 {
-            (*since, *count) = (now, 0);
+        let key = format!("stick:{}", id.as_str());
+        if self
+            .accounts
+            .limiter
+            .take(&key, (self.clock)(), MAX_MESSAGES_PER_MINUTE, 60)
+        {
+            Ok(())
+        } else {
+            Err(Rejection::TooManyRequests)
         }
-        *count += 1;
-        if *count > MAX_MESSAGES_PER_MINUTE {
-            return Err(Rejection::TooManyRequests);
-        }
-        Ok(())
     }
 
     /// Who sent this: the stick named in the header, if the registry knows it and its secret
