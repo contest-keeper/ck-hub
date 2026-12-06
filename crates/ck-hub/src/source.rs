@@ -121,6 +121,7 @@ impl Hub {
     /// Counts a failure of `source` for `scope`.
     pub(crate) fn source_failed(&self, scope: &str, source: &Source, window: i64) {
         self.accounts
+            .limiter
             .count(&format!("src-{scope}:{}", source.0), (self.clock)(), window);
     }
 

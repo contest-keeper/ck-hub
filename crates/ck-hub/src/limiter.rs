@@ -17,7 +17,7 @@ pub(crate) const MAX_COUNTERS: usize = 20_000;
 /// How many times the allowance of one source all sources that are not remembered share.
 pub(crate) const SHARED_ALLOWANCES: u32 = 10;
 
-pub(crate) struct Window {
+pub(crate) struct Counted {
     pub(crate) count: u32,
     pub(crate) since: OffsetDateTime,
     /// How long this count lasts; counters with different windows share the map.
@@ -25,7 +25,7 @@ pub(crate) struct Window {
 }
 
 pub(crate) struct Limiter {
-    pub(crate) counts: Mutex<HashMap<String, Window>>,
+    pub(crate) counts: Mutex<HashMap<String, Counted>>,
     /// The second in which the old counts were last dropped.
     swept: AtomicI64,
 }
@@ -44,7 +44,7 @@ impl Limiter {
     }
 
     fn over(
-        counts: &HashMap<String, Window>,
+        counts: &HashMap<String, Counted>,
         key: &str,
         now: OffsetDateTime,
         max: u32,
@@ -68,7 +68,7 @@ impl Limiter {
     /// kept for its own window: a shorter-lived count must not cut a longer one (pairing tries last
     /// 600 s). At most once a second: the scan holds the lock that logins and mail wait for, and a
     /// flood of requests must not make it run for each of them.
-    pub(crate) fn sweep(&self, counts: &mut HashMap<String, Window>, now: OffsetDateTime) {
+    pub(crate) fn sweep(&self, counts: &mut HashMap<String, Counted>, now: OffsetDateTime) {
         let second = now.unix_timestamp();
         // fetch_max: a request that captured its time earlier must not move the marker back.
         if self.swept.fetch_max(second, Ordering::Relaxed) < second {
@@ -78,20 +78,20 @@ impl Limiter {
 
     fn record(
         &self,
-        counts: &mut HashMap<String, Window>,
+        counts: &mut HashMap<String, Counted>,
         key: &str,
         now: OffsetDateTime,
         window: i64,
     ) {
         self.sweep(counts, now);
-        let entry = counts.entry(key.to_owned()).or_insert(Window {
+        let entry = counts.entry(key.to_owned()).or_insert(Counted {
             count: 0,
             since: now,
             window,
         });
         // A new window starts when the old one is over.
         if now >= entry.since + Duration::seconds(window) {
-            *entry = Window {
+            *entry = Counted {
                 count: 0,
                 since: now,
                 window,

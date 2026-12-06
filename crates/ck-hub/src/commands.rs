@@ -3,7 +3,6 @@
 //! queue, delivery in the heartbeat reply and the ack that closes a command. See
 //! `docs/superpowers/specs/2026-11-18-hub-commands-design.md`.
 
-use crate::lock::Locked;
 use ck_protocol::command::MAX_LIFETIME_S;
 use ck_protocol::{
     AckResult, Action, Command, CommandAck, Event, Refusal, SignedCommand, StickId, Timestamp,

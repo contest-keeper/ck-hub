@@ -94,11 +94,11 @@ impl Hub {
         }
         let stick = stick_of(bytes)?;
         let now = (self.clock)();
-        let key = format!("sign:{}", signer.id);
+        let limit_key = format!("sign:{}", signer.id);
         if !self
             .accounts
             .limiter
-            .take(&key, now, MAX_SIGNATURES_PER_MINUTE, 60)
+            .take(&limit_key, now, MAX_SIGNATURES_PER_MINUTE, 60)
         {
             return Err(SignError::RateLimited);
         }

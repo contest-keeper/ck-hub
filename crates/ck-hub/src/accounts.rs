@@ -2,7 +2,7 @@
 //!
 //! Sticks do not use this. They sign their messages with their own secret.
 
-use crate::lock::Locked;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
@@ -501,7 +501,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::limiter::{MAX_COUNTERS, SHARED_ALLOWANCES, Window};
+    use crate::limiter::{Counted, MAX_COUNTERS, SHARED_ALLOWANCES};
+    use crate::lock::Locked;
     use crate::registry::Registry;
     use crate::store::MemoryStore;
 
@@ -530,7 +531,7 @@ mod tests {
         let accounts = &hub.accounts;
         let start = *now.locked();
         let mut failures = accounts.limiter.counts.locked();
-        let stale = || Window {
+        let stale = || Counted {
             count: 1,
             since: start - Duration::seconds(1000),
             window: 1,
