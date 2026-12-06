@@ -5,6 +5,7 @@
 //! An enrolment record keeps the hash of the code and, after a claim, the public stick id.
 //! Logs and errors contain neither the code nor the token.
 
+use crate::lock::Locked;
 use ck_protocol::{StickId, Token};
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
@@ -280,7 +281,7 @@ impl Hub {
             check_hardware(hardware)?;
         }
         if let Some(stick_id) = &spec.stick_id {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             if registry.find(stick_id).is_some() {
                 return Err(EnrolError::Conflict(
@@ -367,7 +368,7 @@ impl Hub {
             return Err(self.failed_attempt(now));
         }
         {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             if registry.find(&id).is_some() {
                 return Err(self.failed_attempt(now));
@@ -393,7 +394,7 @@ impl Hub {
     }
 
     fn refuse_when_flooded(&self, now: OffsetDateTime) -> Result<(), EnrolError> {
-        let failed = self.enrol_failures.lock().expect("enrol failures lock");
+        let failed = self.enrol_failures.locked();
         match *failed {
             (since, count)
                 if (now - since).whole_seconds() < 60 && count >= MAX_FAILED_PER_MINUTE =>
@@ -405,7 +406,7 @@ impl Hub {
     }
 
     fn failed_attempt(&self, now: OffsetDateTime) -> EnrolError {
-        let mut failed = self.enrol_failures.lock().expect("enrol failures lock");
+        let mut failed = self.enrol_failures.locked();
         if (now - failed.0).whole_seconds() >= 60 {
             *failed = (now, 0);
         }
@@ -421,7 +422,7 @@ pub(crate) fn window_count(
     now: OffsetDateTime,
     max: u32,
 ) -> Result<(), EnrolError> {
-    let mut rates = rates.lock().expect("enrol rates lock");
+    let mut rates = rates.locked();
     let (since, count) = rates.entry(key.to_owned()).or_insert((now, 0));
     if (now - *since).whole_seconds() >= 60 {
         (*since, *count) = (now, 0);

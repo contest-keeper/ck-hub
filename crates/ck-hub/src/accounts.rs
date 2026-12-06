@@ -2,6 +2,7 @@
 //!
 //! Sticks do not use this. They sign their messages with their own secret.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -152,7 +153,7 @@ impl Accounts {
     }
 
     fn blocked(&self, key: &str, now: OffsetDateTime, max: u32, window: i64) -> bool {
-        let failures = self.failures.lock().expect("failures lock");
+        let failures = self.failures.locked();
         Self::over(&failures, key, now, max, window)
     }
 
@@ -169,12 +170,7 @@ impl Accounts {
     }
 
     fn fail(&self, key: &str, now: OffsetDateTime, window: i64) {
-        self.record(
-            &mut self.failures.lock().expect("failures lock"),
-            key,
-            now,
-            window,
-        );
+        self.record(&mut self.failures.locked(), key, now, window);
     }
 
     /// Drops the counts whose window is over, which keeps the map from growing for ever. Each is
@@ -214,7 +210,7 @@ impl Accounts {
     }
 
     pub(crate) fn clear(&self, key: &str) {
-        self.failures.lock().expect("failures lock").remove(key);
+        self.failures.locked().remove(key);
     }
 
     /// Whether `key` is still under `max` counted events in `window` seconds. Does not count.
@@ -237,7 +233,7 @@ impl Accounts {
         max: u32,
         window: i64,
     ) -> bool {
-        let mut failures = self.failures.lock().expect("failures lock");
+        let mut failures = self.failures.locked();
         let (mut key, mut max) = (key.to_owned(), max);
         // Stops a flood from many addresses from growing the map, and the sweep of it under the
         // lock, without end. New sources then share one count for each kind of request: still
@@ -274,7 +270,7 @@ impl Accounts {
             day,
         ];
         // One lock for the checks and the counts, so parallel callers cannot all take the last mail.
-        let mut failures = self.failures.lock().expect("failures lock");
+        let mut failures = self.failures.locked();
         if limits
             .iter()
             .any(|&(key, max, window)| Self::over(&failures, key, now, max, window))
@@ -636,7 +632,7 @@ mod tests {
     use crate::store::MemoryStore;
 
     fn hub(now: Arc<Mutex<OffsetDateTime>>) -> Hub {
-        let clock = Box::new(move || *now.lock().expect("clock"));
+        let clock = Box::new(move || *now.locked());
         Hub::new(
             Registry::empty(),
             Arc::new(MemoryStore::default()),
@@ -650,7 +646,7 @@ mod tests {
     }
 
     fn remembered(hub: &Hub) -> usize {
-        hub.accounts.failures.lock().expect("failures lock").len()
+        hub.accounts.failures.locked().len()
     }
 
     #[test]
@@ -658,8 +654,8 @@ mod tests {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
         let accounts = &hub.accounts;
-        let start = *now.lock().expect("clock");
-        let mut failures = accounts.failures.lock().expect("failures lock");
+        let start = *now.locked();
+        let mut failures = accounts.failures.locked();
         let stale = || Failures {
             count: 1,
             since: start - Duration::seconds(1000),
@@ -687,7 +683,7 @@ mod tests {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
         let accounts = &hub.accounts;
-        let start = *now.lock().expect("clock");
+        let start = *now.locked();
 
         for _ in 0..2 {
             accounts.count("long", start, 600);
@@ -696,7 +692,7 @@ mod tests {
         let later = start + Duration::seconds(NAME_LOCKOUT_SECONDS + 1);
         accounts.count("short", later, 60);
         assert_eq!(
-            accounts.failures.lock().expect("failures lock")["long"].count,
+            accounts.failures.locked()["long"].count,
             2,
             "the long count is kept for its whole window"
         );
@@ -707,13 +703,13 @@ mod tests {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
         for i in 0..MAX_MAILS_PER_DAY {
-            let at = *now.lock().expect("clock");
+            let at = *now.locked();
             assert!(hub.accounts.mail_allowed(&format!("p{i}@example.org"), at));
-            *now.lock().expect("clock") += Duration::seconds(1);
+            *now.locked() += Duration::seconds(1);
         }
-        *now.lock().expect("clock") += Duration::seconds(NAME_LOCKOUT_SECONDS);
+        *now.locked() += Duration::seconds(NAME_LOCKOUT_SECONDS);
         assert!(hub.login("mail:day", "wrong").is_err());
-        let at = *now.lock().expect("clock");
+        let at = *now.locked();
         assert!(!hub.accounts.mail_allowed("late@example.org", at));
     }
 
@@ -721,7 +717,7 @@ mod tests {
     fn a_flood_of_new_sources_stops_growing_the_counters() {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
-        let at = *now.lock().expect("clock");
+        let at = *now.locked();
         for i in 0..MAX_COUNTERS {
             assert!(
                 hub.accounts
@@ -753,7 +749,7 @@ mod tests {
     fn old_counts_are_looked_for_once_a_second() {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
-        let at = *now.lock().expect("clock");
+        let at = *now.locked();
         hub.accounts.count("first", at, 60);
         // Over at once, but the map was already looked through in this second.
         hub.accounts.count("gone", at, 0);
@@ -803,7 +799,7 @@ mod tests {
     fn counting_stops_at_the_limit_in_one_step() {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));
-        let at = *now.lock().expect("clock");
+        let at = *now.locked();
         let allowed = (0..5)
             .filter(|_| hub.accounts.count_if_under("k", at, 3, 60))
             .count();
@@ -829,7 +825,7 @@ mod tests {
         assert_eq!(remembered(&hub), 4);
 
         // Once their lockout time has passed, old failures are forgotten at the next one.
-        *now.lock().expect("clock") += Duration::seconds(NAME_LOCKOUT_SECONDS);
+        *now.locked() += Duration::seconds(NAME_LOCKOUT_SECONDS);
         assert!(hub.login("d", "whatever").is_err());
         assert_eq!(
             remembered(&hub),

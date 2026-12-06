@@ -1,5 +1,6 @@
 //! Talking to the Codeforces API.
 
+use crate::lock::Locked;
 use std::fmt::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -167,7 +168,7 @@ const CALL_GAP: Duration = Duration::from_secs(2);
 /// Waits until `gap` has passed since the last turn taken from `last`, and takes the next one.
 /// Callers queue on the lock.
 fn wait_turn(last: &Mutex<Option<Instant>>, gap: Duration) {
-    let mut last = last.lock().expect("turn lock");
+    let mut last = last.locked();
     if let Some(at) = *last {
         std::thread::sleep(gap.saturating_sub(at.elapsed()));
     }

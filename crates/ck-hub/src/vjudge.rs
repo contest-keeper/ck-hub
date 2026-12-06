@@ -3,6 +3,7 @@
 //! (`/contest/rank/single/{id}`) shows the submissions, without their ids; the ranking is read
 //! then. The error type is the Codeforces one: it is the Hub's judge error, not Codeforces-only.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -249,8 +250,7 @@ impl Client {
     ) -> Result<Page, CodeforcesError> {
         let known = self
             .seen
-            .lock()
-            .expect("vjudge lock")
+            .locked()
             .get(&contest_id)
             .filter(|(at, _)| at.elapsed() < RANK_FOR)
             .map(|(_, ranking)| ranking.clone());
@@ -281,8 +281,7 @@ impl Client {
 
     fn learned(&self, contest_id: u64, ranking: Option<Vec<JudgeSubmission>>) {
         self.seen
-            .lock()
-            .expect("vjudge lock")
+            .locked()
             .insert(contest_id, (Instant::now(), ranking));
     }
 

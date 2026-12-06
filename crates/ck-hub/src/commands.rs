@@ -3,6 +3,7 @@
 //! queue, delivery in the heartbeat reply and the ack that closes a command. See
 //! `docs/superpowers/specs/2026-11-18-hub-commands-design.md`.
 
+use crate::lock::Locked;
 use ck_protocol::command::MAX_LIFETIME_S;
 use ck_protocol::{
     AckResult, Action, Command, CommandAck, Event, Refusal, SignedCommand, StickId, Timestamp,
@@ -477,7 +478,7 @@ impl Hub {
         user: &str,
         now: OffsetDateTime,
     ) -> Result<(), CommandError> {
-        let mut rates = self.command_rates.lock().expect("command rates lock");
+        let mut rates = self.command_rates.locked();
         let (since, count) = rates.entry(user.to_owned()).or_insert((now, 0));
         if (now - *since).whole_seconds() >= 60 {
             (*since, *count) = (now, 0);
