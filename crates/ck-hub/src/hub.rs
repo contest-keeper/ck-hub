@@ -1655,9 +1655,21 @@ fn problem_warning(problems: usize) -> Option<String> {
 }
 
 fn trust_warning(trust: Option<ck_protocol::ConfigTrust>) -> Option<String> {
-    (trust == Some(ck_protocol::ConfigTrust::Rejected)).then(|| {
-        "Settings refused: this stick refused a settings file that the Hub did not sign (edited, unsigned or created for another stick) and kept its previous settings.".to_owned()
-    })
+    use ck_protocol::ConfigTrust::{Missing, Rejected, Unchecked, Verified};
+    let text = match trust? {
+        Verified | Unchecked => return None,
+        Rejected => {
+            "Settings refused: this stick refused a settings file that the Hub did not sign (edited, unsigned or created for another stick) and kept its previous settings."
+        }
+        Missing => {
+            "Settings missing: this stick found no settings file at its last boot and went on with the settings it applied before."
+        }
+        // A value a newer stick sends: said, because a check that cannot be read is not a pass.
+        _ => {
+            "Settings unchecked by the Hub: this stick reports a settings check this Hub does not know. Update the Hub."
+        }
+    };
+    Some(text.to_owned())
 }
 
 /// A warning when the stick reports another settings file than the one Forge wrote. Nothing is said

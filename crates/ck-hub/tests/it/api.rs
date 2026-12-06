@@ -159,6 +159,7 @@ fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
         allowed_sites_sha256: None,
         firewall: None,
         identity_required: None,
+        event_head: None,
         config_trust: None,
     };
     serde_json::to_vec(&heartbeat).expect("json")

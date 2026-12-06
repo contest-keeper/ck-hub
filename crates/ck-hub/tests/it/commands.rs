@@ -214,6 +214,7 @@ async fn heartbeat_walling(
         allowed_sites_sha256,
         firewall,
         identity_required: None,
+        event_head: None,
         config_trust: None,
     })
     .expect("json");
@@ -460,6 +461,8 @@ async fn a_command_rides_the_heartbeat_reply_signed_and_is_resent_until_acked() 
     );
     // What the stick checks: the signature with its own secret, then the command itself.
     ck_crypto::verify_command(&Token::new(TOKEN_A), signed).expect("a valid signature");
+    // The tagged signature that newer sticks require is sent as well.
+    assert!(signed.tagged_signature.is_some());
     let now = s.now.lock().expect("clock").to_owned();
     signed
         .command
