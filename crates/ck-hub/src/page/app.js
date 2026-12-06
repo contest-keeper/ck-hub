@@ -346,14 +346,16 @@ function proofTable(head, rows, id) {
 
 function plainProofTable(head, rows) {
   const scroll = el("div", "scroll");
-  const grid = el("table");
-  const top = el("tr");
+  const grid = el("table", "cards");
+  const top = el("tr", "cards-head");
   for (const name of head) top.appendChild(el("th", "", name));
   grid.appendChild(top);
   for (const [cells, className] of rows) {
     const row = el("tr", className);
-    for (const content of cells) {
+    for (const [at, content] of cells.entries()) {
       const td = el("td");
+      // Names the column when the row is a card (app.css), where the header row is hidden.
+      td.dataset.label = head[at];
       td.appendChild(typeof content === "string" ? document.createTextNode(content) : content);
       row.appendChild(td);
     }
