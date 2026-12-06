@@ -241,8 +241,16 @@ impl Hub {
         open.retain(|_, p| now < p.ends);
         let code = clean_code(code);
         if !approve {
-            // Refusing a code that is not there is not a guess worth counting, but it is not an answer either.
-            return open.remove(&code).map(|_| ()).ok_or(PairingError::Ended);
+            // A refusal that hits removes the pairing, so a miss counts like a wrong approval:
+            // otherwise refusing is a free way to guess codes (and end other people's pairings).
+            return if open.remove(&code).is_some() {
+                Ok(())
+            } else {
+                self.accounts
+                    .limiter
+                    .count(&key, now, WRONG_CODE_WINDOW_SECONDS);
+                Err(PairingError::Ended)
+            };
         }
         match open.get_mut(&code) {
             Some(pairing) if pairing.approved_by.is_none() => {

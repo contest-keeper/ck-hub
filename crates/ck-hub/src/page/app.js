@@ -4533,7 +4533,8 @@ document.getElementById("density").addEventListener("click", (event) => {
 });
 document.getElementById("act-refresh").addEventListener("click", () => refresh());
 document.getElementById("act-export").addEventListener("click", () => {
-  const cellText = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
+  // Text that starts with = + - @ (or a tab or CR) would run as a formula in a spreadsheet; a stick sends its own team name.
+  const cellText = (value) => '"' + String(value ?? "").replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""') + '"';
   const lines = [["Machine", "Stick", "Team", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
   for (const stick of sticks.filter(matches)) {
     lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(cellText).join(","));
