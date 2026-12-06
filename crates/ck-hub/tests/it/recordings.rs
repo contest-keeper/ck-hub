@@ -29,6 +29,13 @@ struct Setup {
 }
 
 fn setup(with_storage: bool) -> Setup {
+    setup_with(with_storage, |blobs| blobs)
+}
+
+fn setup_with(
+    with_storage: bool,
+    wrap: impl FnOnce(Arc<MemoryBlobs>) -> Arc<dyn ck_hub::Blobs>,
+) -> Setup {
     let dir = TempDir::new().expect("temp dir");
     fs::write(
         dir.path().join("registry.json"),
@@ -55,7 +62,7 @@ fn setup(with_storage: bool) -> Setup {
             passes: 1,
         });
     if with_storage {
-        hub = hub.with_recordings(blobs.clone(), 30);
+        hub = hub.with_recordings(wrap(blobs.clone()), 30);
     }
     for email in ["owner@example.org", "viewer@example.org"] {
         hub.create_user(email, PASSWORD).expect("a user");
@@ -1023,4 +1030,121 @@ async fn complete_upload_finishes_when_the_blob_was_committed_but_the_record_was
     ck_hub::Blobs::commit(s.blobs.as_ref(), &blob, &ids, "video/x-matroska").expect("commit");
     let (code, body) = complete(&s.app, "stick-a", "token-of-stick-a", &id).await;
     assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["complete"], true, "{body}");
+}
+
+/// Opens the gate when the test ends, also by a failed assertion, so no blocked write keeps the runtime from stopping.
+struct OpenOnDrop(Arc<GatedBlobs>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        *self.0.open.lock().expect("gate") = true;
+        self.0.opened.notify_all();
+    }
+}
+
+/// Holds every block write until the gate opens, and counts how many have started.
+struct GatedBlobs {
+    inner: Arc<MemoryBlobs>,
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+    started: std::sync::atomic::AtomicUsize,
+}
+
+impl ck_hub::Blobs for GatedBlobs {
+    fn put_block(&self, blob: &str, block_id: &str, bytes: &[u8]) -> Result<(), ck_hub::BlobError> {
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut open = self.open.lock().expect("gate");
+        while !*open {
+            open = self.opened.wait(open).expect("gate");
+        }
+        drop(open);
+        self.inner.put_block(blob, block_id, bytes)
+    }
+    fn commit(
+        &self,
+        blob: &str,
+        ids: &[String],
+        content_type: &str,
+    ) -> Result<(), ck_hub::BlobError> {
+        self.inner.commit(blob, ids, content_type)
+    }
+    fn delete(&self, blob: &str) -> Result<(), ck_hub::BlobError> {
+        self.inner.delete(blob)
+    }
+    fn open(&self, blob: &str) -> Result<Box<dyn std::io::Read + Send>, ck_hub::BlobError> {
+        self.inner.open(blob)
+    }
+    fn staged_blocks(
+        &self,
+        blob: &str,
+    ) -> Result<std::collections::HashMap<String, u64>, ck_hub::BlobError> {
+        self.inner.staged_blocks(blob)
+    }
+    fn committed_size(&self, blob: &str) -> Result<Option<u64>, ck_hub::BlobError> {
+        self.inner.committed_size(blob)
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_request_keeps_its_stick_slot_until_the_write_returns() {
+    let gate = Arc::new(std::sync::OnceLock::new());
+    let s = setup_with(true, {
+        let gate = Arc::clone(&gate);
+        move |inner| {
+            let blobs = Arc::new(GatedBlobs {
+                inner,
+                open: Mutex::new(false),
+                opened: std::sync::Condvar::new(),
+                started: std::sync::atomic::AtomicUsize::new(0),
+            });
+            gate.set(Arc::clone(&blobs)).ok();
+            blobs
+        }
+    });
+    let gate = gate.get().expect("gate").clone();
+    let _open_at_end = OpenOnDrop(Arc::clone(&gate));
+    let data = bytes_of(CHUNK_BYTES + 10);
+    let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "drop.mkv", &data).await;
+    let id = started["id"].as_str().expect("id").to_owned();
+    let part = data[..CHUNK_BYTES].to_vec();
+
+    let mut writes = Vec::new();
+    for _ in 0..2 {
+        let (app, id, part) = (s.app.clone(), id.clone(), part.clone());
+        writes.push(tokio::spawn(async move {
+            chunk(&app, "stick-a", "token-of-stick-a", &id, 0, &part).await
+        }));
+    }
+    while gate.started.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // The clients go away; the writes cannot be aborted and still run.
+    for write in &writes {
+        write.abort();
+    }
+    for write in writes {
+        let _ = write.await;
+    }
+    assert_eq!(
+        chunk(&s.app, "stick-a", "token-of-stick-a", &id, 0, &part)
+            .await
+            .0,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a dropped request freed the slot of a write that is still running"
+    );
+    *gate.open.lock().expect("gate") = true;
+    gate.opened.notify_all();
+    for _ in 0..100 {
+        if chunk(&s.app, "stick-a", "token-of-stick-a", &id, 0, &part)
+            .await
+            .0
+            == StatusCode::OK
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the slots were never released");
 }

@@ -808,6 +808,28 @@ mod tests {
     }
 
     #[test]
+    fn a_name_locked_through_the_overflow_bucket_stays_locked_when_the_map_shrinks() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.locked();
+        fill_counters(&hub, at);
+        for _ in 0..MAX_FAILED_LOGINS {
+            let _ = hub.login("new@example.org", "wrong");
+        }
+        // The filler counters expire (a shorter window than the lockout), so the map is below the cap again.
+        hub.accounts
+            .limiter
+            .counts
+            .locked()
+            .retain(|key, _| !key.starts_with("src-x:"));
+        assert!(remembered(&hub) < MAX_COUNTERS);
+        assert!(matches!(
+            hub.login("new@example.org", "wrong"),
+            Err(LoginError::TooManyAttempts)
+        ));
+    }
+
+    #[test]
     fn a_login_name_ending_in_a_star_is_counted_under_the_same_cap() {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
         let hub = hub(Arc::clone(&now));

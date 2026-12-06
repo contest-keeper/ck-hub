@@ -49,14 +49,11 @@ impl Limiter {
     /// Whether `key` has used up `max` counted events in `window` seconds. Does not count.
     pub(crate) fn blocked(&self, key: &str, now: OffsetDateTime, max: u32, window: i64) -> bool {
         let counts = self.counts.locked();
-        // A name that could not be remembered is judged by its shared bucket, as `count` filed it.
-        let key =
-            if Self::is_per_key(key) && counts.len() >= MAX_COUNTERS && !counts.contains_key(key) {
-                self.overflow_key(key)
-            } else {
-                key.to_owned()
-            };
-        Self::over(&counts, &key, now, max, window)
+        // Failures of a name the map could not hold went to its shared bucket (see `count`). That bucket
+        // keeps blocking for its whole window, also after the map has shrunk again below the cap.
+        Self::over(&counts, key, now, max, window)
+            || (Self::is_per_key(key)
+                && Self::over(&counts, &self.overflow_key(key), now, max, window))
     }
 
     /// The shared counter for a name the full map does not hold: failures stay counted and limited, the map
