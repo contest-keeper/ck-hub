@@ -175,7 +175,7 @@ impl Hub {
 
     /// For someone who tried to sign up with an address that already has an account.
     fn mail_notice(&self, user: &User, now: OffsetDateTime) {
-        if !self.accounts.mail_allowed(&user.email, now) {
+        if !self.accounts.signup_mail_allowed(&user.email, now) {
             return;
         }
         self.send(&user.email, &Letter::AlreadyRegistered);
@@ -187,8 +187,13 @@ impl Hub {
         purpose: TokenPurpose,
         now: OffsetDateTime,
     ) -> Result<(), SignupError> {
-        // Over the limit nothing is sent and nothing says so.
-        if !self.accounts.mail_allowed(&user.email, now) {
+        // Over the limit nothing is sent and nothing says so. A sign-up is open to anyone, so its
+        // mail has a smaller share of the day.
+        let allowed = match purpose {
+            TokenPurpose::Verify => self.accounts.signup_mail_allowed(&user.email, now),
+            TokenPurpose::Reset => self.accounts.mail_allowed(&user.email, now),
+        };
+        if !allowed {
             return Ok(());
         }
         let token = ck_crypto::generate_stick_token();
