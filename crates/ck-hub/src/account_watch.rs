@@ -86,7 +86,7 @@ fn every_alert(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertVie
     found
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AccountView {
     pub judge: JudgeKind,
     pub handle: String,

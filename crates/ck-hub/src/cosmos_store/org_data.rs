@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 
 use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
+use crate::lock::Locked;
 use crate::store::{Contest, NewProfile, Profile, ProfileSummary, Round, StoreError, Wallpaper};
 
 /// A document is limited to 2 MB, a wallpaper to 5 MB: the picture is kept as base64 text in
@@ -363,29 +364,15 @@ impl CosmosStore {
                     .map(|s| judge_doc_id(judge, s)),
             );
         }
-        let mut added = 0;
-        for submission in submissions {
-            let id = judge_doc_id(judge, submission);
-            if kept.contains(&id) {
-                continue;
-            }
-            let doc = SubmissionDoc {
-                id: id.clone(),
-                pk: organization.to_owned(),
-                kind: "judge_submission".to_owned(),
-                judge: judge.to_owned(),
-                contest_id: submission.contest_id,
-                submission_id: submission.submission_id,
-                handles: submission.handles.clone(),
-                problem_index: submission.problem_index.clone(),
-                submitted_us: micros(submission.submitted_at),
-                received_us: micros(received_at),
-            };
-            if self.create_doc(organization, &id, &doc)? {
-                added += 1;
-            }
-        }
-        Ok(added)
+        store_judge_submissions(
+            &self.judge_revisions,
+            organization,
+            judge,
+            submissions,
+            &kept,
+            received_at,
+            |id, doc| self.create_doc(organization, id, doc),
+        )
     }
 
     pub(super) fn x_judge_submissions(
@@ -430,5 +417,115 @@ impl CosmosStore {
             found.extend(submit_event(&stored_event(doc)?));
         }
         Ok(found)
+    }
+}
+
+fn store_judge_submissions(
+    revisions: &std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    organization: &str,
+    judge: &str,
+    submissions: &[JudgeSubmission],
+    kept: &HashSet<String>,
+    received_at: OffsetDateTime,
+    mut create: impl FnMut(&str, &SubmissionDoc) -> Result<bool, StoreError>,
+) -> Result<usize, StoreError> {
+    let mut added = 0;
+    for submission in submissions {
+        let id = judge_doc_id(judge, submission);
+        if kept.contains(&id) {
+            continue;
+        }
+        let doc = SubmissionDoc {
+            id: id.clone(),
+            pk: organization.to_owned(),
+            kind: "judge_submission".to_owned(),
+            judge: judge.to_owned(),
+            contest_id: submission.contest_id,
+            submission_id: submission.submission_id,
+            handles: submission.handles.clone(),
+            problem_index: submission.problem_index.clone(),
+            submitted_us: micros(submission.submitted_at),
+            received_us: micros(received_at),
+        };
+        match create(&id, &doc) {
+            Ok(true) => {
+                added += 1;
+                *revisions
+                    .locked()
+                    .entry(organization.to_owned())
+                    .or_insert(0) += 1;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                // An error after transmission may still have committed the document.
+                *revisions
+                    .locked()
+                    .entry(organization.to_owned())
+                    .or_insert(0) += 1;
+                return Err(error);
+            }
+        }
+    }
+    Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    fn sample_submission(id: u64) -> JudgeSubmission {
+        JudgeSubmission {
+            submission_id: Some(id),
+            contest_id: 2285,
+            handles: vec!["ana".to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time"),
+        }
+    }
+
+    #[test]
+    fn partial_failure_advances_judge_revision_and_duplicates_do_not() {
+        let revisions = Mutex::new(HashMap::new());
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let kept = HashSet::new();
+        let subs = [sample_submission(1), sample_submission(2)];
+
+        // First submission persists (+1) and second fails with ambiguous commit state (+1).
+        let mut calls = 0usize;
+        let err = store_judge_submissions(
+            &revisions,
+            "org-a",
+            "codeforces",
+            &subs,
+            &kept,
+            now,
+            |_id, _doc| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(true)
+                } else {
+                    Err(StoreError("transient error".to_owned()))
+                }
+            },
+        )
+        .expect_err("second create fails");
+        assert!(err.to_string().contains("transient"));
+        assert_eq!(revisions.locked().get("org-a").copied(), Some(2));
+
+        // Duplicate-only retry leaves revision unchanged.
+        let added = store_judge_submissions(
+            &revisions,
+            "org-a",
+            "codeforces",
+            &[sample_submission(1)],
+            &kept,
+            now,
+            |_id, _doc| Ok(false),
+        )
+        .expect("duplicate retry");
+        assert_eq!(added, 0);
+        assert_eq!(revisions.locked().get("org-a").copied(), Some(2));
     }
 }
