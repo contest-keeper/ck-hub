@@ -33,8 +33,10 @@ pub const MAIL_ALL_WINDOW_SECONDS: i64 = 60;
 /// Mails sent to all addresses in a day. Each one is paid for, and the per-minute limit alone allows
 /// 170 000 a day. Counted in memory, so a restart starts the day again.
 pub const MAX_MAILS_PER_DAY: u32 = 500;
-/// The part of the day's mail that sign-ups may use. Anyone can send a sign-up, so a flood of them
-/// must not use up the mail that password resets and invitations need.
+/// Mail made by a stranger's sign-up stops once this many mails have gone in the day, so the rest
+/// of [`MAX_MAILS_PER_DAY`] is kept for password resets and invitations. Anyone can send a sign-up,
+/// and a flood of them must not use up the mail those need. One daily count serves both limits, so
+/// they cannot drift apart.
 pub const MAX_SIGNUP_MAILS_PER_DAY: u32 = 300;
 const MAIL_DAY_SECONDS: i64 = 24 * 3600;
 
@@ -143,34 +145,31 @@ impl Accounts {
 
     /// Whether one more mail may go to `email`. Counts the mail when it may.
     pub(crate) fn mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
-        self.take_mail(email, now, None)
+        self.take_mail(email, now, MAX_MAILS_PER_DAY)
     }
 
     /// [`mail_allowed`](Self::mail_allowed) for mail that a stranger's sign-up makes the Hub send:
-    /// it also counts against [`MAX_SIGNUP_MAILS_PER_DAY`].
+    /// refused once [`MAX_SIGNUP_MAILS_PER_DAY`] mails have gone in the day.
     pub(crate) fn signup_mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
-        let signups = (
-            "mail:signup-day",
-            MAX_SIGNUP_MAILS_PER_DAY,
-            MAIL_DAY_SECONDS,
-        );
-        self.take_mail(email, now, Some(signups))
+        self.take_mail(email, now, MAX_SIGNUP_MAILS_PER_DAY)
     }
 
-    fn take_mail(&self, email: &str, now: OffsetDateTime, extra: Option<(&str, u32, i64)>) -> bool {
+    fn take_mail(&self, email: &str, now: OffsetDateTime, day_max: u32) -> bool {
         let address = format!("mail:{}", email.to_lowercase());
-        let day = ("mail:day", MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS);
-        let mut limits = vec![
+        let day = ("mail:day", day_max, MAIL_DAY_SECONDS);
+        let limits = [
             (address.as_str(), MAX_MAILS_PER_ADDRESS, MAIL_WINDOW_SECONDS),
             ("mail:*", MAX_MAILS_ALL, MAIL_ALL_WINDOW_SECONDS),
             day,
         ];
-        limits.extend(extra);
         if !self.limiter.take_all(&limits, now) {
             return false;
         }
         // Said once, as the last mail goes: the refusals after it are silent on purpose.
-        if self.limiter.blocked(day.0, now, day.1, day.2) {
+        if self
+            .limiter
+            .blocked(day.0, now, MAX_MAILS_PER_DAY, MAIL_DAY_SECONDS)
+        {
             tracing::error!("the daily mail limit is used up: no more mail is sent for a day");
         }
         true
@@ -699,26 +698,32 @@ mod tests {
     fn a_flood_of_sign_ups_leaves_mail_for_resets_and_invitations() {
         let start = OffsetDateTime::now_utc();
         let hub = hub(Arc::new(Mutex::new(start)));
+        let accounts = &hub.accounts;
         // A hundred a minute stays under the limit per minute.
-        let at = |i: u32| start + Duration::seconds(i64::from(i / 100) * 61);
-        for i in 0..MAX_SIGNUP_MAILS_PER_DAY {
-            assert!(
-                hub.accounts
-                    .signup_mail_allowed(&format!("s{i}@example.org"), at(i))
-            );
+        let at = |base: OffsetDateTime, i: u32| base + Duration::seconds(i64::from(i / 100) * 61);
+        // The day starts with one mail that is not a sign-up, an hour before the flood.
+        assert!(accounts.mail_allowed("first@example.org", start));
+        let flood = start + Duration::hours(1);
+        for i in 0..MAX_SIGNUP_MAILS_PER_DAY - 1 {
+            assert!(accounts.signup_mail_allowed(&format!("s{i}@example.org"), at(flood, i)));
         }
-        let later = at(MAX_SIGNUP_MAILS_PER_DAY) + Duration::seconds(61);
-        assert!(
-            !hub.accounts
-                .signup_mail_allowed("one-more@example.org", later)
-        );
+        let later = at(flood, MAX_SIGNUP_MAILS_PER_DAY) + Duration::seconds(61);
+        assert!(!accounts.signup_mail_allowed("one-more@example.org", later));
+        // The rest of the day is still there for everything else, up to the day's total.
         for i in 0..MAX_MAILS_PER_DAY - MAX_SIGNUP_MAILS_PER_DAY {
-            assert!(hub.accounts.mail_allowed(
-                &format!("r{i}@example.org"),
-                at(MAX_SIGNUP_MAILS_PER_DAY + i)
-            ));
+            let when = later + Duration::seconds(i64::from(i / 100) * 61);
+            assert!(accounts.mail_allowed(&format!("r{i}@example.org"), when));
         }
-        assert!(!hub.accounts.mail_allowed("late@example.org", later));
+        let end = later + Duration::seconds(3 * 61);
+        assert!(!accounts.mail_allowed("late@example.org", end));
+        // The next day the flood again cannot take more than its share.
+        let next_day = start + Duration::seconds(MAIL_DAY_SECONDS) + Duration::minutes(1);
+        for i in 0..MAX_SIGNUP_MAILS_PER_DAY {
+            assert!(accounts.signup_mail_allowed(&format!("n{i}@example.org"), at(next_day, i)));
+        }
+        let after = at(next_day, MAX_SIGNUP_MAILS_PER_DAY) + Duration::seconds(61);
+        assert!(!accounts.signup_mail_allowed("one-more-n@example.org", after));
+        assert!(accounts.mail_allowed("reset@example.org", after));
     }
 
     #[test]
