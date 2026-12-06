@@ -2169,6 +2169,32 @@ async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
 }
 
 #[tokio::test]
+async fn a_vjudge_account_only_an_account_event_names_still_gets_a_history_note() {
+    let setup = setup_with(None);
+    send_kind(
+        &setup.app,
+        1,
+        EventKind::Account,
+        serde_json::json!({"kind": "login", "platform": "vjudge", "account": "ana_v"}),
+    )
+    .await;
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/sticks/stick-a/submissions")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert!(
+        seen["vjudge"]["history_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("could not read history for ana_v")),
+        "{seen}"
+    );
+}
+
+#[tokio::test]
 async fn a_network_alert_and_a_name_show_on_the_stick_list() {
     let setup = setup_with(None);
     let sent = [

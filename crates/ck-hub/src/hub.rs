@@ -979,8 +979,13 @@ impl Hub {
         let now = (self.clock)();
         let mut view = self.submissions_for(organization, JudgeKind::Codeforces, &stored, now);
         let vjudge = self.submissions_for(organization, JudgeKind::Vjudge, &stored, now);
-        view.vjudge = (!vjudge.handles.is_empty() || !vjudge.submissions.is_empty())
-            .then(|| Box::new(vjudge));
+        let seen = account_watch::accounts(&stored);
+        // An account only an `account` event names still needs its history checked, or marked unreadable:
+        // leaving it out would read as "this account submitted nothing".
+        let vjudge_account = seen.iter().any(|a| a.judge == JudgeKind::Vjudge);
+        view.vjudge =
+            (!vjudge.handles.is_empty() || !vjudge.submissions.is_empty() || vjudge_account)
+                .then(|| Box::new(vjudge));
         let contest = self
             .stick_entries(organization)?
             .into_iter()
@@ -988,7 +993,6 @@ impl Hub {
             .map(|entry| entry.contest)
             .unwrap_or_default();
         let marked = marked_of(&self.contests(organization)?, &contest);
-        let seen = account_watch::accounts(&stored);
         view.activity = account_watch::activity(&stored, &marked);
         let contests = self.contests(organization)?;
         let target = HistoryOf {
