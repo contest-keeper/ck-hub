@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   release-please:
-    uses: contest-keeper/.github/.github/workflows/release-please.yml@main
+    uses: contest-keeper/.github/.github/workflows/release-please.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       target-branch: develop
     secrets:
@@ -28,7 +28,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: contest-keeper/.github/.github/workflows/release-container.yml@main
+    uses: contest-keeper/.github/.github/workflows/release-container.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       tag_name: ${{ needs.release-please.outputs.tag_name }}
 
@@ -40,7 +40,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@main
+    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@c35ca93e6ab5f57293b09328f901dc2b6b910458 # main
     secrets:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

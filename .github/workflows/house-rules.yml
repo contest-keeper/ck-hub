@@ -5,4 +5,4 @@ on:
 
 jobs:
   house-rules:
-    uses: contest-keeper/.github/.github/workflows/house-rules.yml@main
+    uses: contest-keeper/.github/.github/workflows/house-rules.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
