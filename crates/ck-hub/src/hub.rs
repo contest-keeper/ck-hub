@@ -50,6 +50,8 @@ const MAX_MESSAGES_PER_MINUTE: u32 = 120;
 /// More distinct boot IDs than this on one stick indicates anomalous boot churn (e.g. resetting
 /// the hash chain or credential sharing across machines).
 const MAX_NORMAL_BOOTS: usize = 5;
+/// Maximum synchronous live judge calls per stick submissions view so cold caches stay bounded.
+const MAX_LIVE_JUDGE_CALLS: usize = 8;
 
 /// Events kept for one boot of one stick: its sequence number may not pass this. The message limit
 /// of 120 a minute fills it after about 7 hours; a longer boot is refused with a 429, which a stick
@@ -1120,6 +1122,21 @@ impl Hub {
         (found, note)
     }
 
+    fn kept_submissions(
+        &self,
+        organization: &str,
+        kind: JudgeKind,
+        contest: u64,
+        handle: &str,
+    ) -> Vec<JudgeSubmission> {
+        let mut kept = self
+            .store
+            .judge_submissions(organization, kind.key(), contest)
+            .unwrap_or_default();
+        kept.retain(|s| s.handles.iter().any(|h| h.eq_ignore_ascii_case(handle)));
+        kept
+    }
+
     fn submissions_for(
         &self,
         organization: &str,
@@ -1127,29 +1144,37 @@ impl Hub {
         stored: &[StoredEvent],
         now: OffsetDateTime,
     ) -> SubmissionsView {
+        let live_calls = std::cell::Cell::new(0usize);
         let ask = |contest: u64, handle: &str| {
             let judge = self
                 .judges
                 .get(&kind)
                 .expect("asked only when there is a judge");
             let key = (kind, contest, handle.to_lowercase());
+            let current = (self.clock)();
             if let Ok(cache) = self.judged.lock()
                 && let Some((at, found)) = cache.get(&key)
-                && now - *at < Duration::seconds(30)
+                && current - *at < Duration::seconds(30)
             {
                 return Ok(found.clone());
             }
+            if live_calls.get() >= MAX_LIVE_JUDGE_CALLS {
+                let kept = self.kept_submissions(organization, kind, contest, handle);
+                if kept.is_empty() {
+                    return Err(CodeforcesError::Request(
+                        "live request budget reached".to_owned(),
+                    ));
+                }
+                return Ok(kept);
+            }
+            live_calls.set(live_calls.get() + 1);
             let found = match judge.submissions_of(contest, handle) {
                 Ok(found) => found,
                 // The watcher keeps what the judge said, so a judge that is down for a while does
                 // not blank the page. With nothing kept the judge's own error is told.
                 Err(error) => {
                     // Only this person's rows count: with none of them the outage is still told.
-                    let mut kept = self
-                        .store
-                        .judge_submissions(organization, kind.key(), contest)
-                        .unwrap_or_default();
-                    kept.retain(|s| s.handles.iter().any(|h| h.eq_ignore_ascii_case(handle)));
+                    let kept = self.kept_submissions(organization, kind, contest, handle);
                     if kept.is_empty() {
                         return Err(error);
                     }
@@ -1157,7 +1182,7 @@ impl Hub {
                 }
             };
             if let Ok(mut cache) = self.judged.lock() {
-                cache.insert(key, (now, found.clone()));
+                cache.insert(key, ((self.clock)(), found.clone()));
             }
             Ok(found)
         };
@@ -1893,5 +1918,107 @@ mod tests {
         let warnings = chain_warnings(&churn);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("6 distinct boot IDs"));
+    }
+
+    #[test]
+    fn submissions_view_caps_live_judge_calls_and_falls_back_to_kept_rows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingJudge(AtomicUsize);
+        impl Judge for CountingJudge {
+            fn submissions_of(
+                &self,
+                _contest_id: u64,
+                _handle: &str,
+            ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(
+            dir.path().join("registry.json"),
+            r#"{"sticks":[{"stick_id":"stick-a","token":"tok","team":"A","site":"Lab",
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}]}"#,
+        )
+        .expect("registry");
+        let registry = Registry::open(dir.path().join("registry.json")).expect("open");
+        let store = Arc::new(crate::store::MemoryStore::default());
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let judge = Arc::new(CountingJudge(AtomicUsize::new(0)));
+        let hub = Hub::new(registry, store.clone(), None, Box::new(move || now))
+            .with_judge(judge.clone());
+        let org = store
+            .ensure_organization("default", "Default")
+            .expect("org")
+            .id;
+
+        let stick = StickId::parse("stick-a").expect("id");
+        // 3 handles x 4 contests = 12 pairs, exceeding MAX_LIVE_JUDGE_CALLS (8).
+        for (i, handle) in ["h1", "h2", "h3"].into_iter().enumerate() {
+            let seq = u64::try_from(i + 1).expect("small");
+            store
+                .append_event(
+                    &org,
+                    Event {
+                        stick_id: stick.clone(),
+                        boot_id: "boot-1".to_owned(),
+                        seq,
+                        prev_hash: FIRST_PREV_HASH.to_owned(),
+                        sent_at: now.into(),
+                        kind: EventKind::Login,
+                        payload: json!({"platform": "codeforces", "username": handle}),
+                    },
+                    now,
+                    None,
+                )
+                .expect("append");
+        }
+        for (i, contest) in [101_u64, 102, 103, 104].into_iter().enumerate() {
+            let seq = u64::try_from(i + 4).expect("small");
+            store
+                .append_event(
+                    &org,
+                    Event {
+                        stick_id: stick.clone(),
+                        boot_id: "boot-1".to_owned(),
+                        seq,
+                        prev_hash: FIRST_PREV_HASH.to_owned(),
+                        sent_at: now.into(),
+                        kind: EventKind::Submission,
+                        payload: json!({"platform": "codeforces", "username": "h1",
+                                        "contest_id": contest, "problem": "A", "accepted": true}),
+                    },
+                    now,
+                    None,
+                )
+                .expect("append");
+        }
+        // Seed kept rows for contest 101 so the budget-exhausted fallback returns them.
+        store
+            .add_judge_submissions(
+                &org,
+                "codeforces",
+                &[JudgeSubmission {
+                    submission_id: Some(999),
+                    contest_id: 101,
+                    handles: vec!["h1".to_owned()],
+                    problem_index: "B".to_owned(),
+                    submitted_at: now,
+                }],
+                now,
+            )
+            .expect("seed");
+
+        let view = hub
+            .submissions_of(&org, "stick-a")
+            .expect("read")
+            .expect("stick");
+        assert_eq!(judge.0.load(Ordering::Relaxed), MAX_LIVE_JUDGE_CALLS);
+        assert!(
+            view.judge.iter().any(|row| row.submission_id == Some(999)),
+            "kept rows are still surfaced when live budget is exhausted"
+        );
     }
 }

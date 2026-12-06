@@ -234,13 +234,18 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                 if let Some(handle) = text(payload, ["handle", "username"])
                     && is_handle(&handle)
                 {
+                    let at = happened_at(item);
+                    // The first time a person was seen is what later submissions are compared from,
+                    // while moving a re-seen handle to the end keeps active accounts under the cap.
                     match handles
-                        .iter_mut()
-                        .find(|(known, _)| known.eq_ignore_ascii_case(&handle))
+                        .iter()
+                        .position(|(known, _)| known.eq_ignore_ascii_case(&handle))
                     {
-                        // The first time a person was seen is what later submissions are compared from.
-                        Some(entry) => entry.1 = entry.1.min(happened_at(item)),
-                        None => handles.push((handle, happened_at(item))),
+                        Some(index) => {
+                            let (known, first) = handles.remove(index);
+                            handles.push((known, first.min(at)));
+                        }
+                        None => handles.push((handle, at)),
                     }
                 }
                 if item.event.kind == EventKind::Submission
@@ -1022,6 +1027,33 @@ mod tests {
         assert_eq!(handles.len(), 1);
         assert_eq!(handles[0].0, "Ana");
         assert_eq!(handles[0].1, at(0));
+
+        // Logging in with a case variant after 8 other handles keeps Ana in the compared window
+        // with her original spelling and earliest timestamp.
+        let mut sequence = vec![stored(
+            1,
+            0,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": "Ana"}),
+        )];
+        for i in 0..8_u64 {
+            sequence.push(stored(
+                2 + i,
+                1 + i64::try_from(i).expect("small"),
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": format!("user_{i}")}),
+            ));
+        }
+        sequence.push(stored(
+            10,
+            20,
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "ana", "contest_id": "2285",
+                   "problem": "A", "accepted": true}),
+        ));
+        let (promoted_handles, _) = compared(&sequence);
+        assert_eq!(promoted_handles.len(), MAX_HANDLES);
+        assert_eq!(promoted_handles[0], ("Ana".to_owned(), at(0)));
         assert_eq!(contests.len(), MAX_CONTESTS);
         assert_eq!(contests[0], 2285, "submission contest stays first");
         assert!(

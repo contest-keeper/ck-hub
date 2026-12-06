@@ -789,7 +789,7 @@ mod tests {
             .map(|i| row(100 + i, 7, i64::try_from(i).unwrap()))
             .collect();
         let kept = history(account, &many, &marked, &[], now);
-        assert_eq!(kept.len(), LAST_RUNS);
+        assert_eq!(kept.len(), 50);
         assert_eq!(kept[0].submission_id, Some(174));
     }
 
