@@ -1,5 +1,5 @@
-//! The CSV export of the dashboard runs in the browser, so its cell formatter is run here with
-//! Node on the line taken out of the page script.
+//! Parts of the page script that run in the browser are run here with Node, on the lines taken out of it:
+//! the cell formatter of the CSV export and the table of a stick's submissions.
 
 use std::process::Command;
 
@@ -48,5 +48,55 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
             "\"7\"",
             "\"\"",
         ]
+    );
+}
+
+/// The source of `function name`, up to the `}` that closes it at the start of a line.
+fn function_source(name: &str) -> String {
+    let start = format!("function {name}(");
+    let mut lines = PAGE.lines().skip_while(|line| !line.starts_with(&start));
+    let mut source = Vec::new();
+    for line in lines.by_ref() {
+        source.push(line);
+        if line == "}" {
+            return source.join("\n");
+        }
+    }
+    panic!("the page script defines {name}");
+}
+
+// The details drawer is 520px wide, so app.css shows each row of a submissions table as a card and hides the
+// header row; the cards take their labels from `data-label`. Without them every line would be a bare value.
+#[test]
+fn a_submissions_row_carries_the_name_of_each_column_for_the_card_view() {
+    let script = format!(
+        "const el = (tag, className) => ({{ tag, className: className || '', dataset: {{}}, children: [],          appendChild(child) {{ this.children.push(child); return child; }} }});
+         const document = {{ createTextNode: (text) => ({{ text }}) }};
+{}
+         const table = plainProofTable(['Time', 'User'], [[['8:54', 'alice'], 'ok']]).children[0];
+         console.log(JSON.stringify([table.className, table.children[0].className,          table.children[1].children.map((td) => td.dataset.label)]));",
+        function_source("plainProofTable")
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let seen: (String, String, Vec<Option<String>>) =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        seen,
+        (
+            "cards".to_owned(),
+            "cards-head".to_owned(),
+            vec![Some("Time".to_owned()), Some("User".to_owned())]
+        )
     );
 }
