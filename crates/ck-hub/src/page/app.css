@@ -394,6 +394,16 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .net tr.ok td { color: var(--ok); }
 .net tr.unconfirmed td { color: var(--warn); background: var(--warn-bg); }
 .net td a { color: inherit; text-decoration: underline; }
+/* The details drawer is 520px wide, and a submission has six to eight columns: squeezed side by side the words break
+   letter by letter. There each row is a card with one labelled line per column. */
+#detail table.cards, #detail table.cards tbody { display: block; width: auto; min-width: 0; }
+#detail table.cards tr.cards-head { display: none; }
+#detail table.cards tr { display: block; padding: 6px 10px; border-top: 1px solid var(--line); }
+#detail table.cards tr.cards-head + tr { border-top: 0; }
+#detail table.cards td { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 8px; padding: 2px 0; border: 0; background: transparent; }
+#detail table.cards td::before { content: attr(data-label); color: var(--muted); font-size: 12px; font-weight: 600; }
+#detail table.cards tr.refused { background: var(--bad-bg); }
+#detail table.cards tr.unconfirmed { background: var(--warn-bg); }
 .net h4 { margin: 4px 0 0; font-size: 13px; }
 .net p.bad { color: var(--bad); font-weight: 600; }
 .net .tools label, label.tools { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 13px; }
