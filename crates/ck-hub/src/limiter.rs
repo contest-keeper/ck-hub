@@ -5,6 +5,7 @@
 //! Counts live in this process only (see `docs/replicas.md`).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -16,6 +17,10 @@ use crate::lock::Locked;
 pub(crate) const MAX_COUNTERS: usize = 20_000;
 /// How many times the allowance of one source all sources that are not remembered share.
 pub(crate) const SHARED_ALLOWANCES: u32 = 10;
+/// How many shared counters per kind take the failures of names that are not remembered once the map is full.
+const OVERFLOW_BUCKETS: u64 = 64;
+/// The keys that count for the whole Hub, built by the server. Text from a caller never selects these.
+const GLOBAL_KEYS: [&str; 2] = ["mail:*", "pair-start:*"];
 
 pub(crate) struct Counted {
     pub(crate) count: u32,
@@ -28,6 +33,8 @@ pub(crate) struct Limiter {
     pub(crate) counts: Mutex<HashMap<String, Counted>>,
     /// The second in which the old counts were last dropped.
     swept: AtomicI64,
+    /// Picks the overflow bucket of a name; random per process so nobody can aim at a victim's bucket.
+    buckets: RandomState,
 }
 
 impl Limiter {
@@ -35,12 +42,31 @@ impl Limiter {
         Self {
             counts: Mutex::new(HashMap::new()),
             swept: AtomicI64::new(i64::MIN),
+            buckets: RandomState::new(),
         }
     }
 
     /// Whether `key` has used up `max` counted events in `window` seconds. Does not count.
     pub(crate) fn blocked(&self, key: &str, now: OffsetDateTime, max: u32, window: i64) -> bool {
-        Self::over(&self.counts.locked(), key, now, max, window)
+        let counts = self.counts.locked();
+        // A name that could not be remembered is judged by its shared bucket, as `count` filed it.
+        let key =
+            if Self::is_per_key(key) && counts.len() >= MAX_COUNTERS && !counts.contains_key(key) {
+                self.overflow_key(key)
+            } else {
+                key.to_owned()
+            };
+        Self::over(&counts, &key, now, max, window)
+    }
+
+    /// The shared counter for a name the full map does not hold: failures stay counted and limited, the map
+    /// stays bounded, and only the few names that share the bucket are affected.
+    fn overflow_key(&self, key: &str) -> String {
+        let kind = key.split(':').next().unwrap_or_default();
+        format!(
+            "full-{kind}-{}",
+            self.buckets.hash_one(key) % OVERFLOW_BUCKETS
+        )
     }
 
     fn over(
@@ -58,15 +84,16 @@ impl Limiter {
     /// Counts one event for `key`.
     pub(crate) fn count(&self, key: &str, now: OffsetDateTime, window: i64) {
         let mut counts = self.counts.locked();
-        if Self::is_per_key(key) && counts.len() >= MAX_COUNTERS && !counts.contains_key(key) {
+        let mut key = key.to_owned();
+        if Self::is_per_key(&key) && counts.len() >= MAX_COUNTERS && !counts.contains_key(&key) {
             self.sweep(&mut counts, now);
-            // Stop growing the map past MAX_COUNTERS under a flood of distinct keys without
-            // merging unrelated callers into a shared lockout bucket.
+            // A flood of distinct keys must not grow the map past MAX_COUNTERS, and must not make
+            // failures go uncounted: they land in a bounded set of shared buckets.
             if counts.len() >= MAX_COUNTERS {
-                return;
+                key = self.overflow_key(&key);
             }
         }
-        self.record(&mut counts, key, now, window);
+        self.record(&mut counts, &key, now, window);
     }
 
     pub(crate) fn clear(&self, key: &str) {
@@ -74,7 +101,7 @@ impl Limiter {
     }
 
     fn is_per_key(key: &str) -> bool {
-        key.contains(':') && !key.ends_with(":*")
+        key.contains(':') && !GLOBAL_KEYS.contains(&key)
     }
 
     /// Drops the counts whose window is over, which keeps the map from growing for ever. Each is

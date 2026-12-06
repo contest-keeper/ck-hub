@@ -770,15 +770,55 @@ mod tests {
                 NAME_LOCKOUT_SECONDS,
             );
         }
-        assert_eq!(
-            remembered(&hub),
-            MAX_COUNTERS,
-            "per-key failure counters stay bounded at MAX_COUNTERS"
+        assert!(
+            remembered(&hub) <= MAX_COUNTERS + 64,
+            "failure counters stay bounded: MAX_COUNTERS plus the shared overflow buckets"
         );
         assert!(
             hub.login("ana@example.org", "correct horse battery")
                 .is_ok(),
             "guessing many other names must not lock out an unrelated account"
+        );
+    }
+
+    fn fill_counters(hub: &Hub, at: OffsetDateTime) {
+        for i in 0..MAX_COUNTERS {
+            hub.accounts
+                .limiter
+                .count(&format!("src-x:{i}"), at, NAME_LOCKOUT_SECONDS);
+        }
+    }
+
+    #[test]
+    fn a_name_the_full_map_does_not_hold_is_still_locked_after_too_many_failures() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.locked();
+        fill_counters(&hub, at);
+        for _ in 0..MAX_FAILED_LOGINS {
+            assert!(matches!(
+                hub.login("new@example.org", "wrong"),
+                Err(LoginError::BadCredentials)
+            ));
+        }
+        assert!(matches!(
+            hub.login("new@example.org", "wrong"),
+            Err(LoginError::TooManyAttempts)
+        ));
+    }
+
+    #[test]
+    fn a_login_name_ending_in_a_star_is_counted_under_the_same_cap() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.locked();
+        fill_counters(&hub, at);
+        for i in 0..200 {
+            let _ = hub.login(&format!("p{i}@example.org:*"), "wrong");
+        }
+        assert!(
+            remembered(&hub) <= MAX_COUNTERS + 64,
+            "names ending in :* grew the map past its cap"
         );
     }
 }

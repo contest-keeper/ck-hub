@@ -281,6 +281,12 @@ pub trait Blobs: Send + Sync {
     /// # Errors
     /// [`BlobError`] when the staged blocks cannot be read.
     fn staged_blocks(&self, blob: &str) -> Result<HashMap<String, u64>, BlobError>;
+
+    /// The size of the committed `blob`, or `None` when nothing is committed under that name.
+    ///
+    /// # Errors
+    /// [`BlobError`] when the size cannot be read.
+    fn committed_size(&self, blob: &str) -> Result<Option<u64>, BlobError>;
 }
 
 /// The id of block `index`: all ids of a blob must have the same length.
@@ -428,6 +434,30 @@ impl Blobs for AzureBlobs {
             .map_err(|_| BlobError)?;
         parse_uncommitted_blocks(&body)
     }
+
+    fn committed_size(&self, blob: &str) -> Result<Option<u64>, BlobError> {
+        let link = self.call_link(blob, "r")?;
+        let response = self
+            .agent
+            .head(&link)
+            .header("x-ms-version", STORAGE_VERSION)
+            .call()
+            .map_err(|_| BlobError)?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(BlobError);
+        }
+        response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.parse::<u64>().ok())
+            .map(Some)
+            .ok_or(BlobError)
+    }
 }
 
 fn tag_value<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
@@ -439,21 +469,38 @@ fn tag_value<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
     Some((rest[..end].trim(), &rest[end + close.len()..]))
 }
 
+/// Reads Azure's block list. The answer comes from outside, so anything that is not a whole,
+/// unambiguous list is an error: a half list read as an empty one would hide missing chunks.
 fn parse_uncommitted_blocks(xml: &str) -> Result<HashMap<String, u64>, BlobError> {
     let mut blocks = HashMap::new();
     let Some((section, _)) = tag_value(xml, "UncommittedBlocks") else {
-        if xml.contains("<BlockList") && xml.contains("<UncommittedBlocks") {
-            return Ok(blocks);
-        }
-        return Err(BlobError);
+        // Only an empty section that closes itself is an empty list; an open one that never closes is cut off.
+        let self_closed =
+            xml.contains("<UncommittedBlocks/>") || xml.contains("<UncommittedBlocks />");
+        return if xml.contains("<BlockList") && self_closed && !xml.contains("<UncommittedBlocks>")
+        {
+            Ok(blocks)
+        } else {
+            Err(BlobError)
+        };
     };
     let mut cursor = section;
     while let Some((block_xml, rest)) = tag_value(cursor, "Block") {
-        let (name, _) = tag_value(block_xml, "Name").ok_or(BlobError)?;
-        let (size_text, _) = tag_value(block_xml, "Size").ok_or(BlobError)?;
+        let (name, after_name) = tag_value(block_xml, "Name").ok_or(BlobError)?;
+        let (size_text, after_size) = tag_value(block_xml, "Size").ok_or(BlobError)?;
+        // A second Name or Size would let two readers of the same text disagree.
+        if after_name.contains("<Name>") || after_size.contains("<Size>") {
+            return Err(BlobError);
+        }
         let size = size_text.parse::<u64>().map_err(|_| BlobError)?;
-        blocks.insert(name.to_owned(), size);
+        if blocks.insert(name.to_owned(), size).is_some() {
+            return Err(BlobError);
+        }
         cursor = rest;
+    }
+    // A Block that opened and never closed is left in the text.
+    if cursor.contains("<Block>") {
+        return Err(BlobError);
     }
     Ok(blocks)
 }
@@ -527,6 +574,10 @@ impl Blobs for MemoryBlobs {
             .filter(|((name, _), _)| name == blob)
             .map(|((_, id), bytes)| (id.clone(), bytes.len() as u64))
             .collect())
+    }
+
+    fn committed_size(&self, blob: &str) -> Result<Option<u64>, BlobError> {
+        Ok(self.committed.locked().get(blob).map(|b| b.len() as u64))
     }
 }
 
@@ -915,32 +966,41 @@ impl Hub {
         }
         let ids: Vec<String> = (0..total).map(block_id).collect();
         let blob = recording.blob(&organization);
-        // Verify every staged chunk 0..total exists in blob storage and sums to the declared size.
         let staged = blobs
             .staged_blocks(&blob)
             .map_err(|_| RecordingError::Unavailable)?;
-        let mut total_bytes: u64 = 0;
-        for (index, id) in ids.iter().enumerate() {
-            let index_u32 = u32::try_from(index).unwrap_or(u32::MAX);
-            let Some(&size) = staged.get(id) else {
+        // A retry after the commit worked but the record did not: nothing is staged any more, and
+        // the blob already holds the declared size, so only the record is left to finish.
+        let committed = staged.is_empty()
+            && blobs
+                .committed_size(&blob)
+                .map_err(|_| RecordingError::Unavailable)?
+                == Some(recording.size);
+        if !committed {
+            // Verify every staged chunk 0..total exists in blob storage and sums to the declared size.
+            let mut total_bytes: u64 = 0;
+            for (index, id) in ids.iter().enumerate() {
+                let index_u32 = u32::try_from(index).unwrap_or(u32::MAX);
+                let Some(&size) = staged.get(id) else {
+                    return Err(RecordingError::Conflict {
+                        message: "chunks are missing",
+                        next_chunk: index_u32,
+                    });
+                };
+                total_bytes = total_bytes
+                    .checked_add(size)
+                    .ok_or(RecordingError::TooBig)?;
+            }
+            if total_bytes != recording.size {
                 return Err(RecordingError::Conflict {
-                    message: "chunks are missing",
-                    next_chunk: index_u32,
+                    message: "the uploaded bytes do not match the declared size",
+                    next_chunk: recording.next_chunk,
                 });
-            };
-            total_bytes = total_bytes
-                .checked_add(size)
-                .ok_or(RecordingError::TooBig)?;
+            }
+            blobs
+                .commit(&blob, &ids, recording.kind.content_type())
+                .map_err(|_| RecordingError::Unavailable)?;
         }
-        if total_bytes != recording.size {
-            return Err(RecordingError::Conflict {
-                message: "the uploaded bytes do not match the declared size",
-                next_chunk: recording.next_chunk,
-            });
-        }
-        blobs
-            .commit(&blob, &ids, recording.kind.content_type())
-            .map_err(|_| RecordingError::Unavailable)?;
         let now = (self.clock)();
         self.store
             .complete_recording(&organization, id, now, now + Duration::days(days))?;
@@ -1230,6 +1290,22 @@ mod tests {
         assert!(parse_uncommitted_blocks(empty).expect("empty").is_empty());
 
         assert!(parse_uncommitted_blocks("<html>error</html>").is_err());
+        assert!(
+            parse_uncommitted_blocks("<BlockList><UncommittedBlocks/></BlockList>")
+                .expect("self-closed")
+                .is_empty()
+        );
+        for hostile in [
+            "<BlockList><UncommittedBlocks>",
+            "<BlockList><UncommittedBlocks><Block><Name>a</Name><Size>1</Size>",
+            "<BlockList><UncommittedBlocks><Block><Name>a</Name></Block></UncommittedBlocks></BlockList>",
+            "<BlockList><UncommittedBlocks><Block><Name>a</Name><Name>b</Name><Size>1</Size></Block></UncommittedBlocks></BlockList>",
+            "<BlockList><UncommittedBlocks><Block><Name>a</Name><Size>1</Size><Size>2</Size></Block></UncommittedBlocks></BlockList>",
+            "<BlockList><UncommittedBlocks><Block><Name>a</Name><Size>1</Size></Block><Block><Name>a</Name><Size>2</Size></Block></UncommittedBlocks></BlockList>",
+            "<BlockList><UncommittedBlocks><Block><Name>a</Name><Size>1</Size></Block><Block><Name>b</Name></UncommittedBlocks></BlockList>",
+        ] {
+            assert!(parse_uncommitted_blocks(hostile).is_err(), "{hostile}");
+        }
         assert!(
             parse_uncommitted_blocks(
                 "<BlockList><UncommittedBlocks><Block><Name>x</Name><Size>nan</Size></Block></UncommittedBlocks></BlockList>"

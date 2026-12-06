@@ -991,3 +991,36 @@ async fn complete_upload_refuses_missing_or_mismatched_staged_blocks() {
     assert_eq!(code, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["next_chunk"], 0);
 }
+
+#[tokio::test]
+async fn complete_upload_finishes_when_the_blob_was_committed_but_the_record_was_not() {
+    let s = setup(true);
+    let data = bytes_of(CHUNK_BYTES + 100);
+    let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "retry.mkv", &data).await;
+    let id = started["id"].as_str().expect("id").to_owned();
+    for (index, part) in [&data[..CHUNK_BYTES], &data[CHUNK_BYTES..]]
+        .into_iter()
+        .enumerate()
+    {
+        let index = u32::try_from(index).expect("small");
+        assert_eq!(
+            chunk(&s.app, "stick-a", "token-of-stick-a", &id, index, part)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    // The first completion committed the blob and then lost the record update: nothing is staged any more.
+    let (token, _) = s.hub.login("owner@example.org", PASSWORD).expect("login");
+    let org_id = s
+        .hub
+        .access(&token, "default", Role::Owner)
+        .expect("access")
+        .organization
+        .id;
+    let blob = format!("{org_id}/stick-a/{id}");
+    let ids = [ck_hub::block_id(0), ck_hub::block_id(1)];
+    ck_hub::Blobs::commit(s.blobs.as_ref(), &blob, &ids, "video/x-matroska").expect("commit");
+    let (code, body) = complete(&s.app, "stick-a", "token-of-stick-a", &id).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+}
