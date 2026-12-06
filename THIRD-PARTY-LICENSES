@@ -9,7 +9,7 @@ Generated with cargo-about from Cargo.lock. Do not edit by hand: run
 
 Licences used
 -------------
-Apache License 2.0  (215 crates)
+Apache License 2.0  (217 crates)
 MIT License  (47 crates)
 ISC License  (25 crates)
 Unicode License v3  (19 crates)
@@ -3781,6 +3781,7 @@ Used by:
   - openssl-probe 0.2.2  https://github.com/rustls/openssl-probe
   - parking 2.2.1  https://github.com/smol-rs/parking
   - percent-encoding 2.3.2  https://github.com/servo/rust-url/
+  - psl-types 2.0.11  https://github.com/addr-rs/psl-types
   - ring 0.17.14  https://github.com/briansmith/ring
   - rustc-demangle 0.1.28  https://github.com/rust-lang/rustc-demangle
   - rustc_version 0.4.1  https://github.com/djc/rustc-version-rs
@@ -5308,6 +5309,7 @@ Used by:
   - pin-project-lite 0.2.19  https://github.com/taiki-e/pin-project-lite
   - pin-project 1.2.0  https://github.com/taiki-e/pin-project
   - proc-macro2 1.0.107  https://github.com/dtolnay/proc-macro2
+  - psl 2.1.272  https://github.com/addr-rs/psl
   - quote 1.0.47  https://github.com/dtolnay/quote
   - r-efi 6.0.0  https://github.com/r-efi/r-efi
   - rand 0.10.3  https://github.com/rust-random/rand

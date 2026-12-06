@@ -530,7 +530,7 @@ dependencies = [
 [[package]]
 name = "ck-crypto"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=bdf5fc5aa11a0a674189734aa54bbc0e94f21141#bdf5fc5aa11a0a674189734aa54bbc0e94f21141"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=3c3e19112dbb30e012f2db534c6a3342f4d4c647#3c3e19112dbb30e012f2db534c6a3342f4d4c647"
 dependencies = [
  "base64 0.23.1",
  "ck-protocol",
@@ -582,8 +582,9 @@ dependencies = [
 [[package]]
 name = "ck-protocol"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=bdf5fc5aa11a0a674189734aa54bbc0e94f21141#bdf5fc5aa11a0a674189734aa54bbc0e94f21141"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=3c3e19112dbb30e012f2db534c6a3342f4d4c647#3c3e19112dbb30e012f2db534c6a3342f4d4c647"
 dependencies = [
+ "psl",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1769,6 +1770,21 @@ dependencies = [
  "tempfile",
  "unarray",
 ]
+
+[[package]]
+name = "psl"
+version = "2.1.272"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70b928ade224b9bfe37560c36d45ebbb2bfc8aaa4dcd408b3fa7dbf1ad13cb9f"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "quick-error"
