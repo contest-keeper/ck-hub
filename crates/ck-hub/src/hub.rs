@@ -47,9 +47,9 @@ struct ContestAssertion {
 /// A stick sends a heartbeat every few seconds and a few events; this leaves room for a burst and
 /// stops a stick with a leaked secret from filling the database.
 const MAX_MESSAGES_PER_MINUTE: u32 = 120;
-/// How long after its contest window a stick may still deliver what happened inside it, so an outage
-/// over the end of a contest does not lose the evidence. The same day recordings get.
-const LATE_EVENTS: Duration = Duration::hours(24);
+/// More distinct boot IDs than this on one stick indicates anomalous boot churn (e.g. resetting
+/// the hash chain or credential sharing across machines).
+const MAX_NORMAL_BOOTS: usize = 5;
 
 /// Events kept for one boot of one stick: its sequence number may not pass this. The message limit
 /// of 120 a minute fills it after about 7 hours; a longer boot is refused with a 429, which a stick
@@ -858,8 +858,9 @@ impl Hub {
         queued_at: Option<OffsetDateTime>,
     ) -> Result<u64, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
+        // Guard: expired credentials must not be revived by trusting stick-supplied event.sent_at.
         let (organization, id, scope) =
-            self.authenticate_at(stick_header, signature, body, received_at, LATE_EVENTS)?;
+            self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
         }
@@ -873,12 +874,7 @@ impl Hub {
         if !payload_is_valid(&event) {
             return Err(Rejection::BadRequest("the event is not valid"));
         }
-        if scope.is_some_and(|scope| {
-            // Once the window has closed, the grace is only for what happened inside it.
-            let late = !scope.accepts_at(received_at, Duration::ZERO)
-                && !scope.accepts_at(event.sent_at.as_offset_date_time(), Duration::ZERO);
-            late || !scope.agrees_with(event.payload.get("contest_id"))
-        }) {
+        if scope.is_some_and(|scope| !scope.agrees_with(event.payload.get("contest_id"))) {
             return Err(Rejection::Unauthorized);
         }
         storable(body, event.seq)?;
@@ -1766,14 +1762,25 @@ fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str
 /// shortcut: hashes every noted event at each list; keep the outcome when long outages make the
 /// list slow.
 fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
+    let mut found = Vec::new();
+    let boots: HashSet<&str> = stored
+        .iter()
+        .map(|item| item.event.boot_id.as_str())
+        .collect();
+    if boots.len() > MAX_NORMAL_BOOTS {
+        // Guard: repeated reboots or rotated boot IDs reset the per-boot hash chain and sequence budget.
+        found.push(format!(
+            "Anomalous boot churn: {} distinct boot IDs seen from this stick.",
+            boots.len()
+        ));
+    }
     if stored.iter().all(|item| item.integrity.is_none()) {
-        return Vec::new();
+        return found;
     }
     let kept: BTreeMap<(&str, u64), &Event> = stored
         .iter()
         .map(|item| ((item.event.boot_id.as_str(), item.event.seq), &item.event))
         .collect();
-    let mut found = Vec::new();
     let (mut lost, mut first_gap) = (0, None);
     for item in stored.iter().filter(|item| item.integrity.is_some()) {
         let event = &item.event;
@@ -1850,4 +1857,41 @@ fn late_note(stored: &[StoredEvent]) -> Option<String> {
 fn minute_of(at: &OffsetDateTime) -> String {
     let at = at.to_offset(time::UtcOffset::UTC);
     format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event_in_boot(boot_id: &str, seq: u64) -> StoredEvent {
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        StoredEvent {
+            received_at: now,
+            integrity: None,
+            event: Event {
+                stick_id: StickId::parse("stick-a").expect("id"),
+                boot_id: boot_id.to_owned(),
+                seq,
+                prev_hash: FIRST_PREV_HASH.to_owned(),
+                sent_at: now.into(),
+                kind: EventKind::Login,
+                payload: json!({"username": "ana"}),
+            },
+        }
+    }
+
+    #[test]
+    fn flags_anomalous_boot_churn_over_five_distinct_boots() {
+        let normal: Vec<StoredEvent> = (1..=5)
+            .map(|n| event_in_boot(&format!("boot-{n}"), 1))
+            .collect();
+        assert_eq!(chain_warnings(&normal), Vec::<String>::new());
+
+        let churn: Vec<StoredEvent> = (1..=6)
+            .map(|n| event_in_boot(&format!("boot-{n}"), 1))
+            .collect();
+        let warnings = chain_warnings(&churn);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("6 distinct boot IDs"));
+    }
 }

@@ -27,12 +27,12 @@ pub(crate) const NOTHING_KEPT: &str = "no judge submissions are kept for the con
 pub(crate) const GRACE: Duration = Duration::seconds(120);
 /// The judge allows about one call every two seconds, so only the latest contests and people are
 /// asked about.
-const MAX_CONTESTS: usize = 2;
-const MAX_HANDLES: usize = 2;
+const MAX_CONTESTS: usize = 8;
+const MAX_HANDLES: usize = 8;
 const MAX_ROWS: usize = 200;
 /// How far before its arrival a report's own time is believed. A stick that was offline sends late;
 /// a stick with a wrong clock must not pull weeks of an account's history into the comparison.
-const MAX_LATE: Duration = Duration::hours(24);
+pub(crate) const MAX_LATE: Duration = Duration::hours(24);
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SubmissionsView {
@@ -178,9 +178,11 @@ fn contest_id(payload: &Value) -> Option<u64> {
     }
 }
 
-/// The contest in a Codeforces path like `/contest/2285/problem/A`.
+/// The contest in a Codeforces path like `/contest/2285/problem/A` or `/gym/105000/problem/A`.
 fn contest_of_path(path: &str) -> Option<u64> {
-    let rest = path.strip_prefix("/contest/")?;
+    let rest = path
+        .strip_prefix("/contest/")
+        .or_else(|| path.strip_prefix("/gym/"))?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
@@ -223,11 +225,8 @@ pub(crate) fn happened_at(item: &StoredEvent) -> OffsetDateTime {
 /// recent last.
 fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
     let mut handles: Vec<(String, OffsetDateTime)> = Vec::new();
-    let mut contests: Vec<u64> = Vec::new();
-    let mut seen = |contest: u64| {
-        contests.retain(|known| *known != contest);
-        contests.push(contest);
-    };
+    let mut submission_contests: Vec<u64> = Vec::new();
+    let mut network_contests: Vec<u64> = Vec::new();
     for item in stored {
         let payload = &item.event.payload;
         match item.event.kind {
@@ -235,7 +234,10 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                 if let Some(handle) = text(payload, ["handle", "username"])
                     && is_handle(&handle)
                 {
-                    match handles.iter_mut().find(|(known, _)| *known == handle) {
+                    match handles
+                        .iter_mut()
+                        .find(|(known, _)| known.eq_ignore_ascii_case(&handle))
+                    {
                         // The first time a person was seen is what later submissions are compared from.
                         Some(entry) => entry.1 = entry.1.min(happened_at(item)),
                         None => handles.push((handle, happened_at(item))),
@@ -244,7 +246,9 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                 if item.event.kind == EventKind::Submission
                     && let Some(contest) = contest_id(payload)
                 {
-                    seen(contest);
+                    submission_contests.retain(|known| *known != contest);
+                    submission_contests.push(contest);
+                    network_contests.retain(|known| *known != contest);
                 }
             }
             EventKind::Network => {
@@ -256,14 +260,20 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                     let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
                     if host.starts_with("codeforces.com")
                         && let Some(contest) = contest_of_path(path)
+                        && !submission_contests.contains(&contest)
                     {
-                        seen(contest);
+                        network_contests.retain(|known| *known != contest);
+                        network_contests.push(contest);
                     }
                 }
             }
             _ => {}
         }
     }
+    // Keep passive page loads before submission contests so `compared` (newest first, capped at
+    // `MAX_CONTESTS`) never lets browsing evict a contest where the stick actually submitted.
+    let mut contests = network_contests;
+    contests.extend(submission_contests);
     (handles, contests)
 }
 
@@ -975,5 +985,48 @@ mod tests {
         };
         let seen = view(&[odd], Some(&ask), at(10_000));
         assert_eq!(seen.handles.len(), 0);
+    }
+
+    #[test]
+    fn handles_merge_case_insensitively_and_network_pages_never_evict_submission_contests() {
+        let mut events = vec![
+            stored(
+                1,
+                0,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "Ana"}),
+            ),
+            stored(
+                2,
+                10,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "ana"}),
+            ),
+            submit(3, 20, "A", true),
+        ];
+        // Open more than `MAX_CONTESTS` passive gym/contest pages afterwards.
+        for offset in 0..10_u64 {
+            let path = if offset % 2 == 0 {
+                format!("/gym/{}/problem/A", 105_000 + offset)
+            } else {
+                format!("/contest/{}/problem/A", 3000 + offset)
+            };
+            events.push(stored(
+                4 + offset,
+                30 + i64::try_from(offset).expect("small"),
+                EventKind::Network,
+                json!({"entries": [{"host": "codeforces.com", "path": path}]}),
+            ));
+        }
+        let (handles, contests) = compared(&events);
+        assert_eq!(handles.len(), 1);
+        assert_eq!(handles[0].0, "Ana");
+        assert_eq!(handles[0].1, at(0));
+        assert_eq!(contests.len(), MAX_CONTESTS);
+        assert_eq!(contests[0], 2285, "submission contest stays first");
+        assert!(
+            contests.contains(&105_008),
+            "gym contest is parsed from /gym/<id>"
+        );
     }
 }
