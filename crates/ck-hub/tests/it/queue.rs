@@ -159,8 +159,8 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
 }
 
 #[test]
-fn for_a_day_after_the_window_only_what_happened_inside_it_is_taken() {
-    let (_dir, hub, store) = hub_at("2026-11-13T14:59:59Z");
+fn an_expired_credential_cannot_accept_events_by_backdating_sent_at() {
+    let (_dir, hub, _store) = hub_at("2026-11-12T15:00:00Z");
     let send = |event: &Event| {
         let body = serde_json::to_vec(event).expect("json");
         hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body)
@@ -169,17 +169,7 @@ fn for_a_day_after_the_window_only_what_happened_inside_it_is_taken() {
     let mut after = event_after(2, FIRST_PREV_HASH);
     after.sent_at = "2026-11-12T15:00:00Z".parse().expect("time");
     assert_eq!(send(&after), Err(Rejection::Unauthorized));
-    assert_eq!(send(&held), Ok(1));
-    let org = store
-        .ensure_organization("default", "Default")
-        .expect("organization")
-        .id;
-    let notes = &hub.sticks(&org).expect("sticks")[0].notes;
-    assert!(
-        notes[0].starts_with("1 reports from this stick arrived more than 10 minutes"),
-        "{notes:?}"
-    );
-    // A heartbeat says the stick is there now, so it gets no grace.
+    assert_eq!(send(&held), Err(Rejection::Unauthorized));
     let body = heartbeat(1);
     assert_eq!(
         hub.accept_heartbeat(Some("stick-a"), Some(&signature(&body)), &body),

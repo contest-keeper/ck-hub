@@ -448,7 +448,7 @@ pub struct HistoryRow {
 }
 
 /// How many of an account's newest submissions on a judge are listed and checked.
-pub const LAST_RUNS: usize = 10;
+pub const LAST_RUNS: usize = 50;
 
 /// The newest [`LAST_RUNS`] submissions the judge says `account` made, in any contest or none,
 /// each checked against what the sticks reported. A row is a suspect when it is not in the stick's
@@ -727,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_ten_are_checked_whatever_the_login_time() {
+    fn the_last_fifty_are_checked_whatever_the_login_time() {
         let account = &accounts(&[login(1, 0, "codeforces", "ana")])[0];
         let row = |id: u64, contest, seconds| JudgeSubmission {
             submission_id: Some(id),
@@ -784,13 +784,13 @@ mod tests {
                 .expect("row")
                 .suspect
         );
-        // Only ten are kept, the newest.
-        let many: Vec<_> = (0..25)
+        // Only fifty are kept, the newest.
+        let many: Vec<_> = (0..75)
             .map(|i| row(100 + i, 7, i64::try_from(i).unwrap()))
             .collect();
         let kept = history(account, &many, &marked, &[], now);
-        assert_eq!(kept.len(), LAST_RUNS);
-        assert_eq!(kept[0].submission_id, Some(124));
+        assert_eq!(kept.len(), 50);
+        assert_eq!(kept[0].submission_id, Some(174));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use ck_protocol::EventKind;
 use time::OffsetDateTime;
 
 use crate::store::StoredEvent;
+use crate::submissions::MAX_LATE;
 
 /// A submission as the judge reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +180,13 @@ pub fn submit_event(stored: &StoredEvent) -> Option<SubmitEvent> {
         serde_json::Value::String(text) => text.parse().ok()?,
         _ => return None,
     };
+    let bounds = (stored.received_at - MAX_LATE, stored.received_at);
+    let judge_at = payload
+        .get("judge_time_ms")
+        .and_then(serde_json::Value::as_i64)
+        // Milliseconds since 1970; a smaller number is not a time.
+        .filter(|ms| *ms > 1_000_000_000_000)
+        .and_then(|ms| OffsetDateTime::from_unix_timestamp(ms / 1000).ok());
     Some(SubmitEvent {
         key: (
             event.stick_id.as_str().to_owned(),
@@ -189,13 +197,9 @@ pub fn submit_event(stored: &StoredEvent) -> Option<SubmitEvent> {
         handle: text(["handle", "username"])?.to_owned(),
         contest_id,
         problem_index: text(["problem_index", "problem"])?.to_owned(),
-        at: payload
-            .get("judge_time_ms")
-            .and_then(serde_json::Value::as_i64)
-            // Milliseconds since 1970; a smaller number is not a time.
-            .filter(|ms| *ms > 1_000_000_000_000)
-            .and_then(|ms| OffsetDateTime::from_unix_timestamp(ms / 1000).ok())
-            .unwrap_or_else(|| event.sent_at.as_offset_date_time()),
+        at: judge_at
+            .unwrap_or_else(|| event.sent_at.as_offset_date_time())
+            .clamp(bounds.0, bounds.1),
         submission_id: payload
             .get("submission_id")
             .and_then(serde_json::Value::as_u64),
@@ -263,13 +267,13 @@ mod tests {
             EventKind::Submission,
             json!({"platform": "vjudge", "username": "robbertp", "contest_id": "871412",
                    "problem": "C", "submission_id": 74_477_117_u64,
-                   "judge_time_ms": 1_795_789_024_000_i64}),
+                   "judge_time_ms": 1_800_000_050_000_i64}),
         );
         let read = submit_event(&event).expect("a submit event");
         assert_eq!(read.judge, JudgeKind::Vjudge);
         assert_eq!(read.contest_id, 871_412);
         assert_eq!(read.submission_id, Some(74_477_117));
-        assert_eq!(read.at.unix_timestamp(), 1_795_789_024);
+        assert_eq!(read.at.unix_timestamp(), 1_800_000_050);
         // Without the judge's time, or with one that is no time, the stick's clock is used.
         let plain = stored(
             EventKind::Submission,
@@ -279,6 +283,65 @@ mod tests {
         assert_eq!(
             submit_event(&plain).expect("event").at.unix_timestamp(),
             1_800_000_000
+        );
+    }
+
+    #[test]
+    fn clamps_sent_at_and_judge_time_ms_to_received_window() {
+        let mut future_sent = stored(
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "ana", "contest_id": 1, "problem": "A"}),
+        );
+        future_sent.event.sent_at = OffsetDateTime::from_unix_timestamp(1_800_005_000)
+            .expect("time")
+            .into();
+        assert_eq!(
+            submit_event(&future_sent)
+                .expect("event")
+                .at
+                .unix_timestamp(),
+            1_800_000_100
+        );
+
+        let mut stale_sent = stored(
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "ana", "contest_id": 1, "problem": "A"}),
+        );
+        stale_sent.event.sent_at = OffsetDateTime::from_unix_timestamp(1_799_000_000)
+            .expect("time")
+            .into();
+        assert_eq!(
+            submit_event(&stale_sent)
+                .expect("event")
+                .at
+                .unix_timestamp(),
+            1_800_000_100 - MAX_LATE.whole_seconds()
+        );
+
+        let future_judge = stored(
+            EventKind::Submission,
+            json!({"platform": "vjudge", "username": "ana", "contest_id": 1, "problem": "A",
+                   "judge_time_ms": 1_800_099_999_000_i64}),
+        );
+        assert_eq!(
+            submit_event(&future_judge)
+                .expect("event")
+                .at
+                .unix_timestamp(),
+            1_800_000_100
+        );
+
+        let stale_judge = stored(
+            EventKind::Submission,
+            json!({"platform": "vjudge", "username": "ana", "contest_id": 1, "problem": "A",
+                   "judge_time_ms": 1_795_789_024_000_i64}),
+        );
+        assert_eq!(
+            submit_event(&stale_judge)
+                .expect("event")
+                .at
+                .unix_timestamp(),
+            1_800_000_100 - MAX_LATE.whole_seconds()
         );
     }
 
