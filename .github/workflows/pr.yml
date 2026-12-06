@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   common:
-    uses: contest-keeper/.github/.github/workflows/common-ci.yml@main
+    uses: contest-keeper/.github/.github/workflows/common-ci.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
   rust:
-    uses: contest-keeper/.github/.github/workflows/rust-ci.yml@main
+    uses: contest-keeper/.github/.github/workflows/rust-ci.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       nextest: true
   # THIRD-PARTY-LICENSES ships in the Hub image, so it must match Cargo.lock.

@@ -16,14 +16,14 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: contest-keeper/.github/.github/workflows/release-container.yml@develop
+    uses: contest-keeper/.github/.github/workflows/release-container.yml@73225b127886b0f57faca6ba412a9a63f5f9de5b # develop
 
   deploy:
     needs: image
     permissions:
       contents: read
       id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@develop
+    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@389af262db55eb78b7eed212357bb7b22058ddb0 # develop
     secrets:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
