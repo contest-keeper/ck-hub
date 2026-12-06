@@ -765,3 +765,229 @@ async fn a_stick_s_recordings_come_as_one_zip_for_members_only() {
         .expect("request");
     assert_eq!(call(&s.app, request).await.0, StatusCode::NOT_FOUND);
 }
+
+/// Body that signals when first polled (meaning `check_chunk_sender` and `CHUNKS` slot acquisition
+/// already succeeded) and then waits until `release` fires before failing the stream.
+struct ControlledBody {
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl http_body::Body for ControlledBody {
+    type Data = axum::body::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        if let Some(tx) = self.started.take() {
+            let _ = tx.send(());
+        }
+        match Future::poll(std::pin::Pin::new(&mut self.release), cx) {
+            std::task::Poll::Ready(_) => {
+                std::task::Poll::Ready(Some(Err(std::io::Error::other("released"))))
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+fn stalled_chunk_request(
+    stick: &str,
+    token: &str,
+    id: &str,
+    index: u32,
+    digest: &str,
+) -> Request<Body> {
+    let signed = format!("ck-recording-chunk\n{id}\n{index}\n{digest}");
+    Request::put(format!("/api/v1/recordings/{id}/chunks/{index}"))
+        .header(STICK_HEADER, stick)
+        .header(SIGNATURE_HEADER, sign(token, signed.as_bytes()))
+        .header("x-ck-chunk-sha256", digest)
+        .body(Body::new(Stalled))
+        .expect("request")
+}
+
+async fn spawn_in_flight_chunk(
+    app: &Router,
+    id: &str,
+    digest: &str,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<StatusCode>,
+) {
+    let signed = format!("ck-recording-chunk\n{id}\n0\n{digest}");
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let request = Request::put(format!("/api/v1/recordings/{id}/chunks/0"))
+        .header(STICK_HEADER, "stick-a")
+        .header(
+            SIGNATURE_HEADER,
+            sign("token-of-stick-a", signed.as_bytes()),
+        )
+        .header("x-ck-chunk-sha256", digest)
+        .body(Body::new(ControlledBody {
+            started: Some(started_tx),
+            release: release_rx,
+        }))
+        .expect("request");
+    let app = app.clone();
+    let handle = tokio::spawn(async move { app.oneshot(request).await.expect("res").status() });
+    started_rx.await.expect("in flight");
+    (release_tx, handle)
+}
+
+#[tokio::test]
+async fn chunk_sender_checks_bounds_completion_and_per_stick_inflight_limit_before_slot() {
+    let s = setup(true);
+    let data = bytes_of(CHUNK_BYTES + 10);
+    let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "bounds.mkv", &data).await;
+    let id = started["id"].as_str().expect("id").to_owned();
+    let digest = sha(&data[..CHUNK_BYTES]);
+
+    // Unknown upload id and out-of-range chunk index are rejected immediately without reading body.
+    assert_eq!(
+        call(
+            &s.app,
+            stalled_chunk_request("stick-a", "token-of-stick-a", "unknown-id", 0, &digest)
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &s.app,
+            stalled_chunk_request("stick-a", "token-of-stick-a", &id, 2, &digest)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Hold 2 in-flight chunk uploads for stick-a; a 3rd for stick-a is refused with 429 before
+    // acquiring CHUNKS, while stick-b can still upload freely.
+    let (release_first, handle_first) = spawn_in_flight_chunk(&s.app, &id, &digest).await;
+    let (release_second, handle_second) = spawn_in_flight_chunk(&s.app, &id, &digest).await;
+    assert_eq!(
+        call(
+            &s.app,
+            stalled_chunk_request("stick-a", "token-of-stick-a", &id, 0, &digest)
+        )
+        .await
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    let b_data = bytes_of(100);
+    let (_, b_started) = start(&s.app, "stick-b", "token-of-stick-b", "b.mkv", &b_data).await;
+    let b_id = b_started["id"].as_str().expect("id").to_owned();
+    assert_eq!(
+        chunk(&s.app, "stick-b", "token-of-stick-b", &b_id, 0, &b_data)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let _ = release_first.send(());
+    let _ = release_second.send(());
+    let _ = handle_first.await;
+    let _ = handle_second.await;
+
+    // Once released, stick-a can finish and complete the upload; a further chunk is refused.
+    assert_eq!(
+        chunk(
+            &s.app,
+            "stick-a",
+            "token-of-stick-a",
+            &id,
+            0,
+            &data[..CHUNK_BYTES]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        chunk(
+            &s.app,
+            "stick-a",
+            "token-of-stick-a",
+            &id,
+            1,
+            &data[CHUNK_BYTES..]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        complete(&s.app, "stick-a", "token-of-stick-a", &id).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &s.app,
+            stalled_chunk_request("stick-a", "token-of-stick-a", &id, 0, &digest)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn complete_upload_refuses_missing_or_mismatched_staged_blocks() {
+    let s = setup(true);
+    let data = bytes_of(CHUNK_BYTES + 100);
+    let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "check.mkv", &data).await;
+    let id = started["id"].as_str().expect("id").to_owned();
+
+    assert_eq!(
+        chunk(
+            &s.app,
+            "stick-a",
+            "token-of-stick-a",
+            &id,
+            0,
+            &data[..CHUNK_BYTES]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        chunk(
+            &s.app,
+            "stick-a",
+            "token-of-stick-a",
+            &id,
+            1,
+            &data[CHUNK_BYTES..]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // Overwrite block 1 in staged storage with wrong size and verify complete_upload refuses it.
+    let (token, _) = s.hub.login("owner@example.org", PASSWORD).expect("login");
+    let org_id = s
+        .hub
+        .access(&token, "default", Role::Owner)
+        .expect("access")
+        .organization
+        .id;
+    let blob = format!("{org_id}/stick-a/{id}");
+    ck_hub::Blobs::put_block(s.blobs.as_ref(), &blob, &ck_hub::block_id(1), &[0_u8; 5])
+        .expect("tamper staged block");
+    let (code, body) = complete(&s.app, "stick-a", "token-of-stick-a", &id).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+
+    // Delete all staged blocks and verify complete_upload catches missing chunks despite next_chunk.
+    ck_hub::Blobs::delete(s.blobs.as_ref(), &blob).expect("delete staged blocks");
+    let (code, body) = complete(&s.app, "stick-a", "token-of-stick-a", &id).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["next_chunk"], 0);
+}

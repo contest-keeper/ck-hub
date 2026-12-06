@@ -35,6 +35,9 @@ pub const MAX_STICK_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 /// Chunks one stick may send in a minute. Heartbeats and events have a budget of their own.
 pub const MAX_CHUNKS_PER_MINUTE: u32 = 600;
 
+/// Concurrent chunk uploads one stick may hold in flight before acquiring a global slot.
+pub const MAX_IN_FLIGHT_CHUNKS_PER_STICK: usize = 2;
+
 /// How long a complete recording is kept when the Hub is not told otherwise.
 pub const DEFAULT_RETENTION_DAYS: i64 = 30;
 
@@ -272,6 +275,12 @@ pub trait Blobs: Send + Sync {
     /// # Errors
     /// [`BlobError`] when the store has no such blob or cannot be reached.
     fn open(&self, blob: &str) -> Result<Box<dyn Read + Send>, BlobError>;
+
+    /// Uncommitted block sizes currently staged for `blob`, keyed by block id.
+    ///
+    /// # Errors
+    /// [`BlobError`] when the staged blocks cannot be read.
+    fn staged_blocks(&self, blob: &str) -> Result<HashMap<String, u64>, BlobError>;
 }
 
 /// The id of block `index`: all ids of a blob must have the same length.
@@ -394,6 +403,59 @@ impl Blobs for AzureBlobs {
         }
         Ok(Box::new(response.into_body().into_reader()))
     }
+
+    fn staged_blocks(&self, blob: &str) -> Result<HashMap<String, u64>, BlobError> {
+        let link = format!(
+            "{}&comp=blocklist&blocklisttype=uncommitted",
+            self.call_link(blob, "r")?
+        );
+        let response = self
+            .agent
+            .get(&link)
+            .header("x-ms-version", STORAGE_VERSION)
+            .call()
+            .map_err(|_| BlobError)?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(HashMap::new());
+        }
+        if !status.is_success() {
+            return Err(BlobError);
+        }
+        let body = response
+            .into_body()
+            .read_to_string()
+            .map_err(|_| BlobError)?;
+        parse_uncommitted_blocks(&body)
+    }
+}
+
+fn tag_value<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let rest = &text[start..];
+    let end = rest.find(&close)?;
+    Some((rest[..end].trim(), &rest[end + close.len()..]))
+}
+
+fn parse_uncommitted_blocks(xml: &str) -> Result<HashMap<String, u64>, BlobError> {
+    let mut blocks = HashMap::new();
+    let Some((section, _)) = tag_value(xml, "UncommittedBlocks") else {
+        if xml.contains("<BlockList") && xml.contains("<UncommittedBlocks") {
+            return Ok(blocks);
+        }
+        return Err(BlobError);
+    };
+    let mut cursor = section;
+    while let Some((block_xml, rest)) = tag_value(cursor, "Block") {
+        let (name, _) = tag_value(block_xml, "Name").ok_or(BlobError)?;
+        let (size_text, _) = tag_value(block_xml, "Size").ok_or(BlobError)?;
+        let size = size_text.parse::<u64>().map_err(|_| BlobError)?;
+        blocks.insert(name.to_owned(), size);
+        cursor = rest;
+    }
+    Ok(blocks)
 }
 
 /// Keeps blobs in memory, for tests and for a Hub with no storage account.
@@ -456,6 +518,16 @@ impl Blobs for MemoryBlobs {
         let bytes = self.get(blob).ok_or(BlobError)?;
         Ok(Box::new(std::io::Cursor::new(bytes)))
     }
+
+    fn staged_blocks(&self, blob: &str) -> Result<HashMap<String, u64>, BlobError> {
+        Ok(self
+            .staged
+            .locked()
+            .iter()
+            .filter(|((name, _), _)| name == blob)
+            .map(|((_, id), bytes)| (id.clone(), bytes.len() as u64))
+            .collect())
+    }
 }
 
 fn valid_file_name(name: &str) -> bool {
@@ -484,6 +556,25 @@ fn signed_text(call: &str, parts: &[&str]) -> String {
         text.push_str(part);
     }
     text
+}
+
+/// Holds one in-flight chunk upload slot for a stick until the request finishes or is dropped.
+pub struct ChunkSlot {
+    hub: Arc<Hub>,
+    stick: StickId,
+}
+
+impl Drop for ChunkSlot {
+    fn drop(&mut self) {
+        let mut active = self.hub.in_flight_chunks.locked();
+        if let Some(count) = active.get_mut(&self.stick) {
+            if *count <= 1 {
+                active.remove(&self.stick);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 impl Hub {
@@ -516,16 +607,11 @@ impl Hub {
 
     /// A chunk counts against the stick's own minute, not the one heartbeats and events share.
     fn chunk_rate_limit(&self, id: &StickId) -> Result<(), RecordingError> {
-        let key = format!("chunk:{}", id.as_str());
-        if self
-            .accounts
-            .limiter
-            .take(&key, (self.clock)(), MAX_CHUNKS_PER_MINUTE, 60)
-        {
-            Ok(())
-        } else {
-            Err(RecordingError::TooMany)
-        }
+        self.rate_limiter("chunk", MAX_CHUNKS_PER_MINUTE, 60).check(
+            id.as_str(),
+            (self.clock)(),
+            RecordingError::TooMany,
+        )
     }
 
     /// The recording of this stick, or a plain not-found: a stick cannot tell another's recording
@@ -646,22 +732,49 @@ impl Hub {
         Ok(UploadStatus::of(&recording))
     }
 
-    /// Checks who sends chunk `index` before its body is read.
+    /// Checks who sends chunk `index`, its rate limit, open upload ownership, chunk bounds, and the
+    /// per-stick in-flight cap before a global chunk slot is acquired or the body is read.
     ///
     /// # Errors
-    /// [`RecordingError::Unauthorized`] for an unknown stick or a bad signature.
+    /// See [`RecordingError`].
     pub fn check_chunk_sender(
-        &self,
+        self: &Arc<Self>,
         stick_header: Option<&str>,
         signature: Option<&str>,
         id: &str,
         index: u32,
         chunk_sha256: &str,
-    ) -> Result<(), RecordingError> {
+    ) -> Result<ChunkSlot, RecordingError> {
         self.blobs()?;
         let text = signed_text("chunk", &[id, &index.to_string(), chunk_sha256]);
-        self.stick_for_upload(stick_header, signature, text.as_bytes())
-            .map(|_| ())
+        let (organization, stick) =
+            self.stick_for_upload(stick_header, signature, text.as_bytes())?;
+        self.chunk_rate_limit(&stick)?;
+        let recording = self.own_recording(&organization, &stick, id)?;
+        // Completed uploads accept no further chunks; rejecting here keeps replays out of CHUNKS.
+        if recording.is_complete() {
+            return Err(RecordingError::Conflict {
+                message: "this upload is already complete",
+                next_chunk: recording.next_chunk,
+            });
+        }
+        // Out-of-range chunk indices cannot belong to this upload, so refuse before reading body.
+        if index >= recording.chunk_count() {
+            return Err(RecordingError::BadRequest(
+                "the chunk is not the size the file needs here",
+            ));
+        }
+        // Cap in-flight chunk reads per stick so one stick cannot exhaust the global 8-slot pool.
+        let mut active = self.in_flight_chunks.locked();
+        let count = active.entry(stick.clone()).or_insert(0);
+        if *count >= MAX_IN_FLIGHT_CHUNKS_PER_STICK {
+            return Err(RecordingError::TooMany);
+        }
+        *count += 1;
+        Ok(ChunkSlot {
+            hub: Arc::clone(self),
+            stick,
+        })
     }
 
     /// Takes chunk `index` of a recording. A chunk the Hub already has is answered as accepted
@@ -678,12 +791,57 @@ impl Hub {
         chunk_sha256: &str,
         bytes: &[u8],
     ) -> Result<UploadStatus, RecordingError> {
+        self.store_chunk(
+            stick_header,
+            signature,
+            id,
+            index,
+            chunk_sha256,
+            bytes,
+            true,
+        )
+    }
+
+    pub(crate) fn put_checked_chunk(
+        &self,
+        stick_header: Option<&str>,
+        signature: Option<&str>,
+        id: &str,
+        index: u32,
+        chunk_sha256: &str,
+        bytes: &[u8],
+    ) -> Result<UploadStatus, RecordingError> {
+        // The route already counted this request in check_chunk_sender; do not double-charge it.
+        self.store_chunk(
+            stick_header,
+            signature,
+            id,
+            index,
+            chunk_sha256,
+            bytes,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_chunk(
+        &self,
+        stick_header: Option<&str>,
+        signature: Option<&str>,
+        id: &str,
+        index: u32,
+        chunk_sha256: &str,
+        bytes: &[u8],
+        charge_limit: bool,
+    ) -> Result<UploadStatus, RecordingError> {
         let (blobs, _) = self.blobs()?;
         let index_text = index.to_string();
         let text = signed_text("chunk", &[id, &index_text, chunk_sha256]);
         let (organization, stick) =
             self.stick_for_upload(stick_header, signature, text.as_bytes())?;
-        self.chunk_rate_limit(&stick)?;
+        if charge_limit {
+            self.chunk_rate_limit(&stick)?;
+        }
         if bytes.len() > CHUNK_BYTES {
             return Err(RecordingError::TooBig);
         }
@@ -746,6 +904,9 @@ impl Hub {
             return Ok(UploadStatus::of(&recording));
         }
         let total = recording.chunk_count();
+        if recording.size == 0 || total == 0 {
+            return Err(RecordingError::BadRequest("the file is empty"));
+        }
         if recording.next_chunk != total {
             return Err(RecordingError::Conflict {
                 message: "chunks are missing",
@@ -753,12 +914,32 @@ impl Hub {
             });
         }
         let ids: Vec<String> = (0..total).map(block_id).collect();
+        let blob = recording.blob(&organization);
+        // Verify every staged chunk 0..total exists in blob storage and sums to the declared size.
+        let staged = blobs
+            .staged_blocks(&blob)
+            .map_err(|_| RecordingError::Unavailable)?;
+        let mut total_bytes: u64 = 0;
+        for (index, id) in ids.iter().enumerate() {
+            let index_u32 = u32::try_from(index).unwrap_or(u32::MAX);
+            let Some(&size) = staged.get(id) else {
+                return Err(RecordingError::Conflict {
+                    message: "chunks are missing",
+                    next_chunk: index_u32,
+                });
+            };
+            total_bytes = total_bytes
+                .checked_add(size)
+                .ok_or(RecordingError::TooBig)?;
+        }
+        if total_bytes != recording.size {
+            return Err(RecordingError::Conflict {
+                message: "the uploaded bytes do not match the declared size",
+                next_chunk: recording.next_chunk,
+            });
+        }
         blobs
-            .commit(
-                &recording.blob(&organization),
-                &ids,
-                recording.kind.content_type(),
-            )
+            .commit(&blob, &ids, recording.kind.content_type())
             .map_err(|_| RecordingError::Unavailable)?;
         let now = (self.clock)();
         self.store
@@ -1028,5 +1209,32 @@ mod tests {
         assert_eq!(r(1).chunk_count(), 1);
         assert_eq!(r(CHUNK_BYTES as u64).chunk_count(), 1);
         assert_eq!(r(CHUNK_BYTES as u64 + 1).chunk_count(), 2);
+    }
+
+    #[test]
+    fn parses_uncommitted_block_lists_and_rejects_malformed_xml() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<BlockList>
+  <UncommittedBlocks>
+    <Block><Name>MDAwMDAwMDA=</Name><Size>4194304</Size></Block>
+    <Block><Name>MDAwMDAwMDE=</Name><Size>1024</Size></Block>
+  </UncommittedBlocks>
+</BlockList>"#;
+        let parsed = parse_uncommitted_blocks(xml).expect("valid xml");
+        assert_eq!(parsed.get("MDAwMDAwMDA="), Some(&4_194_304));
+        assert_eq!(parsed.get("MDAwMDAwMDE="), Some(&1024));
+        assert_eq!(parsed.len(), 2);
+
+        let empty =
+            r#"<?xml version="1.0" encoding="utf-8"?><BlockList><UncommittedBlocks /></BlockList>"#;
+        assert!(parse_uncommitted_blocks(empty).expect("empty").is_empty());
+
+        assert!(parse_uncommitted_blocks("<html>error</html>").is_err());
+        assert!(
+            parse_uncommitted_blocks(
+                "<BlockList><UncommittedBlocks><Block><Name>x</Name><Size>nan</Size></Block></UncommittedBlocks></BlockList>"
+            )
+            .is_err()
+        );
     }
 }

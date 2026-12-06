@@ -82,11 +82,11 @@ pub(super) async fn put_chunk(
         })
         .await
     };
-    match known {
-        Ok(Ok(())) => {}
+    let _in_flight = match known {
+        Ok(Ok(slot)) => slot,
         Ok(Err(refusal)) => return upload_answer(Ok(Err(refusal))),
         Err(failed) => return upload_answer(Err(failed)),
-    }
+    };
     let Ok(_slot) = CHUNKS.acquire().await else {
         return unavailable();
     };
@@ -99,7 +99,7 @@ pub(super) async fn put_chunk(
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.put_chunk(
+        hub.put_checked_chunk(
             stick.as_deref(),
             signature.as_deref(),
             &id,

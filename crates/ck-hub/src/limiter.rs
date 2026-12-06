@@ -57,11 +57,24 @@ impl Limiter {
 
     /// Counts one event for `key`.
     pub(crate) fn count(&self, key: &str, now: OffsetDateTime, window: i64) {
-        self.record(&mut self.counts.locked(), key, now, window);
+        let mut counts = self.counts.locked();
+        if Self::is_per_key(key) && counts.len() >= MAX_COUNTERS && !counts.contains_key(key) {
+            self.sweep(&mut counts, now);
+            // Stop growing the map past MAX_COUNTERS under a flood of distinct keys without
+            // merging unrelated callers into a shared lockout bucket.
+            if counts.len() >= MAX_COUNTERS {
+                return;
+            }
+        }
+        self.record(&mut counts, key, now, window);
     }
 
     pub(crate) fn clear(&self, key: &str) {
         self.counts.locked().remove(key);
+    }
+
+    fn is_per_key(key: &str) -> bool {
+        key.contains(':') && !key.ends_with(":*")
     }
 
     /// Drops the counts whose window is over, which keeps the map from growing for ever. Each is
@@ -105,11 +118,10 @@ impl Limiter {
     pub(crate) fn take(&self, key: &str, now: OffsetDateTime, max: u32, window: i64) -> bool {
         let mut counts = self.counts.locked();
         let (mut key, mut max) = (key.to_owned(), max);
-        // Stops a flood from many addresses from growing the map, and the sweep of it under the
-        // lock, without end. New sources then share one count for each kind of request: still
-        // limited, and one kind cannot use up another's. Only source starts: a global cap and a
-        // failure keep their own count.
-        if key.starts_with("src-") && counts.len() >= MAX_COUNTERS && !counts.contains_key(&key) {
+        // Stops a flood from many keys from growing the map, and the sweep of it under the lock,
+        // without end. Overflow keys then share one count per scope: still limited, and one
+        // scope cannot use up another's. Global `:*` caps keep their own count.
+        if Self::is_per_key(&key) && counts.len() >= MAX_COUNTERS && !counts.contains_key(&key) {
             self.sweep(&mut counts, now);
             if counts.len() >= MAX_COUNTERS {
                 let kind = key.split(':').next().unwrap_or_default();
@@ -138,5 +150,63 @@ impl Limiter {
             self.record(&mut counts, key, now, window);
         }
         true
+    }
+}
+
+/// Scoped per-key rate limiter backed by [`Limiter`], bounding tracked keys and sweeping expired
+/// windows automatically.
+pub(crate) struct RateLimiter<'a> {
+    limiter: &'a Limiter,
+    scope: &'static str,
+    max: u32,
+    window_seconds: i64,
+}
+
+impl<'a> RateLimiter<'a> {
+    pub(crate) fn new(
+        limiter: &'a Limiter,
+        scope: &'static str,
+        max: u32,
+        window_seconds: i64,
+    ) -> Self {
+        Self {
+            limiter,
+            scope,
+            max,
+            window_seconds,
+        }
+    }
+
+    fn scoped_key(&self, key: &str) -> String {
+        format!("{}:{key}", self.scope)
+    }
+
+    /// Consumes one unit from `key`'s budget at `now`, returning `err` when the limit is reached.
+    pub(crate) fn check<E>(&self, key: &str, now: OffsetDateTime, err: E) -> Result<(), E> {
+        if self
+            .limiter
+            .take(&self.scoped_key(key), now, self.max, self.window_seconds)
+        {
+            Ok(())
+        } else {
+            Err(err)
+        }
+    }
+
+    /// Whether `key` has reached `max` failures in the current window without counting.
+    pub(crate) fn blocked(&self, key: &str, now: OffsetDateTime) -> bool {
+        self.limiter
+            .blocked(&self.scoped_key(key), now, self.max, self.window_seconds)
+    }
+
+    /// Counts one failure for `key` at `now`.
+    pub(crate) fn count(&self, key: &str, now: OffsetDateTime) {
+        self.limiter
+            .count(&self.scoped_key(key), now, self.window_seconds);
+    }
+
+    /// Clears the counter for `key`.
+    pub(crate) fn clear(&self, key: &str) {
+        self.limiter.clear(&self.scoped_key(key));
     }
 }

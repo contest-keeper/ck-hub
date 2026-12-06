@@ -468,3 +468,49 @@ async fn one_source_guessing_does_not_lock_login_for_another_source() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn guessing_many_emails_does_not_lock_out_other_accounts() {
+    let setup = setup();
+    for round in 0..100 {
+        let source = format!("198.51.100.{round}");
+        let request = Request::post("/api/v1/login")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", format!("6.6.6.6, {source}"))
+            .body(Body::from(
+                serde_json::json!({
+                    "email": format!("unknown-{round}@example.org"),
+                    "password": "wrong password here"
+                })
+                .to_string(),
+            ))
+            .expect("request");
+        assert_eq!(
+            setup
+                .app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let request = Request::post("/api/v1/login")
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", "6.6.6.6, 203.0.113.50")
+        .body(Body::from(
+            serde_json::json!({ "email": "vera@example.org", "password": PASSWORD }).to_string(),
+        ))
+        .expect("request");
+    assert_eq!(
+        setup
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status(),
+        StatusCode::OK
+    );
+}

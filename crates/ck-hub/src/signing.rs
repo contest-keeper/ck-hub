@@ -94,14 +94,8 @@ impl Hub {
         }
         let stick = stick_of(bytes)?;
         let now = (self.clock)();
-        let limit_key = format!("sign:{}", signer.id);
-        if !self
-            .accounts
-            .limiter
-            .take(&limit_key, now, MAX_SIGNATURES_PER_MINUTE, 60)
-        {
-            return Err(SignError::RateLimited);
-        }
+        self.rate_limiter("sign", MAX_SIGNATURES_PER_MINUTE, 60)
+            .check(&signer.id, now, SignError::RateLimited)?;
         if let Some((owner, known)) = self.store.stick(&stick)?
             && (owner != organization || known.deleted_at.is_some())
         {
