@@ -17,7 +17,7 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
     let script = format!(
         "{}\nconsole.log(JSON.stringify([\
          cellText('=HYPERLINK(\"x\")'), cellText('+1'), cellText('-1'), cellText('@sum'),\
-         cellText('\tx'), cellText('Team A'), cellText('say \"hi\"'), cellText(7), cellText(null)]));",
+         cellText('\\tx'), cellText('\\rx'), cellText('Team A'), cellText('say \"hi\"'), cellText(7), cellText(null)]));",
         cell_text_source()
     );
     let output = match Command::new("node").args(["-e", &script]).output() {
@@ -42,6 +42,7 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
             "\"'-1\"",
             "\"'@sum\"",
             "\"'\tx\"",
+            "\"'\rx\"",
             "\"Team A\"",
             "\"say \"\"hi\"\"\"",
             "\"7\"",
