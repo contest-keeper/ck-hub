@@ -11,8 +11,8 @@ use ck_hub::{
     TokenPurpose,
 };
 use ck_protocol::{
-    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
-    StickId, Token,
+    Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
+    RecordingMode, StickId, Token,
 };
 use time::OffsetDateTime;
 
@@ -51,6 +51,7 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         allowed_sites_sha256: None,
         firewall: None,
         identity_required: None,
+        event_head: None,
         config_trust: None,
     }
 }
@@ -116,6 +117,10 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
         .expect("write");
     let mut capable = heartbeat(&a, "boot-1", 2);
     capable.screen_unlock = true;
+    capable.event_head = Some(EventHead {
+        seq: 2,
+        hash: "ab".repeat(32),
+    });
     store
         .record_heartbeat(&org, capable.clone(), time(2))
         .expect("write");

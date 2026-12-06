@@ -912,9 +912,33 @@ async fn a_stick_that_refused_a_settings_file_is_flagged() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(flagged(&list(&setup.app).await));
+    // A deleted settings file, and a check the Hub does not know, are said too.
+    for (seq, trust, warning) in [
+        (5, "missing", "Settings missing"),
+        (6, "from-a-newer-stick", "Settings unchecked by the Hub"),
+    ] {
+        let body = report(seq, Some(trust));
+        let status = signed_report(
+            &setup.app,
+            "/api/v1/heartbeat",
+            "legacy-stick",
+            TOKEN,
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let sticks = list(&setup.app).await;
+        let found = sticks[0]["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .filter_map(|w| w.as_str())
+            .any(|w| w.starts_with(warning));
+        assert!(found, "{trust}");
+    }
     // Once the stick verifies its settings again the warning goes.
-    let body = report(5, Some("verified"));
-    signed_report(
+    let body = report(7, Some("verified"));
+    let status = signed_report(
         &setup.app,
         "/api/v1/heartbeat",
         "legacy-stick",
@@ -922,5 +946,15 @@ async fn a_stick_that_refused_a_settings_file_is_flagged() {
         &body,
     )
     .await;
-    assert!(!flagged(&list(&setup.app).await));
+    assert_eq!(status, StatusCode::OK);
+    let sticks = list(&setup.app).await;
+    assert!(!flagged(&sticks));
+    let settings_warnings = sticks[0]["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("Settings"))
+        .count();
+    assert_eq!(settings_warnings, 0);
 }

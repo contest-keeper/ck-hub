@@ -208,6 +208,7 @@ fn stick(
                 allowed_sites_sha256: None,
                 firewall: None,
                 identity_required: None,
+                event_head: None,
                 config_trust: None,
             })
             .expect("json");
