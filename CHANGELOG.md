@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.5.0](https://github.com/contest-keeper/ck-hub/compare/v0.4.3...v0.5.0) (2026-12-06)
+
+
+### Features
+
+* check the last 10 submissions of every account and show when history cannot be read ([#234](https://github.com/contest-keeper/ck-hub/issues/234)) ([aabca31](https://github.com/contest-keeper/ck-hub/commit/aabca31636d353e421b61c74d78c00f0b3cf58b3))
+* edit the whole firewall list of a contest or stick as text ([#237](https://github.com/contest-keeper/ck-hub/issues/237)) ([d92f4cc](https://github.com/contest-keeper/ck-hub/commit/d92f4cc99f26556444794527a86c825287d985d4))
+* list a stick's network alerts and show the name it reported ([#232](https://github.com/contest-keeper/ck-hub/issues/232)) ([2255d42](https://github.com/contest-keeper/ck-hub/commit/2255d421237974f299e87e7f9508fc3724362eaa))
+* name the experimental light image on the downloads page ([#241](https://github.com/contest-keeper/ck-hub/issues/241)) ([6d34528](https://github.com/contest-keeper/ck-hub/commit/6d34528b3b52939dc1c5ce48e39f0d5e404fcf98))
+* read the account event and show identity required per stick ([#231](https://github.com/contest-keeper/ck-hub/issues/231)) ([d0c8274](https://github.com/contest-keeper/ck-hub/commit/d0c8274386046a9915fa2ece2f88872e0a552d81))
+* record profile, submissions, standings and contest pages as account activity ([#238](https://github.com/contest-keeper/ck-hub/issues/238)) ([829cd27](https://github.com/contest-keeper/ck-hub/commit/829cd271f338c4e2a1ca4d614310fa033d10b7d5))
+* say why a submission is a suspect and show accounts and activity per stick ([#230](https://github.com/contest-keeper/ck-hub/issues/230)) ([d80e2a6](https://github.com/contest-keeper/ck-hub/commit/d80e2a6946604cf9da89e65aa158c6b1f4d1bafd))
+* show a stick's recordings as a grid with filters ([#243](https://github.com/contest-keeper/ck-hub/issues/243)) ([237f2a8](https://github.com/contest-keeper/ck-hub/commit/237f2a82ed1e8a55680daac98afdc4a1e1929dbe))
+* show the state of every stick on the actions page and give each action its own button ([#240](https://github.com/contest-keeper/ck-hub/issues/240)) ([a80f9a4](https://github.com/contest-keeper/ck-hub/commit/a80f9a447a6e6b57502ca849e868091f0ce3d798))
+* show what needs attention in colour on the bell and the overview ([#242](https://github.com/contest-keeper/ck-hub/issues/242)) ([9da5b9d](https://github.com/contest-keeper/ck-hub/commit/9da5b9d405c9c1546dd473af7f7161626242da37))
+* tidy dashboard tables, recording toggle and firewall tab ([#229](https://github.com/contest-keeper/ck-hub/issues/229)) ([4fa9be3](https://github.com/contest-keeper/ck-hub/commit/4fa9be3437ebddbc1c06e5a2126293d2c06f64a9))
+
+
+### Bug Fixes
+
+* check the history of vjudge accounts that only an account event names ([#259](https://github.com/contest-keeper/ck-hub/issues/259)) ([48f5cc9](https://github.com/contest-keeper/ck-hub/commit/48f5cc96c2744861bf61ef824fbdd66c7ff7906b))
+* count refused pairing codes that do not exist ([#251](https://github.com/contest-keeper/ck-hub/issues/251)) ([4972b6d](https://github.com/contest-keeper/ck-hub/commit/4972b6d859dfb9c0172ffa612b468725fa2ed45f))
+* enforce per-stick upload checks before chunk slots and bound rate limiters ([#257](https://github.com/contest-keeper/ck-hub/issues/257)) ([74763ee](https://github.com/contest-keeper/ck-hub/commit/74763ee32f71e218bf3936e279463ef88dc1ce59))
+* give actions its own icon and keep profile edits out of recent activity ([#235](https://github.com/contest-keeper/ck-hub/issues/235)) ([6131011](https://github.com/contest-keeper/ck-hub/commit/6131011cc7dc5df947d252b1d775d9c267c5aaec))
+* keep an enrolment that worked when the disk-write counter fails ([#254](https://github.com/contest-keeper/ck-hub/issues/254)) ([5123d22](https://github.com/contest-keeper/ck-hub/commit/5123d22fc0165f469bc59cc16ceb07c5601dd6e1))
+* keep part of the daily mail for resets and invitations ([#250](https://github.com/contest-keeper/ck-hub/issues/250)) ([18e7022](https://github.com/contest-keeper/ck-hub/commit/18e7022458cd2bcd35d65553dce5e94a06125171))
+* send an announcement to the ticked sticks and make conversations easy to read ([#236](https://github.com/contest-keeper/ck-hub/issues/236)) ([acb3f95](https://github.com/contest-keeper/ck-hub/commit/acb3f9534741d5ea33f4f4a41d32efd66097f78e))
+* stop spreadsheet formulas in the stick export ([#253](https://github.com/contest-keeper/ck-hub/issues/253)) ([d1c697a](https://github.com/contest-keeper/ck-hub/commit/d1c697a2bbc2fba934a0a2febf72d45816b4f594))
+
 ## [0.4.3](https://github.com/contest-keeper/ck-hub/compare/v0.4.2...v0.4.3) (2026-12-04)
 
 
