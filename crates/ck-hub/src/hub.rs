@@ -975,8 +975,16 @@ impl Hub {
         };
         let stored = self.store.events(organization, &id)?;
         let now = (self.clock)();
-        let mut view = self.submissions_for(organization, JudgeKind::Codeforces, &stored, now);
-        let vjudge = self.submissions_for(organization, JudgeKind::Vjudge, &stored, now);
+        let live_calls = std::cell::Cell::new(0usize);
+        let mut view = self.submissions_for(
+            organization,
+            JudgeKind::Codeforces,
+            &stored,
+            now,
+            &live_calls,
+        );
+        let vjudge =
+            self.submissions_for(organization, JudgeKind::Vjudge, &stored, now, &live_calls);
         let seen = account_watch::accounts(&stored);
         // An account only an `account` event names still needs its history checked, or marked unreadable:
         // leaving it out would read as "this account submitted nothing".
@@ -1009,10 +1017,15 @@ impl Hub {
             &target,
             JudgeKind::Codeforces,
             &rounds(JudgeKind::Codeforces),
+            &live_calls,
         );
         if let Some(vjudge) = view.vjudge.as_mut() {
-            (vjudge.history, vjudge.history_note) =
-                self.history_for(&target, JudgeKind::Vjudge, &rounds(JudgeKind::Vjudge));
+            (vjudge.history, vjudge.history_note) = self.history_for(
+                &target,
+                JudgeKind::Vjudge,
+                &rounds(JudgeKind::Vjudge),
+                &live_calls,
+            );
         }
         Ok(Some(view))
     }
@@ -1048,6 +1061,7 @@ impl Hub {
         target: &HistoryOf,
         kind: JudgeKind,
         rounds: &[u64],
+        live_calls: &std::cell::Cell<usize>,
     ) -> (Vec<account_watch::HistoryRow>, Option<String>) {
         let accounts: Vec<&account_watch::AccountView> =
             target.accounts.iter().filter(|a| a.judge == kind).collect();
@@ -1072,17 +1086,22 @@ impl Hub {
         for account in accounts {
             // Contest numbers are never this large, so the key cannot meet a contest's.
             let key = (kind, u64::MAX, account.handle.to_lowercase());
+            let current = (self.clock)();
             let cached = self.judged.lock().ok().and_then(|cache| {
                 let (at, rows) = cache.get(&key)?;
-                (target.now - *at < Duration::seconds(60)).then(|| rows.clone())
+                (current - *at < Duration::seconds(60)).then(|| rows.clone())
             });
             let fetched = cached.or_else(|| {
+                if live_calls.get() >= MAX_LIVE_JUDGE_CALLS {
+                    return None;
+                }
+                live_calls.set(live_calls.get() + 1);
                 let rows = judge
                     .history_of(&account.handle)
                     .inspect_err(|error| tracing::warn!(%error, "no history from the judge"))
                     .ok()?;
                 if let Ok(mut cache) = self.judged.lock() {
-                    cache.insert(key, (target.now, rows.clone()));
+                    cache.insert(key, ((self.clock)(), rows.clone()));
                 }
                 Some(rows)
             });
@@ -1143,8 +1162,8 @@ impl Hub {
         kind: JudgeKind,
         stored: &[StoredEvent],
         now: OffsetDateTime,
+        live_calls: &std::cell::Cell<usize>,
     ) -> SubmissionsView {
-        let live_calls = std::cell::Cell::new(0usize);
         let ask = |contest: u64, handle: &str| {
             let judge = self
                 .judges
@@ -1934,6 +1953,11 @@ mod tests {
                 self.0.fetch_add(1, Ordering::Relaxed);
                 Ok(Vec::new())
             }
+
+            fn history_of(&self, _handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Vec::new())
+            }
         }
 
         let dir = tempfile::TempDir::new().expect("temp dir");
@@ -2019,6 +2043,12 @@ mod tests {
         assert!(
             view.judge.iter().any(|row| row.submission_id == Some(999)),
             "kept rows are still surfaced when live budget is exhausted"
+        );
+        assert!(
+            view.history_note
+                .as_deref()
+                .is_some_and(|note| note.contains("could not read history")),
+            "accounts skipped after budget exhaustion are reported in history_note"
         );
     }
 }
