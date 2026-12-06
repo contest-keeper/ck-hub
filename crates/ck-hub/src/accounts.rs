@@ -18,10 +18,6 @@ pub const SESSION_LIFETIME_HOURS: i64 = 12;
 /// Wrong passwords tried for one email before it is locked for [`NAME_LOCKOUT_SECONDS`].
 pub const MAX_FAILED_LOGINS: u32 = 5;
 pub const NAME_LOCKOUT_SECONDS: i64 = 300;
-/// Wrong passwords tried for any names in [`ALL_LOCKOUT_SECONDS`], which stops guessing across
-/// many names at once.
-pub const MAX_FAILED_LOGINS_ALL: u32 = 60;
-pub const ALL_LOCKOUT_SECONDS: i64 = 60;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
 /// Mails sent to one address in [`MAIL_WINDOW_SECONDS`], and to all addresses in
@@ -225,19 +221,14 @@ impl Hub {
     /// Checks an email and password. On success returns the session token for the browser's cookie.
     pub fn login(&self, email: &str, password: &str) -> Result<(String, Account), LoginError> {
         let now = (self.clock)();
-        // No account has a longer email, so such a text is only counted with all the others: it
-        // must not make the Hub remember text of any size a stranger sends.
-        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| login_key(email));
+        // No account has a longer email, so such a text is not remembered by name: it must not
+        // make the Hub keep keys of arbitrary size that a stranger sends.
+        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| email.to_lowercase());
         let accounts = &self.accounts;
-        // A locked email or a flood of guesses is refused before any hashing is done.
-        if key.as_deref().is_some_and(|key| {
-            accounts
-                .limiter
-                .blocked(key, now, MAX_FAILED_LOGINS, NAME_LOCKOUT_SECONDS)
-        }) || accounts
-            .limiter
-            .blocked("*", now, MAX_FAILED_LOGINS_ALL, ALL_LOCKOUT_SECONDS)
-        {
+        let limiter = self.rate_limiter("login", MAX_FAILED_LOGINS, NAME_LOCKOUT_SECONDS);
+        // A locked email is refused before any hashing is done; each email has its own bounded
+        // counter so guesses on other names cannot lock out unrelated accounts.
+        if key.as_deref().is_some_and(|key| limiter.blocked(key, now)) {
             return Err(LoginError::TooManyAttempts);
         }
 
@@ -253,13 +244,12 @@ impl Hub {
             .is_ok();
         let Some(user) = user.filter(|_| matches) else {
             if let Some(key) = &key {
-                accounts.limiter.count(key, now, NAME_LOCKOUT_SECONDS);
+                limiter.count(key, now);
             }
-            accounts.limiter.count("*", now, ALL_LOCKOUT_SECONDS);
             return Err(LoginError::BadCredentials);
         };
         if let Some(key) = &key {
-            accounts.limiter.clear(key);
+            limiter.clear(key);
         }
         if user.email_verified_at.is_none() {
             return Err(LoginError::NotVerified);
@@ -748,20 +738,109 @@ mod tests {
             hub.login(&huge, "whatever").err(),
             Some(LoginError::BadCredentials)
         );
-        assert_eq!(remembered(&hub), 1, "only the count for all names");
+        assert_eq!(remembered(&hub), 0, "oversized login names are not tracked");
 
         for name in ["a", "b", "c"] {
             assert!(hub.login(name, "whatever").is_err());
         }
-        assert_eq!(remembered(&hub), 4);
+        assert_eq!(remembered(&hub), 3);
 
         // Once their lockout time has passed, old failures are forgotten at the next one.
         *now.locked() += Duration::seconds(NAME_LOCKOUT_SECONDS);
         assert!(hub.login("d", "whatever").is_err());
         assert_eq!(
             remembered(&hub),
-            2,
-            "the new name and the count for all names"
+            1,
+            "expired names are swept, leaving only the new name"
+        );
+    }
+
+    #[test]
+    fn failed_logins_on_many_names_do_not_lock_other_accounts_or_overflow_memory() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        hub.create_user("ana@example.org", "correct horse battery")
+            .expect("ana");
+
+        let at = *now.locked();
+        for i in 0..=MAX_COUNTERS + 25 {
+            hub.accounts.limiter.count(
+                &format!("login:fake{i}@example.org"),
+                at,
+                NAME_LOCKOUT_SECONDS,
+            );
+        }
+        assert!(
+            remembered(&hub) <= MAX_COUNTERS + 64,
+            "failure counters stay bounded: MAX_COUNTERS plus the shared overflow buckets"
+        );
+        assert!(
+            hub.login("ana@example.org", "correct horse battery")
+                .is_ok(),
+            "guessing many other names must not lock out an unrelated account"
+        );
+    }
+
+    fn fill_counters(hub: &Hub, at: OffsetDateTime) {
+        for i in 0..MAX_COUNTERS {
+            hub.accounts
+                .limiter
+                .count(&format!("src-x:{i}"), at, NAME_LOCKOUT_SECONDS);
+        }
+    }
+
+    #[test]
+    fn a_name_the_full_map_does_not_hold_is_still_locked_after_too_many_failures() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.locked();
+        fill_counters(&hub, at);
+        for _ in 0..MAX_FAILED_LOGINS {
+            assert!(matches!(
+                hub.login("new@example.org", "wrong"),
+                Err(LoginError::BadCredentials)
+            ));
+        }
+        assert!(matches!(
+            hub.login("new@example.org", "wrong"),
+            Err(LoginError::TooManyAttempts)
+        ));
+    }
+
+    #[test]
+    fn a_name_locked_through_the_overflow_bucket_stays_locked_when_the_map_shrinks() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.locked();
+        fill_counters(&hub, at);
+        for _ in 0..MAX_FAILED_LOGINS {
+            let _ = hub.login("new@example.org", "wrong");
+        }
+        // The filler counters expire (a shorter window than the lockout), so the map is below the cap again.
+        hub.accounts
+            .limiter
+            .counts
+            .locked()
+            .retain(|key, _| !key.starts_with("src-x:"));
+        assert!(remembered(&hub) < MAX_COUNTERS);
+        assert!(matches!(
+            hub.login("new@example.org", "wrong"),
+            Err(LoginError::TooManyAttempts)
+        ));
+    }
+
+    #[test]
+    fn a_login_name_ending_in_a_star_is_counted_under_the_same_cap() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let hub = hub(Arc::clone(&now));
+        let at = *now.locked();
+        fill_counters(&hub, at);
+        for i in 0..200 {
+            let _ = hub.login(&format!("p{i}@example.org:*"), "wrong");
+        }
+        assert!(
+            remembered(&hub) <= MAX_COUNTERS + 64,
+            "names ending in :* grew the map past its cap"
         );
     }
 }

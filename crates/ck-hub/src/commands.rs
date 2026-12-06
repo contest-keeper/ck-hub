@@ -477,12 +477,8 @@ impl Hub {
         user: &str,
         now: OffsetDateTime,
     ) -> Result<(), CommandError> {
-        let key = format!("command:{user}");
-        if self.accounts.limiter.take(&key, now, MAX_PER_MINUTE, 60) {
-            Ok(())
-        } else {
-            Err(CommandError::RateLimited)
-        }
+        self.rate_limiter("command", MAX_PER_MINUTE, 60)
+            .check(user, now, CommandError::RateLimited)
     }
 }
 

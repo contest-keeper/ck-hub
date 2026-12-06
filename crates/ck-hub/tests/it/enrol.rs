@@ -359,8 +359,12 @@ async fn a_code_that_ran_out_or_never_existed_gets_the_same_answer() {
 }
 
 #[tokio::test]
-async fn a_flood_of_wrong_codes_is_slowed_down_for_everyone() {
+async fn a_flood_of_wrong_codes_slows_only_that_key_and_never_blocks_other_sticks() {
     let s = setup();
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let (_, minted) = mint(&s.app, &owner, &json!({ "lifetime_minutes": 5 })).await;
+    let valid_code = minted["code"].as_str().expect("code").to_owned();
+
     for i in 0..30 {
         assert_eq!(
             enrol_from(&s.app, "wrong", &format!("198.51.100.{i}"))
@@ -374,7 +378,20 @@ async fn a_flood_of_wrong_codes_is_slowed_down_for_everyone() {
         enrol_from(&s.app, "wrong", "198.51.100.99").await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
-    // A minute later it is open again.
+    // Distinct bogus codes across different sources also never lock out a legitimate stick.
+    for i in 0..40 {
+        assert_eq!(
+            enrol_from(&s.app, &format!("bogus-{i}"), &format!("198.51.101.{i}"))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        enrol_from(&s.app, &valid_code, "198.51.100.100").await.0,
+        StatusCode::OK
+    );
+    // A minute later the rate-limited key is open again.
     *s.now.lock().expect("clock") += Duration::seconds(61);
     assert_eq!(enrol(&s.app, "wrong").await.0, StatusCode::UNAUTHORIZED);
 }

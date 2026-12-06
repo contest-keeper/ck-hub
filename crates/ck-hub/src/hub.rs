@@ -253,6 +253,8 @@ pub struct Hub {
     pub(crate) secrets: Option<crate::secrets::SecretBox>,
     /// Per stick: how many events are stored, read from the store at the first event after a start.
     event_totals: Mutex<HashMap<StickId, u64>>,
+    /// Per stick: how many chunk uploads are currently in flight.
+    pub(crate) in_flight_chunks: Mutex<HashMap<StickId, usize>>,
     log: Option<Mutex<File>>,
     default_org: OnceLock<String>,
     pub(crate) download: Option<Download>,
@@ -319,6 +321,7 @@ impl Hub {
             accounts: Accounts::new(PasswordCost::default()),
             write: (0..WRITE_LOCKS).map(|_| Mutex::new(())).collect(),
             event_totals: Mutex::new(HashMap::new()),
+            in_flight_chunks: Mutex::new(HashMap::new()),
             log: log.map(Mutex::new),
             default_org: OnceLock::new(),
             download: None,
@@ -551,18 +554,20 @@ impl Hub {
         self.write[at].locked()
     }
 
+    /// Scoped per-key rate limiter backed by the Hub's bounded, sweeping limiter.
+    pub(crate) fn rate_limiter(
+        &self,
+        scope: &'static str,
+        max: u32,
+        window_seconds: i64,
+    ) -> crate::limiter::RateLimiter<'_> {
+        crate::limiter::RateLimiter::new(&self.accounts.limiter, scope, max, window_seconds)
+    }
+
     /// Counts a message of `id` in the current minute and refuses it past the limit.
     fn rate_limit(&self, id: &StickId) -> Result<(), Rejection> {
-        let key = format!("stick:{}", id.as_str());
-        if self
-            .accounts
-            .limiter
-            .take(&key, (self.clock)(), MAX_MESSAGES_PER_MINUTE, 60)
-        {
-            Ok(())
-        } else {
-            Err(Rejection::TooManyRequests)
-        }
+        self.rate_limiter("stick", MAX_MESSAGES_PER_MINUTE, 60)
+            .check(id.as_str(), (self.clock)(), Rejection::TooManyRequests)
     }
 
     /// Who sent this: the stick named in the header, if the registry knows it and its secret
