@@ -5,6 +5,7 @@
 //! The queue is trusted for one thing only: when a message arrived. Only the proxy's identity may
 //! send to it, and every message still needs the stick's signature.
 
+use crate::lock::Locked;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -225,13 +226,13 @@ impl Inbox {
 
     fn refused(&self, status: u16) -> String {
         if status == 401 {
-            *self.token.lock().expect("token lock") = None;
+            *self.token.locked() = None;
         }
         format!("the queue answered {status}")
     }
 
     pub(crate) fn token(&self) -> Result<String, String> {
-        let mut kept = self.token.lock().expect("token lock");
+        let mut kept = self.token.locked();
         if let Some((token, since)) = kept.as_ref()
             && since.elapsed() < TOKEN_LIFETIME
         {

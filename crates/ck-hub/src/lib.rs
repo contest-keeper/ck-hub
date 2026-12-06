@@ -25,6 +25,7 @@ mod ingress;
 mod invite;
 mod judge;
 mod letters;
+mod lock;
 mod mail;
 mod matcher;
 mod messages;

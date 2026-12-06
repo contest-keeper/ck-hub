@@ -1,5 +1,6 @@
 //! What the Hub knows about the sticks, and the rules for accepting a heartbeat.
 
+use crate::lock::Locked;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -565,13 +566,13 @@ impl Hub {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(id.as_str());
         let at = usize::try_from(hash % self.write.len() as u64).unwrap_or(0);
-        self.write[at].lock().expect("write lock")
+        self.write[at].locked()
     }
 
     /// Counts a message of `id` in the current minute and refuses it past the limit.
     fn rate_limit(&self, id: &StickId) -> Result<(), Rejection> {
         let now = (self.clock)();
-        let mut rates = self.rates.lock().expect("rates lock");
+        let mut rates = self.rates.locked();
         let (since, count) = rates.entry(id.clone()).or_insert((now, 0));
         if (now - *since).whole_seconds() >= 60 {
             (*since, *count) = (now, 0);
@@ -649,7 +650,7 @@ impl Hub {
             return Ok(None);
         }
         let from_file = {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             registry
                 .find(id)
@@ -678,7 +679,7 @@ impl Hub {
         id: &StickId,
     ) -> Result<Option<Stick>, StoreError> {
         let file = {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             registry.find(id).cloned()
         };
@@ -937,13 +938,13 @@ impl Hub {
             Ok(stored) => stored,
             Err(error) => {
                 // The write may have gone through before the error: count again from the store.
-                self.event_totals.lock().expect("totals lock").remove(&id);
+                self.event_totals.locked().remove(&id);
                 return Err(error.into());
             }
         };
         // A copy the database dropped (another process won the race) changes nothing.
         if stored {
-            if let Some(total) = self.event_totals.lock().expect("totals lock").get_mut(&id) {
+            if let Some(total) = self.event_totals.locked().get_mut(&id) {
                 *total += 1;
             }
             self.follow_event(&organization, &follow);
@@ -956,14 +957,11 @@ impl Hub {
 
     /// How many events the stick has stored. The caller holds the stick's write lock.
     fn stored_events(&self, organization: &str, id: &StickId) -> Result<u64, StoreError> {
-        if let Some(total) = self.event_totals.lock().expect("totals lock").get(id) {
+        if let Some(total) = self.event_totals.locked().get(id) {
             return Ok(*total);
         }
         let total = self.store.event_count(organization, id)?;
-        self.event_totals
-            .lock()
-            .expect("totals lock")
-            .insert(id.clone(), total);
+        self.event_totals.locked().insert(id.clone(), total);
         Ok(total)
     }
 
@@ -1237,7 +1235,7 @@ impl Hub {
     pub(crate) fn stick_entries(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
         // The registry file's sticks belong to the default organization.
         let mut entries: Vec<Stick> = if organization == self.default_org_id()? {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             registry.all().cloned().collect()
         } else {

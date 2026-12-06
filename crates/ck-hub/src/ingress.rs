@@ -3,6 +3,7 @@
 //! accepted; the Hub takes it from there later. It also serves the status page, which therefore
 //! stays up when the Hub does not.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -129,7 +130,7 @@ impl Ingress {
     }
 
     fn may_queue(&self, address: &str) -> bool {
-        let mut queued = self.queued.lock().expect("queued lock");
+        let mut queued = self.queued.locked();
         let now = Instant::now();
         queued.retain(|_, (since, _)| now.duration_since(*since) < Duration::from_secs(60));
         let (_, count) = queued.entry(address.to_owned()).or_insert((now, 0));
