@@ -447,12 +447,23 @@ fn store_judge_submissions(
             submitted_us: micros(submission.submitted_at),
             received_us: micros(received_at),
         };
-        if create(&id, &doc)? {
-            added += 1;
-            *revisions
-                .locked()
-                .entry(organization.to_owned())
-                .or_insert(0) += 1;
+        match create(&id, &doc) {
+            Ok(true) => {
+                added += 1;
+                *revisions
+                    .locked()
+                    .entry(organization.to_owned())
+                    .or_insert(0) += 1;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                // An error after transmission may still have committed the document.
+                *revisions
+                    .locked()
+                    .entry(organization.to_owned())
+                    .or_insert(0) += 1;
+                return Err(error);
+            }
         }
     }
     Ok(added)
@@ -481,7 +492,7 @@ mod tests {
         let kept = HashSet::new();
         let subs = [sample_submission(1), sample_submission(2)];
 
-        // First submission persists, second fails -> revision still advances.
+        // First submission persists (+1) and second fails with ambiguous commit state (+1).
         let mut calls = 0usize;
         let err = store_judge_submissions(
             &revisions,
@@ -501,7 +512,7 @@ mod tests {
         )
         .expect_err("second create fails");
         assert!(err.to_string().contains("transient"));
-        assert_eq!(revisions.locked().get("org-a").copied(), Some(1));
+        assert_eq!(revisions.locked().get("org-a").copied(), Some(2));
 
         // Duplicate-only retry leaves revision unchanged.
         let added = store_judge_submissions(
@@ -515,6 +526,6 @@ mod tests {
         )
         .expect("duplicate retry");
         assert_eq!(added, 0);
-        assert_eq!(revisions.locked().get("org-a").copied(), Some(1));
+        assert_eq!(revisions.locked().get("org-a").copied(), Some(2));
     }
 }
