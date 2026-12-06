@@ -851,6 +851,10 @@ async fn send_kind(
 #[tokio::test]
 async fn submissions_are_compared_with_the_judge_and_the_unreported_one_is_a_suspect() {
     let setup = setup_with(Some(Arc::new(FakeJudge)));
+    *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
+        .parse::<ck_protocol::Timestamp>()
+        .expect("time")
+        .as_offset_date_time();
     // The chain is not checked here: only that the events are read.
     let login = serde_json::json!({"platform": "codeforces", "username": "ana"});
     let submit = serde_json::json!({"platform": "codeforces", "username": "ana",
@@ -920,6 +924,10 @@ impl Judge for DownJudge {
 async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_blank_the_stick_page()
 {
     let setup = setup_with(Some(Arc::new(DownJudge)));
+    *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
+        .parse::<ck_protocol::Timestamp>()
+        .expect("time")
+        .as_offset_date_time();
     let organization = setup
         .store
         .organization_by_slug("default")
@@ -1006,6 +1014,10 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
 async fn the_stick_list_marks_a_stick_whose_account_submitted_from_elsewhere() {
     // The list counts only where the details page compares too: with a live judge.
     let setup = setup_with(Some(Arc::new(DownJudge)));
+    *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
+        .parse::<ck_protocol::Timestamp>()
+        .expect("time")
+        .as_offset_date_time();
     let organization = setup
         .store
         .organization_by_slug("default")
@@ -1061,6 +1073,10 @@ async fn the_stick_list_marks_a_stick_whose_account_submitted_from_elsewhere() {
 #[tokio::test]
 async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from_codeforces() {
     let setup = setup();
+    *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
+        .parse::<ck_protocol::Timestamp>()
+        .expect("time")
+        .as_offset_date_time();
     let organization = setup
         .store
         .organization_by_slug("default")

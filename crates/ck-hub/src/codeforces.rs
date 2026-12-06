@@ -310,8 +310,8 @@ impl Client {
 
 /// How many submissions one call to the judge returns. A full answer may have left older ones out.
 pub(crate) const STATUS_PAGE: u64 = 100;
-/// How many of a person's newest submissions, in any contest or none, are read: the last ten.
-pub(crate) const HISTORY_ROWS: u64 = 10;
+/// How many of a person's newest submissions, in any contest or none, are read: the last fifty.
+pub(crate) const HISTORY_ROWS: u64 = 50;
 
 /// Where the submissions of a person in a contest come from. The Codeforces client is the real one;
 /// tests use a fake.

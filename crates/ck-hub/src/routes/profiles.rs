@@ -82,15 +82,19 @@ pub(super) async fn read_profile(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    match with_profiles(hub, &headers, move |hub, org| hub.profile(org, &id)).await {
-        Ok(Some(p)) => Json(json!({
-            "id": p.id,
-            "name": p.name,
-            "settings": p.settings,
-            "wallpaper": p.wallpaper_name.map(|name| json!({ "name": name })),
-            "updated_at": rfc3339(p.updated_at),
-        }))
-        .into_response(),
+    // Guard: profile_view strips both plaintext wifi.password and sealed password_enc.
+    match with_profiles(hub, &headers, move |hub, org| hub.profile_view(org, &id)).await {
+        Ok(Some(p)) => (
+            [(CACHE_CONTROL, "private, no-store")],
+            Json(json!({
+                "id": p.id,
+                "name": p.name,
+                "settings": p.settings,
+                "wallpaper": p.wallpaper_name.map(|name| json!({ "name": name })),
+                "updated_at": rfc3339(p.updated_at),
+            })),
+        )
+            .into_response(),
         Ok(None) => no_such_profile(),
         Err(response) => *response,
     }

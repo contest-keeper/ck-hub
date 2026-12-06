@@ -25,6 +25,8 @@ const WEBP_ANIMATED: &[u8] =
 
 struct Setup {
     app: Router,
+    hub: Arc<Hub>,
+    org_one: String,
     ana: String,
     bob: String,
     vera: String,
@@ -52,18 +54,23 @@ async fn setup_with(key: Option<&str>) -> Setup {
         hub.create_user(&format!("{who}@example.org"), PASSWORD)
             .expect("user");
     }
-    hub.create_organization("one", "One", "ana@example.org")
-        .expect("one");
+    let org_one = hub
+        .create_organization("one", "One", "ana@example.org")
+        .expect("one")
+        .id;
     hub.create_organization("two", "Two", "bob@example.org")
         .expect("two");
     hub.add_member("one", "vera@example.org", Role::Viewer)
         .expect("vera");
-    let app = router(Arc::new(hub));
+    let hub = Arc::new(hub);
+    let app = router(Arc::clone(&hub));
     Setup {
         ana: cookie_for(&app, "ana").await,
         bob: cookie_for(&app, "bob").await,
         vera: cookie_for(&app, "vera").await,
         app,
+        hub,
+        org_one,
     }
 }
 
@@ -468,11 +475,24 @@ fn wifi_profile(ssid: &str, password: Option<&str>) -> Value {
 
 async fn read_wifi(s: &Setup, cookie: &str) -> Value {
     let one = send(&s.app, "GET", "/api/v1/profiles/w", Some(cookie), None).await;
+    assert_eq!(one.cache_control.as_deref(), Some("private, no-store"));
+    assert!(!String::from_utf8_lossy(&one.bytes).contains("hunter2"));
     one.json()["settings"]["wifi"].clone()
 }
 
+fn stored_wifi_password(s: &Setup, id: &str) -> Option<String> {
+    s.hub
+        .profile(&s.org_one, id)
+        .expect("read")?
+        .settings
+        .get("wifi")?
+        .get("password")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 #[tokio::test]
-async fn the_wifi_password_is_kept_for_the_admins_forge_and_only_for_the_same_network() {
+async fn the_wifi_password_is_kept_encrypted_and_never_returned_over_http() {
     let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
     put(
         &s,
@@ -482,19 +502,31 @@ async fn the_wifi_password_is_kept_for_the_admins_forge_and_only_for_the_same_ne
     )
     .await;
     let wifi = read_wifi(&s, &s.ana).await;
-    assert_eq!(wifi["password"], "hunter2-hunter2");
-    assert!(wifi.get("password_enc").is_none());
-    // A save from a client that does not hold the password keeps it for the same network.
+    assert_eq!(wifi, json!({ "ssid": "venue" }));
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
+    // A save from a client that does not hold the password keeps it encrypted for the same network.
     put(&s, &s.ana, "w", wifi_profile("venue", None)).await;
-    assert_eq!(read_wifi(&s, &s.ana).await["password"], "hunter2-hunter2");
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
     // A client cannot plant an encrypted value.
     let mut forged = wifi_profile("venue", None);
     forged["settings"]["wifi"]["password_enc"] = json!("AAAA");
     put(&s, &s.ana, "w", forged).await;
-    assert_eq!(read_wifi(&s, &s.ana).await["password"], "hunter2-hunter2");
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
     // Another network never gets the old password.
     put(&s, &s.ana, "w", wifi_profile("elsewhere", None)).await;
-    assert!(read_wifi(&s, &s.ana).await.get("password").is_none());
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "elsewhere" }));
+    assert_eq!(stored_wifi_password(&s, "w"), None);
 }
 
 #[tokio::test]
@@ -651,11 +683,15 @@ async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wif
         StatusCode::NO_CONTENT
     );
 
-    // Forge's own read still gets the picture and the password the Hub kept.
-    let forge = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None)
-        .await
-        .json();
+    // Legacy Forge read still gets metadata and wallpaper name, never plaintext or sealed wifi password.
+    let forge_answer = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert!(!String::from_utf8_lossy(&forge_answer.bytes).contains("hunter2"));
+    assert_eq!(
+        forge_answer.cache_control.as_deref(),
+        Some("private, no-store")
+    );
+    let forge = forge_answer.json();
     assert_eq!(forge["name"], "RCPC");
     assert_eq!(forge["wallpaper"], json!({ "name": "wall.png" }));
-    assert_eq!(forge["settings"]["wifi"]["password"], "hunter2hunter2");
+    assert_eq!(forge["settings"]["wifi"], json!({ "ssid": "venue" }));
 }
