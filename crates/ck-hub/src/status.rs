@@ -4,6 +4,7 @@
 //! The history comes from real traffic and from looking at the page: an hour in which nothing was
 //! sent says so. Nothing probes on a timer, so the proxy and the Hub can sleep when idle.
 
+use crate::lock::Locked;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
@@ -82,7 +83,7 @@ impl Status {
     }
 
     pub(crate) fn count(&self, at: OffsetDateTime, outcome: Outcome) {
-        let (hours, changed) = &mut *self.hours.lock().expect("hours lock");
+        let (hours, changed) = &mut *self.hours.locked();
         let hour = hours.entry(hour_of(at)).or_default();
         let seen = match outcome {
             Outcome::Delivered => &mut hour.delivered,
@@ -101,10 +102,10 @@ impl Status {
     pub(crate) fn load(&self, identity: &Inbox) -> bool {
         let Some(url) = &self.url else { return true };
         let kept = read(url, identity);
-        let mut unread = self.unread.lock().expect("unread lock");
+        let mut unread = self.unread.locked();
         match kept {
             Ok(kept) => {
-                let (hours, _) = &mut *self.hours.lock().expect("hours lock");
+                let (hours, _) = &mut *self.hours.locked();
                 for (at, old) in kept {
                     let hour = hours.entry(at).or_default();
                     hour.delivered |= old.delivered;
@@ -123,11 +124,11 @@ impl Status {
 
     pub(crate) fn save(&self, identity: &Inbox) {
         let Some(url) = &self.url else { return };
-        if *self.unread.lock().expect("unread lock") && !self.load(identity) {
+        if *self.unread.locked() && !self.load(identity) {
             return;
         }
         let body = {
-            let (hours, changed) = &mut *self.hours.lock().expect("hours lock");
+            let (hours, changed) = &mut *self.hours.locked();
             if !std::mem::take(changed) {
                 return;
             }
@@ -135,13 +136,13 @@ impl Status {
         };
         if let Err(reason) = write(url, identity, &body) {
             tracing::error!("the status history cannot be kept: {reason}");
-            self.hours.lock().expect("hours lock").1 = true;
+            self.hours.locked().1 = true;
         }
     }
 
     /// The last [`SHOWN_HOURS`] hours up to `now`, oldest first.
     fn shown(&self, now: OffsetDateTime) -> Vec<(OffsetDateTime, &'static str)> {
-        let (hours, _) = &*self.hours.lock().expect("hours lock");
+        let (hours, _) = &*self.hours.locked();
         let last = hour_of(now);
         (last - SHOWN_HOURS + 1..=last)
             .map(|at| {

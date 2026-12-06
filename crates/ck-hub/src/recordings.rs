@@ -3,6 +3,7 @@
 //! far an upload got, so it can resume. The bytes are opaque: the Hub never reads, decodes or runs
 //! them. See `docs/superpowers/specs/2026-11-18-recordings-design.md`.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -406,23 +407,13 @@ impl MemoryBlobs {
     /// The bytes of a committed blob.
     #[must_use]
     pub fn get(&self, blob: &str) -> Option<Vec<u8>> {
-        self.committed
-            .lock()
-            .expect("blobs lock")
-            .get(blob)
-            .cloned()
+        self.committed.locked().get(blob).cloned()
     }
 
     /// The names of all committed blobs, sorted.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .committed
-            .lock()
-            .expect("blobs lock")
-            .keys()
-            .cloned()
-            .collect();
+        let mut names: Vec<String> = self.committed.locked().keys().cloned().collect();
         names.sort();
         names
     }
@@ -431,8 +422,7 @@ impl MemoryBlobs {
 impl Blobs for MemoryBlobs {
     fn put_block(&self, blob: &str, block_id: &str, bytes: &[u8]) -> Result<(), BlobError> {
         self.staged
-            .lock()
-            .expect("blobs lock")
+            .locked()
             .insert((blob.to_owned(), block_id.to_owned()), bytes.to_vec());
         Ok(())
     }
@@ -443,7 +433,7 @@ impl Blobs for MemoryBlobs {
         block_ids: &[String],
         _content_type: &str,
     ) -> Result<(), BlobError> {
-        let mut staged = self.staged.lock().expect("blobs lock");
+        let mut staged = self.staged.locked();
         let mut whole = Vec::new();
         for id in block_ids {
             let part = staged
@@ -452,19 +442,13 @@ impl Blobs for MemoryBlobs {
             whole.extend_from_slice(part);
         }
         staged.retain(|(name, _), _| name != blob);
-        self.committed
-            .lock()
-            .expect("blobs lock")
-            .insert(blob.to_owned(), whole);
+        self.committed.locked().insert(blob.to_owned(), whole);
         Ok(())
     }
 
     fn delete(&self, blob: &str) -> Result<(), BlobError> {
-        self.staged
-            .lock()
-            .expect("blobs lock")
-            .retain(|(name, _), _| name != blob);
-        self.committed.lock().expect("blobs lock").remove(blob);
+        self.staged.locked().retain(|(name, _), _| name != blob);
+        self.committed.locked().remove(blob);
         Ok(())
     }
 
@@ -533,7 +517,7 @@ impl Hub {
     /// A chunk counts against the stick's own minute, not the one heartbeats and events share.
     fn chunk_rate_limit(&self, id: &StickId) -> Result<(), RecordingError> {
         let now = (self.clock)();
-        let mut rates = self.chunk_rates.lock().expect("chunk rates lock");
+        let mut rates = self.chunk_rates.locked();
         let (since, count) = rates.entry(id.clone()).or_insert((now, 0));
         if (now - *since).whole_seconds() >= 60 {
             (*since, *count) = (now, 0);

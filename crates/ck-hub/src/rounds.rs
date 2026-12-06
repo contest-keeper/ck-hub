@@ -1,6 +1,7 @@
 //! The judge watchers of the contests' rounds: one thread per round, started when a contest lists
 //! it and stopped when no contest does.
 
+use crate::lock::Locked;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,7 +51,7 @@ impl Watchers {
     /// # Panics
     /// If the thread cannot be made.
     pub fn follow(&self, organization: &str, judge: JudgeKind, round: u64, pinned: bool) {
-        let mut running = self.running.lock().expect("watchers lock");
+        let mut running = self.running.locked();
         let key = (organization.to_owned(), judge, round);
         if let Some(existing) = running.get_mut(&key) {
             existing.pinned |= pinned;
@@ -84,7 +85,7 @@ impl Watchers {
     /// # Errors
     /// The store failing.
     pub fn sync(&self, organization: &str) -> Result<(), StoreError> {
-        let _one_at_a_time = self.sync_lock.lock().expect("sync lock");
+        let _one_at_a_time = self.sync_lock.locked();
         let wanted: HashSet<(JudgeKind, u64)> = self
             .store
             .contests(organization)?
@@ -95,8 +96,7 @@ impl Watchers {
             self.follow(organization, *judge, *round, false);
         }
         self.running
-            .lock()
-            .expect("watchers lock")
+            .locked()
             .retain(|(owner, judge, round), running| {
                 let keep =
                     owner != organization || running.pinned || wanted.contains(&(*judge, *round));
@@ -121,11 +121,9 @@ impl Watchers {
 
     #[cfg(test)]
     fn is_following(&self, organization: &str, judge: JudgeKind, round: u64) -> bool {
-        self.running.lock().expect("watchers lock").contains_key(&(
-            organization.to_owned(),
-            judge,
-            round,
-        ))
+        self.running
+            .locked()
+            .contains_key(&(organization.to_owned(), judge, round))
     }
 }
 

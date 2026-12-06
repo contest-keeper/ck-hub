@@ -8,6 +8,7 @@
 //! The older added list goes on top of the stick's own list: a stick gets the contest's and its own
 //! together, with `set_allowed_sites`. It is what sticks without a firewall report can take.
 
+use crate::lock::Locked;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -145,7 +146,7 @@ impl Hub {
         }
         // shortcut: one lock in this process keeps two changes from passing the limit together;
         // move the check into the store if the Hub ever runs as more than one replica.
-        let _one_at_a_time = self.site_changes.lock().expect("sites lock");
+        let _one_at_a_time = self.site_changes.locked();
         let sticks = self.stick_entries(organization)?;
         if scope.is_firewall() {
             return Err(SiteChangeError::BadRequest(
@@ -235,7 +236,7 @@ impl Hub {
             validate_allowed_sites(kept)
                 .map_err(|error| SiteChangeError::BadRequest(error.to_string()))?;
         }
-        let _one_at_a_time = self.site_changes.lock().expect("sites lock");
+        let _one_at_a_time = self.site_changes.locked();
         let sticks = self.stick_entries(organization)?;
         let (target, stick) = self.site_target(organization, &sticks, scope)?;
         let old = self.store.site_list(organization, &whole)?;

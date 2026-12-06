@@ -5,6 +5,7 @@
 //! and only for a minute. The forge trades the code for a session of its own, so the long-lived
 //! session never passes through the browser's address bar or history.
 
+use crate::lock::Locked;
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::{AccessError, Account, SESSION_LIFETIME_HOURS, token_hash, unavailable};
@@ -119,7 +120,7 @@ impl Hub {
         })?;
         let now = (self.clock)();
         let code = ck_crypto::generate_stick_token().expose().to_owned();
-        let mut open = self.accounts.forge_codes.lock().expect("codes lock");
+        let mut open = self.accounts.forge_codes.locked();
         // One open code per account: a code is a cheap way to fill the shared cap, and a signed-in
         // account that asks again only needs the newest one.
         open.retain(|_, (owner, ends)| now < *ends && *owner != account.id);
@@ -141,12 +142,7 @@ impl Hub {
     /// Trades a code for a session. The code is used up whether or not it was still good.
     pub fn forge_session(&self, code: &str) -> Result<(String, Account), TokenError> {
         let now = (self.clock)();
-        let found = self
-            .accounts
-            .forge_codes
-            .lock()
-            .expect("codes lock")
-            .remove(&token_hash(code));
+        let found = self.accounts.forge_codes.locked().remove(&token_hash(code));
         let (user_id, ends) = found.ok_or(TokenError::Invalid)?;
         if ends <= now {
             return Err(TokenError::Invalid);
@@ -191,7 +187,7 @@ impl Hub {
             return Err(PairingError::TooManyAttempts);
         }
         let secret = ck_crypto::generate_stick_token().expose().to_owned();
-        let mut open = self.accounts.forge_pairings.lock().expect("pairings lock");
+        let mut open = self.accounts.forge_pairings.locked();
         open.retain(|_, p| now < p.ends);
         if open.len() >= MAX_OPEN_PAIRINGS {
             return Err(PairingError::Unavailable);
@@ -226,7 +222,7 @@ impl Hub {
         let key = format!("pair-try:{}", account.id);
         // The pairings lock is taken before the limit is checked and kept until a wrong code is
         // counted, so parallel answers cannot all pass the check before any of them counts.
-        let mut open = self.accounts.forge_pairings.lock().expect("pairings lock");
+        let mut open = self.accounts.forge_pairings.locked();
         if !self
             .accounts
             .under_limit(&key, now, MAX_WRONG_CODES, WRONG_CODE_WINDOW_SECONDS)
@@ -257,7 +253,7 @@ impl Hub {
         let now = (self.clock)();
         let hash = token_hash(secret);
         let user_id = {
-            let mut open = self.accounts.forge_pairings.lock().expect("pairings lock");
+            let mut open = self.accounts.forge_pairings.locked();
             open.retain(|_, p| now < p.ends);
             let Some((code, pairing)) = open.iter().find(|(_, p)| p.secret_hash == hash) else {
                 return Err(PairingError::Ended);

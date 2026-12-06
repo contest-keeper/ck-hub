@@ -8,6 +8,7 @@ use super::{
     SeenHeartbeat, SiteScope, Stick, StickHardware, StickId, Store, StoreError, StoredCommand,
     StoredEvent, SubmitEvent, Token, TokenPurpose, User, Wallpaper, settled, submit_event,
 };
+use crate::lock::Locked;
 
 /// A profile and when it was last saved.
 type KeptProfile = (NewProfile, OffsetDateTime);
@@ -116,7 +117,7 @@ impl MemoryStore {
         token: &Token,
         recoverable: bool,
     ) -> Redemption {
-        let mut codes = self.enrolment_codes.lock().expect("codes lock");
+        let mut codes = self.enrolment_codes.locked();
         let Some(kept) = codes.get_mut(code_hash) else {
             return Redemption::Invalid;
         };
@@ -127,8 +128,7 @@ impl MemoryStore {
             if recovering
                 && self
                     .sticks
-                    .lock()
-                    .expect("sticks lock")
+                    .locked()
                     .get(stick)
                     .is_some_and(|(owner, stored)| {
                         owner == &kept.organization
@@ -146,7 +146,7 @@ impl MemoryStore {
         if kept.code.expires_at <= now {
             return Redemption::Invalid;
         }
-        let mut sticks = self.sticks.lock().expect("sticks lock");
+        let mut sticks = self.sticks.locked();
         if let Some(expected) = &kept.code.stick_id {
             // A pre-registered stick may only activate its own empty secret via `/enrol/claim`.
             if !recoverable || stick != expected {
@@ -187,7 +187,7 @@ impl MemoryStore {
         kept.claimed_stick_id = recoverable.then(|| stick.clone());
         if let Some(hardware) = &kept.code.hardware {
             // The write counts now, when the stick that was written trades its code.
-            let mut rows = self.hardware.lock().expect("hardware lock");
+            let mut rows = self.hardware.locked();
             count_hardware_write(&mut rows, &kept.organization, hardware, Some(stick), now);
         }
         Redemption::Done(kept.enrolled())
@@ -203,12 +203,7 @@ impl Store for MemoryStore {
         at: OffsetDateTime,
     ) -> Result<(), StoreError> {
         let key = (organization.to_owned(), stick.clone(), boot.to_owned());
-        if let Some((first, last)) = self
-            .boot_times
-            .lock()
-            .expect("boot times lock")
-            .get_mut(&key)
-        {
+        if let Some((first, last)) = self.boot_times.locked().get_mut(&key) {
             *first = (*first).min(at);
             *last = (*last).max(at);
         }
@@ -221,7 +216,7 @@ impl Store for MemoryStore {
         heartbeat: Heartbeat,
         received_at: OffsetDateTime,
     ) -> Result<Option<u64>, StoreError> {
-        let mut boots = self.boot_seqs.lock().expect("boots lock");
+        let mut boots = self.boot_seqs.locked();
         let boot = (
             organization.to_owned(),
             heartbeat.stick_id.clone(),
@@ -234,8 +229,7 @@ impl Store for MemoryStore {
         }
         boots.insert(boot.clone(), heartbeat.seq);
         self.boot_times
-            .lock()
-            .expect("boot times lock")
+            .locked()
             .entry(boot)
             // Queued heartbeats do not come in the order of their times.
             .and_modify(|(first, last)| {
@@ -244,7 +238,7 @@ impl Store for MemoryStore {
             })
             .or_insert((received_at, received_at));
         let key = (organization.to_owned(), heartbeat.stick_id.clone());
-        let mut heartbeats = self.heartbeats.lock().expect("heartbeats lock");
+        let mut heartbeats = self.heartbeats.locked();
         let count = heartbeats.get(&key).map_or(0, |seen| seen.count) + 1;
         match heartbeats.get_mut(&key) {
             // A queued heartbeat of an earlier boot is counted but does not replace a later one.
@@ -270,8 +264,7 @@ impl Store for MemoryStore {
     ) -> Result<Option<SeenHeartbeat>, StoreError> {
         Ok(self
             .heartbeats
-            .lock()
-            .expect("heartbeats lock")
+            .locked()
             .get(&(organization.to_owned(), stick.clone()))
             .cloned())
     }
@@ -284,8 +277,7 @@ impl Store for MemoryStore {
     ) -> Result<Vec<BootSpan>, StoreError> {
         Ok(self
             .boot_times
-            .lock()
-            .expect("boot times lock")
+            .locked()
             .iter()
             .filter(|((org, id, _), (_, last))| {
                 org == organization && id == stick && *last >= heard_since
@@ -306,8 +298,7 @@ impl Store for MemoryStore {
     ) -> Result<Option<u64>, StoreError> {
         Ok(self
             .boot_seqs
-            .lock()
-            .expect("boots lock")
+            .locked()
             .get(&(organization.to_owned(), stick.clone(), boot.to_owned()))
             .copied())
     }
@@ -320,8 +311,7 @@ impl Store for MemoryStore {
     ) -> Result<Option<StoredEvent>, StoreError> {
         Ok(self
             .events
-            .lock()
-            .expect("events lock")
+            .locked()
             .get(&(organization.to_owned(), stick.clone()))
             .and_then(|all| {
                 all.iter()
@@ -338,14 +328,14 @@ impl Store for MemoryStore {
         received_at: OffsetDateTime,
         integrity: Option<String>,
     ) -> Result<bool, StoreError> {
-        let mut events = self.events.lock().expect("events lock");
+        let mut events = self.events.locked();
         let key = (
             organization.to_owned(),
             event.stick_id.clone(),
             event.boot_id.clone(),
             event.seq,
         );
-        if !self.event_keys.lock().expect("event keys lock").insert(key) {
+        if !self.event_keys.locked().insert(key) {
             return Ok(false);
         }
         let kept = events
@@ -365,7 +355,7 @@ impl Store for MemoryStore {
     }
 
     fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError> {
-        let events = self.events.lock().expect("events lock");
+        let events = self.events.locked();
         Ok(events
             .get(&(organization.to_owned(), stick.clone()))
             .map_or(0, |kept| kept.len() as u64))
@@ -374,8 +364,7 @@ impl Store for MemoryStore {
     fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError> {
         Ok(self
             .events
-            .lock()
-            .expect("events lock")
+            .locked()
             .get(&(organization.to_owned(), stick.clone()))
             .cloned()
             .unwrap_or_default())
@@ -388,7 +377,7 @@ impl Store for MemoryStore {
         submissions: &[JudgeSubmission],
         _received_at: OffsetDateTime,
     ) -> Result<usize, StoreError> {
-        let mut kept = self.judge_submissions.lock().expect("judge lock");
+        let mut kept = self.judge_submissions.locked();
         let mut added = 0;
         for submission in submissions {
             let known = kept.iter().any(|(org, kind, old)| {
@@ -417,7 +406,7 @@ impl Store for MemoryStore {
         judge: &str,
         contest_id: u64,
     ) -> Result<Vec<JudgeSubmission>, StoreError> {
-        let kept = self.judge_submissions.lock().expect("judge lock");
+        let kept = self.judge_submissions.locked();
         let mut found: Vec<JudgeSubmission> = kept
             .iter()
             .filter(|(org, kind, s)| {
@@ -430,7 +419,7 @@ impl Store for MemoryStore {
     }
 
     fn submission_events(&self, organization: &str) -> Result<Vec<SubmitEvent>, StoreError> {
-        let events = self.events.lock().expect("events lock");
+        let events = self.events.locked();
         let mut all: Vec<&StoredEvent> = events
             .iter()
             .filter(|((org, _), _)| org == organization)
@@ -441,7 +430,7 @@ impl Store for MemoryStore {
     }
 
     fn create_user(&self, user: NewUser) -> Result<Option<User>, StoreError> {
-        let mut users = self.users.lock().expect("users lock");
+        let mut users = self.users.locked();
         if users
             .iter()
             .any(|known| known.email.eq_ignore_ascii_case(&user.email))
@@ -462,7 +451,7 @@ impl Store for MemoryStore {
     }
 
     fn user_by_email(&self, email: &str) -> Result<Option<User>, StoreError> {
-        let users = self.users.lock().expect("users lock");
+        let users = self.users.locked();
         Ok(users
             .iter()
             .find(|user| user.email.eq_ignore_ascii_case(email))
@@ -470,7 +459,7 @@ impl Store for MemoryStore {
     }
 
     fn user(&self, id: &str) -> Result<Option<User>, StoreError> {
-        let users = self.users.lock().expect("users lock");
+        let users = self.users.locked();
         Ok(users.iter().find(|user| user.id == id).cloned())
     }
 
@@ -479,7 +468,7 @@ impl Store for MemoryStore {
         slug: &str,
         name: &str,
     ) -> Result<Option<Organization>, StoreError> {
-        let mut organizations = self.organizations.lock().expect("organizations lock");
+        let mut organizations = self.organizations.locked();
         if organizations.iter().any(|known| known.slug == slug) {
             return Ok(None);
         }
@@ -506,7 +495,7 @@ impl Store for MemoryStore {
     }
 
     fn organization_by_slug(&self, slug: &str) -> Result<Option<Organization>, StoreError> {
-        let organizations = self.organizations.lock().expect("organizations lock");
+        let organizations = self.organizations.locked();
         Ok(organizations.iter().find(|o| o.slug == slug).cloned())
     }
 
@@ -516,7 +505,7 @@ impl Store for MemoryStore {
         user_id: &str,
         role: Role,
     ) -> Result<bool, StoreError> {
-        let mut members = self.members.lock().expect("members lock");
+        let mut members = self.members.locked();
         if members
             .iter()
             .any(|(org, user, _)| org == organization_id && user == user_id)
@@ -528,7 +517,7 @@ impl Store for MemoryStore {
     }
 
     fn membership(&self, organization_id: &str, user_id: &str) -> Result<Option<Role>, StoreError> {
-        let members = self.members.lock().expect("members lock");
+        let members = self.members.locked();
         Ok(members
             .iter()
             .find(|(org, user, _)| org == organization_id && user == user_id)
@@ -536,8 +525,8 @@ impl Store for MemoryStore {
     }
 
     fn memberships(&self, user_id: &str) -> Result<Vec<Membership>, StoreError> {
-        let members = self.members.lock().expect("members lock");
-        let organizations = self.organizations.lock().expect("organizations lock");
+        let members = self.members.locked();
+        let organizations = self.organizations.locked();
         let mut found: Vec<Membership> = members
             .iter()
             .filter(|(_, user, _)| user == user_id)
@@ -562,39 +551,27 @@ impl Store for MemoryStore {
         expires_at: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.sessions
-            .lock()
-            .expect("sessions lock")
+            .locked()
             .insert(token_hash.to_owned(), (user_id.to_owned(), expires_at));
         Ok(())
     }
 
     fn session(&self, token_hash: &str) -> Result<Option<(String, OffsetDateTime)>, StoreError> {
-        Ok(self
-            .sessions
-            .lock()
-            .expect("sessions lock")
-            .get(token_hash)
-            .cloned())
+        Ok(self.sessions.locked().get(token_hash).cloned())
     }
 
     fn delete_session(&self, token_hash: &str) -> Result<(), StoreError> {
-        self.sessions
-            .lock()
-            .expect("sessions lock")
-            .remove(token_hash);
+        self.sessions.locked().remove(token_hash);
         Ok(())
     }
 
     fn delete_expired_sessions(&self, now: OffsetDateTime) -> Result<(), StoreError> {
-        self.sessions
-            .lock()
-            .expect("sessions lock")
-            .retain(|_, (_, ends)| *ends > now);
+        self.sessions.locked().retain(|_, (_, ends)| *ends > now);
         Ok(())
     }
 
     fn mark_email_verified(&self, user_id: &str, at: OffsetDateTime) -> Result<(), StoreError> {
-        let mut users = self.users.lock().expect("users lock");
+        let mut users = self.users.locked();
         if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
             user.email_verified_at.get_or_insert(at);
         }
@@ -602,7 +579,7 @@ impl Store for MemoryStore {
     }
 
     fn set_password_hash(&self, user_id: &str, password_hash: &str) -> Result<(), StoreError> {
-        let mut users = self.users.lock().expect("users lock");
+        let mut users = self.users.locked();
         if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
             password_hash.clone_into(&mut user.password_hash);
         }
@@ -611,8 +588,7 @@ impl Store for MemoryStore {
 
     fn delete_sessions_of(&self, user_id: &str) -> Result<(), StoreError> {
         self.sessions
-            .lock()
-            .expect("sessions lock")
+            .locked()
             .retain(|_, (owner, _)| owner != user_id);
         Ok(())
     }
@@ -624,7 +600,7 @@ impl Store for MemoryStore {
         purpose: TokenPurpose,
         expires_at: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        let mut tokens = self.email_tokens.lock().expect("tokens lock");
+        let mut tokens = self.email_tokens.locked();
         tokens.retain(|(_, owner, kind, _)| !(owner == user_id && *kind == purpose));
         tokens.push((
             token_hash.to_owned(),
@@ -641,7 +617,7 @@ impl Store for MemoryStore {
         purpose: TokenPurpose,
         now: OffsetDateTime,
     ) -> Result<Option<String>, StoreError> {
-        let mut tokens = self.email_tokens.lock().expect("tokens lock");
+        let mut tokens = self.email_tokens.locked();
         // A token of another purpose is left alone, as in the other stores.
         let Some(at) = tokens
             .iter()
@@ -655,14 +631,13 @@ impl Store for MemoryStore {
 
     fn delete_expired_email_tokens(&self, now: OffsetDateTime) -> Result<(), StoreError> {
         self.email_tokens
-            .lock()
-            .expect("tokens lock")
+            .locked()
             .retain(|(_, _, _, ends)| *ends > now);
         Ok(())
     }
 
     fn delete_unverified_users_before(&self, before: OffsetDateTime) -> Result<(), StoreError> {
-        let mut users = self.users.lock().expect("users lock");
+        let mut users = self.users.locked();
         let gone: Vec<String> = users
             .iter()
             .filter(|user| user.email_verified_at.is_none() && user.created_at < before)
@@ -670,12 +645,10 @@ impl Store for MemoryStore {
             .collect();
         users.retain(|user| !gone.contains(&user.id));
         self.email_tokens
-            .lock()
-            .expect("tokens lock")
+            .locked()
             .retain(|(_, owner, _, _)| !gone.contains(owner));
         self.sessions
-            .lock()
-            .expect("sessions lock")
+            .locked()
             .retain(|_, (owner, _)| !gone.contains(owner));
         Ok(())
     }
@@ -689,7 +662,7 @@ impl Store for MemoryStore {
         invited_by: Option<&str>,
         expires_at: OffsetDateTime,
     ) -> Result<Invitation, StoreError> {
-        let mut invitations = self.invitations.lock().expect("invitations lock");
+        let mut invitations = self.invitations.locked();
         invitations.retain(|(open, _)| {
             !(open.organization_id == organization_id && open.email.eq_ignore_ascii_case(email))
         });
@@ -706,7 +679,7 @@ impl Store for MemoryStore {
     }
 
     fn invitation_for_token(&self, token_hash: &str) -> Result<Option<Invitation>, StoreError> {
-        let invitations = self.invitations.lock().expect("invitations lock");
+        let invitations = self.invitations.locked();
         Ok(invitations
             .iter()
             .find(|(_, hash)| hash == token_hash)
@@ -718,7 +691,7 @@ impl Store for MemoryStore {
         token_hash: &str,
         now: OffsetDateTime,
     ) -> Result<Option<Invitation>, StoreError> {
-        let mut invitations = self.invitations.lock().expect("invitations lock");
+        let mut invitations = self.invitations.locked();
         let Some(at) = invitations.iter().position(|(_, hash)| hash == token_hash) else {
             return Ok(None);
         };
@@ -727,7 +700,7 @@ impl Store for MemoryStore {
     }
 
     fn invitations_of(&self, organization_id: &str) -> Result<Vec<Invitation>, StoreError> {
-        let invitations = self.invitations.lock().expect("invitations lock");
+        let invitations = self.invitations.locked();
         let mut open: Vec<Invitation> = invitations
             .iter()
             .filter(|(invitation, _)| invitation.organization_id == organization_id)
@@ -738,7 +711,7 @@ impl Store for MemoryStore {
     }
 
     fn delete_invitation(&self, organization_id: &str, id: &str) -> Result<bool, StoreError> {
-        let mut invitations = self.invitations.lock().expect("invitations lock");
+        let mut invitations = self.invitations.locked();
         let before = invitations.len();
         invitations.retain(|(invitation, _)| {
             !(invitation.organization_id == organization_id && invitation.id == id)
@@ -748,15 +721,14 @@ impl Store for MemoryStore {
 
     fn delete_expired_invitations(&self, now: OffsetDateTime) -> Result<(), StoreError> {
         self.invitations
-            .lock()
-            .expect("invitations lock")
+            .locked()
             .retain(|(invitation, _)| invitation.expires_at > now);
         Ok(())
     }
 
     fn members_of(&self, organization_id: &str) -> Result<Vec<Member>, StoreError> {
-        let users = self.users.lock().expect("users lock");
-        let members = self.members.lock().expect("members lock");
+        let users = self.users.locked();
+        let members = self.members.locked();
         let mut found: Vec<Member> = members
             .iter()
             .filter(|(org, _, _)| org == organization_id)
@@ -776,7 +748,7 @@ impl Store for MemoryStore {
     }
 
     fn remove_member(&self, organization_id: &str, user_id: &str) -> Result<Removal, StoreError> {
-        let mut members = self.members.lock().expect("members lock");
+        let mut members = self.members.locked();
         let owners = members
             .iter()
             .filter(|(org, _, role)| org == organization_id && *role == Role::Owner)
@@ -802,7 +774,7 @@ impl Store for MemoryStore {
         user_id: &str,
         role: Role,
     ) -> Result<RoleChange, StoreError> {
-        let mut members = self.members.lock().expect("members lock");
+        let mut members = self.members.locked();
         let owners = members
             .iter()
             .filter(|(org, _, role)| org == organization_id && *role == Role::Owner)
@@ -821,7 +793,7 @@ impl Store for MemoryStore {
     }
 
     fn approve_user(&self, user_id: &str) -> Result<(), StoreError> {
-        let mut users = self.users.lock().expect("users lock");
+        let mut users = self.users.locked();
         if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
             user.pending = false;
         }
@@ -829,7 +801,7 @@ impl Store for MemoryStore {
     }
 
     fn pending_users(&self) -> Result<Vec<User>, StoreError> {
-        let users = self.users.lock().expect("users lock");
+        let users = self.users.locked();
         let mut waiting: Vec<User> = users
             .iter()
             .filter(|user| user.pending && user.email_verified_at.is_some())
@@ -844,7 +816,7 @@ impl Store for MemoryStore {
         email: &str,
         now: OffsetDateTime,
     ) -> Result<Vec<Invitation>, StoreError> {
-        let invitations = self.invitations.lock().expect("invitations lock");
+        let invitations = self.invitations.locked();
         Ok(invitations
             .iter()
             .filter(|(open, _)| open.expires_at > now && open.email.eq_ignore_ascii_case(email))
@@ -853,7 +825,7 @@ impl Store for MemoryStore {
     }
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
-        let mut users = self.users.lock().expect("users lock");
+        let mut users = self.users.locked();
         if let Some(user) = users.iter_mut().find(|user| user.id == user_id) {
             user.is_platform_staff = staff;
         }
@@ -861,17 +833,13 @@ impl Store for MemoryStore {
     }
 
     fn organizations(&self) -> Result<Vec<Organization>, StoreError> {
-        let mut all = self
-            .organizations
-            .lock()
-            .expect("organizations lock")
-            .clone();
+        let mut all = self.organizations.locked().clone();
         all.sort_by(|a, b| a.slug.cmp(&b.slug));
         Ok(all)
     }
 
     fn add_stick(&self, organization: &str, stick: Stick) -> Result<bool, StoreError> {
-        let mut sticks = self.sticks.lock().expect("sticks lock");
+        let mut sticks = self.sticks.locked();
         if sticks.contains_key(&stick.stick_id) {
             return Ok(false);
         }
@@ -886,7 +854,7 @@ impl Store for MemoryStore {
         file: Option<&Stick>,
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        let mut sticks = self.sticks.lock().expect("sticks lock");
+        let mut sticks = self.sticks.locked();
         if let Some(file) = file.filter(|file| &file.stick_id == id) {
             sticks
                 .entry(id.clone())
@@ -916,8 +884,7 @@ impl Store for MemoryStore {
             };
             drop(sticks);
             self.expected_configs
-                .lock()
-                .expect("expected configs lock")
+                .locked()
                 .remove(&(organization.to_owned(), id.clone()));
             return Ok(true);
         }
@@ -932,7 +899,7 @@ impl Store for MemoryStore {
         stick: Option<&StickId>,
         now: OffsetDateTime,
     ) -> Result<u32, StoreError> {
-        let mut kept = self.hardware.lock().expect("hardware lock");
+        let mut kept = self.hardware.locked();
         Ok(count_hardware_write(
             &mut kept,
             organization,
@@ -950,8 +917,7 @@ impl Store for MemoryStore {
         _now: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.expected_configs
-            .lock()
-            .expect("expected configs lock")
+            .locked()
             .insert((organization.to_owned(), stick.clone()), sha256.to_owned());
         Ok(())
     }
@@ -959,8 +925,7 @@ impl Store for MemoryStore {
     fn expected_configs(&self, organization: &str) -> Result<Vec<(StickId, String)>, StoreError> {
         Ok(self
             .expected_configs
-            .lock()
-            .expect("expected configs lock")
+            .locked()
             .iter()
             .filter(|((owner, _), _)| owner == organization)
             .map(|((_, stick), sha256)| (stick.clone(), sha256.clone()))
@@ -970,8 +935,7 @@ impl Store for MemoryStore {
     fn hardware(&self, organization: &str) -> Result<Vec<StickHardware>, StoreError> {
         Ok(self
             .hardware
-            .lock()
-            .expect("hardware lock")
+            .locked()
             .iter()
             .filter(|(owner, _)| owner == organization)
             .map(|(_, row)| row.clone())
@@ -986,7 +950,7 @@ impl Store for MemoryStore {
         now: OffsetDateTime,
         delete_after: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        let mut sticks = self.sticks.lock().expect("sticks lock");
+        let mut sticks = self.sticks.locked();
         if let Some(file) = file.filter(|file| &file.stick_id == id) {
             sticks
                 .entry(id.clone())
@@ -1006,7 +970,7 @@ impl Store for MemoryStore {
     }
 
     fn restore_stick(&self, organization: &str, id: &StickId) -> Result<bool, StoreError> {
-        let mut sticks = self.sticks.lock().expect("sticks lock");
+        let mut sticks = self.sticks.locked();
         let Some((owner, stick)) = sticks.get_mut(id) else {
             return Ok(false);
         };
@@ -1025,8 +989,7 @@ impl Store for MemoryStore {
     ) -> Result<Vec<StickId>, StoreError> {
         Ok(self
             .sticks
-            .lock()
-            .expect("sticks lock")
+            .locked()
             .iter()
             .filter(|(_, (owner, stick))| {
                 owner == organization
@@ -1044,8 +1007,8 @@ impl Store for MemoryStore {
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
         // Lock `enrolment_codes` before `sticks`, matching `add_enrolment_code` and `use_enrolment_code`.
-        let mut codes = self.enrolment_codes.lock().expect("codes lock");
-        let mut sticks = self.sticks.lock().expect("sticks lock");
+        let mut codes = self.enrolment_codes.locked();
+        let mut sticks = self.sticks.locked();
         let Some((owner, stick)) = sticks.get_mut(id) else {
             return Ok(false);
         };
@@ -1065,12 +1028,9 @@ impl Store for MemoryStore {
             contest: String::new(),
             machine_number: None,
         };
-        self.site_lists
-            .lock()
-            .expect("sites lock")
-            .retain(|(owner, scope), _| {
-                owner != organization || scope.stick() != Some(id.as_str())
-            });
+        self.site_lists.locked().retain(|(owner, scope), _| {
+            owner != organization || scope.stick() != Some(id.as_str())
+        });
         codes.retain(|_, kept| {
             !(kept.organization == organization
                 && kept.code.stick_id.as_ref() == Some(id)
@@ -1088,51 +1048,37 @@ impl Store for MemoryStore {
         }
         drop(codes);
         let key = (organization.to_owned(), id.clone());
-        self.heartbeats
-            .lock()
-            .expect("heartbeats lock")
-            .remove(&key);
+        self.heartbeats.locked().remove(&key);
         self.boot_seqs
-            .lock()
-            .expect("boots lock")
+            .locked()
             .retain(|(org, stick, _), _| !(org == organization && stick == id));
         self.boot_times
-            .lock()
-            .expect("boot times lock")
+            .locked()
             .retain(|(org, stick, _), _| !(org == organization && stick == id));
-        let mut events = self.events.lock().expect("events lock");
+        let mut events = self.events.locked();
         events.remove(&key);
         self.event_keys
-            .lock()
-            .expect("event keys lock")
+            .locked()
             .retain(|(org, stick, _, _)| !(org == organization && stick == id));
         drop(events);
-        self.expected_configs
-            .lock()
-            .expect("expected configs lock")
-            .remove(&key);
-        self.commands
-            .lock()
-            .expect("commands lock")
-            .retain(|(org, command)| {
-                !(org == organization && command.signed.command.stick_id == *id)
-            });
+        self.expected_configs.locked().remove(&key);
+        self.commands.locked().retain(|(org, command)| {
+            !(org == organization && command.signed.command.stick_id == *id)
+        });
         self.recordings
-            .lock()
-            .expect("recordings lock")
+            .locked()
             .retain(|(org, recording)| !(org == organization && recording.stick_id == id.as_str()));
         Ok(true)
     }
 
     fn stick(&self, id: &StickId) -> Result<Option<(String, Stick)>, StoreError> {
-        Ok(self.sticks.lock().expect("sticks lock").get(id).cloned())
+        Ok(self.sticks.locked().get(id).cloned())
     }
 
     fn sticks(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
         Ok(self
             .sticks
-            .lock()
-            .expect("sticks lock")
+            .locked()
             .values()
             .filter(|(owner, _)| owner == organization)
             .map(|(_, stick)| stick.clone())
@@ -1145,7 +1091,7 @@ impl Store for MemoryStore {
         profile: NewProfile,
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        self.profiles.lock().expect("profiles lock").insert(
+        self.profiles.locked().insert(
             (organization.to_owned(), profile.id.clone()),
             (profile, now),
         );
@@ -1155,8 +1101,7 @@ impl Store for MemoryStore {
     fn profiles(&self, organization: &str) -> Result<Vec<ProfileSummary>, StoreError> {
         let mut all: Vec<ProfileSummary> = self
             .profiles
-            .lock()
-            .expect("profiles lock")
+            .locked()
             .iter()
             .filter(|((owner, _), _)| owner == organization)
             .map(|(_, (profile, at))| ProfileSummary {
@@ -1172,8 +1117,7 @@ impl Store for MemoryStore {
     fn profile(&self, organization: &str, id: &str) -> Result<Option<Profile>, StoreError> {
         Ok(self
             .profiles
-            .lock()
-            .expect("profiles lock")
+            .locked()
             .get(&(organization.to_owned(), id.to_owned()))
             .map(|(profile, at)| Profile {
                 id: profile.id.clone(),
@@ -1191,8 +1135,7 @@ impl Store for MemoryStore {
     ) -> Result<Option<Wallpaper>, StoreError> {
         Ok(self
             .profiles
-            .lock()
-            .expect("profiles lock")
+            .locked()
             .get(&(organization.to_owned(), id.to_owned()))
             .and_then(|(profile, _)| profile.wallpaper.clone()))
     }
@@ -1200,14 +1143,13 @@ impl Store for MemoryStore {
     fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
         Ok(self
             .profiles
-            .lock()
-            .expect("profiles lock")
+            .locked()
             .remove(&(organization.to_owned(), id.to_owned()))
             .is_some())
     }
 
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {
-        self.contests.lock().expect("contests lock").insert(
+        self.contests.locked().insert(
             (organization.to_owned(), contest.name.clone()),
             contest.clone(),
         );
@@ -1217,8 +1159,7 @@ impl Store for MemoryStore {
     fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         let mut all: Vec<Contest> = self
             .contests
-            .lock()
-            .expect("contests lock")
+            .locked()
             .iter()
             .filter(|((owner, _), _)| owner == organization)
             .map(|(_, contest)| contest.clone())
@@ -1229,13 +1170,11 @@ impl Store for MemoryStore {
 
     fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
         self.contest_passwords
-            .lock()
-            .expect("passwords lock")
+            .locked()
             .remove(&(organization.to_owned(), name.to_owned()));
         Ok(self
             .contests
-            .lock()
-            .expect("contests lock")
+            .locked()
             .remove(&(organization.to_owned(), name.to_owned()))
             .is_some())
     }
@@ -1248,8 +1187,7 @@ impl Store for MemoryStore {
     ) -> Result<String, StoreError> {
         Ok(self
             .contest_passwords
-            .lock()
-            .expect("passwords lock")
+            .locked()
             .entry((organization.to_owned(), name.to_owned()))
             .or_insert_with(|| fresh.to_owned())
             .clone())
@@ -1257,14 +1195,13 @@ impl Store for MemoryStore {
 
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError> {
         #[cfg(test)]
-        if let Some(room) = *self.command_room.lock().expect("room")
-            && self.commands.lock().expect("commands lock").len() >= room
+        if let Some(room) = *self.command_room.locked()
+            && self.commands.locked().len() >= room
         {
             return Err(StoreError("the test store is full".to_owned()));
         }
         self.commands
-            .lock()
-            .expect("commands lock")
+            .locked()
             .push((organization.to_owned(), command));
         Ok(())
     }
@@ -1277,8 +1214,7 @@ impl Store for MemoryStore {
     ) -> Result<Vec<StoredCommand>, StoreError> {
         let mut open: Vec<StoredCommand> = self
             .commands
-            .lock()
-            .expect("commands lock")
+            .locked()
             .iter()
             .filter(|(owner, c)| {
                 owner == organization
@@ -1298,7 +1234,7 @@ impl Store for MemoryStore {
         ids: &[String],
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        for (owner, command) in self.commands.lock().expect("commands lock").iter_mut() {
+        for (owner, command) in self.commands.locked().iter_mut() {
             if owner == organization
                 && command.state == CommandState::Queued
                 && ids.iter().any(|id| id == command.id())
@@ -1317,7 +1253,7 @@ impl Store for MemoryStore {
         ack: &CommandAck,
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        let mut commands = self.commands.lock().expect("commands lock");
+        let mut commands = self.commands.locked();
         let Some((_, command)) = commands.iter_mut().find(|(owner, c)| {
             owner == organization && c.id() == ack.command_id && &c.signed.command.stick_id == stick
         }) else {
@@ -1344,8 +1280,7 @@ impl Store for MemoryStore {
     ) -> Result<Vec<StoredCommand>, StoreError> {
         let mut all: Vec<StoredCommand> = self
             .commands
-            .lock()
-            .expect("commands lock")
+            .locked()
             .iter()
             .filter(|(owner, c)| owner == organization && &c.signed.command.stick_id == stick)
             .map(|(_, c)| c.clone())
@@ -1370,8 +1305,7 @@ impl Store for MemoryStore {
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {
         Ok(self
             .commands
-            .lock()
-            .expect("commands lock")
+            .locked()
             .iter()
             .find(|(owner, c)| owner == organization && c.id() == id)
             .map(|(_, c)| c.clone()))
@@ -1384,7 +1318,7 @@ impl Store for MemoryStore {
         sites: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let key = (organization.to_owned(), scope.clone());
-        let mut lists = self.site_lists.lock().expect("sites lock");
+        let mut lists = self.site_lists.locked();
         match sites {
             Some(sites) => lists.insert(key, sites.to_vec()),
             None => lists.remove(&key),
@@ -1397,13 +1331,13 @@ impl Store for MemoryStore {
         organization: &str,
         scope: &SiteScope,
     ) -> Result<Option<Vec<String>>, StoreError> {
-        let lists = self.site_lists.lock().expect("sites lock");
+        let lists = self.site_lists.locked();
         let key = (organization.to_owned(), scope.clone());
         Ok(lists.get(&key).cloned())
     }
 
     fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError> {
-        let lists = self.site_lists.lock().expect("sites lock");
+        let lists = self.site_lists.locked();
         Ok(lists
             .iter()
             .filter(|((owner, _), _)| owner == organization)
@@ -1413,8 +1347,7 @@ impl Store for MemoryStore {
 
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
         self.activity
-            .lock()
-            .expect("activity lock")
+            .locked()
             .push((organization.to_owned(), entry));
         Ok(())
     }
@@ -1422,8 +1355,7 @@ impl Store for MemoryStore {
     fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError> {
         let mut found: Vec<Activity> = self
             .activity
-            .lock()
-            .expect("activity lock")
+            .locked()
             .iter()
             .filter(|(owner, _)| owner == organization)
             .map(|(_, entry)| entry.clone())
@@ -1439,8 +1371,7 @@ impl Store for MemoryStore {
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.activity
-            .lock()
-            .expect("activity lock")
+            .locked()
             .retain(|(owner, entry)| owner != organization || entry.at >= before);
         Ok(())
     }
@@ -1451,8 +1382,7 @@ impl Store for MemoryStore {
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.commands
-            .lock()
-            .expect("commands lock")
+            .locked()
             .retain(|(owner, c)| owner != organization || c.created_at >= before);
         Ok(())
     }
@@ -1462,9 +1392,9 @@ impl Store for MemoryStore {
         organization: &str,
         code: NewEnrolmentCode,
     ) -> Result<bool, StoreError> {
-        let mut codes = self.enrolment_codes.lock().expect("codes lock");
+        let mut codes = self.enrolment_codes.locked();
         if let Some(stick_id) = &code.stick_id {
-            let mut sticks = self.sticks.lock().expect("sticks lock");
+            let mut sticks = self.sticks.locked();
             if sticks.contains_key(stick_id) {
                 return Ok(false);
             }
@@ -1525,20 +1455,17 @@ impl Store for MemoryStore {
         organization: &str,
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        self.enrolment_codes
-            .lock()
-            .expect("codes lock")
-            .retain(|_, kept| {
-                kept.organization != organization
-                    || kept.code.created_at >= before
-                    || (kept.claimed_stick_id.is_some()
-                        && kept.used_at.is_some_and(|used| used >= before))
-            });
+        self.enrolment_codes.locked().retain(|_, kept| {
+            kept.organization != organization
+                || kept.code.created_at >= before
+                || (kept.claimed_stick_id.is_some()
+                    && kept.used_at.is_some_and(|used| used >= before))
+        });
         Ok(())
     }
 
     fn add_recording(&self, organization: &str, recording: &Recording) -> Result<bool, StoreError> {
-        let mut all = self.recordings.lock().expect("recordings lock");
+        let mut all = self.recordings.locked();
         if all.iter().any(|(org, r)| {
             org == organization && r.stick_id == recording.stick_id && r.file == recording.file
         }) {
@@ -1551,8 +1478,7 @@ impl Store for MemoryStore {
     fn recording(&self, organization: &str, id: &str) -> Result<Option<Recording>, StoreError> {
         Ok(self
             .recordings
-            .lock()
-            .expect("recordings lock")
+            .locked()
             .iter()
             .find(|(org, r)| org == organization && r.id == id)
             .map(|(_, r)| r.clone()))
@@ -1567,8 +1493,7 @@ impl Store for MemoryStore {
         let stick = stick.to_string();
         let mut found: Vec<Recording> = self
             .recordings
-            .lock()
-            .expect("recordings lock")
+            .locked()
             .iter()
             .filter(|(org, r)| org == organization && r.stick_id == stick)
             .map(|(_, r)| r.clone())
@@ -1584,7 +1509,7 @@ impl Store for MemoryStore {
         id: &str,
         index: u32,
     ) -> Result<bool, StoreError> {
-        let mut all = self.recordings.lock().expect("recordings lock");
+        let mut all = self.recordings.locked();
         for (org, r) in all.iter_mut() {
             if org == organization && r.id == id && !r.is_complete() && r.next_chunk == index {
                 r.next_chunk = index + 1;
@@ -1601,7 +1526,7 @@ impl Store for MemoryStore {
         now: OffsetDateTime,
         expires_at: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        let mut all = self.recordings.lock().expect("recordings lock");
+        let mut all = self.recordings.locked();
         for (org, r) in all.iter_mut() {
             if org == organization && r.id == id && !r.is_complete() {
                 r.completed_at = Some(now);
@@ -1620,8 +1545,7 @@ impl Store for MemoryStore {
     ) -> Result<Vec<Recording>, StoreError> {
         Ok(self
             .recordings
-            .lock()
-            .expect("recordings lock")
+            .locked()
             .iter()
             .filter(|(org, r)| {
                 org == organization
@@ -1638,8 +1562,7 @@ impl Store for MemoryStore {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError> {
         self.recordings
-            .lock()
-            .expect("recordings lock")
+            .locked()
             .retain(|(org, r)| org != organization || r.id != id);
         Ok(())
     }

@@ -2,6 +2,7 @@
 //!
 //! A stick's secret is never replaced, never echoed and never logged.
 
+use crate::lock::Locked;
 use ck_protocol::{StickId, Token};
 use serde::Deserialize;
 
@@ -167,7 +168,7 @@ impl Hub {
             tracing::error!("{error}");
             RegisterError::Unavailable
         })?;
-        let registry = self.registry.lock().expect("registry lock");
+        let registry = self.registry.locked();
         register_sticks(
             self.store.as_ref(),
             organization,
