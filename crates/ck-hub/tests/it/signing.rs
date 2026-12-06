@@ -290,6 +290,51 @@ async fn the_id_of_a_stick_of_another_organization_or_a_deleted_one_is_refused()
 }
 
 #[tokio::test]
+async fn a_registry_file_stick_belongs_only_to_the_default_organization() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        dir.path().join("registry.json"),
+        r#"{"sticks":[{"stick_id":"reg-stick","token":"tok-1","team":"A","site":"Lab",
+           "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}]}"#,
+    )
+    .expect("registry");
+    let registry = Registry::open(dir.path().join("registry.json")).expect("open");
+    let key = ConfigSigningKey::generate();
+    let hub = Hub::new(
+        registry,
+        Arc::new(MemoryStore::default()),
+        None,
+        Box::new(OffsetDateTime::now_utc),
+    )
+    .with_password_cost(PasswordCost {
+        memory_kib: 8,
+        passes: 1,
+    })
+    .with_config_signing_key(key);
+    hub.create_user("owner@example.org", PASSWORD)
+        .expect("user");
+    hub.create_user("other@example.org", PASSWORD)
+        .expect("user");
+    hub.create_organization("default", "Default", "owner@example.org")
+        .expect("default");
+    hub.create_organization("other", "Other", "other@example.org")
+        .expect("other");
+    let app = router(Arc::new(hub));
+    let owner = cookie(&app, "owner@example.org").await;
+    let other = cookie(&app, "other@example.org").await;
+    let bytes = stick_config("reg-stick");
+
+    assert_eq!(
+        sign(&app, Some(&owner), "default", &bytes).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        sign(&app, Some(&other), "other", &bytes).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
 async fn signing_has_a_budget_for_each_minute() {
     let s = setup(true);
     let owner = cookie(&s.app, "owner@example.org").await;
