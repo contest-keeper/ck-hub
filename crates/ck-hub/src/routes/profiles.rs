@@ -10,6 +10,20 @@ use super::{
 pub(super) const MAX_PROFILE_BODY_BYTES: usize =
     MAX_WALLPAPER_BYTES.div_ceil(3) * 4 + MAX_SETTINGS_BYTES + 4096;
 
+impl IntoResponse for ProfileError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Invalid(why) => {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response()
+            }
+            Self::TooLarge(why) => {
+                (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": why }))).into_response()
+            }
+            Self::Unavailable => unavailable(),
+        }
+    }
+}
+
 pub(super) fn no_such_profile() -> Response {
     (
         StatusCode::NOT_FOUND,
@@ -111,18 +125,13 @@ pub(super) async fn save_profile(
         let what = format!("saved the profile {}", input.name);
         hub.put_profile(&access.organization.id, &id, input)?;
         hub.note(&access.organization.id, &access.account.email, what, None);
-        Ok(())
+        Ok::<_, ProfileError>(())
     })
     .await;
     match result {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(ProfileError::Invalid(why))) => {
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response()
-        }
-        Ok(Err(ProfileError::TooLarge(why))) => {
-            (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": why }))).into_response()
-        }
-        Ok(Err(ProfileError::Unavailable)) | Err(_) => unavailable(),
+        Ok(Err(error)) => error.into_response(),
+        Err(_) => unavailable(),
     }
 }
 
@@ -273,17 +282,12 @@ pub(super) async fn edit_profile_in(
         hub.edit_profile(&access.organization.id, &id, &edit.name, edit.settings)?;
         let what = format!("edited the profile {}", edit.name);
         hub.note(&access.organization.id, &access.account.email, what, None);
-        Ok(())
+        Ok::<_, ProfileError>(())
     })
     .await;
     match result {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(ProfileError::Invalid(why))) => {
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response()
-        }
-        Ok(Err(ProfileError::TooLarge(why))) => {
-            (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": why }))).into_response()
-        }
-        Ok(Err(ProfileError::Unavailable)) | Err(_) => unavailable(),
+        Ok(Err(error)) => error.into_response(),
+        Err(_) => unavailable(),
     }
 }
