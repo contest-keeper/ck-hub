@@ -397,6 +397,24 @@ async fn guessing_codes_is_stopped_after_a_few_wrong_ones() {
 }
 
 #[tokio::test]
+async fn refusing_unknown_codes_counts_as_guessing_too() {
+    let s = setup();
+    let (code, _key) = start(&s.app).await;
+    let cookie = cookie_for(&s.app, "vera@example.org").await;
+    for _ in 0..5 {
+        assert_eq!(
+            answer(&s.app, Some(&cookie), "AAAA-AAAA", false).await,
+            StatusCode::GONE
+        );
+    }
+    // The sixth try is refused even with the right code, so refusing is no free oracle.
+    assert_eq!(
+        answer(&s.app, Some(&cookie), &code, false).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
 async fn starting_pairings_is_limited_for_everyone_together() {
     let s = setup();
     for round in 0..30 {
