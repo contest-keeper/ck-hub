@@ -478,16 +478,12 @@ impl Hub {
         user: &str,
         now: OffsetDateTime,
     ) -> Result<(), CommandError> {
-        let mut rates = self.command_rates.locked();
-        let (since, count) = rates.entry(user.to_owned()).or_insert((now, 0));
-        if (now - *since).whole_seconds() >= 60 {
-            (*since, *count) = (now, 0);
+        let key = format!("command:{user}");
+        if self.accounts.limiter.take(&key, now, MAX_PER_MINUTE, 60) {
+            Ok(())
+        } else {
+            Err(CommandError::RateLimited)
         }
-        *count += 1;
-        if *count > MAX_PER_MINUTE {
-            return Err(CommandError::RateLimited);
-        }
-        Ok(())
     }
 }
 

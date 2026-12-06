@@ -168,7 +168,7 @@ impl Hub {
             .mark_email_verified(&user_id, now)
             .map_err(failed)?;
         if let Some(user) = self.store.user(&user_id).map_err(failed)? {
-            self.accounts.clear(&login_key(&user.email));
+            self.accounts.limiter.clear(&login_key(&user.email));
         }
         Ok(())
     }

@@ -12,7 +12,6 @@ use ck_protocol::{ENROLMENT_SCHEMA, EnrolmentConfig, SCHEMA, StickConfig, StickI
 use serde::Deserialize;
 
 use crate::accounts::Account;
-use crate::enrol::{EnrolError, window_count};
 use crate::hub::Hub;
 use crate::store::StoreError;
 
@@ -95,12 +94,14 @@ impl Hub {
         }
         let stick = stick_of(bytes)?;
         let now = (self.clock)();
-        window_count(&self.sign_rates, &signer.id, now, MAX_SIGNATURES_PER_MINUTE).map_err(
-            |error| match error {
-                EnrolError::RateLimited => SignError::RateLimited,
-                _ => SignError::BadRequest(error.to_string()),
-            },
-        )?;
+        let key = format!("sign:{}", signer.id);
+        if !self
+            .accounts
+            .limiter
+            .take(&key, now, MAX_SIGNATURES_PER_MINUTE, 60)
+        {
+            return Err(SignError::RateLimited);
+        }
         if let Some((owner, known)) = self.store.stick(&stick)?
             && (owner != organization || known.deleted_at.is_some())
         {

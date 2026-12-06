@@ -516,17 +516,16 @@ impl Hub {
 
     /// A chunk counts against the stick's own minute, not the one heartbeats and events share.
     fn chunk_rate_limit(&self, id: &StickId) -> Result<(), RecordingError> {
-        let now = (self.clock)();
-        let mut rates = self.chunk_rates.locked();
-        let (since, count) = rates.entry(id.clone()).or_insert((now, 0));
-        if (now - *since).whole_seconds() >= 60 {
-            (*since, *count) = (now, 0);
+        let key = format!("chunk:{}", id.as_str());
+        if self
+            .accounts
+            .limiter
+            .take(&key, (self.clock)(), MAX_CHUNKS_PER_MINUTE, 60)
+        {
+            Ok(())
+        } else {
+            Err(RecordingError::TooMany)
         }
-        *count += 1;
-        if *count > MAX_CHUNKS_PER_MINUTE {
-            return Err(RecordingError::TooMany);
-        }
-        Ok(())
     }
 
     /// The recording of this stick, or a plain not-found: a stick cannot tell another's recording
