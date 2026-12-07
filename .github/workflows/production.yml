@@ -1,0 +1,45 @@
+name: Production
+
+# Every promotion of develop into main deploys the release it holds to production, like ck-website. The
+# image was published when the release was made (release.yml). The deploy waits for the approval set on
+# the "production" environment of this repository, which must allow the main branch.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Never cancel a deploy half way.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.version.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "image_tag=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+
+  # infra_ref is main: production only runs Terraform that was promoted. Production has its own settings
+  # signing key, never develop's. CLOUDFLARE_API_TOKEN is a secret of the "production" environment.
+  deploy:
+    needs: version
+    permissions:
+      contents: read
+      id-token: write
+    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@c35ca93e6ab5f57293b09328f901dc2b6b910458 # main
+    secrets:
+      registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
+      cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      config_signing_key: ${{ secrets.CK_CONFIG_SIGNING_KEY_PRODUCTION }}
+    with:
+      environment: production
+      infra_ref: main
+      image_tag: ${{ needs.version.outputs.image_tag }}
