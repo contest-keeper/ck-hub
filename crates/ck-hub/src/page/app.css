@@ -468,6 +468,9 @@ td .sub { display: block; }
 .bar .no { background: var(--bad, #b3261e); }
 .site-num { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .site > .scroll, .site > .hint { margin: 0 12px 10px; }
+.shots { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 12px 10px; }
+.shot { margin: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.shot .thumb { width: 200px; }
 @media (max-width: 640px) { .site-head { grid-template-columns: 32px 1fr; } .bar, .site-num { grid-column: 2; } }
 
 /* Compact rows in the contest and profile cards. */
