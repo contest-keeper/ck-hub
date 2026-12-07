@@ -94,6 +94,7 @@ fn heartbeat(seq: u64) -> Vec<u8> {
         identity_required: None,
         event_head: None,
         config_trust: None,
+        connectivity: None,
     })
     .expect("json")
 }

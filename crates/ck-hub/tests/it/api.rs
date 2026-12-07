@@ -161,6 +161,7 @@ fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
         identity_required: None,
         event_head: None,
         config_trust: None,
+        connectivity: None,
     };
     serde_json::to_vec(&heartbeat).expect("json")
 }
@@ -2285,4 +2286,78 @@ async fn a_network_alert_and_a_name_show_on_the_stick_list() {
         "the key is there, with no picture yet"
     );
     assert_eq!(stick["reported_person"], "Ana Pop");
+}
+
+/// Sends a heartbeat of stick A carrying `connectivity` and returns the stick as the list shows it.
+async fn stick_reporting(app: &Router, connectivity: serde_json::Value) -> serde_json::Value {
+    let mut report: serde_json::Value =
+        serde_json::from_slice(&heartbeat_body("stick-a", "boot-1", 1)).expect("json");
+    report["connectivity"] = connectivity;
+    let body = serde_json::to_vec(&report).expect("json");
+    let signature = sign(TOKEN_A, &body);
+    let (status, text) = send(app, Some("stick-a"), Some(&signature), body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    list(app)
+        .await
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|s| s["stick_id"] == "stick-a")
+        .expect("stick-a")
+        .clone()
+}
+
+#[tokio::test]
+async fn connectivity_reaches_the_stick_view() {
+    let setup = setup_with(None);
+    let stick = stick_reporting(
+        &setup.app,
+        serde_json::json!({
+            "networks": [{"kind": "wifi", "name": "Venue", "signal_percent": 70}],
+            "bluetooth": [{"address": "11:22:33:44:55:66", "connected": true}],
+            "local_overrides": ["wifi"],
+        }),
+    )
+    .await;
+    let seen = &stick["last"]["connectivity"];
+    assert_eq!(seen["networks"][0]["name"], "Venue");
+    assert_eq!(seen["bluetooth"][0]["address"], "11:22:33:44:55:66");
+    assert_eq!(seen["local_overrides"][0], "wifi");
+}
+
+/// A stick must not fill the store: an over-limit report is dropped and the heartbeat kept.
+#[tokio::test]
+async fn an_over_limit_connectivity_report_is_dropped_but_the_heartbeat_is_kept() {
+    let setup = setup_with(None);
+    let devices: Vec<_> = (0..33)
+        .map(|n| serde_json::json!({"address": format!("11:22:33:44:55:{n:02x}")}))
+        .collect();
+    let stick = stick_reporting(&setup.app, serde_json::json!({"bluetooth": devices})).await;
+    assert_eq!(stick["last"]["seq"], 1, "the heartbeat is kept");
+    assert!(stick["last"].get("connectivity").is_none());
+}
+
+#[tokio::test]
+async fn a_bluetooth_alert_is_not_a_refused_site_on_the_stick_view() {
+    let setup = setup_with(None);
+    let what = "Bluetooth: sent 64 KiB to 11:22:33:44:55:66";
+    let status = send_kind(
+        &setup.app,
+        1,
+        EventKind::NetworkAlert,
+        serde_json::json!({ "what": what }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stick = list(&setup.app)
+        .await
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|s| s["stick_id"] == "stick-a")
+        .expect("stick-a")
+        .clone();
+    assert_eq!(stick["network_alerts"], serde_json::json!([]));
+    assert_eq!(stick["bluetooth_alerts"][0]["what"], what);
+    assert_eq!(stick["blocked_requests"], 0);
 }

@@ -42,8 +42,23 @@ pub struct AlertView {
 #[must_use]
 pub fn alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
     let mut found = every_alert(stored, recordings);
+    found.retain(|a| !is_bluetooth(&a.what));
     found.truncate(MAX_ALERTS);
     found
+}
+
+/// The Bluetooth alerts of a stick, newest first. They are not a host and port, so [`alerts`]
+/// leaves them out: they must never show as a refused site.
+#[must_use]
+pub fn bluetooth_alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
+    let mut found = every_alert(stored, recordings);
+    found.retain(|a| is_bluetooth(&a.what));
+    found.truncate(MAX_ALERTS);
+    found
+}
+
+fn is_bluetooth(what: &str) -> bool {
+    what.starts_with("Bluetooth: ")
 }
 
 /// The pictures taken at any alert of the stick, however old: [`alerts`] lists only the newest.
@@ -904,6 +919,29 @@ host"}),
         // The picture of the newest has not finished uploading: no link yet.
         assert_eq!(seen[0].recording_id, None);
         assert_eq!(seen[2].recording_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn a_bluetooth_alert_is_not_a_refused_site() {
+        let events = [
+            stored(
+                1,
+                0,
+                EventKind::NetworkAlert,
+                json!({"what": "Bluetooth: sent 64 KiB to 11:22:33:44:55:66"}),
+            ),
+            stored(
+                2,
+                1,
+                EventKind::NetworkAlert,
+                json!({"what": "a.example:443"}),
+            ),
+        ];
+        let sites: Vec<_> = alerts(&events, &[]).into_iter().map(|a| a.what).collect();
+        assert_eq!(sites, ["a.example:443"]);
+        let radio = bluetooth_alerts(&events, &[]);
+        assert_eq!(radio.len(), 1);
+        assert!(radio[0].what.ends_with("11:22:33:44:55:66"));
     }
 
     #[test]
