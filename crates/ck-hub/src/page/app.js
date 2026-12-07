@@ -545,8 +545,16 @@ function networkPanel(stick) {
   for (const h of data.hosts) {
     const name = siteOf(h.host);
     let site = sites.get(name);
-    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [], entries: [] }; sites.set(name, site); }
+    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [], entries: [], alerts: [] }; sites.set(name, site); }
     site.requests += h.requests; site.blocked += h.blocked; site.bytes += h.bytes; site.hosts.push(h);
+  }
+  // Firewall alerts go under their site, so the pictures show where the traffic is; `what` is host:port.
+  for (const a of stick.network_alerts || []) {
+    const host = a.what.replace(/:\d+$/, "");
+    const name = siteOf(host);
+    let site = sites.get(name);
+    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [{ host }], entries: [], alerts: [] }; sites.set(name, site); }
+    site.alerts.push(a);
   }
   for (const e of data.entries) {
     const site = sites.get(siteOf(e.host));
@@ -579,15 +587,15 @@ function networkPanel(stick) {
       const siteHit = !q || site.name.includes(q) || site.hosts.some((h) => (h.host || "").includes(q));
       const entries = site.entries.filter((e) =>
         (!refusedOnly || e.blocked) && (siteHit || (e.host + e.path).toLowerCase().includes(q)));
-      return { site, entries, hit: (siteHit || entries.length > 0) && (!refusedOnly || site.blocked > 0) };
+      return { site, entries, hit: (siteHit || entries.length > 0) && (!refusedOnly || site.blocked > 0 || site.alerts.length > 0) };
     })
     .filter((x) => x.hit)
-    .sort((a, b) => b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
+    .sort((a, b) => b.site.alerts.length - a.site.alerts.length || b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
 
   const list = el("div", "sites");
   for (const { site, entries } of shown) {
     const open = view.open.has(site.name) || (q !== "" && entries.length > 0);
-    const group = el("details", "site" + (site.blocked ? " refused" : ""));
+    const group = el("details", "site" + (site.blocked || site.alerts.length ? " refused" : ""));
     group.open = open;
     group.addEventListener("toggle", () => { if (group.open) view.open.add(site.name); else view.open.delete(site.name); });
     const head = el("summary", "site-head");
@@ -606,8 +614,21 @@ function networkPanel(stick) {
       bar.appendChild(no);
     }
     head.appendChild(bar);
-    head.appendChild(el("span", "site-num", plural(site.requests, "request", "requests") + (site.blocked ? ", " + site.blocked + " refused" : "") + " · " + bytesText(site.bytes)));
+    head.appendChild(el("span", "site-num", plural(site.requests, "request", "requests") + (site.blocked ? ", " + site.blocked + " refused" : "") +
+      (site.alerts.length ? ", " + plural(site.alerts.length, "alert", "alerts") : "") + " · " + bytesText(site.bytes)));
     group.appendChild(head);
+    // The pictures are lazy, so a closed site does not load them.
+    if (site.alerts.length) {
+      const shots = el("div", "shots");
+      for (const a of site.alerts) {
+        const shot = el("figure", "shot");
+        const picture = alertPicture(a);
+        shot.appendChild(typeof picture === "string" ? el("span", "muted", picture) : picture);
+        shot.appendChild(el("figcaption", "muted", new Date(a.at).toLocaleTimeString() + " · " + a.what));
+        shots.appendChild(shot);
+      }
+      group.appendChild(shots);
+    }
     if (entries.length) {
       group.appendChild(table(["Time", "Address", "Answer", "Data"],
         entries.map((e) => [[
@@ -720,22 +741,28 @@ function act(label, key, onClick, className) {
 // The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
 const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
 
+function alertPicture(a) {
+  if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
+  const img = el("img", "thumb");
+  img.src = "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(a.recording_id) + "/view";
+  img.alt = "Screen when " + a.what + " was flagged";
+  img.loading = "lazy";
+  return img;
+}
+
 // Something odd the firewall caught, with the picture the stick took then. Stop recording sits beside it.
 function networkAlerts(stick) {
   const box = el("div", "stack");
   const alerts = stick.network_alerts || [];
   if (!alerts.length) return box;
-  box.appendChild(el("h3", "", "Network alerts"));
-  const picture = (a) => {
-    if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
-    const img = el("img", "thumb");
-    img.src = "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(a.recording_id) + "/view";
-    img.alt = "Screen when " + a.what + " was flagged";
-    img.loading = "lazy";
-    return img;
-  };
-  box.appendChild(proofTable(["Time", "Host", "Picture"],
-    alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, picture(a)], "refused"])));
+  if (stick.network_requests) {
+    // With traffic reported, the pictures sit inside each flagged site of the overview below.
+    box.appendChild(el("p", "hint", plural(alerts.length, "network alert", "network alerts") + ": open a flagged site below to see the pictures."));
+  } else {
+    box.appendChild(el("h3", "", "Network alerts"));
+    box.appendChild(proofTable(["Time", "Host", "Picture"],
+      alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)], "refused"])));
+  }
   if (isAdmin() && stick.last?.recording_control === true && stick.last.recorder !== "off") {
     const draft = draftOf(stick);
     const stop = act("Stop recording", "alert-stop", () => void sendCommand(stick, draft, "stop_recording"));
