@@ -1,8 +1,7 @@
 name: Release
 
-# The release PR goes into develop and the tag is made there, like in ck-protocol. Each release is then
-# deployed to production, which waits for the approval set on the "production" environment of this
-# repository; that environment must allow the develop branch, because the run is on it.
+# The release PR goes into develop and the tag is made there, like in ck-protocol. A release builds and
+# publishes its image; production.yml deploys it when develop is promoted into main.
 on:
   push:
     branches: [develop]
@@ -31,21 +30,3 @@ jobs:
     uses: contest-keeper/.github/.github/workflows/release-container.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       tag_name: ${{ needs.release-please.outputs.tag_name }}
-
-  # infra_ref is main: production only runs Terraform that was promoted. Production has its own settings
-  # signing key, never develop's. CLOUDFLARE_API_TOKEN is a secret of the "production" environment.
-  deploy:
-    needs: [release-please, image]
-    if: needs.release-please.outputs.release_created == 'true'
-    permissions:
-      contents: read
-      id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@c35ca93e6ab5f57293b09328f901dc2b6b910458 # main
-    secrets:
-      registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
-      cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      config_signing_key: ${{ secrets.CK_CONFIG_SIGNING_KEY_PRODUCTION }}
-    with:
-      environment: production
-      infra_ref: main
-      image_tag: ${{ needs.image.outputs.image_tag }}
