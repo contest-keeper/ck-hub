@@ -35,7 +35,7 @@ struct IdOnly {
 }
 
 fn doc_id(id: &str) -> String {
-    format!("cmd:{}", super::id_part(id))
+    super::hashed_id("cmd", id, "")
 }
 
 /// Sortable text of a time and an id. Times before 1970 still sort, because of the offset.

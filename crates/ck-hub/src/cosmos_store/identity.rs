@@ -130,7 +130,7 @@ fn lower(email: &str) -> String {
 /// The id of the document that claims an address: `email:` and the address in lower case, with
 /// the characters Cosmos refuses in an id written as `%XX` (see `id_part`).
 fn email_id(email: &str) -> String {
-    format!("email:{}", super::id_part(&lower(email)))
+    super::hashed_id("email", &lower(email), "")
 }
 
 /// The id an address had before the characters Cosmos refuses were escaped (`email:` and the
@@ -693,7 +693,7 @@ impl CosmosStore {
     ) -> Result<bool, StoreError> {
         // The organization is read from the document first: another organization's invitation
         // with this id must not be touched.
-        match self.read::<InvitationDoc>(GLOBAL, &format!("inv:{}", super::id_part(id)))? {
+        match self.read::<InvitationDoc>(GLOBAL, &super::hashed_id("inv", id, ""))? {
             Some((doc, _)) if doc.org_id == organization_id => self.delete_doc(GLOBAL, &doc.id),
             _ => Ok(false),
         }
@@ -856,6 +856,27 @@ impl CosmosStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_over_the_limit_is_a_hash_and_a_shorter_one_does_not_move() {
+        let fits = format!("{}@x.org", "a".repeat(249 - 6));
+        assert_eq!(fits.chars().count(), 249);
+        assert_eq!(email_id(&fits), format!("email:{fits}"));
+        for length in [250, 254, 400] {
+            let long = format!("{}@x.org", "A".repeat(length - 6));
+            let id = email_id(&long);
+            assert_eq!(id.chars().count(), "email-h:".len() + 64, "{length}");
+            assert_eq!(id, email_id(&long.to_ascii_lowercase()), "{length}");
+            assert_ne!(id, email_id(&format!("b{long}")));
+        }
+        // An escape that makes the id longer counts, and the tail of an event id is kept.
+        let escaped = format!("{}/@x.org", "a".repeat(241));
+        assert!(email_id(&escaped).starts_with("email-h:"));
+        let stick = ck_protocol::StickId::parse("stick-a").expect("id");
+        let id = super::super::event_id(&stick, &"b".repeat(300), 7);
+        assert!(id.starts_with("ev:stick-a-h:") && id.ends_with(":00000000000000000007"));
+        assert!(id.chars().count() <= 255);
+    }
 
     #[test]
     fn an_ordinary_address_keeps_the_id_it_always_had() {

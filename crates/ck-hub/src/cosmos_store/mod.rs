@@ -340,8 +340,24 @@ fn id_part(text: &str) -> std::borrow::Cow<'_, str> {
     out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
 }
 
+/// `prefix`, `:` and `raw` as a document id, when that is within Cosmos's limit of 255 characters.
+/// A longer one, which only a user-chosen text can make, is `prefix`, `-h:` and the SHA-256 of `raw`
+/// in hexadecimal: an id that short never moves, and a longer one could never have been stored.
+/// `suffix` (a fixed tail, such as a sequence number) is kept out of the hash and counted.
+fn hashed_id(prefix: &str, raw: &str, suffix: &str) -> String {
+    let id = format!("{prefix}:{}{suffix}", id_part(raw));
+    if id.chars().count() <= MAX_ID_CHARS {
+        id
+    } else {
+        format!(
+            "{prefix}-h:{}{suffix}",
+            ck_crypto::sha256_hex(raw.as_bytes())
+        )
+    }
+}
+
 fn boot_id(stick: &StickId, boot: &str) -> String {
-    format!("boot:{}:{}", stick.as_str(), id_part(boot))
+    hashed_id(&format!("boot:{}", stick.as_str()), boot, "")
 }
 
 fn latest_id(stick: &StickId) -> String {
@@ -349,7 +365,11 @@ fn latest_id(stick: &StickId) -> String {
 }
 
 fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
-    format!("ev:{}:{}:{seq:020}", stick.as_str(), id_part(boot))
+    hashed_id(
+        &format!("ev:{}", stick.as_str()),
+        boot,
+        &format!(":{seq:020}"),
+    )
 }
 
 fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {

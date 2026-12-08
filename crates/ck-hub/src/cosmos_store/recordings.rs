@@ -42,7 +42,7 @@ struct FileDoc {
 }
 
 fn doc_id(id: &str) -> String {
-    format!("rec:{}", super::id_part(id))
+    super::hashed_id("rec", id, "")
 }
 
 /// File names can hold characters an id may not, so the id uses a hash of stick and name.

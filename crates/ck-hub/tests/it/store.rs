@@ -259,7 +259,7 @@ fn identity_contract(store: &dyn Store) {
         "capitals do not matter"
     );
     let kept = store
-        .user_by_email(&email.to_uppercase())
+        .user_by_email(&email.to_ascii_uppercase())
         .expect("read")
         .expect("a user");
     assert_eq!(
@@ -427,6 +427,14 @@ fn retirement_contract(store: &dyn Store, org: &str, existing: &StickId) {
 
 /// What Cosmos refuses in a document id (`/`, `\`, `?`, `#`) must not stop an address, or a boot id a
 /// stick names, from being stored and found again.
+/// An address of exactly `length` characters, made unique by `id` and filled with `fill`.
+fn address_of(length: usize, id: &str, fill: &str) -> String {
+    let tail = "@example.org";
+    let head = format!("{id}-{fill}");
+    let pad = length - head.chars().count() - tail.len();
+    format!("{head}{}{tail}", fill.repeat(pad))
+}
+
 fn hostile_ids_contract(store: &dyn Store) {
     let id = unique();
     // A name too long to be an id anywhere is simply not found, as on the memory store.
@@ -446,6 +454,14 @@ fn hostile_ids_contract(store: &dyn Store) {
         format!("{id}-a%2Fb@example.org"),
         format!("{id}-a%b@example.org"),
         format!("{id}-ordinary@example.org"),
+        // `email:` and the address is at most 255 characters up to an address of 249: a longer one
+        // is kept under a hash, and an escape that makes the id longer counts too.
+        address_of(249, &id, "a"),
+        address_of(250, &id, "a"),
+        address_of(254, &id, "a"),
+        address_of(254, &id, "b"),
+        address_of(250, &id, "é"),
+        address_of(249, &id, "/"),
     ];
     let mut ids = Vec::new();
     for email in &addresses {
@@ -460,7 +476,7 @@ fn hostile_ids_contract(store: &dyn Store) {
             .expect("write")
             .unwrap_or_else(|| panic!("{email} is a new account"));
         let found = store
-            .user_by_email(&email.to_uppercase())
+            .user_by_email(&email.to_ascii_uppercase())
             .expect("read")
             .unwrap_or_else(|| panic!("{email} is found again"));
         assert_eq!(found.id, user.id, "{email}");
