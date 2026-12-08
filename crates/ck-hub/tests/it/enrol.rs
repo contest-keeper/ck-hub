@@ -265,6 +265,11 @@ async fn heartbeat(app: &Router, stick: &str, token: &str) -> StatusCode {
         event_head: None,
         config_trust: None,
         connectivity: None,
+        capabilities: Vec::new(),
+        contest_window_sha256: None,
+        queue: None,
+        protection: None,
+        clock_offset_ms: None,
     })
     .expect("json");
     let request = Request::post("/api/v1/heartbeat")
