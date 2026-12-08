@@ -10,8 +10,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ck_hub::{Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, PasswordCost, Registry, Role, router};
 use ck_protocol::{
-    Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Firewall, Heartbeat, RecorderState,
-    RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand, StickId, Token,
+    Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Firewall, Heartbeat, QueueState,
+    RecorderState, RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand,
+    StickId, Token,
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -193,7 +194,7 @@ async fn heartbeat_walling(
     allowed_sites_sha256: Option<String>,
     firewall: Option<Firewall>,
 ) -> Vec<SignedCommand> {
-    let body = serde_json::to_vec(&Heartbeat {
+    let heartbeat = Heartbeat {
         stick_id: StickId::parse(stick).expect("id"),
         boot_id: "boot-1".to_owned(),
         seq,
@@ -222,18 +223,22 @@ async fn heartbeat_walling(
         queue: None,
         protection: None,
         clock_offset_ms: None,
-    })
-    .expect("json");
-    let request = Request::post("/api/v1/heartbeat")
-        .header(STICK_HEADER, stick)
-        .header(SIGNATURE_HEADER, sign(token, &body))
-        .body(Body::from(body))
-        .expect("request");
-    let (status, json) = call(app, request).await;
+    };
+    let (status, json) = post_heartbeat(app, token, &heartbeat).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     json.get("commands")
         .map(|list| serde_json::from_value(list.clone()).expect("signed commands"))
         .unwrap_or_default()
+}
+
+async fn post_heartbeat(app: &Router, token: &str, heartbeat: &Heartbeat) -> (StatusCode, Value) {
+    let body = serde_json::to_vec(heartbeat).expect("json");
+    let request = Request::post("/api/v1/heartbeat")
+        .header(STICK_HEADER, heartbeat.stick_id.as_str())
+        .header(SIGNATURE_HEADER, sign(token, &body))
+        .body(Body::from(body))
+        .expect("request");
+    call(app, request).await
 }
 
 /// An ack event from a stick, the first of its boot.
@@ -661,9 +666,21 @@ async fn stick_event(
     kind: EventKind,
     payload: Value,
 ) -> StatusCode {
+    stick_event_in(app, "boot-kind", stick, token, kind, payload).await
+}
+
+/// [`stick_event`] as the first event of `boot`.
+async fn stick_event_in(
+    app: &Router,
+    boot: &str,
+    stick: &str,
+    token: &str,
+    kind: EventKind,
+    payload: Value,
+) -> StatusCode {
     let body = Event {
         stick_id: StickId::parse(stick).expect("id"),
-        boot_id: "boot-kind".to_owned(),
+        boot_id: boot.to_owned(),
         seq: 1,
         prev_hash: FIRST_PREV_HASH.to_owned(),
         sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
@@ -1767,5 +1784,151 @@ async fn a_reported_firewall_larger_than_a_stick_may_send_is_not_shown() {
         let view = firewall_of(&s, &admin, "stick-a").await;
         let expected = if shown { json!(list) } else { Value::Null };
         assert_eq!(view["reported"], expected, "report {seq}");
+    }
+}
+
+/// A heartbeat of stick-a with this `seq` that lists `capabilities` and reports `queue`.
+fn reporting(seq: u64, capabilities: &[&str], queue: Option<QueueState>) -> Heartbeat {
+    let mut heartbeat: Heartbeat = serde_json::from_value(json!({
+        "stick_id": "stick-a", "boot_id": "boot-1", "seq": seq, "sent_at": "2026-11-12T10:00:00Z",
+        "uptime_s": 45, "hostname": "team-1", "image_version": "ck-os development",
+        "config_sha256": "0".repeat(64), "team": "Team", "site": "Lab 1",
+        "recording": { "mode": "low", "state": "recording" },
+    }))
+    .expect("heartbeat");
+    heartbeat.capabilities = capabilities.iter().map(|&c| c.to_owned()).collect();
+    heartbeat.queue = queue;
+    heartbeat
+}
+
+#[tokio::test]
+async fn a_capability_action_reaches_only_a_stick_that_lists_it() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let test = json!({ "action": { "type": "self_test" } });
+    let (status, answer) = send(&s.app, &admin, "stick-a", &test).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    // Another capability does not stand in for this one.
+    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["pause", "resend"], None)).await;
+    let (status, answer) = send(&s.app, &admin, "stick-a", &test).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+
+    // Sent while the stick listed it, then the stick went back to an agent without it.
+    post_heartbeat(&s.app, TOKEN_A, &reporting(2, &["self_test"], None)).await;
+    let (status, answer) = send(&s.app, &admin, "stick-a", &test).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (status, reply) = post_heartbeat(&s.app, TOKEN_A, &reporting(3, &[], None)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["commands"].as_array().map_or(0, Vec::len),
+        0,
+        "{reply}"
+    );
+
+    post_heartbeat(&s.app, TOKEN_A, &reporting(4, &["self_test"], None)).await;
+    send(&s.app, &admin, "stick-a", &test).await;
+    let (_, reply) = post_heartbeat(&s.app, TOKEN_A, &reporting(5, &["self_test"], None)).await;
+    let commands: Vec<SignedCommand> =
+        serde_json::from_value(reply["commands"].clone()).expect("commands");
+    assert!(matches!(commands.as_slice(), [one] if one.command.action == Action::SelfTest));
+}
+
+#[tokio::test]
+async fn a_capability_list_past_the_limits_is_refused() {
+    let Some(s) = setup() else { return };
+    let many: Vec<String> = (0..33).map(|n| format!("cap_{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (seq, list) in [(1, many.as_slice()), (2, &["Self-Test"][..])] {
+        let (status, _) = post_heartbeat(&s.app, TOKEN_A, &reporting(seq, list, None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{list:?}");
+    }
+    let mut window = reporting(3, &[], None);
+    window.contest_window_sha256 = Some("not a hash".to_owned());
+    let (status, _) = post_heartbeat(&s.app, TOKEN_A, &window).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A name the Hub does not know is fine: a newer stick may send it.
+    let (status, _) = post_heartbeat(&s.app, TOKEN_A, &reporting(4, &["from_later"], None)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_queue_state_is_shown_with_the_last_heartbeat() {
+    let Some(s) = setup() else { return };
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let queue = QueueState {
+        pending: 12,
+        oldest_pending_seq: Some(40),
+        disk_free_mb: 900,
+        recordings_pending: 2,
+        full_since: None,
+    };
+    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &[], Some(queue))).await;
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (status, list) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let stick = |id: &str| {
+        list.as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == id)
+            .expect("stick")
+            .clone()
+    };
+    assert_eq!(
+        stick("stick-a")["last"]["queue"],
+        json!({ "pending": 12, "oldest_pending_seq": 40, "disk_free_mb": 900, "recordings_pending": 2 })
+    );
+}
+
+#[tokio::test]
+async fn the_new_event_kinds_are_checked_before_they_are_kept() {
+    let Some(s) = setup() else { return };
+    let sha = "a".repeat(64);
+    let protection =
+        json!({ "secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi" });
+    let boot = |fingerprint: &str| json!({ "image_version": "1.2.0", "protection": protection, "fingerprint_sha256": fingerprint, "clean_shutdown": true });
+    let check = |name: &str| json!({ "trigger": "boot", "checks": [{ "name": name, "ok": true, "duration_ms": 3 }] });
+    let fallback = |state: &str, reason: &str| json!({ "state": state, "at": "2026-11-12T10:00:00Z", "reason": reason });
+    let gap = |from: u64, to: u64| json!({ "from_seq": from, "to_seq": to, "cause": "full" });
+    let refused = [
+        (EventKind::Boot, boot("not-a-hash")),
+        (EventKind::Boot, json!({})),
+        (EventKind::SelfTest, check("Lang CPP")),
+        (
+            EventKind::SelfTest,
+            json!({ "trigger": "boot", "checks": vec![json!({ "name": "a", "ok": true, "duration_ms": 1 }); 65] }),
+        ),
+        (EventKind::Fallback, fallback("opened", "hub_back")),
+        (EventKind::QueueGap, gap(0, 3)),
+        (EventKind::QueueGap, gap(5, 4)),
+        (EventKind::Pause, json!({ "state": "started" })),
+        (
+            EventKind::Evidence,
+            json!({ "sha256": sha, "size": u64::MAX, "kind": "log" }),
+        ),
+    ];
+    for (kind, payload) in refused {
+        let sent = stick_event(&s.app, "stick-a", TOKEN_A, kind, payload.clone()).await;
+        assert_eq!(sent, StatusCode::BAD_REQUEST, "{kind:?} {payload}");
+    }
+    let kept = [
+        (EventKind::Boot, boot(&sha)),
+        (EventKind::SelfTest, check("lang.cpp")),
+        (EventKind::Fallback, fallback("closed", "contest_over")),
+        (EventKind::QueueGap, gap(4, 4)),
+        (EventKind::Pause, json!({ "state": "ended" })),
+        (
+            EventKind::Evidence,
+            json!({ "sha256": sha, "size": 10, "kind": "log" }),
+        ),
+    ];
+    for (kind, payload) in kept {
+        // Each one first of a boot of its own, so it is not a repeat of the one before.
+        let boot = format!("boot-{kind:?}");
+        let sent = stick_event_in(&s.app, &boot, "stick-a", TOKEN_A, kind, payload.clone()).await;
+        assert_eq!(sent, StatusCode::OK, "{kind:?} {payload}");
     }
 }

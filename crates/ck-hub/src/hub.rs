@@ -232,6 +232,9 @@ pub struct LastHeartbeat {
     /// The stick's networks and Bluetooth devices; absent when it does not report them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connectivity: Option<ck_protocol::Connectivity>,
+    /// The stick's event queue and free disk; absent when it does not report them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<ck_protocol::QueueState>,
 }
 
 /// Per judge, contest and handle: when the judge was asked and what it said.
@@ -593,6 +596,11 @@ impl Hub {
         if heartbeat.stick_id != id {
             return Err(Rejection::BadRequest("the heartbeat is for another stick"));
         }
+        // The capabilities and the window hash are kept with the heartbeat and trusted: a long or
+        // garbled list, or a hash that is not one, must not be.
+        if !heartbeat.reports_within_limits() {
+            return Err(Rejection::BadRequest("the heartbeat reports are not valid"));
+        }
         // A stick must not fill the store: an over-limit report is dropped, the heartbeat is kept.
         if heartbeat
             .connectivity
@@ -612,13 +620,7 @@ impl Hub {
 
         let _one_at_a_time = self.write_lock(&id);
         let seq = heartbeat.seq;
-        let features = Features {
-            screen_unlock: heartbeat.screen_unlock,
-            screenshot: heartbeat.screenshot,
-            recording_control: heartbeat.recording_control,
-            allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
-            firewall: heartbeat.firewall.is_some() && heartbeat.allowed_sites_sha256.is_some(),
-        };
+        let features = Features::of(&heartbeat);
         let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
         let firewall = heartbeat.firewall.clone().filter(|_| features.firewall);
         let boot = heartbeat.boot_id.clone();
@@ -1488,6 +1490,7 @@ impl Hub {
                 identity_required: s.heartbeat.identity_required,
                 heartbeats: s.count,
                 connectivity: s.heartbeat.connectivity.clone(),
+                queue: s.heartbeat.queue.clone(),
             });
             views.push(StickView {
                 stick_id: entry.stick_id.to_string(),
@@ -1701,8 +1704,8 @@ fn users_of_boot(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
     users
 }
 
-/// Whether the payload of a message or team event has the shape the protocol fixes. Other kinds
-/// are not checked here.
+/// Whether the payload of an event has the shape the protocol fixes. Kinds the stick reports
+/// loosely (logins, submissions, network) are not checked here.
 fn payload_is_valid(event: &Event) -> bool {
     let payload = event.payload.clone();
     match event.kind {
@@ -1718,6 +1721,22 @@ fn payload_is_valid(event: &Event) -> bool {
         }
         EventKind::NetworkAlert => serde_json::from_value::<ck_protocol::NetworkAlert>(payload)
             .is_ok_and(|a| !a.what.is_empty() && a.what.chars().count() <= 80),
+        EventKind::Boot => {
+            serde_json::from_value::<ck_protocol::BootReport>(payload).is_ok_and(|b| b.is_valid())
+        }
+        EventKind::SelfTest => serde_json::from_value::<ck_protocol::SelfTestReport>(payload)
+            .is_ok_and(|t| t.is_valid()),
+        EventKind::Fallback => serde_json::from_value::<ck_protocol::FallbackReport>(payload)
+            .is_ok_and(|f| f.is_valid()),
+        EventKind::QueueGap => {
+            serde_json::from_value::<ck_protocol::QueueGap>(payload).is_ok_and(|g| g.is_valid())
+        }
+        EventKind::Pause => {
+            serde_json::from_value::<ck_protocol::PauseReport>(payload).is_ok_and(|p| p.is_valid())
+        }
+        EventKind::Evidence => {
+            serde_json::from_value::<ck_protocol::EvidenceRef>(payload).is_ok_and(|e| e.is_valid())
+        }
         _ => true,
     }
 }

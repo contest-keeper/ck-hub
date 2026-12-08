@@ -377,6 +377,7 @@ mod tests {
             recording_control: true,
             allowed_sites: false,
             firewall: false,
+            capabilities: 0,
         };
         assert!(all.missing(&Action::StartRecording).is_none());
     }
