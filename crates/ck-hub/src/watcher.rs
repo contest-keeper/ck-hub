@@ -514,13 +514,35 @@ mod tests {
     }
 
     #[test]
-    fn the_watcher_scan_also_waits_out_a_rate_limit() {
+    fn the_watcher_scan_waits_out_a_rate_limit_and_keeps_the_page() {
         let judge = Scripted::new(vec![
             Err(CodeforcesError::Limited("Call limit exceeded".to_owned())),
             page(&["ana"], 1),
         ]);
-        let found = page_waiting_out_limits(&judge, 7, 1, 2, (Duration::ZERO, None)).expect("page");
-        assert_eq!(found.rows.len(), 1);
+        let store = crate::store::MemoryStore::default();
+        let org = store
+            .create_organization("org", "Org")
+            .expect("write")
+            .expect("new")
+            .id;
+        let new = poll_once(
+            &judge,
+            &store,
+            &org,
+            JudgeKind::Vjudge,
+            7,
+            2,
+            Duration::ZERO,
+        )
+        .expect("polled");
+        assert_eq!(new, 1);
         assert_eq!(*judge.asked.locked(), [1, 1]);
+        assert_eq!(
+            store
+                .judge_submissions(&org, "vjudge", 7)
+                .expect("read")
+                .len(),
+            1
+        );
     }
 }
