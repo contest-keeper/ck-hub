@@ -272,6 +272,27 @@ fn a_restarted_hub_reads_the_stored_counts() {
 }
 
 #[test]
+fn a_count_of_a_stick_gone_before_the_flush_is_not_written() {
+    let setup = setup();
+    let wrong = sign(b"something else");
+    let _ = setup
+        .hub
+        .accept_heartbeat(Some("stick-a"), Some(&wrong), &heartbeat(1));
+    assert_eq!(refused(&setup).bad_signature, 1);
+    // The stick leaves the Hub between the refusal and the flush.
+    std::fs::write(setup.dir.path().join("registry.json"), r#"{"sticks":[]}"#).expect("registry");
+
+    setup.hub.flush_refusals().expect("flushed");
+    assert_eq!(
+        setup
+            .store
+            .refusals(&setup.org, &stick(), at("2026-11-12T00:00:00Z"))
+            .expect("read"),
+        Vec::<RefusalHour>::new()
+    );
+}
+
+#[test]
 fn a_stick_left_on_after_its_contest_is_not_counted_as_forged() {
     // The credential ended at 10:00; the stick keeps sending correctly signed heartbeats.
     let setup = setup_with(

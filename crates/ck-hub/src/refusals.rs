@@ -15,11 +15,27 @@ use crate::hub::{Hub, Rejection};
 use crate::lock::Locked;
 use crate::store::{RefusalCounts, RefusalReason, StoreError};
 
-/// The counts of one hour: what the store has and what is still to be written.
+/// The counts of one hour: what the store has, what is being written and what is still to be
+/// written. All three are shown, so a flush never hides a count while its write is under way.
 #[derive(Default, Clone, Copy)]
 struct HourCounts {
     kept: RefusalCounts,
+    writing: RefusalCounts,
     pending: RefusalCounts,
+}
+
+impl HourCounts {
+    /// Stored, being written and still to write: a count is shown from the refusal on.
+    fn shown(&self) -> RefusalCounts {
+        let mut all = self.kept;
+        all.merge(&self.writing);
+        all.merge(&self.pending);
+        all
+    }
+
+    fn unwritten(&self) -> bool {
+        !self.pending.is_empty() || !self.writing.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -32,8 +48,9 @@ struct StickRefusals {
 #[derive(Default)]
 pub(crate) struct RefusalBook {
     sticks: Mutex<HashMap<(String, StickId), StickRefusals>>,
-    /// One flush or load at a time, so a load never reads a write it then counts again.
-    io: Mutex<()>,
+    /// One flush, load or stick deletion at a time, so a load never reads a write it then counts
+    /// again and a flush never writes the counts of a stick deleted meanwhile.
+    pub(crate) io: Mutex<()>,
 }
 
 /// The start of the hour `at` is in.
@@ -112,7 +129,7 @@ impl Hub {
         let oldest = window_start(now);
         stick
             .hours
-            .retain(|hour, counts| *hour >= oldest || !counts.pending.is_empty());
+            .retain(|hour, counts| *hour >= oldest || counts.unwritten());
     }
 
     /// Writes the counted refusals to the store. A count that cannot be written stays for the
@@ -128,8 +145,10 @@ impl Hub {
                 .iter_mut()
                 .flat_map(|(key, stick)| {
                     stick.hours.iter_mut().filter_map(move |(hour, counts)| {
-                        (!counts.pending.is_empty())
-                            .then(|| (key.clone(), *hour, std::mem::take(&mut counts.pending)))
+                        (!counts.pending.is_empty()).then(|| {
+                            counts.writing = std::mem::take(&mut counts.pending);
+                            (key.clone(), *hour, counts.writing)
+                        })
                     })
                 })
                 .collect()
@@ -141,18 +160,30 @@ impl Hub {
         self.refusals.sticks.locked().retain(|_, stick| {
             stick
                 .hours
-                .retain(|hour, counts| *hour >= oldest || !counts.pending.is_empty());
+                .retain(|hour, counts| *hour >= oldest || counts.unwritten());
             stick.loaded || !stick.hours.is_empty()
         });
         for ((organization, id), hour, counts) in taken {
-            let written = self.store.add_refusals(&organization, &id, hour, counts);
+            // A count made just before its stick was archived or deleted is dropped, not written
+            // back: only a stick that would still be counted is written.
+            let written = match self.stick_secret(&id) {
+                Ok(Some((owner, _, _))) if owner == organization => {
+                    self.store.add_refusals(&organization, &id, hour, counts)
+                }
+                Ok(_) => {
+                    self.forget_refusals(&organization, &id);
+                    continue;
+                }
+                Err(error) => Err(error),
+            };
             let mut sticks = self.refusals.sticks.locked();
-            let slot = sticks
-                .entry((organization, id))
-                .or_default()
-                .hours
-                .entry(hour)
-                .or_default();
+            let Some(slot) = sticks
+                .get_mut(&(organization, id))
+                .and_then(|stick| stick.hours.get_mut(&hour))
+            else {
+                continue;
+            };
+            slot.writing = RefusalCounts::default();
             match written {
                 Ok(()) => slot.kept.merge(&counts),
                 Err(error) => {
@@ -200,8 +231,7 @@ impl Hub {
         let mut total = RefusalCounts::default();
         if let Some(entry) = self.refusals.sticks.locked().get(&key) {
             for counts in entry.hours.range(since..).map(|(_, counts)| counts) {
-                total.merge(&counts.kept);
-                total.merge(&counts.pending);
+                total.merge(&counts.shown());
             }
         }
         Ok(total)
@@ -273,6 +303,22 @@ mod tests {
             Some(RefusalReason::Malformed)
         );
         assert_eq!(reason(&conflict, false), Some(RefusalReason::Replay));
+    }
+
+    #[test]
+    fn a_count_being_written_is_still_shown() {
+        let mut counts = HourCounts::default();
+        counts.kept.add(RefusalReason::Malformed, 1);
+        counts.writing.add(RefusalReason::BadSignature, 2);
+        counts.pending.add(RefusalReason::Queued, 3);
+        assert!(counts.unwritten());
+        let shown = counts.shown();
+        assert_eq!(
+            (shown.malformed, shown.bad_signature, shown.queued),
+            (1, 2, 3)
+        );
+        counts.pending = RefusalCounts::default();
+        assert!(counts.unwritten(), "a write under way is not yet written");
     }
 
     #[test]

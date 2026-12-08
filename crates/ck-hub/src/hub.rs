@@ -844,6 +844,8 @@ impl Hub {
                 })?;
             }
         }
+        // No refusal flush runs meanwhile, so none writes this stick's counts back.
+        let _no_flush = self.refusals.io.locked();
         let deleted = self.store.delete_stick(organization, &id, (self.clock)())?;
         if deleted {
             self.forget_refusals(organization, &id);
