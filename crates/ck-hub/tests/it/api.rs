@@ -1944,7 +1944,7 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
     // Both lists read the filtered entries, and the definition is the third mention.
     assert!(script.contains("const entries = worthTelling();"));
-    assert!(script.contains("const logged = worthTelling().map("));
+    assert!(script.contains("const logged = worthTelling().filter("));
     let routes = include_str!("../../src/routes/profiles.rs");
     assert!(
         routes.contains("\"saved the profile {}\"") && routes.contains("\"edited the profile {}\"")
@@ -2285,4 +2285,97 @@ async fn a_network_alert_and_a_name_show_on_the_stick_list() {
         "the key is there, with no picture yet"
     );
     assert_eq!(stick["reported_person"], "Ana Pop");
+}
+
+/// A judge that knows when one round runs: 2285, from 10:00 to 12:00 on 12 November 2026.
+struct RoundJudge;
+
+impl Judge for RoundJudge {
+    fn submissions_of(
+        &self,
+        _contest_id: u64,
+        _handle: &str,
+    ) -> Result<Vec<ck_hub::JudgeSubmission>, ck_hub::CodeforcesError> {
+        Ok(Vec::new())
+    }
+
+    fn round_of(
+        &self,
+        contest_id: u64,
+    ) -> Result<Option<ck_hub::RoundWindow>, ck_hub::CodeforcesError> {
+        Ok((contest_id == 2285)
+            .then(|| ck_hub::RoundWindow::from_seconds(1_794_477_600, 2 * 60 * 60))
+            .flatten())
+    }
+}
+
+/// The contest list says when each contest ends, so the page can stop notifying about its sticks.
+/// A contest without a round, or whose judge does not say, has no end.
+#[tokio::test]
+async fn the_contest_list_says_when_each_contest_ends() {
+    let setup = setup_with(Some(Arc::new(RoundJudge)));
+    let contest = |name: &str, rounds: &[u64]| ck_hub::Contest {
+        name: name.to_owned(),
+        default_profile_id: None,
+        rounds: rounds
+            .iter()
+            .map(|&round_id| ck_hub::Round {
+                judge: ck_hub::JudgeKind::Codeforces,
+                round_id,
+            })
+            .collect(),
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization");
+    for (name, rounds) in [
+        ("Spring", &[2285][..]),
+        ("Unknown", &[99][..]),
+        ("Plain", &[][..]),
+    ] {
+        setup
+            .store
+            .put_contest(&organization.id, &contest(name, rounds))
+            .expect("kept");
+    }
+    let request = Request::get("/api/v1/orgs/default/contests")
+        .header("cookie", organizer_cookie(&setup.app).await)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let listed: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let ends = |name: &str| {
+        listed
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|c| c["name"] == name)
+            .expect("listed")
+            .get("ends_at")
+            .cloned()
+    };
+    assert_eq!(
+        ends("Spring"),
+        Some(serde_json::json!("2026-11-12T12:00:00Z"))
+    );
+    assert_eq!(ends("Unknown"), None);
+    assert_eq!(ends("Plain"), None);
+}
+
+/// As above, only the served script is looked at: once a contest is over, its sticks are left out of
+/// the bell and of what needs attention.
+#[tokio::test]
+async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS"));
+    assert!(script.contains("if (isInactive(stick) || contestOver(stick)) return [];"));
+    assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
+    assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }

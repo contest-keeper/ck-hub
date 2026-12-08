@@ -1304,7 +1304,7 @@ impl Hub {
 
     /// When the judge says the contest runs. Nothing when it cannot be asked or does not say: the
     /// page then leaves the times out instead of failing.
-    fn round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
+    pub(crate) fn round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
         let judge = self.judges.get(&kind)?;
         let now = (self.clock)();
         let key = (kind, contest_id);

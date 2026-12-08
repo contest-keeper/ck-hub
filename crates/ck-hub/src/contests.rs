@@ -7,6 +7,7 @@ use crate::hub::Hub;
 use crate::lock::Locked;
 use crate::sites::SiteScope;
 use crate::store::{Contest, Round, StoreError};
+use time::OffsetDateTime;
 
 const MAX_NAME_LENGTH: usize = 200;
 
@@ -78,6 +79,17 @@ impl Hub {
 
     pub fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         self.store.contests(organization)
+    }
+
+    /// When the contest's last round ends, as its judge says. `None` when it has no round or a judge
+    /// does not say for one of its rounds: the page then never treats the contest as over.
+    pub(crate) fn contest_ends_at(&self, contest: &Contest) -> Option<OffsetDateTime> {
+        let mut end = None;
+        for round in &contest.rounds {
+            let window = self.round_of(round.judge, round.round_id)?;
+            end = end.max(Some(window.end));
+        }
+        end
     }
 
     /// The password of the `admin` account on the contest's sticks, made on first need. It opens

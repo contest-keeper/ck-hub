@@ -4083,11 +4083,21 @@ async function clearActivity() {
 const ROUTINE = /^(saved|edited) the profile /;
 const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
 
+// A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
+// notifying, as they go offline while the room packs up. Their own pages still show everything.
+const QUIET_AFTER_MS = 30 * 60 * 1000;
+function contestOver(stick) {
+  const contest = stick && contests.find((c) => c.name === stick.contest);
+  return !!(contest && contest.ends_at && Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS);
+}
+const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
+
 // The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
 function newsRows() {
   const kept = readNews();
-  if (!isAdmin()) return kept.events;
-  const logged = worthTelling().map((entry) => {
+  const events = kept.events.filter((item) => !stickOver(item.id));
+  if (!isAdmin()) return events;
+  const logged = worthTelling().filter((entry) => !stickOver(entry.stick_id)).map((entry) => {
     const at = Date.parse(entry.at);
     return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what,
       unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail };
@@ -4100,7 +4110,7 @@ function newsRows() {
   const inLog = (item) => !!item.logged
     && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
       && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
-  return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
+  return events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
 // What needs a person now, worked out from the sticks as they are: the bell and the overview show the
@@ -4125,7 +4135,7 @@ function openStick(id) {
 }
 
 function attentionOf(stick) {
-  if (isInactive(stick)) return [];
+  if (isInactive(stick) || contestOver(stick)) return [];
   const list = [];
   const name = teamName(stick);
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
