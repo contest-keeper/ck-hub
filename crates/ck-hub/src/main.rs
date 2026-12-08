@@ -734,8 +734,19 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     let hub = Arc::new(hub);
     start_recording_purge(&hub);
     start_archive_purge(&hub);
-    start_refusal_flush(&hub);
-    start_silence_watch(&hub);
+    start_every_ten_seconds(
+        &hub,
+        "refusal-flush",
+        "the refusal counts were not all written",
+        Hub::flush_refusals,
+    );
+    // Opens and closes the `offline` alerts of sticks inside their contest window.
+    start_every_ten_seconds(
+        &hub,
+        "silence-watch",
+        "the offline alerts were not checked",
+        Hub::check_silence,
+    );
     start_following(&hub);
     if let Some(queue) = args.queue_url.as_deref().filter(|url| !url.is_empty()) {
         start_inbox(&hub, queue, args.download.storage_client_id.clone())?;
@@ -878,41 +889,27 @@ fn start_recording_purge(hub: &Arc<Hub>) {
     }
 }
 
-/// Writes the refusals the Hub counted to the store every 10 seconds, on a thread of its own
-/// because the store blocks.
-fn start_refusal_flush(hub: &Arc<Hub>) {
+/// Runs `job` every 10 seconds on a thread of its own, because the store blocks. A failure is
+/// logged as `what` and the next round tries again.
+fn start_every_ten_seconds(
+    hub: &Arc<Hub>,
+    name: &str,
+    what: &'static str,
+    job: fn(&Hub) -> Result<(), StoreError>,
+) {
     let hub = Arc::clone(hub);
     let started = std::thread::Builder::new()
-        .name("refusal-flush".into())
+        .name(name.into())
         .spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(10));
-                if let Err(error) = hub.flush_refusals() {
-                    tracing::warn!("the refusal counts were not all written: {error}");
+                if let Err(error) = job(&hub) {
+                    tracing::warn!("{what}: {error}");
                 }
             }
         });
     if let Err(error) = started {
-        tracing::error!("the refusal counts cannot be written: {error}");
-    }
-}
-
-/// Opens and closes the `offline` alerts of sticks inside their contest window every 10 seconds,
-/// on a thread of its own because the store blocks.
-fn start_silence_watch(hub: &Arc<Hub>) {
-    let hub = Arc::clone(hub);
-    let started = std::thread::Builder::new()
-        .name("silence-watch".into())
-        .spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_secs(10));
-                if let Err(error) = hub.check_silence() {
-                    tracing::warn!("the offline alerts were not checked: {error}");
-                }
-            }
-        });
-    if let Err(error) = started {
-        tracing::error!("the offline alerts cannot be checked: {error}");
+        tracing::error!("{name} cannot start: {error}");
     }
 }
 
