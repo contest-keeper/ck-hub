@@ -314,6 +314,11 @@ mod tests {
                 event_head: None,
                 config_trust: None,
                 connectivity: None,
+                capabilities: Vec::new(),
+                contest_window_sha256: None,
+                queue: None,
+                protection: None,
+                clock_offset_ms: None,
             };
             store.record_heartbeat(&org, heartbeat, now).expect("write");
         }
