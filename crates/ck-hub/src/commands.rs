@@ -45,8 +45,11 @@ pub(crate) struct Features {
     pub allowed_sites: bool,
     pub firewall: bool,
     /// Bit `i` is set when the stick lists `capability::ALL[i]`.
-    pub capabilities: u8,
+    pub capabilities: u32,
 }
+
+// Every known capability needs its own bit.
+const _: () = assert!(capability::ALL.len() <= u32::BITS as usize);
 
 impl Features {
     /// What the heartbeat says the stick can do.

@@ -1239,7 +1239,7 @@ function facts(stick) {
   const queue = last && last.queue;
   if (queue) {
     const waiting = queue.pending + " report(s) waiting" + (queue.oldest_pending_seq ? " from #" + queue.oldest_pending_seq : "") + ", " + queue.recordings_pending + " recording(s) to upload, " + queue.disk_free_mb + " MB free";
-    add("Report queue", queue.full_since ? "FULL since " + new Date(queue.full_since).toLocaleTimeString() + ": " + waiting : waiting);
+    add("Report queue", queue.full_since ? "FULL since " + new Date(queue.full_since).toLocaleString() + ": " + waiting : waiting);
   }
   add("Web activity", stick.network_requests + " requests, " + stick.blocked_requests + " blocked");
   const refused = stick.refused_last_hour;
