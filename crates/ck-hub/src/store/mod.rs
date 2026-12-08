@@ -289,6 +289,8 @@ impl RefusalCounts {
 pub struct RefusalHour {
     pub hour: OffsetDateTime,
     pub counts: RefusalCounts,
+}
+
 /// The longest judge comment a refused participants read keeps.
 pub const MAX_PARTICIPANTS_REASON: usize = 200;
 

@@ -39,9 +39,8 @@ use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
     Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal,
-    Role, RoleChange,
-    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
-    Wallpaper,
+    Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent,
+    TokenPurpose, User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.

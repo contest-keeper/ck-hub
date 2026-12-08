@@ -2066,6 +2066,9 @@ fn refusals_contract(store: &dyn Store) {
         store.refusals(&two, &stick, hour(0)).expect("read").len(),
         1,
         "another organization keeps its counts"
+    );
+}
+
 fn participants_read_contract(store: &dyn Store) {
     let id = unique();
     let (one, two) = (format!("{id}-one"), format!("{id}-two"));
