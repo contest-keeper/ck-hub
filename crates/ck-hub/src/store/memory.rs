@@ -473,7 +473,7 @@ impl Store for MemoryStore {
     ) -> Result<(), StoreError> {
         self.participants_reads.locked().insert(
             (organization.to_owned(), read.judge, read.contest_id),
-            read.clone(),
+            read.safe(),
         );
         Ok(())
     }

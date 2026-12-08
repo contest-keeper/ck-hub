@@ -2122,6 +2122,24 @@ fn participants_read_contract(store: &dyn Store) {
             .expect("read"),
         None
     );
+
+    // A refusal built without `refused` is kept safe all the same.
+    let leaky = ParticipantsRead {
+        judge: JudgeKind::Codeforces,
+        contest_id: 9,
+        read_at: time(3),
+        outcome: ParticipantsOutcome::Refused {
+            reason: "failed contest.standings?contestId=9&apiKey=k".to_owned(),
+        },
+    };
+    store.put_participants_read(&one, &leaky).expect("write");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 9)
+            .expect("read")
+            .map(|read| read.outcome),
+        Some(ParticipantsOutcome::refused("the judge refused"))
+    );
 }
 
 fn expected_config_contract(store: &dyn Store) {

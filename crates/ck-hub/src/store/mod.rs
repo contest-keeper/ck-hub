@@ -304,16 +304,52 @@ pub enum ParticipantsOutcome {
 }
 
 impl ParticipantsOutcome {
-    /// A refusal with the judge's comment, cut to [`MAX_PARTICIPANTS_REASON`] characters. A comment
-    /// that holds an address is replaced: the address of a judge call carries its API key.
+    /// A refusal with the judge's comment, made safe to keep and show (see [`Self::safe`]).
     #[must_use]
     pub fn refused(comment: &str) -> Self {
-        let reason = if comment.contains("://") {
-            "the judge refused".to_owned()
-        } else {
-            comment.chars().take(MAX_PARTICIPANTS_REASON).collect()
-        };
-        Self::Refused { reason }
+        Self::Refused {
+            reason: safe_reason(comment),
+        }
+    }
+
+    /// The same outcome with a reason safe to keep and show. Both stores keep only this, so a
+    /// refusal built without [`ParticipantsOutcome::refused`] is made safe too.
+    #[must_use]
+    pub fn safe(&self) -> Self {
+        match self {
+            Self::Known => Self::Known,
+            Self::Refused { reason } => Self::refused(reason),
+        }
+    }
+}
+
+/// The reason a judge gave, cut to [`MAX_PARTICIPANTS_REASON`] characters, with control characters
+/// as spaces. A reason that may hold a judge call's address or query, which carries its API key,
+/// is replaced.
+fn safe_reason(comment: &str) -> String {
+    let lower = comment.to_ascii_lowercase();
+    let leaks = lower.contains("://")
+        || lower.contains("apikey=")
+        || lower.contains("apisig=")
+        || (lower.contains('?') && lower.contains('='));
+    if leaks {
+        return "the judge refused".to_owned();
+    }
+    comment
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_PARTICIPANTS_REASON)
+        .collect()
+}
+
+impl ParticipantsRead {
+    /// The read as the stores keep it: see [`ParticipantsOutcome::safe`].
+    #[must_use]
+    pub fn safe(&self) -> Self {
+        Self {
+            outcome: self.outcome.safe(),
+            ..self.clone()
+        }
     }
 }
 
@@ -452,7 +488,7 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<JudgeSubmission>, StoreError>;
 
     /// Keeps `read` as the last participants read of its judge and contest, replacing the one
-    /// before it.
+    /// before it. A refusal reason is kept as [`ParticipantsRead::safe`] makes it.
     fn put_participants_read(
         &self,
         organization: &str,
@@ -988,20 +1024,47 @@ mod tests {
 
     #[test]
     fn a_refusal_keeps_no_address_and_at_most_200_characters() {
-        let leaked = ParticipantsOutcome::refused(
+        let generic = ParticipantsOutcome::Refused {
+            reason: "the judge refused".to_owned(),
+        };
+        for leaked in [
             "failed: https://codeforces.com/api/contest.standings?apiKey=k&apiSig=s",
-        );
-        assert_eq!(
-            leaked,
-            ParticipantsOutcome::Refused {
-                reason: "the judge refused".to_owned()
-            }
-        );
+            "failed contest.standings?contestId=7&time=1",
+            "bad APIKEY=k",
+            "check APISIG=s",
+        ] {
+            assert_eq!(ParticipantsOutcome::refused(leaked), generic, "{leaked}");
+        }
         let ParticipantsOutcome::Refused { reason } =
             ParticipantsOutcome::refused(&"é".repeat(300))
         else {
             panic!("a refusal");
         };
         assert_eq!(reason.chars().count(), MAX_PARTICIPANTS_REASON);
+        // The judge's own words about the key name it, but hold no key.
+        assert_eq!(
+            ParticipantsOutcome::refused("apiKey: Incorrect API key"),
+            ParticipantsOutcome::Refused {
+                reason: "apiKey: Incorrect API key".to_owned()
+            }
+        );
+        assert_eq!(
+            ParticipantsOutcome::refused("contest\nnot\u{1b} found"),
+            ParticipantsOutcome::Refused {
+                reason: "contest not  found".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_refusal_built_directly_is_made_safe() {
+        let built = ParticipantsOutcome::Refused {
+            reason: "failed contest.standings?apiKey=k".to_owned(),
+        };
+        assert_eq!(built.safe(), ParticipantsOutcome::refused("x?y=z"));
+        assert_eq!(
+            ParticipantsOutcome::Known.safe(),
+            ParticipantsOutcome::Known
+        );
     }
 }

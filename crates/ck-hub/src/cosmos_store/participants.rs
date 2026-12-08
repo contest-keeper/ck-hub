@@ -30,7 +30,7 @@ impl CosmosStore {
             id: id.clone(),
             pk: organization.to_owned(),
             kind: "participants".to_owned(),
-            read: read.clone(),
+            read: read.safe(),
         };
         self.upsert_doc(organization, &id, &doc)
     }
