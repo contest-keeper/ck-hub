@@ -280,7 +280,16 @@ mod emulator {
                         CosmosAuth::Key(key.clone()),
                     )
                 })
-            })?;
+            });
+            let Some(store) = store else {
+                // The container may have been made before the connection failed.
+                on_a_thread(|| {
+                    let _ = CosmosStore::delete_emulator_container(
+                        &endpoint, &key, REGION, DATABASE, &container,
+                    );
+                });
+                return None;
+            };
             Some(Self {
                 store: Some(store),
                 endpoint,
