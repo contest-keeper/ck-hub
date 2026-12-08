@@ -5,7 +5,8 @@
 
 use ck_protocol::command::MAX_LIFETIME_S;
 use ck_protocol::{
-    AckResult, Action, Command, CommandAck, Event, Refusal, SignedCommand, StickId, Timestamp,
+    AckResult, Action, Command, CommandAck, Event, Heartbeat, Refusal, SignedCommand, StickId,
+    Timestamp, capability,
 };
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
@@ -43,9 +44,35 @@ pub(crate) struct Features {
     pub recording_control: bool,
     pub allowed_sites: bool,
     pub firewall: bool,
+    /// Bit `i` is set when the stick lists `capability::ALL[i]`.
+    pub capabilities: u8,
 }
 
 impl Features {
+    /// What the heartbeat says the stick can do.
+    pub(crate) fn of(heartbeat: &Heartbeat) -> Self {
+        let listed = |name: &str| heartbeat.capabilities.iter().any(|c| c == name);
+        Self {
+            screen_unlock: heartbeat.screen_unlock,
+            screenshot: heartbeat.screenshot,
+            recording_control: heartbeat.recording_control,
+            allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
+            firewall: heartbeat.firewall.is_some() && heartbeat.allowed_sites_sha256.is_some(),
+            capabilities: capability::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| listed(name))
+                .fold(0, |bits, (at, _)| bits | 1 << at),
+        }
+    }
+
+    fn lists(self, name: &str) -> bool {
+        capability::ALL
+            .iter()
+            .position(|known| *known == name)
+            .is_some_and(|at| self.capabilities & (1 << at) != 0)
+    }
+
     /// Whether the stick can run `action`. An older agent would discard a whole reply holding an
     /// action it does not know.
     fn allow(self, action: &Action) -> bool {
@@ -71,7 +98,11 @@ impl Features {
             Action::ReplaceAllowedSites { .. } | Action::ResetAllowedSites if !self.firewall => {
                 Some("This stick has not reported support for editing its firewall.")
             }
-            _ => None,
+            // An action from a newer protocol goes only to a stick that lists its capability.
+            _ => action
+                .capability()
+                .filter(|name| !self.lists(name))
+                .map(|_| "This stick has not reported support for this command."),
         }
     }
 }
@@ -273,15 +304,11 @@ impl Hub {
                 | Action::Screenshot
                 | Action::StartRecording
                 | Action::StopRecording
-        ) {
+        ) || action.capability().is_some()
+        {
             let seen = self.store.last_heartbeat(organization, &id)?;
-            let features = seen.map_or_else(Features::default, |seen| Features {
-                screen_unlock: seen.heartbeat.screen_unlock,
-                screenshot: seen.heartbeat.screenshot,
-                recording_control: seen.heartbeat.recording_control,
-                allowed_sites: seen.heartbeat.allowed_sites_sha256.is_some(),
-                firewall: seen.heartbeat.firewall.is_some(),
-            });
+            let features =
+                seen.map_or_else(Features::default, |seen| Features::of(&seen.heartbeat));
             if let Some(why) = features.missing(&action) {
                 return Err(CommandError::BadRequest(why.to_owned()));
             }
