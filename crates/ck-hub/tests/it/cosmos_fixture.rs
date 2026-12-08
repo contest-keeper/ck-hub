@@ -6,6 +6,9 @@
 //! calls the Hub straight from one. [`TestCosmos`] therefore runs every call (and the creation and
 //! drop) on a thread of its own, which has no runtime around it. Production code is unchanged.
 //!
+//! `impl Store` below lists the trait's required methods, so a new one fails to compile here. A new
+//! method with a default body would not be delegated: add it to the list by hand.
+//!
 //! Without `CK_TEST_COSMOS_ENDPOINT` and `CK_TEST_COSMOS_KEY` a test is skipped, with a line on
 //! stderr, unless `CK_TEST_COSMOS_REQUIRED=1`, which CI sets: then it fails.
 
@@ -40,6 +43,11 @@ mod emulator {
     const DATABASE: &str = "ckhub-test";
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+    static STARTED: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_micros())
+    });
 
     pub struct TestCosmos {
         store: Option<CosmosStore>,
@@ -64,9 +72,12 @@ mod emulator {
                 );
                 return None;
             };
+            // The start time keeps a name from a killed run (same process id) from being reused
+            // with the data it left behind.
             let container = format!(
-                "t{}-{}",
+                "t{}-{}-{}",
                 std::process::id(),
+                *STARTED,
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             );
             let store = on_a_thread(|| {
@@ -100,19 +111,22 @@ mod emulator {
     impl Drop for TestCosmos {
         fn drop(&mut self) {
             let store = self.store.take();
-            on_a_thread(|| {
-                drop(store);
-                // A container left behind only costs space on a local emulator.
-                if let Err(error) = CosmosStore::delete_emulator_container(
-                    &self.endpoint,
-                    &self.key,
-                    REGION,
-                    DATABASE,
-                    &self.container,
-                ) {
-                    eprintln!("container {} not removed: {error}", self.container);
-                }
-            });
+            // A problem in the clean-up must not abort a test that is already failing.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                on_a_thread(|| {
+                    drop(store);
+                    // A container left behind only costs space on a local emulator.
+                    if let Err(error) = CosmosStore::delete_emulator_container(
+                        &self.endpoint,
+                        &self.key,
+                        REGION,
+                        DATABASE,
+                        &self.container,
+                    ) {
+                        eprintln!("container {} not removed: {error}", self.container);
+                    }
+                });
+            }));
         }
     }
 
