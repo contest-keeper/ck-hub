@@ -2983,6 +2983,8 @@ let downloadsLoaded = false;
 // What organizers call each Linux; a family not listed shows its own name capitalised.
 const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint", "debian-light": "Debian Light (experimental, C, C++ and Python only)" };
 const isDevBuild = (image) => image.version.includes("-");
+// The Linux the Hub recommends: only its newest release gets the Recommended pill, and it is listed first.
+const RECOMMENDED_FAMILY = "debian";
 
 // The version may end in a build date: keeper-os-0.3.0-dev.20261130.2 was built on 30 Nov 2026.
 function imageDate(image) {
@@ -2994,7 +2996,7 @@ function imageDate(image) {
 function imageItem(image) {
   const item = el("section", "card");
   const linux = LINUX_NAMES[image.family] || image.family.charAt(0).toUpperCase() + image.family.slice(1);
-  const recommended = image.latest && !isDevBuild(image) && image.family !== "debian-light"; // experimental: never recommended
+  const recommended = image.latest && !isDevBuild(image) && image.family === RECOMMENDED_FAMILY;
   const head = el("div", "row");
   head.appendChild(el("h2", "", "Keeper OS " + image.version));
   if (recommended) head.appendChild(el("span", "pill on", "Recommended"));
@@ -3025,7 +3027,8 @@ async function loadImageDownloads() {
     if (!result.ok || !Array.isArray(images)) throw new Error("The image list is unavailable");
     downloadsLoaded = true;
     imageStatus.textContent = images.length ? "" : "No Keeper OS images are available yet.";
-    const newest = images.filter((image) => image.latest);
+    const newest = images.filter((image) => image.latest)
+      .sort((a, b) => (b.family === RECOMMENDED_FAMILY) - (a.family === RECOMMENDED_FAMILY));
     const older = images.filter((image) => !image.latest);
     imageList.replaceChildren(...newest.map(imageItem));
     imageOlderList.replaceChildren(...older.map(imageItem));
