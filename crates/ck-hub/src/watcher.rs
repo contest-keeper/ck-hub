@@ -400,6 +400,10 @@ fn follow_step(
         full: !state.caught_up,
         ..*job
     });
+    // A read that a stop cut short is not a read of the whole list.
+    if job.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        return state.wait;
+    }
     let outcome = match result {
         Ok(new) => {
             tracing::info!(
@@ -908,6 +912,36 @@ mod tests {
         assert_eq!(*judge.windows.locked(), 1, "not asked on every pass");
         step(&judge, &store, &mut state, at(10 + 601));
         assert_eq!(*judge.windows.locked(), 2);
+    }
+
+    #[test]
+    fn a_read_cut_short_by_a_stop_keeps_no_state() {
+        struct Stopping<'a>(&'a AtomicBool);
+        impl Pages for Stopping<'_> {
+            fn page(&self, _: u64, _: u64, _: u64) -> Result<Page, CodeforcesError> {
+                self.0.store(true, Ordering::Relaxed);
+                Ok(Page {
+                    rows: Vec::new(),
+                    raw: 0,
+                })
+            }
+        }
+        let stop = AtomicBool::new(false);
+        let judge = Stopping(&stop);
+        let store = MemoryStore::default();
+        let job = Scan {
+            client: &judge,
+            store: &store,
+            organization: "o",
+            judge: JudgeKind::Codeforces,
+            contest_id: 7,
+            page_size: 100,
+            pause: Duration::ZERO,
+            full: false,
+            stop: Some(&stop),
+        };
+        follow_step(&job, EVERY, at(10), &mut Following::new(EVERY.0));
+        assert!(kept(&store).is_none());
     }
 
     #[test]
