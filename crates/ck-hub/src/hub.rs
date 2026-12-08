@@ -162,6 +162,8 @@ pub struct StickView {
     pub accounts: Vec<account_watch::AccountView>,
     /// What the firewall flagged, newest first, with the picture taken then.
     pub network_alerts: Vec<account_watch::AlertView>,
+    /// What the stick saw on its Bluetooth radio, newest first; never counted as a refused site.
+    pub bluetooth_alerts: Vec<account_watch::AlertView>,
     /// More than one account was used on the same judge: a contestant must stay in one.
     pub account_switched: bool,
     /// Said when an account is used on a judge the stick's contest does not follow.
@@ -220,6 +222,9 @@ pub struct LastHeartbeat {
     pub identity_required: Option<ck_protocol::IdentityRequired>,
     /// How many heartbeats were accepted from this stick since the Hub started.
     pub heartbeats: u64,
+    /// The stick's networks and Bluetooth devices; absent when it does not report them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connectivity: Option<ck_protocol::Connectivity>,
 }
 
 /// Per judge, contest and handle: when the judge was asked and what it said.
@@ -560,12 +565,27 @@ impl Hub {
         if queued_at.is_none() {
             self.rate_limit(&id)?;
         }
-        let heartbeat: Heartbeat = serde_json::from_slice(body)
+        let mut heartbeat: Heartbeat = serde_json::from_slice(body)
             .map_err(|_| Rejection::BadRequest("the heartbeat cannot be read"))?;
         if heartbeat.stick_id != id {
             return Err(Rejection::BadRequest("the heartbeat is for another stick"));
         }
-        storable(body, heartbeat.seq)?;
+        // A stick must not fill the store: an over-limit report is dropped, the heartbeat is kept.
+        if heartbeat
+            .connectivity
+            .as_ref()
+            .is_some_and(|c| !c.within_limits())
+        {
+            tracing::warn!(stick = %id, "connectivity report over the limits dropped");
+            heartbeat.connectivity = None;
+            // The dropped report may be what held a value the store cannot keep (a NUL): check what
+            // is left, not the raw bytes, or the heartbeat is refused after all.
+            let kept = serde_json::to_vec(&heartbeat)
+                .map_err(|_| Rejection::BadRequest("the heartbeat cannot be read"))?;
+            storable(&kept, heartbeat.seq)?;
+        } else {
+            storable(body, heartbeat.seq)?;
+        }
 
         let _one_at_a_time = self.write_lock(&id);
         let seq = heartbeat.seq;
@@ -1099,7 +1119,7 @@ impl Hub {
         organization: &str,
         stick: &StickId,
         stored: &[StoredEvent],
-    ) -> Result<Vec<account_watch::AlertView>, StoreError> {
+    ) -> Result<(Vec<account_watch::AlertView>, Vec<account_watch::AlertView>), StoreError> {
         let any = stored
             .iter()
             .any(|s| s.event.kind == EventKind::NetworkAlert);
@@ -1109,7 +1129,10 @@ impl Hub {
         } else {
             Vec::new()
         };
-        Ok(account_watch::alerts(stored, &recordings))
+        Ok((
+            account_watch::alerts(stored, &recordings),
+            account_watch::bluetooth_alerts(stored, &recordings),
+        ))
     }
 
     /// Everything the judge says each account of the stick submitted. A judge that cannot be asked
@@ -1394,7 +1417,7 @@ impl Hub {
                 &kept,
                 now,
             )?;
-            let network_alerts =
+            let (network_alerts, bluetooth_alerts) =
                 self.alerts_of(organization, &entry.stick_id, &summary.alert_events)?;
             let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
             let sites_state = seen
@@ -1419,6 +1442,7 @@ impl Hub {
                 recorder: recorder_text(s.heartbeat.recording.state).to_owned(),
                 identity_required: s.heartbeat.identity_required,
                 heartbeats: s.count,
+                connectivity: s.heartbeat.connectivity.clone(),
             });
             views.push(StickView {
                 stick_id: entry.stick_id.to_string(),
@@ -1462,6 +1486,7 @@ impl Hub {
                 last_submission: summary.last_submission,
                 submission_problems: summary.submission_problems,
                 network_alerts,
+                bluetooth_alerts,
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
@@ -2294,6 +2319,7 @@ mod tests {
                     identity_required: None,
                     event_head: None,
                     config_trust: None,
+                    connectivity: None,
                 },
                 at,
             )

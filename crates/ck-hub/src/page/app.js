@@ -773,6 +773,102 @@ function networkAlerts(stick) {
   return box;
 }
 
+// Read only: the Hub shows what the stick reports about its networks and Bluetooth, and changes none of it.
+const BT_SERVICES = {
+  "1101": "Serial Port", "1105": "OBEX Object Push", "110b": "Audio Sink", "1115": "PAN (PANU)", "1116": "PAN (NAP)",
+  "1124": "HID", "1812": "HID over GATT", "180f": "Battery",
+};
+const btService = (uuid) => {
+  const short = /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.exec(uuid);
+  const name = short && BT_SERVICES[short[1].toLowerCase()];
+  return name ? name + " (" + uuid + ")" : uuid;
+};
+const openDevice = new Map();
+
+function factList(pairs) {
+  const list = el("dl", "facts");
+  for (const [name, value] of pairs) {
+    if (value === undefined || value === null || value === "" || (Array.isArray(value) && !value.length)) continue;
+    const pair = el("div");
+    pair.appendChild(el("dt", "", name));
+    pair.appendChild(el("dd", "", Array.isArray(value) ? value.join(", ") : String(value)));
+    list.appendChild(pair);
+  }
+  return list;
+}
+
+function networkSection(stick) {
+  const box = el("div", "stack");
+  box.appendChild(el("h3", "", "Network"));
+  const c = stick.last?.connectivity;
+  if (!c) {
+    box.appendChild(el("p", "muted", "not reported"));
+    return box;
+  }
+  if (!(c.networks || []).length) box.appendChild(el("p", "muted", "offline / no network"));
+  for (const n of c.networks || []) {
+    box.appendChild(factList([
+      ["Kind", n.kind], ["Name", n.name], ["Signal", n.signal_percent === undefined ? "" : n.signal_percent + "%"],
+      ["Frequency", n.frequency_mhz === undefined ? "" : n.frequency_mhz + " MHz"], ["Security", n.security],
+      ["Interface", n.interface], ["BSSID", n.bssid], ["Addresses", n.addresses], ["Gateway", n.gateway], ["DNS", n.dns],
+    ]));
+  }
+  if (c.bluetooth_blocked !== undefined) box.appendChild(el("p", "", "Bluetooth is " + (c.bluetooth_blocked ? "switched off" : "on")));
+  for (const name of c.local_overrides || []) box.appendChild(el("p", "hint", "Changed on the stick by the admin: " + name));
+  return box;
+}
+
+function deviceDetails(stick, d) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Identity"));
+  box.appendChild(factList([
+    ["Address", d.address], ["Name", d.name], ["Kind", d.kind], ["Paired", d.paired ? "yes" : "no"],
+    ["Connected", d.connected ? "yes" : "no"], ["Connected since", d.connected_since && new Date(d.connected_since).toLocaleString()],
+  ]));
+  box.appendChild(el("h4", "", "Traffic"));
+  box.appendChild(factList([
+    ["Channels", d.channels], ["Bytes sent", bytesText(d.bytes_sent || 0)], ["Bytes received", bytesText(d.bytes_received || 0)],
+  ]));
+  const mine = (stick.bluetooth_alerts || []).filter((a) => a.what.includes(d.address));
+  if (mine.length) box.appendChild(bluetoothAlertTable(mine, "device:" + d.address));
+  box.appendChild(el("h4", "", "Signal and services"));
+  box.appendChild(factList([["rssi_dbm", d.rssi_dbm]]));
+  if ((d.services || []).length) box.appendChild(factList(d.services.map((u) => ["Service", btService(u)])));
+  return box;
+}
+
+// Each list needs its own key: paged() keeps the page number per key, so a shared key made one Next move both tables.
+function bluetoothAlertTable(alerts, id) {
+  return proofTable(["Time", "Alert", "Picture"], alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)]]), "bt:" + id);
+}
+
+function bluetoothSection(stick) {
+  const box = el("div", "stack");
+  const c = stick.last?.connectivity;
+  const devices = c?.bluetooth || [];
+  const alerts = stick.bluetooth_alerts || [];
+  if (!c && !alerts.length) return box;
+  box.appendChild(el("h3", "", "Bluetooth devices"));
+  if (!devices.length) box.appendChild(el("p", "muted", "No Bluetooth devices reported."));
+  else {
+    box.appendChild(proofTable(["Device", "Kind", "State", "Signal", "Sent"], devices.map((d) => [[
+      act(d.name || d.address, "bt:" + d.address, () => {
+        openDevice.set(stick.stick_id, openDevice.get(stick.stick_id) === d.address ? null : d.address);
+        render();
+      }, "btn sm link"),
+      d.kind || "—", d.connected ? "connected" : d.paired ? "paired" : "seen",
+      d.rssi_dbm === undefined ? "—" : d.rssi_dbm + " dBm", bytesText(d.bytes_sent || 0),
+    ]]), "btdev"));
+    const open = devices.find((d) => d.address === openDevice.get(stick.stick_id));
+    if (open) box.appendChild(deviceDetails(stick, open));
+  }
+  if (alerts.length) {
+    box.appendChild(el("h4", "", "Bluetooth alerts"));
+    box.appendChild(bluetoothAlertTable(alerts, "all"));
+  }
+  return box;
+}
+
 function commandPanel(stick) {
   const box = el("div", "stack");
   const name = teamName(stick) + " " + (stick.machine_number ?? "");
@@ -1257,6 +1353,8 @@ function detailPanel(stick) {
     // The firewall settings sit with the traffic they govern, and show even before any traffic is reported.
     panel = el("div", "stack");
     if (!isInactive(stick)) panel.appendChild(stickSites(stick));
+    panel.appendChild(networkSection(stick));
+    panel.appendChild(bluetoothSection(stick));
     panel.appendChild(networkAlerts(stick));
     panel.appendChild(networkPanel(stick));
   } else if (activeTab === "recordings") {
@@ -4148,6 +4246,7 @@ function newsRows() {
 const ATTENTION = [
   // [kind, pill, tone, filter]
   ["blocked", "Blocked site", "off", "Blocked sites"],
+  ["bluetooth", "Bluetooth", "off", "Bluetooth"],
   ["verify", "Verify contestant", "warn", "Verify"],
   ["warning", "Warning", "warn", "Warnings"],
   ["message", "Message", "info", "Messages"],
@@ -4178,6 +4277,12 @@ function attentionOf(stick) {
     const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
     add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
+  }
+  const [radio, ...earlierRadio] = stick.bluetooth_alerts || [];
+  if (radio) {
+    const detail = [earlierRadio.length ? earlierRadio.length + " earlier" : "", place].filter(Boolean).join(" · ");
+    const see = radio.recording_id ? () => showMedia({ kind: "snapshot", file: radio.screenshot }, recordingUrl(radio.recording_id)) : undefined;
+    add("bluetooth", radio.at, radio.at, name + ": " + radio.what, detail, see && "See screenshot", see);
   }
   if (stick.account_switched) {
     for (const judge of new Set(stick.accounts.map((a) => a.judge))) {

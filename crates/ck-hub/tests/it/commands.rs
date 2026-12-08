@@ -216,6 +216,7 @@ async fn heartbeat_walling(
         identity_required: None,
         event_head: None,
         config_trust: None,
+        connectivity: None,
     })
     .expect("json");
     let request = Request::post("/api/v1/heartbeat")

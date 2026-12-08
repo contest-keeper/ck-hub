@@ -53,6 +53,7 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         identity_required: None,
         event_head: None,
         config_trust: None,
+        connectivity: None,
     }
 }
 

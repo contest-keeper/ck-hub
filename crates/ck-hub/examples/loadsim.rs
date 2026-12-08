@@ -210,6 +210,7 @@ fn stick(
                 identity_required: None,
                 event_head: None,
                 config_trust: None,
+                connectivity: None,
             })
             .expect("json");
             send(

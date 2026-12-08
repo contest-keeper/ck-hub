@@ -312,6 +312,7 @@ mod tests {
                 identity_required: None,
                 event_head: None,
                 config_trust: None,
+                connectivity: None,
             };
             store.record_heartbeat(&org, heartbeat, now).expect("write");
         }
