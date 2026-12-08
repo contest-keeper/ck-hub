@@ -457,6 +457,13 @@ fn retirement_contract(store: &dyn Store, org: &str, existing: &StickId) {
 /// stick names, from being stored and found again.
 fn hostile_ids_contract(store: &dyn Store) {
     let id = unique();
+    // A name too long to be an id anywhere is simply not found, as on the memory store.
+    assert!(
+        store
+            .user_by_email(&"x".repeat(60_000))
+            .expect("a long name is not a failure")
+            .is_none()
+    );
     let addresses = [
         format!("{id}-a/b@example.org"),
         format!("{id}-a\\b@example.org"),
