@@ -829,15 +829,16 @@ function deviceDetails(stick, d) {
     ["Channels", d.channels], ["Bytes sent", bytesText(d.bytes_sent || 0)], ["Bytes received", bytesText(d.bytes_received || 0)],
   ]));
   const mine = (stick.bluetooth_alerts || []).filter((a) => a.what.includes(d.address));
-  if (mine.length) box.appendChild(bluetoothAlertTable(mine));
+  if (mine.length) box.appendChild(bluetoothAlertTable(mine, "device:" + d.address));
   box.appendChild(el("h4", "", "Signal and services"));
   box.appendChild(factList([["rssi_dbm", d.rssi_dbm]]));
   if ((d.services || []).length) box.appendChild(factList(d.services.map((u) => ["Service", btService(u)])));
   return box;
 }
 
-function bluetoothAlertTable(alerts) {
-  return proofTable(["Time", "Alert", "Picture"], alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)]]), "bt");
+// Each list needs its own key: paged() keeps the page number per key, so a shared key made one Next move both tables.
+function bluetoothAlertTable(alerts, id) {
+  return proofTable(["Time", "Alert", "Picture"], alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)]]), "bt:" + id);
 }
 
 function bluetoothSection(stick) {
@@ -862,7 +863,7 @@ function bluetoothSection(stick) {
   }
   if (alerts.length) {
     box.appendChild(el("h4", "", "Bluetooth alerts"));
-    box.appendChild(bluetoothAlertTable(alerts));
+    box.appendChild(bluetoothAlertTable(alerts, "all"));
   }
   return box;
 }

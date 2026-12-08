@@ -1930,6 +1930,8 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("panel.appendChild(networkAlerts(stick))"));
     // Each table pages on its own: two judges' histories must not share a page number.
     assert!(script.contains("\"history:\" + name") && script.contains("\"contest:\" + key"));
+    // The alerts of one Bluetooth device and the full list page apart.
+    assert!(script.contains("\"bt:\" + id") && script.contains("\"device:\" + d.address"));
 }
 
 /// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
@@ -2333,6 +2335,19 @@ async fn an_over_limit_connectivity_report_is_dropped_but_the_heartbeat_is_kept(
         .map(|n| serde_json::json!({"address": format!("11:22:33:44:55:{n:02x}")}))
         .collect();
     let stick = stick_reporting(&setup.app, serde_json::json!({"bluetooth": devices})).await;
+    assert_eq!(stick["last"]["seq"], 1, "the heartbeat is kept");
+    assert!(stick["last"].get("connectivity").is_none());
+}
+
+/// The dropped report may hold a NUL (a value the store cannot keep): the heartbeat must still be stored.
+#[tokio::test]
+async fn a_connectivity_report_with_a_nul_is_dropped_but_the_heartbeat_is_kept() {
+    let setup = setup_with(None);
+    let stick = stick_reporting(
+        &setup.app,
+        serde_json::json!({"local_overrides": ["wifi\u{0}"]}),
+    )
+    .await;
     assert_eq!(stick["last"]["seq"], 1, "the heartbeat is kept");
     assert!(stick["last"].get("connectivity").is_none());
 }

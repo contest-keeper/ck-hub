@@ -944,6 +944,40 @@ host"}),
         assert!(radio[0].what.ends_with("11:22:33:44:55:66"));
     }
 
+    /// Only the exact prefix marks a radio alert; anything a stick sends that merely looks like it
+    /// stays on the refused-site list, so a crafted text cannot hide a site or raise a radio alert.
+    #[test]
+    fn only_the_exact_bluetooth_prefix_makes_a_radio_alert() {
+        let cases = [
+            ("Bluetooth: sent 64 KiB", true),
+            ("Bluetooth: ", true),
+            ("Bluetooth:", false),
+            ("Bluetooth:sent", false),
+            ("bluetooth: sent", false),
+            (" Bluetooth: sent", false),
+            ("x Bluetooth: sent", false),
+            ("Bluetooth", false),
+        ];
+        for (what, radio) in cases {
+            let events = [stored(
+                1,
+                0,
+                EventKind::NetworkAlert,
+                json!({ "what": what }),
+            )];
+            assert_eq!(
+                bluetooth_alerts(&events, &[]).len(),
+                usize::from(radio),
+                "radio: {what:?}"
+            );
+            assert_eq!(
+                alerts(&events, &[]).len(),
+                usize::from(!radio),
+                "site: {what:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_picture_stays_flagged_after_its_alert_left_the_list() {
         let events: Vec<_> = (0..=MAX_ALERTS)

@@ -575,8 +575,14 @@ impl Hub {
         {
             tracing::warn!(stick = %id, "connectivity report over the limits dropped");
             heartbeat.connectivity = None;
+            // The dropped report may be what held a value the store cannot keep (a NUL): check what
+            // is left, not the raw bytes, or the heartbeat is refused after all.
+            let kept = serde_json::to_vec(&heartbeat)
+                .map_err(|_| Rejection::BadRequest("the heartbeat cannot be read"))?;
+            storable(&kept, heartbeat.seq)?;
+        } else {
+            storable(body, heartbeat.seq)?;
         }
-        storable(body, heartbeat.seq)?;
 
         let _one_at_a_time = self.write_lock(&id);
         let seq = heartbeat.seq;
