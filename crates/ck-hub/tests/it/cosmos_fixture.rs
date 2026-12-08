@@ -198,16 +198,30 @@ mod emulator {
         }
     }
 
-    /// Tries `work` again, with a growing pause, for up to a minute: a busy emulator refuses a
-    /// connection now and then, and that must not fail a test.
-    fn retrying<T>(what: &str, mut work: impl FnMut() -> Result<T, StoreError>) -> T {
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    /// A test that cannot get its container fails when `CK_TEST_COSMOS_REQUIRED=1` and is skipped,
+    /// with a line on stderr, otherwise.
+    fn skip_or_fail(required: bool, what: &str, error: &StoreError) {
+        assert!(!required, "{what}: {error:?}");
+        eprintln!("skipped: {what}: {error:?}");
+    }
+
+    /// Tries `work` again, with a growing pause: a busy emulator refuses a connection now and then,
+    /// and that must not fail a test. A required run waits up to a minute; an optional one, where
+    /// the emulator may simply not be running, gives up after a few seconds. `None` when it did.
+    fn retrying<T>(
+        what: &str,
+        required: bool,
+        mut work: impl FnMut() -> Result<T, StoreError>,
+    ) -> Option<T> {
+        let patience = std::time::Duration::from_secs(if required { 60 } else { 3 });
+        let give_up = std::time::Instant::now() + patience;
         let mut pause = std::time::Duration::from_millis(250);
         loop {
             match work() {
-                Ok(done) => return done,
+                Ok(done) => return Some(done),
                 Err(error) if std::time::Instant::now() >= give_up => {
-                    panic!("{what}: {error:?}")
+                    skip_or_fail(required, what, &error);
+                    return None;
                 }
                 Err(_) => {
                     std::thread::sleep(pause);
@@ -250,9 +264,10 @@ mod emulator {
                 *STARTED,
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             );
+            let required = std::env::var("CK_TEST_COSMOS_REQUIRED").as_deref() == Ok("1");
             let permit = Permit::take();
             let store = on_a_thread(|| {
-                retrying("create a container and connect", || {
+                retrying("create a container and connect", required, || {
                     // Making it again after a 409 is harmless, so the pair is tried as a whole.
                     CosmosStore::create_emulator_container(
                         &endpoint, &key, REGION, DATABASE, &container,
@@ -265,7 +280,7 @@ mod emulator {
                         CosmosAuth::Key(key.clone()),
                     )
                 })
-            });
+            })?;
             Some(Self {
                 store: Some(store),
                 endpoint,
@@ -321,6 +336,33 @@ mod emulator {
 
     impl Store for TestCosmos {
         store_methods!(delegate);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_emulator_that_is_not_there_skips_an_optional_run() {
+            skip_or_fail(false, "connect", &StoreError("refused".to_owned()));
+        }
+
+        #[test]
+        #[should_panic(expected = "connect")]
+        fn an_emulator_that_is_not_there_fails_a_required_run() {
+            skip_or_fail(true, "connect", &StoreError("refused".to_owned()));
+        }
+
+        #[test]
+        fn an_optional_run_gives_up_and_a_working_call_is_returned() {
+            let mut calls = 0;
+            let never = retrying("never", false, || -> Result<(), StoreError> {
+                calls += 1;
+                Err(StoreError("refused".to_owned()))
+            });
+            assert!(never.is_none() && calls >= 2);
+            assert_eq!(retrying("fine", true, || Ok(7)), Some(7));
+        }
     }
 }
 
