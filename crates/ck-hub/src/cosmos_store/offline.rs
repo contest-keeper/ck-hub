@@ -98,37 +98,44 @@ impl CosmosStore {
         ))
     }
 
+    /// The spans a query of this organization answers with.
+    fn spans_of(
+        &self,
+        organization: &str,
+        condition: &str,
+        extra: &[(&str, serde_json::Value)],
+    ) -> Result<Vec<OfflineSpan>, StoreError> {
+        let mut params = vec![("@pk", serde_json::Value::from(organization))];
+        params.extend_from_slice(extra);
+        self.query_docs::<OfflineDoc>(
+            organization,
+            &format!(
+                "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'offline' AND {condition} ORDER BY c.from_us DESC"
+            ),
+            &params,
+        )?
+        .iter()
+        .map(span)
+        .collect()
+    }
+
     pub(super) fn x_offline_spans(
         &self,
         organization: &str,
         since: OffsetDateTime,
     ) -> Result<Vec<OfflineSpan>, StoreError> {
-        self.query_docs::<OfflineDoc>(
+        self.spans_of(
             organization,
-            "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'offline' \
-             AND (c.to_us = null OR c.from_us >= @since) ORDER BY c.from_us DESC",
-            &[
-                ("@pk", organization.into()),
-                ("@since", micros(since).into()),
-            ],
-        )?
-        .into_iter()
-        .map(|doc| span(&doc))
-        .collect()
+            "(c.to_us = null OR c.from_us >= @since)",
+            &[("@since", micros(since).into())],
+        )
     }
 
     pub(super) fn x_open_offline_spans(
         &self,
         organization: &str,
     ) -> Result<Vec<OfflineSpan>, StoreError> {
-        self.query_docs::<OfflineDoc>(
-            organization,
-            "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'offline' AND c.to_us = null",
-            &[("@pk", organization.into())],
-        )?
-        .into_iter()
-        .map(|doc| span(&doc))
-        .collect()
+        self.spans_of(organization, "c.to_us = null", &[])
     }
 
     pub(super) fn x_delete_offline_before(
