@@ -459,6 +459,46 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
 }
 
 #[tokio::test]
+async fn the_readiness_probe_answers_when_the_database_does() {
+    let Some(setup) = setup() else { return };
+    let (status, text) = call(
+        &setup.app,
+        Request::get("/healthz")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text, "ok");
+}
+
+#[tokio::test]
+async fn the_readiness_probe_says_503_when_the_database_does_not_answer() {
+    let Some(setup) = setup() else { return };
+    setup
+        .store
+        .hooks
+        .fail_ping
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (status, text) = call(
+        &setup.app,
+        Request::get("/healthz")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(text, "the database does not answer");
+    // Liveness is the page, which must not depend on the database.
+    let (status, _) = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_fonts_of_the_design_are_served_and_nothing_else_is() {
     let Some(setup) = setup() else { return };
     for (name, status) in [

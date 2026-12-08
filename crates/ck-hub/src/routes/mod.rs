@@ -126,6 +126,7 @@ pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 pub fn router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route("/", get(page))
+        .route("/healthz", get(healthz))
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
@@ -384,6 +385,23 @@ fn not_found_page() -> Response {
 
 async fn theme_js() -> impl IntoResponse {
     asset("text/javascript; charset=utf-8", THEME_JS)
+}
+
+/// For the readiness probe only: whether the database answers. Liveness stays on `/`, so a
+/// database outage takes the Hub out of rotation instead of making Azure restart it in a loop.
+async fn healthz(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
+    let ready = tokio::task::spawn_blocking(move || hub.store_ready())
+        .await
+        .unwrap_or(false);
+    let (status, text) = if ready {
+        (StatusCode::OK, "ok")
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the database does not answer",
+        )
+    };
+    (status, [(CACHE_CONTROL, "no-store")], text)
 }
 
 async fn app_js() -> impl IntoResponse {

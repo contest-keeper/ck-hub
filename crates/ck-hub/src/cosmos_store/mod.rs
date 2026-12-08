@@ -62,6 +62,10 @@ const ATTEMPTS: usize = 8;
 /// The longest document id Cosmos DB takes, in characters.
 const MAX_ID_CHARS: usize = 255;
 
+/// The partition and id the readiness probe reads. Nothing is ever kept there.
+const HEALTH_PARTITION: &str = "health";
+const HEALTH_ID: &str = "health";
+
 /// The Hub calls the store from `spawn_blocking` threads, so the store owns a small runtime and
 /// blocks on it. It must never be called from an async task.
 pub struct CosmosStore {
@@ -757,6 +761,12 @@ impl Store for CosmosStore {
         name: &str,
     ) -> Result<Option<Organization>, StoreError> {
         self.x_create_organization(slug, name)
+    }
+
+    fn ping(&self) -> Result<(), StoreError> {
+        // A point read of an id nobody writes: "not found" is an answer, so the database is up.
+        self.read::<serde_json::Value>(HEALTH_PARTITION, HEALTH_ID)
+            .map(|_| ())
     }
 
     fn ensure_organization(&self, slug: &str, name: &str) -> Result<Organization, StoreError> {

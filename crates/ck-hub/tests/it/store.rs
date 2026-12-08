@@ -2879,6 +2879,8 @@ fn cosmos_store() -> Option<ck_hub::CosmosStore> {
 #[test]
 fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     let Some(store) = cosmos_store() else { return };
+    // What the readiness probe reads: an id nobody writes, which must still count as an answer.
+    store.ping().expect("the database answers");
     let id = unique();
     // The partition is the organization id; Cosmos DB needs no organization row for it yet.
     let org = format!("{id}-org");

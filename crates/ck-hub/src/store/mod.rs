@@ -530,6 +530,9 @@ pub trait Store: Send + Sync {
         name: &str,
     ) -> Result<Option<Organization>, StoreError>;
 
+    /// Reads one document, to show the database answers. Used by the readiness probe.
+    fn ping(&self) -> Result<(), StoreError>;
+
     /// The organization with this slug, made if there is none.
     fn ensure_organization(&self, slug: &str, name: &str) -> Result<Organization, StoreError>;
 

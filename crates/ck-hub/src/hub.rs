@@ -353,6 +353,8 @@ pub struct Hub {
     pub(crate) started_at: OffsetDateTime,
     /// When reports arrived through the ingress queue, to the minute.
     pub(crate) queued_marks: Mutex<QueuedMarks>,
+    /// When the database was last asked whether it answers, and what it said.
+    pub(crate) health: Mutex<Option<(OffsetDateTime, bool)>>,
     #[cfg(test)]
     summary_recomputes: std::sync::atomic::AtomicUsize,
 }
@@ -416,6 +418,7 @@ impl Hub {
             refusals: RefusalBook::default(),
             started_at,
             queued_marks: Mutex::new(QueuedMarks::new()),
+            health: Mutex::new(None),
             #[cfg(test)]
             summary_recomputes: std::sync::atomic::AtomicUsize::new(0),
             config_key: None,
