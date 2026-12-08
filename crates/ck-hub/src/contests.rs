@@ -7,6 +7,7 @@ use crate::hub::Hub;
 use crate::lock::Locked;
 use crate::sites::SiteScope;
 use crate::store::{Contest, Round, StoreError};
+use time::OffsetDateTime;
 
 const MAX_NAME_LENGTH: usize = 200;
 
@@ -78,6 +79,38 @@ impl Hub {
 
     pub fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         self.store.contests(organization)
+    }
+
+    /// When the contest's last round ends, as its judges last said, without asking them. `None` when it
+    /// has no round or a judge has not said for one of its rounds yet: the page then never treats the
+    /// contest as over.
+    pub(crate) fn contest_ends_at(&self, contest: &Contest) -> Option<OffsetDateTime> {
+        let mut end = None;
+        for round in &contest.rounds {
+            let window = self.known_round_of(round.judge, round.round_id)?;
+            end = end.max(Some(window.end));
+        }
+        end
+    }
+
+    /// Asks the judges about the rounds of these contests whose answer is missing or old. Slow when a
+    /// judge is: never call it while a request waits.
+    pub(crate) fn warm_rounds(&self, contests: &[Contest]) {
+        for round in contests.iter().flat_map(|contest| &contest.rounds) {
+            let key = (round.judge, round.round_id);
+            // Another lookup is on it: asking again would only queue a second request at the judge.
+            let Ok(true) = self
+                .asking_rounds
+                .lock()
+                .map(|mut asking| asking.insert(key))
+            else {
+                continue;
+            };
+            self.round_of(round.judge, round.round_id);
+            if let Ok(mut asking) = self.asking_rounds.lock() {
+                asking.remove(&key);
+            }
+        }
     }
 
     /// The password of the `admin` account on the contest's sticks, made on first need. It opens
