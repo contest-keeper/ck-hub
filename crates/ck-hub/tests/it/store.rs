@@ -259,7 +259,7 @@ fn identity_contract(store: &dyn Store) {
         "capitals do not matter"
     );
     let kept = store
-        .user_by_email(&email.to_uppercase())
+        .user_by_email(&email.to_ascii_uppercase())
         .expect("read")
         .expect("a user");
     assert_eq!(
@@ -427,6 +427,14 @@ fn retirement_contract(store: &dyn Store, org: &str, existing: &StickId) {
 
 /// What Cosmos refuses in a document id (`/`, `\`, `?`, `#`) must not stop an address, or a boot id a
 /// stick names, from being stored and found again.
+/// An address of exactly `length` characters, made unique by `id` and filled with `fill`.
+fn address_of(length: usize, id: &str, fill: &str) -> String {
+    let tail = "@example.org";
+    let head = format!("{id}-{fill}");
+    let pad = length - head.chars().count() - tail.len();
+    format!("{head}{}{tail}", fill.repeat(pad))
+}
+
 fn hostile_ids_contract(store: &dyn Store) {
     let id = unique();
     // A name too long to be an id anywhere is simply not found, as on the memory store.
@@ -446,6 +454,14 @@ fn hostile_ids_contract(store: &dyn Store) {
         format!("{id}-a%2Fb@example.org"),
         format!("{id}-a%b@example.org"),
         format!("{id}-ordinary@example.org"),
+        // `email:` and the address is at most 255 characters up to an address of 249: a longer one
+        // is kept under a hash, and an escape that makes the id longer counts too.
+        address_of(249, &id, "a"),
+        address_of(250, &id, "a"),
+        address_of(254, &id, "a"),
+        address_of(254, &id, "b"),
+        address_of(250, &id, "é"),
+        address_of(249, &id, "/"),
     ];
     let mut ids = Vec::new();
     for email in &addresses {
@@ -460,7 +476,7 @@ fn hostile_ids_contract(store: &dyn Store) {
             .expect("write")
             .unwrap_or_else(|| panic!("{email} is a new account"));
         let found = store
-            .user_by_email(&email.to_uppercase())
+            .user_by_email(&email.to_ascii_uppercase())
             .expect("read")
             .unwrap_or_else(|| panic!("{email} is found again"));
         assert_eq!(found.id, user.id, "{email}");
@@ -1056,6 +1072,36 @@ fn contests_contract(store: &dyn Store) {
         vec![contest("Alpha", Some("p-2")), contest("beta/2", None)],
         "one per name, sorted without regard to case"
     );
+    assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    // A name is kept under its bytes in hexadecimal, which is an id of 255 characters at 123 bytes:
+    // a longer name (up to 200 characters) is kept under a hash instead.
+    for name in ["x".repeat(123), "y".repeat(124), "é".repeat(200)] {
+        let long = contest(&name, Some("p-long"));
+        store.put_contest(&two, &long).expect("a long name is kept");
+        store.put_contest(&two, &long).expect("and replaced");
+        assert_eq!(
+            store
+                .contests(&two)
+                .expect("read")
+                .iter()
+                .filter(|c| c.name == name)
+                .count(),
+            1,
+            "{} bytes",
+            name.len()
+        );
+        assert_eq!(
+            store
+                .contest_password(&two, &name, "LONGPW23")
+                .expect("write"),
+            "LONGPW23"
+        );
+        assert!(
+            store.delete_contest(&two, &name).expect("write"),
+            "{} bytes",
+            name.len()
+        );
+    }
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
     let password = |org: &str, fresh: &str| store.contest_password(org, "Alpha", fresh);
     assert_eq!(password(&one, "FIRST234").expect("write"), "FIRST234");
