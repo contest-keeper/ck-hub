@@ -1006,5 +1006,13 @@ mod legacy_claims {
                 .expect("read")
                 .is_none()
         );
+        drop(store);
+        let _ = CosmosStore::delete_emulator_container(
+            &endpoint,
+            &key,
+            "West Europe",
+            "ckhub-test",
+            &container,
+        );
     }
 }
