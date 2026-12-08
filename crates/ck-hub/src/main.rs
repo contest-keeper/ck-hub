@@ -759,6 +759,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     let hub = Arc::new(hub);
     start_recording_purge(&hub);
     start_archive_purge(&hub);
+    start_refusal_flush(&hub);
     start_following(&hub);
     if let Some(queue) = args.queue_url.as_deref().filter(|url| !url.is_empty()) {
         start_inbox(&hub, queue, args.download.storage_client_id.clone())?;
@@ -898,6 +899,25 @@ fn start_recording_purge(hub: &Arc<Hub>) {
         });
     if let Err(error) = started {
         tracing::error!("the recording clean-up cannot start: {error}");
+    }
+}
+
+/// Writes the refusals the Hub counted to the store every 10 seconds, on a thread of its own
+/// because the store blocks.
+fn start_refusal_flush(hub: &Arc<Hub>) {
+    let hub = Arc::clone(hub);
+    let started = std::thread::Builder::new()
+        .name("refusal-flush".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                if let Err(error) = hub.flush_refusals() {
+                    tracing::warn!("the refusal counts were not all written: {error}");
+                }
+            }
+        });
+    if let Err(error) = started {
+        tracing::error!("the refusal counts cannot be written: {error}");
     }
 }
 

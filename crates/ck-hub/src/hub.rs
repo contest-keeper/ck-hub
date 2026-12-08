@@ -30,10 +30,11 @@ use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
 use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
+use crate::refusals::{RefusalBook, refusal_warning};
 use crate::registry::Registry;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
 use crate::sites::{FirewallView, firewall_view, sites_state};
-use crate::store::{BootSpan, Contest, Stick, Store, StoreError, StoredEvent};
+use crate::store::{BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
 /// A stick that has sent nothing for longer than this is shown as offline.
@@ -168,6 +169,8 @@ pub struct StickView {
     pub account_switched: bool,
     /// Said when an account is used on a judge the stick's contest does not follow.
     pub network_flag: Option<String>,
+    /// Bodies of this stick the Hub refused in the current and the previous hour, per reason.
+    pub refused_last_hour: RefusalCounts,
     /// Things an organizer should look at: a chain problem, two users on one stick.
     pub warnings: Vec<String>,
     /// Things worth knowing that ask nothing of anyone, like reports that waited out an outage.
@@ -340,6 +343,8 @@ pub struct Hub {
     /// Memoized per-stick event summaries so 5s `/sticks` polls avoid re-reading stored events
     /// and recomputing SHA-256 chains when nothing changed.
     stick_summaries: Mutex<HashMap<(String, StickId), (StickSummaryKey, StickEventSummary)>>,
+    /// The bodies refused per stick and hour, until they are written to the store.
+    pub(crate) refusals: RefusalBook,
     #[cfg(test)]
     summary_recomputes: std::sync::atomic::AtomicUsize,
 }
@@ -399,6 +404,7 @@ impl Hub {
             watchers: None,
             site_changes: Mutex::new(()),
             stick_summaries: Mutex::new(HashMap::new()),
+            refusals: RefusalBook::default(),
             #[cfg(test)]
             summary_recomputes: std::sync::atomic::AtomicUsize::new(0),
             config_key: None,
@@ -499,6 +505,7 @@ impl Hub {
             .map(|checked| checked.seq)
             .map_err(Clone::clone);
         self.record(&logged, "accepted", "sequence not newer", stick_header);
+        self.count_refusal(stick_header, &logged, false);
         let Checked {
             seq,
             organization,
@@ -548,6 +555,7 @@ impl Hub {
             .check(stick_header, signature, body, Some(received_at))
             .map(|checked| checked.seq);
         self.record(&result, "accepted", "sequence not newer", stick_header);
+        self.count_refusal(stick_header, &result, true);
         result
     }
 
@@ -888,6 +896,8 @@ impl Hub {
                 .delete_commands_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
             self.store
                 .delete_enrolment_codes_before(&organization.id, now - Duration::days(KEEP_DAYS))?;
+            self.store
+                .delete_refusals_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
         }
         Ok(())
     }
@@ -910,6 +920,7 @@ impl Hub {
             "event already received",
             stick_header,
         );
+        self.count_refusal(stick_header, &result, false);
         result
     }
 
@@ -931,6 +942,7 @@ impl Hub {
             "event already received",
             stick_header,
         );
+        self.count_refusal(stick_header, &result, true);
         result
     }
 
@@ -1420,6 +1432,7 @@ impl Hub {
             let (network_alerts, bluetooth_alerts) =
                 self.alerts_of(organization, &entry.stick_id, &summary.alert_events)?;
             let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
+            let refused = self.refused_last_hour(organization, &entry.stick_id)?;
             let sites_state = seen
                 .as_ref()
                 .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));
@@ -1491,8 +1504,10 @@ impl Hub {
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
                 notes: summary.notes,
+                refused_last_hour: refused,
                 warnings: {
                     let mut found = summary.warnings;
+                    found.extend(refusal_warning(&refused));
                     found.extend(self.two_places(organization, &entry.stick_id, now)?);
                     found.extend(config_warning(wrote, reported.as_deref()));
                     found.extend(trust_warning(trust));
