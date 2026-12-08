@@ -10,6 +10,7 @@ mod csrf;
 mod enrol;
 mod follow;
 mod forge_connect;
+mod holes;
 mod hostile;
 mod ingress;
 mod invitation_routes;

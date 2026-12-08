@@ -1,0 +1,296 @@
+//! Gap repair (W1 1.4): a hole in a stick's events is asked for with `resend`, filled only by an
+//! event that links into the chain on both sides, and settled by a `queue_gap` or after three asks.
+
+use std::fs;
+use std::sync::{Arc, Mutex};
+
+use crate::cosmos_fixture::TestCosmos;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use ck_hub::{Hole, HoleState, Hub, PasswordCost, Registry, Role, Store, router};
+use ck_protocol::{
+    Action, Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, QueueState, SIGNATURE_HEADER,
+    STICK_HEADER, SignedCommand, StickId, Token,
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use time::{Duration, OffsetDateTime};
+use tower::ServiceExt;
+
+const TOKEN: &str = "token-of-stick-a";
+const PASSWORD: &str = "correct horse battery";
+const BOOT: &str = "boot-1";
+
+struct Setup {
+    _dir: TempDir,
+    app: Router,
+    store: Arc<TestCosmos>,
+    org: String,
+    now: Arc<Mutex<OffsetDateTime>>,
+    /// The events the stick made, in order; `made[i]` has seq `i + 1`.
+    made: Vec<Event>,
+    heartbeats: u64,
+}
+
+fn setup() -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
+    let dir = TempDir::new().expect("temp dir");
+    fs::write(
+        dir.path().join("registry.json"),
+        r#"{"sticks":[
+            {"stick_id":"stick-a","token":"token-of-stick-a","team":"Team A","site":"Lab 1",
+             "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00","machine_number":1}
+        ]}"#,
+    )
+    .expect("registry");
+    let registry = Registry::open(dir.path().join("registry.json")).expect("open");
+    let now = Arc::new(Mutex::new(
+        OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time"),
+    ));
+    let clock = {
+        let now = Arc::clone(&now);
+        Box::new(move || *now.lock().expect("clock"))
+    };
+    let hub = Hub::new(registry, store.clone(), None, clock).with_password_cost(PasswordCost {
+        memory_kib: 8,
+        passes: 1,
+    });
+    hub.create_user("owner@example.org", PASSWORD)
+        .expect("a user");
+    hub.create_organization("default", "Default", "owner@example.org")
+        .expect("an organization");
+    let org = store
+        .organization_by_slug("default")
+        .expect("read")
+        .expect("the organization")
+        .id;
+    hub.add_member("default", "owner@example.org", Role::Owner)
+        .ok();
+    Some(Setup {
+        _dir: dir,
+        app: router(Arc::new(hub)),
+        store,
+        org,
+        now,
+        made: Vec::new(),
+        heartbeats: 0,
+    })
+}
+
+async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn post(app: &Router, path: &str, body: Vec<u8>) -> (StatusCode, Value) {
+    let request = Request::post(path)
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, ck_crypto::sign(&Token::new(TOKEN), &body))
+        .body(Body::from(body))
+        .expect("request");
+    call(app, request).await
+}
+
+fn hash(event: &Event) -> String {
+    ck_crypto::sha256_hex(&event.canonical_bytes())
+}
+
+impl Setup {
+    /// Makes the next `count` events of the stick, chained, without sending them.
+    fn make(&mut self, count: usize) {
+        for _ in 0..count {
+            let prev_hash = self.made.last().map_or(FIRST_PREV_HASH.to_owned(), hash);
+            let seq = self.made.len() as u64 + 1;
+            self.made.push(Event {
+                stick_id: StickId::parse("stick-a").expect("id"),
+                boot_id: BOOT.to_owned(),
+                seq,
+                prev_hash,
+                sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
+                kind: EventKind::Login,
+                payload: json!({ "username": format!("user{seq}") }),
+            });
+        }
+    }
+
+    async fn send_event(&self, event: &Event) -> StatusCode {
+        post(&self.app, "/api/v1/events", event.canonical_bytes())
+            .await
+            .0
+    }
+
+    /// Sends the made events with these sequence numbers.
+    async fn send(&self, seqs: &[u64]) {
+        for &seq in seqs {
+            let event = &self.made[usize::try_from(seq).expect("seq") - 1];
+            assert_eq!(self.send_event(event).await, StatusCode::OK, "event {seq}");
+        }
+    }
+
+    /// A heartbeat that reports the last made event and `pending` events still waiting; returns
+    /// the commands of the reply.
+    async fn heartbeat(&mut self, capabilities: &[&str], pending: u32) -> Vec<SignedCommand> {
+        self.heartbeats += 1;
+        let mut heartbeat: Heartbeat = serde_json::from_value(json!({
+            "stick_id": "stick-a", "boot_id": BOOT, "seq": self.heartbeats,
+            "sent_at": "2026-11-12T10:00:00Z", "uptime_s": 45, "hostname": "team-1",
+            "image_version": "ck-os development", "config_sha256": "0".repeat(64),
+            "team": "Team", "site": "Lab 1", "recording": { "mode": "low", "state": "recording" },
+        }))
+        .expect("heartbeat");
+        heartbeat.capabilities = capabilities.iter().map(|&c| c.to_owned()).collect();
+        heartbeat.event_head = self.made.last().map(|last| EventHead {
+            seq: last.seq,
+            hash: hash(last),
+        });
+        heartbeat.queue = Some(QueueState {
+            pending,
+            ..QueueState::default()
+        });
+        let body = serde_json::to_vec(&heartbeat).expect("json");
+        let (status, reply) = post(&self.app, "/api/v1/heartbeat", body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        serde_json::from_value(reply["commands"].clone()).unwrap_or_default()
+    }
+
+    async fn resends(&mut self) -> Vec<(u64, u64)> {
+        self.heartbeat(&["resend"], 0)
+            .await
+            .into_iter()
+            .filter_map(|c| match c.command.action {
+                Action::Resend {
+                    boot_id,
+                    from_seq,
+                    to_seq,
+                } if boot_id == BOOT => Some((from_seq, to_seq)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn later(&self, seconds: i64) {
+        *self.now.lock().expect("clock") += Duration::seconds(seconds);
+    }
+
+    fn holes(&self) -> Vec<Hole> {
+        let stick = StickId::parse("stick-a").expect("id");
+        self.store.holes(&self.org, &stick, false).expect("holes")
+    }
+}
+
+#[tokio::test]
+async fn a_hole_is_asked_for_filled_and_not_asked_again() {
+    let Some(mut s) = setup() else { return };
+    s.make(6);
+    s.send(&[1, 2, 5, 6]).await;
+    assert_eq!(
+        s.resends().await,
+        [],
+        "a new hole waits a minute: 3 may be on its way"
+    );
+    s.later(61);
+    assert_eq!(s.resends().await, [(3, 4)]);
+    assert_eq!(s.resends().await, [], "at most one ask a minute");
+
+    s.send(&[3, 4]).await;
+    let [hole] = s.holes().try_into().expect("one hole");
+    assert_eq!((hole.state, hole.attempts), (HoleState::Filled, 1));
+    s.later(61);
+    assert_eq!(s.resends().await, [], "a filled hole is not asked for");
+}
+
+#[tokio::test]
+async fn only_a_true_event_fills_a_hole() {
+    let Some(mut s) = setup() else { return };
+    s.make(4);
+    s.send(&[1, 2, 4]).await;
+    let true_three = s.made[2].clone();
+
+    // A wrong link to event 2.
+    let mut forged = true_three.clone();
+    forged.prev_hash = "0".repeat(64);
+    assert_eq!(s.send_event(&forged).await, StatusCode::CONFLICT);
+    // The right link to event 2, but not the event 4 links to.
+    let mut forged = true_three.clone();
+    forged.payload = json!({ "username": "someone-else" });
+    assert_eq!(s.send_event(&forged).await, StatusCode::CONFLICT);
+
+    assert_eq!(s.send_event(&true_three).await, StatusCode::OK);
+    assert_eq!(
+        s.send_event(&true_three).await,
+        StatusCode::CONFLICT,
+        "an event the Hub has is still a repeat"
+    );
+    // Below the newest and outside any hole.
+    assert_eq!(s.send_event(&s.made[1].clone()).await, StatusCode::CONFLICT);
+    assert_eq!(s.holes()[0].state, HoleState::Filled);
+}
+
+#[tokio::test]
+async fn a_hole_is_asked_for_three_times_and_then_given_up() {
+    let Some(mut s) = setup() else { return };
+    s.make(3);
+    s.send(&[1, 3]).await;
+    for ask in 1..=3 {
+        s.later(61);
+        assert_eq!(s.resends().await, [(2, 2)], "ask {ask}");
+    }
+    s.later(61);
+    assert_eq!(s.resends().await, []);
+    assert_eq!(s.holes()[0].state, HoleState::GaveUp);
+}
+
+#[tokio::test]
+async fn a_queue_gap_closes_the_hole() {
+    let Some(mut s) = setup() else { return };
+    s.make(3);
+    s.send(&[1, 3]).await;
+    let prev_hash = hash(&s.made[2]);
+    s.made.push(Event {
+        seq: 4,
+        prev_hash,
+        kind: EventKind::QueueGap,
+        payload: json!({ "from_seq": 2, "to_seq": 2, "cause": "resend_missing" }),
+        ..s.made[2].clone()
+    });
+    s.send(&[4]).await;
+    assert_eq!(s.holes()[0].state, HoleState::Lost);
+    s.later(61);
+    assert_eq!(s.resends().await, []);
+}
+
+#[tokio::test]
+async fn events_the_heartbeat_counts_and_the_hub_lacks_are_a_hole() {
+    let Some(mut s) = setup() else { return };
+    s.make(2);
+    s.send(&[1, 2]).await;
+    s.make(2);
+    // Still waiting on the stick: on their way, not missing.
+    s.heartbeat(&["resend"], 2).await;
+    assert_eq!(s.holes(), []);
+    s.heartbeat(&["resend"], 0).await;
+    s.later(61);
+    assert_eq!(s.resends().await, [(3, 4)]);
+}
+
+#[tokio::test]
+async fn a_stick_that_cannot_resend_is_not_asked() {
+    let Some(mut s) = setup() else { return };
+    s.make(3);
+    s.send(&[1, 3]).await;
+    s.later(61);
+    assert_eq!(s.heartbeat(&[], 0).await.len(), 0);
+    assert_eq!(s.holes()[0].attempts, 0, "the hole is still recorded");
+}

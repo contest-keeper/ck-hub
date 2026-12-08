@@ -26,6 +26,7 @@ mod enrol;
 mod follow;
 mod forge;
 mod health;
+mod holes;
 mod hub;
 mod images;
 mod inbox;

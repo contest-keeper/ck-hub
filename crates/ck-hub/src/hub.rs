@@ -315,6 +315,8 @@ pub struct Hub {
     pub(crate) secrets: Option<crate::secrets::SecretBox>,
     /// Per stick: how many events are stored, read from the store at the first event after a start.
     event_totals: Mutex<HashMap<StickId, u64>>,
+    /// Per stick: whether it has open holes in its events, once the store was asked.
+    pub(crate) open_holes: Mutex<HashMap<StickId, bool>>,
     /// Per stick: how many chunk uploads are currently in flight.
     pub(crate) in_flight_chunks: Mutex<HashMap<StickId, usize>>,
     log: Option<Mutex<File>>,
@@ -399,6 +401,7 @@ impl Hub {
             accounts: Accounts::new(PasswordCost::default()),
             write: (0..WRITE_LOCKS).map(|_| Mutex::new(())).collect(),
             event_totals: Mutex::new(HashMap::new()),
+            open_holes: Mutex::new(HashMap::new()),
             in_flight_chunks: Mutex::new(HashMap::new()),
             log: log.map(Mutex::new),
             default_org: OnceLock::new(),
@@ -624,6 +627,9 @@ impl Hub {
         let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
         let firewall = heartbeat.firewall.clone().filter(|_| features.firewall);
         let boot = heartbeat.boot_id.clone();
+        let head = heartbeat.event_head.as_ref().map(|head| head.seq);
+        // Events still waiting on the stick are on their way, not missing.
+        let all_sent = heartbeat.queue.as_ref().is_none_or(|q| q.pending == 0);
         if let Some(top) = self
             .store
             .record_heartbeat(&organization, heartbeat, received_at)?
@@ -637,6 +643,17 @@ impl Hub {
             return Err(Rejection::Conflict(format!(
                 "sequence {seq} is not newer than {top}"
             )));
+        }
+        // A queued heartbeat is old news: what it says was made may have arrived since.
+        if let Some(head) = head
+            && all_sent
+            && queued_at.is_none()
+        {
+            let last = self
+                .store
+                .last_event_of_boot(&organization, &id, &boot)?
+                .map_or(0, |last| last.event.seq);
+            self.note_hole(&organization, &id, &boot, (last + 1, head), received_at);
         }
         Ok(Checked {
             seq,
@@ -1006,7 +1023,10 @@ impl Hub {
         // A repeat is answered as a conflict whatever the budgets say: the stick counts that as sent,
         // while a 429 would keep it queued.
         let older = last_of_boot.is_some_and(|last| event.seq <= last.event.seq);
-        if older && queued_at.is_none() {
+        // Guard: a re-sent event below the newest is taken only into a recorded hole, and only
+        // when it links to both neighbours, so nothing can be slipped into a kept chain.
+        let fills = older && queued_at.is_none() && self.fits_hole(&organization, &event)?;
+        if older && queued_at.is_none() && !fills {
             return Err(Rejection::Conflict(format!(
                 "event {} was already received",
                 event.seq
@@ -1018,12 +1038,16 @@ impl Hub {
             return Err(Rejection::TooManyRequests);
         }
         // A queued event is only marked: what it follows may still be on the way.
-        let integrity = if queued_at.is_some() {
+        let integrity = if fills {
+            None
+        } else if queued_at.is_some() {
             Some(QUEUED)
         } else {
             chain_problem(&event, last_of_boot.map(|last| &last.event))
         };
         let seq = event.seq;
+        let boot = event.boot_id.clone();
+        let after = last_of_boot.map_or(0, |last| last.event.seq);
         let ack_event = (event.kind == EventKind::CommandAck).then(|| event.clone());
         let follow = StoredEvent {
             received_at,
@@ -1048,12 +1072,36 @@ impl Hub {
             if let Some(total) = self.event_totals.locked().get_mut(&id) {
                 *total += 1;
             }
+            if !older {
+                self.note_hole(
+                    &organization,
+                    &id,
+                    &boot,
+                    (after + 1, seq.saturating_sub(1)),
+                    received_at,
+                );
+            }
+            if let Err(error) = self.repair(&organization, &follow.event) {
+                tracing::error!("the holes in the events were not updated: {error}");
+            }
             self.follow_event(&organization, &follow);
             if let Some(event) = ack_event {
                 self.apply_ack(&organization, &id, &event, received_at);
             }
         }
         Ok(seq)
+    }
+
+    /// What a kept event changes in the stick's holes: it fills its own place, and a `queue_gap`
+    /// settles the ones it names.
+    fn repair(&self, organization: &str, event: &Event) -> Result<(), StoreError> {
+        self.fill_hole(organization, &event.stick_id, &event.boot_id, event.seq)?;
+        if event.kind == EventKind::QueueGap
+            && let Ok(gap) = serde_json::from_value::<ck_protocol::QueueGap>(event.payload.clone())
+        {
+            self.close_holes(organization, event, &gap)?;
+        }
+        Ok(())
     }
 
     /// How many events the stick has stored. The caller holds the stick's write lock.
