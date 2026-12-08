@@ -2028,6 +2028,8 @@ let contestsLoaded = false;
 // The organization `contests` was loaded for: another one's contests must never be looked up.
 let contestsOrg = null;
 let savesPending = 0;
+let contestsAt = 0;
+const ENDS_RETRY_MS = 30 * 1000;
 const isAdmin = () => myRole === "owner" || myRole === "admin";
 const contestUrl = (name) => "/api/v1/orgs/" + encodeURIComponent(org) + "/contests" + (name === undefined ? "" : "/" + encodeURIComponent(name));
 
@@ -2038,7 +2040,7 @@ async function loadContests() {
     const response = await fetch(contestUrl(), { cache: "no-store" });
     if (!response.ok) return false;
     const list = await response.json();
-    if (asked === org) { contests = list; contestsOrg = asked; }
+    if (asked === org) { contests = list; contestsOrg = asked; contestsAt = Date.now(); }
     return true;
   } catch (error) {
     return false;
@@ -3703,9 +3705,10 @@ async function refresh() {
       // An organization switched meanwhile has its own load to make.
       if (asked === org) contestsLoaded = loaded;
     }
-    // The Hub works out contest end times after it answers, so a loaded list may still lack them; and a
-    // list loaded for another organization is not this one's. Not while a save is under way.
-    if (contestsLoaded && !savesPending) await loadContests();
+    // The Hub works out contest end times after it answers, so a list may still lack some: asked again,
+    // but not at every poll. Not while a save is under way.
+    if (contestsLoaded && !savesPending && Date.now() - contestsAt > ENDS_RETRY_MS
+      && contests.some((c) => c.rounds && c.rounds.length && !c.ends_at)) await loadContests();
     // Every time, not once like the contests: another admin may be changing them during the round.
     await loadSites();
     if (myGen !== navGen) return;

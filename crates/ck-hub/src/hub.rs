@@ -326,6 +326,8 @@ pub struct Hub {
     judged: Mutex<JudgedCache>,
     /// When each contest runs; a judge that does not answer is remembered too, for as long.
     rounds: Mutex<RoundCache>,
+    /// Rounds a background lookup is asking the judge about now, so a poll does not start another.
+    pub(crate) asking_rounds: Mutex<HashSet<(JudgeKind, u64)>>,
     /// Starts and stops the judge watchers of the contests' rounds, when the Hub runs them.
     pub(crate) watchers: Option<Arc<crate::rounds::Watchers>>,
     /// One change of the allowed sites at a time.
@@ -388,6 +390,7 @@ impl Hub {
             ingress_secret: None,
             judged: Mutex::new(HashMap::new()),
             rounds: Mutex::new(HashMap::new()),
+            asking_rounds: Mutex::new(HashSet::new()),
             watchers: None,
             site_changes: Mutex::new(()),
             stick_summaries: Mutex::new(HashMap::new()),

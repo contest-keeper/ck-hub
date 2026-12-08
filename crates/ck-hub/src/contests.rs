@@ -97,7 +97,19 @@ impl Hub {
     /// judge is: never call it while a request waits.
     pub(crate) fn warm_rounds(&self, contests: &[Contest]) {
         for round in contests.iter().flat_map(|contest| &contest.rounds) {
+            let key = (round.judge, round.round_id);
+            // Another lookup is on it: asking again would only queue a second request at the judge.
+            let Ok(true) = self
+                .asking_rounds
+                .lock()
+                .map(|mut asking| asking.insert(key))
+            else {
+                continue;
+            };
             self.round_of(round.judge, round.round_id);
+            if let Ok(mut asking) = self.asking_rounds.lock() {
+                asking.remove(&key);
+            }
         }
     }
 
