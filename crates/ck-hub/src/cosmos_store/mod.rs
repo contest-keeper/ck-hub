@@ -58,6 +58,9 @@ pub enum CosmosAuth {
 /// store makes before it gives up and reports a failure.
 const ATTEMPTS: usize = 8;
 
+/// The longest document id Cosmos DB takes, in characters.
+const MAX_ID_CHARS: usize = 255;
+
 /// The Hub calls the store from `spawn_blocking` threads, so the store owns a small runtime and
 /// blocks on it. It must never be called from an async task.
 pub struct CosmosStore {
@@ -229,6 +232,12 @@ impl CosmosStore {
         pk: &str,
         id: &str,
     ) -> Result<Option<(T, azure_core::http::Etag)>, StoreError> {
+        // Cosmos refuses to look for an id longer than it can hold, with a 400: nothing of that
+        // length is stored, so it is simply not found (a login with a huge name must be answered
+        // as a wrong password, not as a failing store).
+        if id.chars().count() > MAX_ID_CHARS {
+            return Ok(None);
+        }
         let read = self
             .runtime
             .block_on(self.container.read_item(pk.to_owned(), id, None));
