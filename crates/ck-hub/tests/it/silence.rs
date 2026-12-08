@@ -1,0 +1,211 @@
+//! The live silence alert (W1 1.6): a stick inside its contest window that goes quiet for 45 s
+//! opens an `offline` alert, and its next heartbeat closes it.
+
+use std::sync::{Arc, Mutex};
+
+use crate::bodies::heartbeat_body;
+use crate::cosmos_fixture::TestCosmos;
+use ck_hub::{Hub, OfflineView, Registry, Store};
+use ck_protocol::Token;
+use tempfile::TempDir;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
+
+const TOKEN: &str = "token-of-stick-a";
+/// The stick's credential is valid from 10:00 to 15:00.
+const START: &str = "2026-11-12T10:00:00Z";
+
+struct Setup {
+    dir: TempDir,
+    hub: Hub,
+    store: Arc<TestCosmos>,
+    now: Arc<Mutex<OffsetDateTime>>,
+    org: String,
+}
+
+fn at(text: &str) -> OffsetDateTime {
+    OffsetDateTime::parse(text, &Rfc3339).expect("time")
+}
+
+fn registry(dir: &TempDir) -> Registry {
+    Registry::open(dir.path().join("registry.json")).expect("open")
+}
+
+fn setup_at(started: OffsetDateTime) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
+    let dir = TempDir::new().expect("temp dir");
+    std::fs::write(
+        dir.path().join("registry.json"),
+        format!(
+            r#"{{"sticks":[{{"stick_id":"stick-a","token":"{TOKEN}","team":"A","site":"Lab",
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00",
+               "credential_scope":{{"contest_id":"7","valid_from":"2026-11-12T10:00:00Z",
+               "valid_until":"2026-11-12T15:00:00Z"}}}}]}}"#
+        ),
+    )
+    .expect("registry");
+    let now = Arc::new(Mutex::new(started));
+    let hub = hub_on(&dir, &store, &now);
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    Some(Setup {
+        dir,
+        hub,
+        store,
+        now,
+        org,
+    })
+}
+
+fn hub_on(dir: &TempDir, store: &Arc<TestCosmos>, now: &Arc<Mutex<OffsetDateTime>>) -> Hub {
+    let clock = {
+        let now = Arc::clone(now);
+        Box::new(move || *now.lock().expect("clock"))
+    };
+    Hub::new(registry(dir), store.clone(), None, clock)
+}
+
+fn heartbeat(seq: u64) -> Vec<u8> {
+    heartbeat_body(seq, START)
+}
+
+impl Setup {
+    fn advance(&self, by: Duration) -> OffsetDateTime {
+        let mut now = self.now.lock().expect("clock");
+        *now += by;
+        *now
+    }
+
+    #[allow(clippy::unused_self)] // called like the other steps, on the setup
+    fn beat(&self, hub: &Hub, seq: u64) {
+        let body = heartbeat(seq);
+        let signature = ck_crypto::sign(&Token::new(TOKEN.to_owned()), &body);
+        hub.accept_heartbeat(Some("stick-a"), Some(&signature), &body)
+            .expect("accepted");
+    }
+
+    fn spans(&self, hub: &Hub) -> Vec<OfflineView> {
+        hub.check_silence().expect("checked");
+        hub.sticks(&self.org).expect("sticks")[0]
+            .offline_spans
+            .clone()
+    }
+}
+
+#[test]
+fn silence_in_the_window_opens_an_alert_and_the_next_heartbeat_closes_it() {
+    let Some(setup) = setup_at(at("2026-11-12T10:00:00Z")) else {
+        return;
+    };
+    let hub = &setup.hub;
+    setup.advance(Duration::minutes(1));
+    setup.beat(hub, 1);
+    let heard = setup.advance(Duration::ZERO);
+
+    setup.advance(Duration::seconds(45));
+    assert!(setup.spans(hub).is_empty(), "45 s is not yet silence");
+    setup.advance(Duration::seconds(10));
+    assert_eq!(
+        setup.spans(hub),
+        [OfflineView {
+            from: heard,
+            to: None,
+            hub_outage: false,
+        }]
+    );
+    // Checking again does not open a second one.
+    setup.advance(Duration::minutes(3));
+    assert_eq!(setup.spans(hub).len(), 1);
+
+    let back = setup.advance(Duration::seconds(1));
+    setup.beat(hub, 2);
+    assert_eq!(
+        setup.spans(hub),
+        [OfflineView {
+            from: heard,
+            to: Some(back),
+            hub_outage: false,
+        }]
+    );
+    assert_eq!(
+        setup.store.open_offline_spans(&setup.org).expect("read"),
+        []
+    );
+}
+
+#[test]
+fn outside_the_window_or_before_a_first_heartbeat_nothing_opens() {
+    // Two minutes before the window (and the credential) ends at 15:00.
+    let Some(setup) = setup_at(at("2026-11-12T14:58:00Z")) else {
+        return;
+    };
+    let hub = &setup.hub;
+    setup.advance(Duration::minutes(1));
+    assert!(
+        setup.spans(hub).is_empty(),
+        "never heard from: not set up yet"
+    );
+    setup.beat(hub, 1);
+    setup.advance(Duration::seconds(50));
+    assert_eq!(setup.spans(hub).len(), 1);
+
+    // The window closes while the stick is silent: the alert is closed there.
+    *setup.now.lock().expect("clock") = at("2026-11-12T15:00:05Z");
+    let spans = setup.spans(hub);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].to, Some(at("2026-11-12T15:00:05Z")));
+
+    // Still silent after the window: nothing opens again.
+    setup.advance(Duration::minutes(5));
+    let spans = setup.spans(hub);
+    assert_eq!(spans.len(), 1);
+    assert!(spans[0].to.is_some());
+}
+
+#[test]
+fn a_silence_the_hub_caused_is_marked_as_a_hub_outage() {
+    // The stick was last heard by a Hub that then went down.
+    let Some(setup) = setup_at(at("2026-11-12T11:00:00Z")) else {
+        return;
+    };
+    setup.beat(&setup.hub, 1);
+    let heard = setup.advance(Duration::ZERO);
+    setup.advance(Duration::minutes(10));
+    let restarted = hub_on(&setup.dir, &setup.store, &setup.now);
+
+    // Right after the start every stick looks silent, so nothing opens yet.
+    assert_eq!(setup.spans(&restarted), []);
+    setup.advance(Duration::seconds(50));
+    assert_eq!(
+        setup.spans(&restarted),
+        [OfflineView {
+            from: heard,
+            to: None,
+            hub_outage: true,
+        }]
+    );
+}
+
+#[test]
+fn reports_that_came_through_the_queue_make_it_a_hub_outage() {
+    let Some(setup) = setup_at(at("2026-11-12T11:00:00Z")) else {
+        return;
+    };
+    let hub = &setup.hub;
+    setup.advance(Duration::minutes(1));
+    setup.beat(hub, 1);
+    setup.advance(Duration::minutes(2));
+    assert_eq!(setup.spans(hub).len(), 1);
+
+    // The proxy could not reach the Hub and queued this heartbeat a minute into the silence.
+    let queued_at = at("2026-11-12T11:02:00Z");
+    let body = heartbeat(2);
+    let signature = ck_crypto::sign(&Token::new(TOKEN.to_owned()), &body);
+    hub.replay_heartbeat(Some("stick-a"), Some(&signature), &body, queued_at)
+        .expect("kept");
+    let spans = setup.spans(hub);
+    assert_eq!(spans[0].to, Some(queued_at));
+    assert!(spans[0].hub_outage, "{spans:?}");
+}

@@ -2,6 +2,7 @@ mod accounts;
 mod acs_mail;
 mod api;
 mod auth_sweep;
+mod bodies;
 mod codeforces_watcher;
 mod commands;
 mod cosmos_fixture;
@@ -21,6 +22,7 @@ mod recordings;
 mod refusals;
 mod signing;
 mod signup;
+mod silence;
 mod startup;
 mod sticks;
 #[cfg(feature = "cosmos-emulator")]

@@ -8,6 +8,7 @@ mod activity;
 mod commands;
 mod docs;
 mod identity;
+mod offline;
 mod org_data;
 mod participants;
 mod recordings;
@@ -38,9 +39,9 @@ use crate::recordings::Recording;
 use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
-    Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal,
-    Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent,
-    TokenPurpose, User, Wallpaper,
+    OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts,
+    RefusalHour, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
+    StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -921,6 +922,40 @@ impl Store for CosmosStore {
 
     fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError> {
         self.x_set_staff(user_id, staff)
+    }
+
+    fn open_offline(&self, organization: &str, span: &OfflineSpan) -> Result<bool, StoreError> {
+        self.x_open_offline(organization, span)
+    }
+
+    fn close_offline(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        to: OffsetDateTime,
+        hub_outage: bool,
+    ) -> Result<Option<OfflineSpan>, StoreError> {
+        self.x_close_offline(organization, stick, to, hub_outage)
+    }
+
+    fn offline_spans(
+        &self,
+        organization: &str,
+        since: OffsetDateTime,
+    ) -> Result<Vec<OfflineSpan>, StoreError> {
+        self.x_offline_spans(organization, since)
+    }
+
+    fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError> {
+        self.x_open_offline_spans(organization)
+    }
+
+    fn delete_offline_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.x_delete_offline_before(organization, before)
     }
 
     fn organizations(&self) -> Result<Vec<Organization>, StoreError> {

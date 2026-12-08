@@ -176,10 +176,21 @@ function fixFor(warning) {
   return "Open the details for more information.";
 }
 
+// The open `offline` alert: the stick went silent inside its contest window (the span has no end yet).
+const openOffline = (stick) => (stick.offline_spans || []).find((s) => !s.to);
+const silentFor = (alert) => span(Math.max(0, Math.round((Date.now() - new Date(alert.from)) / 1000)));
+
 function issuesOf(stick) {
   if (isInactive(stick)) return [];
   const list = [];
-  if (isOffline(stick)) {
+  const alert = openOffline(stick);
+  if (alert) {
+    list.push(alert.hub_outage
+      ? { text: "Hub outage: no reports for " + silentFor(alert), bad: false,
+        fix: "Keeper Hub could not be reached during this time, so it is not held against the team. It clears when the stick reports again." }
+      : { text: "Offline " + silentFor(alert) + " during the contest", bad: true,
+        fix: "Please check the power cable and the network at this machine now. The alert closes when the stick reports again." });
+  } else if (isOffline(stick)) {
     list.push({ text: "Offline for " + span(stick.last.seconds_ago), bad: true,
       fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
   }
@@ -1232,6 +1243,11 @@ function facts(stick) {
       .filter(([count]) => count > 0).map(([count, what]) => count + " " + what);
     if (parts.length) add("Reports refused (last hour)", parts.join(", "));
   }
+  const silences = (stick.offline_spans || []).filter((s) => s.to);
+  if (silences.length) {
+    const time = (at) => new Date(at).toLocaleTimeString();
+    add("Offline in the contest (last day)", silences.map((s) => time(s.from) + " to " + time(s.to) + (s.hub_outage ? " (Hub outage)" : "")).join(", "));
+  }
   add("Submissions", String(stick.submissions));
   const sub = stick.last_submission;
   if (sub) {
@@ -1932,7 +1948,70 @@ function batchTools(active) {
     bar.appendChild(button);
   }
   tools.appendChild(bar);
+  tools.appendChild(alertSwitches());
   return tools;
+}
+
+// How an organizer hears about a stick that goes silent during the contest. Both are off until switched
+// on here, and the browser asks for notifications only on that click, never when the page loads.
+const offlineAlerts = { sound: false, notify: false };
+try { Object.assign(offlineAlerts, JSON.parse(localStorage.getItem("ck-offline-alerts")) || {}); } catch (error) { /* both stay off */ }
+const keepAlertChoice = () => { try { localStorage.setItem("ck-offline-alerts", JSON.stringify(offlineAlerts)); } catch (error) { /* lasts until the page closes */ } };
+
+function alertSwitches() {
+  const bar = el("div", "cmd-bar");
+  const sound = act("Sound for offline alerts: " + (offlineAlerts.sound ? "on" : "off"), "alert-sound", () => {
+    offlineAlerts.sound = !offlineAlerts.sound;
+    keepAlertChoice();
+    if (offlineAlerts.sound) beep();
+    render();
+  }, offlineAlerts.sound ? "btn sm pri" : "btn sm");
+  sound.setAttribute("aria-pressed", String(offlineAlerts.sound));
+  bar.appendChild(sound);
+  if ("Notification" in window) {
+    const notify = act("Notifications for offline alerts: " + (offlineAlerts.notify ? "on" : "off"), "alert-notify", async () => {
+      if (!offlineAlerts.notify && Notification.permission !== "granted") {
+        const answer = await Notification.requestPermission();
+        if (answer !== "granted") { notice("The browser does not allow notifications from this page.", false); return; }
+      }
+      offlineAlerts.notify = !offlineAlerts.notify;
+      keepAlertChoice();
+      render();
+    }, offlineAlerts.notify ? "btn sm pri" : "btn sm");
+    notify.setAttribute("aria-pressed", String(offlineAlerts.notify));
+    bar.appendChild(notify);
+  }
+  return bar;
+}
+
+// A short tone, made in the page so nothing is downloaded.
+let audio = null;
+function beep() {
+  try {
+    audio = audio || new AudioContext();
+    const tone = audio.createOscillator();
+    const gain = audio.createGain();
+    tone.frequency.value = 880;
+    gain.gain.value = 0.15;
+    tone.connect(gain).connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.3);
+  } catch (error) { /* no sound on this browser */ }
+}
+
+// The alerts already told about, by stick and start. The ones open when the page loads are not news.
+let alertsKnown = null;
+function announceOffline(list) {
+  const open = list.filter((s) => !isInactive(s)).map((s) => [s, openOffline(s)]).filter(([, a]) => a && !a.hub_outage);
+  const keys = new Set(open.map(([s, a]) => s.stick_id + "@" + a.from));
+  if (alertsKnown === null) { alertsKnown = keys; return; }
+  const fresh = open.filter(([s, a]) => !alertsKnown.has(s.stick_id + "@" + a.from));
+  alertsKnown = keys;
+  if (!fresh.length) return;
+  if (offlineAlerts.sound) beep();
+  if (offlineAlerts.notify && "Notification" in window && Notification.permission === "granted") {
+    for (const [stick] of fresh) new Notification("Stick offline during the contest", { body: withPerson(stick) + (stick.site ? ", " + stick.site : ""), tag: "ck-offline-" + stick.stick_id });
+  }
 }
 
 function batchShown(active) {
@@ -2853,7 +2932,7 @@ function drawOverview() {
     return a;
   };
   const tiles = [
-    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline"),
+    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline, " + live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length + " offline alerts"),
     tile("/contests", "Contests", String(contests.length), contests.reduce((n, c) => n + c.rounds.length, 0) + " judge rounds"),
   ];
   if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
@@ -3795,6 +3874,7 @@ async function refresh() {
     listShown = asked;
     sticks = loadedSticks;
     sticksLoaded = true;
+    announceOffline(sticks);
     listedAt = new Date();
     recordNews();
     drawTools();
@@ -3850,6 +3930,8 @@ document.getElementById("org").addEventListener("change", (event) => {
   listedAt = null;
   sticks = [];
   sticksLoaded = false;
+  // Another organization's open alerts are not news either.
+  alertsKnown = null;
   // Show the cleared list now, not the old rows until the Hub answers.
   if (currentPage() === "sticks" || currentPage() === "overview") render();
   navGen += 1;

@@ -33,6 +33,7 @@ use crate::recordings::Blobs;
 use crate::refusals::{RefusalBook, refusal_warning};
 use crate::registry::Registry;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
+use crate::silence::{OfflineView, QueuedMarks};
 use crate::sites::{FirewallView, firewall_view, sites_state};
 use crate::store::{BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
@@ -171,6 +172,9 @@ pub struct StickView {
     pub network_flag: Option<String>,
     /// Bodies of this stick the Hub refused in the current and the previous hour, per reason.
     pub refused_last_hour: RefusalCounts,
+    /// Times the stick was silent inside its contest window in the last day, newest first. The
+    /// one without `to` is the open `offline` alert.
+    pub offline_spans: Vec<OfflineView>,
     /// Things an organizer should look at: a chain problem, two users on one stick.
     pub warnings: Vec<String>,
     /// Things worth knowing that ask nothing of anyone, like reports that waited out an outage.
@@ -345,6 +349,10 @@ pub struct Hub {
     stick_summaries: Mutex<HashMap<(String, StickId), (StickSummaryKey, StickEventSummary)>>,
     /// The bodies refused per stick and hour, until they are written to the store.
     pub(crate) refusals: RefusalBook,
+    /// When this Hub started: a silence that began before it is a Hub outage.
+    pub(crate) started_at: OffsetDateTime,
+    /// When reports arrived through the ingress queue, to the minute.
+    pub(crate) queued_marks: Mutex<QueuedMarks>,
     #[cfg(test)]
     summary_recomputes: std::sync::atomic::AtomicUsize,
 }
@@ -379,6 +387,7 @@ impl Hub {
         log: Option<File>,
         clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync>,
     ) -> Self {
+        let started_at = clock();
         Self {
             registry: Mutex::new(registry),
             store,
@@ -405,6 +414,8 @@ impl Hub {
             site_changes: Mutex::new(()),
             stick_summaries: Mutex::new(HashMap::new()),
             refusals: RefusalBook::default(),
+            started_at,
+            queued_marks: Mutex::new(QueuedMarks::new()),
             #[cfg(test)]
             summary_recomputes: std::sync::atomic::AtomicUsize::new(0),
             config_key: None,
@@ -551,6 +562,7 @@ impl Hub {
         body: &[u8],
         received_at: OffsetDateTime,
     ) -> Result<u64, Rejection> {
+        self.saw_queued(received_at);
         let result = self
             .check(stick_header, signature, body, Some(received_at))
             .map(|checked| checked.seq);
@@ -901,6 +913,8 @@ impl Hub {
                 .delete_enrolment_codes_before(&organization.id, now - Duration::days(KEEP_DAYS))?;
             self.store
                 .delete_refusals_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
+            self.store
+                .delete_offline_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
         }
         Ok(())
     }
@@ -938,6 +952,7 @@ impl Hub {
         body: &[u8],
         received_at: OffsetDateTime,
     ) -> Result<u64, Rejection> {
+        self.saw_queued(received_at);
         let result = self.check_event(stick_header, signature, body, Some(received_at));
         self.record(
             &result,
@@ -1414,6 +1429,7 @@ impl Hub {
         let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization)?, Vec::new());
         let contests = self.contests(organization)?;
+        let offline = self.offline_by_stick(organization)?;
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
             let boot = seen.as_ref().map(|s| s.heartbeat.boot_id.clone());
@@ -1442,6 +1458,10 @@ impl Hub {
                     tracing::warn!("the refusal counts could not be read: {error}");
                     RefusalCounts::default()
                 });
+            let offline_spans = offline
+                .get(&entry.stick_id)
+                .map(|spans| spans.iter().cloned().map(OfflineView::from).collect())
+                .unwrap_or_default();
             let sites_state = seen
                 .as_ref()
                 .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));
@@ -1514,6 +1534,7 @@ impl Hub {
                 network_flag: summary.network_flag,
                 notes: summary.notes,
                 refused_last_hour: refused,
+                offline_spans,
                 warnings: {
                     let mut found = summary.warnings;
                     found.extend(refusal_warning(&refused));
