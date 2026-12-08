@@ -105,12 +105,20 @@ fn profile_doc_id(id: &str) -> String {
     super::hashed_id("prof", id, "")
 }
 
+/// The id of a contest: its name's bytes in hexadecimal, which is a safe id for any name but longer
+/// than Cosmos's 255 characters from 124 bytes on (a name may have 200 characters). Such a name is
+/// kept under `contest-h:` and the SHA-256 of its bytes instead; a shorter one keeps its id.
 fn contest_doc_id(name: &str) -> String {
     use std::fmt::Write;
-    name.bytes().fold(String::from("contest:"), |mut id, byte| {
+    let id = name.bytes().fold(String::from("contest:"), |mut id, byte| {
         let _ = write!(id, "{byte:02x}");
         id
-    })
+    });
+    if id.len() <= super::MAX_ID_CHARS {
+        id
+    } else {
+        format!("contest-h:{}", ck_crypto::sha256_hex(name.as_bytes()))
+    }
 }
 
 impl CosmosStore {
@@ -283,7 +291,7 @@ impl CosmosStore {
         let mut all: Vec<Contest> = self
             .query_docs::<ContestDoc>(
                 organization,
-                "SELECT * FROM c WHERE STARTSWITH(c.id, 'contest:')",
+                "SELECT * FROM c WHERE c.kind = 'contest'",
                 &[],
             )?
             .into_iter()
@@ -472,6 +480,23 @@ fn store_judge_submissions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contest_name_over_123_bytes_is_a_hash_and_a_shorter_one_does_not_move() {
+        assert_eq!(contest_doc_id("Alpha"), "contest:416c706861");
+        let fits = contest_doc_id(&"x".repeat(123));
+        assert_eq!(fits.len(), 8 + 246);
+        assert!(fits.starts_with("contest:78"));
+        for name in ["x".repeat(124), "é".repeat(200)] {
+            let id = contest_doc_id(&name);
+            assert_eq!(id.len(), "contest-h:".len() + 64, "{}", name.len());
+            assert_eq!(id, contest_doc_id(&name));
+        }
+        assert_ne!(
+            contest_doc_id(&"x".repeat(124)),
+            contest_doc_id(&"x".repeat(125))
+        );
+    }
     use std::collections::HashMap;
     use std::sync::Mutex;
 

@@ -1073,6 +1073,36 @@ fn contests_contract(store: &dyn Store) {
         "one per name, sorted without regard to case"
     );
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    // A name is kept under its bytes in hexadecimal, which is an id of 255 characters at 123 bytes:
+    // a longer name (up to 200 characters) is kept under a hash instead.
+    for name in ["x".repeat(123), "y".repeat(124), "é".repeat(200)] {
+        let long = contest(&name, Some("p-long"));
+        store.put_contest(&two, &long).expect("a long name is kept");
+        store.put_contest(&two, &long).expect("and replaced");
+        assert_eq!(
+            store
+                .contests(&two)
+                .expect("read")
+                .iter()
+                .filter(|c| c.name == name)
+                .count(),
+            1,
+            "{} bytes",
+            name.len()
+        );
+        assert_eq!(
+            store
+                .contest_password(&two, &name, "LONGPW23")
+                .expect("write"),
+            "LONGPW23"
+        );
+        assert!(
+            store.delete_contest(&two, &name).expect("write"),
+            "{} bytes",
+            name.len()
+        );
+    }
+    assert_eq!(store.contests(&two).expect("read"), Vec::new());
     let password = |org: &str, fresh: &str| store.contest_password(org, "Alpha", fresh);
     assert_eq!(password(&one, "FIRST234").expect("write"), "FIRST234");
     assert_eq!(password(&one, "SECOND23").expect("read"), "FIRST234");
