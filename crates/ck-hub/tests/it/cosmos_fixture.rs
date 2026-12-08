@@ -134,6 +134,10 @@ pub struct Hooks {
     pub fail_judge_reads: std::sync::atomic::AtomicBool,
     /// `Some(n)`: `queue_command` fails once `n` commands have been queued through this store.
     pub command_room: std::sync::Mutex<Option<usize>>,
+    /// While set, `ping` fails.
+    pub fail_ping: std::sync::atomic::AtomicBool,
+    /// How many times `ping` was called.
+    pub pings: std::sync::atomic::AtomicUsize,
     queued_commands: std::sync::atomic::AtomicUsize,
     extra_events: std::sync::atomic::AtomicU64,
 }
@@ -413,6 +417,14 @@ mod emulator {
             Ok(())
         }
 
+        fn ping(&self) -> Result<(), StoreError> {
+            self.hooks.pings.fetch_add(1, Ordering::Relaxed);
+            if self.hooks.fail_ping.load(Ordering::Relaxed) {
+                return Err(StoreError("the test store is down".to_owned()));
+            }
+            self.call(CosmosStore::ping)
+        }
+
         fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError> {
             let stored = self.call(|store| store.event_count(organization, stick))?;
             Ok(stored + self.hooks.extra_events.load(Ordering::Relaxed))
@@ -465,6 +477,10 @@ impl Store for TestCosmos {
     store_methods!(never);
 
     fn event_count(&self, _organization: &str, _stick: &StickId) -> Result<u64, StoreError> {
+        match self.never {}
+    }
+
+    fn ping(&self) -> Result<(), StoreError> {
         match self.never {}
     }
 
