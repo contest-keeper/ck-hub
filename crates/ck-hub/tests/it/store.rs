@@ -2688,6 +2688,37 @@ fn repeat_event_contract_in(store: &dyn Store, org: &str) {
     assert_eq!(store.event_count(org, &stick).expect("count"), 1);
 }
 
+/// The count the Hub holds against its per-stick event budget adds up the boots of one stick, and
+/// leaves out the events of another stick and of another organization.
+fn event_count_contract(store: &dyn Store) {
+    let org = store
+        .ensure_organization(&unique(), "Count")
+        .expect("organization")
+        .id;
+    let other_org = store
+        .ensure_organization(&unique(), "Other count")
+        .expect("organization")
+        .id;
+    let stick = StickId::parse("stick-count").expect("id");
+    let (boot_a, boot_b) = (unique(), unique());
+    for (organization, name, boot, seq) in [
+        (&org, "stick-count", &boot_a, 1),
+        (&org, "stick-count", &boot_a, 2),
+        (&org, "stick-count", &boot_b, 1),
+        (&org, "stick-near", &boot_a, 1),
+        (&other_org, "stick-count", &boot_a, 1),
+    ] {
+        let mut sent = event(name, seq, "ana");
+        sent.boot_id.clone_from(boot);
+        assert!(
+            store
+                .append_event(organization, sent, time(0), None)
+                .expect("append")
+        );
+    }
+    assert_eq!(store.event_count(&org, &stick).expect("count"), 3);
+}
+
 /// What waited in the queue is stored after newer messages, but belongs where it was received.
 fn late_arrival_contract(store: &dyn Store) {
     let org = store
@@ -2764,6 +2795,7 @@ fn late_arrival_contract_in(store: &dyn Store, org: &str) {
 fn the_memory_store_keeps_its_contract() {
     late_arrival_contract(&MemoryStore::default());
     repeat_event_contract(&MemoryStore::default());
+    event_count_contract(&MemoryStore::default());
     last_owner_contract(Arc::new(MemoryStore::default()));
     enrolment_contract(&MemoryStore::default());
     scoped_enrolment_contract(&MemoryStore::default());
@@ -2844,6 +2876,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
+    event_count_contract(&store);
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
     identity_contract(&store);
     hostile_ids_contract(&store);

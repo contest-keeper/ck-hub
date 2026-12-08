@@ -3,7 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use ck_hub::{Hub, MemoryStore, RefusalCounts, RefusalHour, Registry, Rejection, Store};
+use crate::cosmos_fixture::TestCosmos;
+use ck_hub::{Hub, RefusalCounts, RefusalHour, Registry, Rejection, Store};
 use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
     StickId, Token,
@@ -18,7 +19,7 @@ const START: &str = "2026-11-12T10:20:00Z";
 struct Setup {
     dir: TempDir,
     hub: Hub,
-    store: Arc<MemoryStore>,
+    store: Arc<TestCosmos>,
     now: Arc<Mutex<OffsetDateTime>>,
     org: String,
 }
@@ -27,12 +28,13 @@ fn at(text: &str) -> OffsetDateTime {
     OffsetDateTime::parse(text, &Rfc3339).expect("time")
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
     setup_with("")
 }
 
 /// `extra` is added to the stick's registry entry, for example its credential scope.
-fn setup_with(extra: &str) -> Setup {
+fn setup_with(extra: &str) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("registry.json"),
@@ -43,7 +45,6 @@ fn setup_with(extra: &str) -> Setup {
     )
     .expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
-    let store = Arc::new(MemoryStore::default());
     let now = Arc::new(Mutex::new(at(START)));
     let clock = {
         let now = Arc::clone(&now);
@@ -54,13 +55,13 @@ fn setup_with(extra: &str) -> Setup {
         .ensure_organization("default", "Default")
         .expect("organization")
         .id;
-    Setup {
+    Some(Setup {
         dir,
         hub,
         store,
         now,
         org,
-    }
+    })
 }
 
 fn stick() -> StickId {
@@ -122,7 +123,7 @@ fn refused(setup: &Setup) -> RefusalCounts {
 
 #[test]
 fn each_refusal_reason_is_counted() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let hub = &setup.hub;
     let ok = heartbeat(1);
     hub.accept_heartbeat(Some("stick-a"), Some(&sign(&ok)), &ok)
@@ -181,7 +182,7 @@ fn each_refusal_reason_is_counted() {
 
 #[test]
 fn what_is_not_lost_is_not_counted() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let hub = &setup.hub;
     // An unknown stick: anyone can name one, and it must not fill the store.
     let body = heartbeat(1);
@@ -215,7 +216,7 @@ fn what_is_not_lost_is_not_counted() {
 
 #[test]
 fn counts_reach_the_store_once_per_flush_and_age_out_after_two_hours() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let hub = &setup.hub;
     let wrong = sign(b"something else");
     for seq in 1..=5 {
@@ -252,7 +253,7 @@ fn counts_reach_the_store_once_per_flush_and_age_out_after_two_hours() {
 
 #[test]
 fn a_restarted_hub_reads_the_stored_counts() {
-    let first = setup();
+    let Some(first) = setup() else { return };
     let wrong = sign(b"something else");
     let _ = first
         .hub
@@ -273,7 +274,7 @@ fn a_restarted_hub_reads_the_stored_counts() {
 
 #[test]
 fn a_count_of_a_stick_gone_before_the_flush_is_not_written() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let wrong = sign(b"something else");
     let _ = setup
         .hub
@@ -295,10 +296,12 @@ fn a_count_of_a_stick_gone_before_the_flush_is_not_written() {
 #[test]
 fn a_stick_left_on_after_its_contest_is_not_counted_as_forged() {
     // The credential ended at 10:00; the stick keeps sending correctly signed heartbeats.
-    let setup = setup_with(
+    let Some(setup) = setup_with(
         r#","credential_scope":{"contest_id":"7","valid_from":"2026-11-12T08:00:00Z",
            "valid_until":"2026-11-12T10:00:00Z"}"#,
-    );
+    ) else {
+        return;
+    };
     let hub = &setup.hub;
     for seq in 1..=3 {
         let body = heartbeat(seq);

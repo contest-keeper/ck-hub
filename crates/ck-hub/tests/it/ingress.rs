@@ -4,11 +4,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use ck_hub::{Hub, Inbox, Ingress, MemoryStore, Registry, ingress_router, router};
+use ck_hub::{Hub, Inbox, Ingress, Registry, ingress_router, router};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -271,9 +272,12 @@ async fn everything_else_passes_through_as_it_is() {
 
 #[tokio::test]
 async fn a_browser_signs_in_through_the_proxy() {
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(time::OffsetDateTime::now_utc),
     )
