@@ -1078,7 +1078,8 @@ impl Hub {
                     &id,
                     &boot,
                     (after + 1, seq.saturating_sub(1)),
-                    received_at,
+                    // Now, not when a queued event was received: the backlog may still be draining.
+                    (self.clock)(),
                 );
             }
             if let Err(error) = self.repair(&organization, &follow.event) {
