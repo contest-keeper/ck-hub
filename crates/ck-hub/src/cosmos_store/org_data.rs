@@ -102,7 +102,7 @@ fn contest_password_id(name: &str) -> String {
 }
 
 fn profile_doc_id(id: &str) -> String {
-    format!("prof:{id}")
+    format!("prof:{}", super::id_part(id))
 }
 
 fn contest_doc_id(name: &str) -> String {
