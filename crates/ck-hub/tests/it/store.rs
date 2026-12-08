@@ -1318,6 +1318,17 @@ fn commands_contract(store: &dyn Store) {
         .map(|c| c.id().strip_prefix(&id).expect("ours").to_owned())
         .collect();
     assert_eq!(queued, ["z1", "y2", "x3", "w4", "v5"]);
+    // A command created earlier but queued later still comes first, as its time says.
+    store
+        .queue_command(&three.id, command("early", 30, 500))
+        .expect("write");
+    let queued: Vec<String> = store
+        .pending_commands(&three.id, &stick, time(41))
+        .expect("read")
+        .iter()
+        .map(|c| c.id().strip_prefix(&id).expect("ours").to_owned())
+        .collect();
+    assert_eq!(queued, ["early", "z1", "y2", "x3", "w4", "v5"]);
 
     store
         .queue_command(&one.id, command("a", 0, 300))
