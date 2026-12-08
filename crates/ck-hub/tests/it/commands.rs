@@ -4,12 +4,11 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{
-    Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, MemoryStore, PasswordCost, Registry, Role, router,
-};
+use ck_hub::{Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, PasswordCost, Registry, Role, router};
 use ck_protocol::{
     Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Firewall, Heartbeat, RecorderState,
     RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand, StickId, Token,
@@ -31,7 +30,8 @@ struct Setup {
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(
         dir.path().join("registry.json"),
@@ -51,7 +51,7 @@ fn setup() -> Setup {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock)
+    let hub = Hub::new(registry, store, None, clock)
         .with_password_cost(PasswordCost {
             memory_kib: 8,
             passes: 1,
@@ -71,12 +71,12 @@ fn setup() -> Setup {
     hub.add_member("default", "viewer@example.org", Role::Viewer)
         .expect("a viewer");
     let hub = Arc::new(hub);
-    Setup {
+    Some(Setup {
         _dir: dir,
         app: router(Arc::clone(&hub)),
         hub,
         now,
-    }
+    })
 }
 
 async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -287,7 +287,7 @@ async fn activity(app: &Router, cookie: &str, method: &str) -> (StatusCode, Valu
 /// cannot be emptied without saying who did.
 #[tokio::test]
 async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let (status, sent) = send(&s.app, &admin, "stick-a", &message("old words")).await;
     assert_eq!(status, StatusCode::CREATED, "{sent}");
@@ -300,7 +300,7 @@ async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
 
 #[tokio::test]
 async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let (status, sent) = send(&s.app, &admin, "stick-a", &message("secret words")).await;
@@ -343,7 +343,7 @@ async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
 
 #[tokio::test]
 async fn unlock_requires_the_right_admin_and_only_reaches_a_capable_stick() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let unlock = json!({ "action": { "type": "unlock_screen" } });
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
@@ -413,7 +413,7 @@ async fn unlock_requires_the_right_admin_and_only_reaches_a_capable_stick() {
 
 #[tokio::test]
 async fn only_an_admin_or_owner_may_send_and_a_viewer_may_read() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let (status, _) = send(&s.app, &viewer, "stick-a", &message("hi")).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -436,7 +436,7 @@ async fn only_an_admin_or_owner_may_send_and_a_viewer_may_read() {
 
 #[tokio::test]
 async fn a_command_rides_the_heartbeat_reply_signed_and_is_resent_until_acked() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, sent) = send(
         &s.app,
@@ -489,7 +489,7 @@ async fn a_command_rides_the_heartbeat_reply_signed_and_is_resent_until_acked() 
 
 #[tokio::test]
 async fn a_refusal_is_kept_with_its_reason() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, sent) = send(
         &s.app,
@@ -510,7 +510,7 @@ async fn a_refusal_is_kept_with_its_reason() {
 
 #[tokio::test]
 async fn another_sticks_ack_changes_nothing_and_the_first_ack_decides() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, sent) = send(
         &s.app,
@@ -553,7 +553,7 @@ async fn another_sticks_ack_changes_nothing_and_the_first_ack_decides() {
 
 #[tokio::test]
 async fn a_command_that_expires_is_not_sent_and_shows_as_expired() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let body = json!({ "action": { "type": "lock_screen" }, "lifetime_seconds": 60 });
     let (status, sent) = send(&s.app, &owner, "stick-a", &body).await;
@@ -568,7 +568,7 @@ async fn a_command_that_expires_is_not_sent_and_shows_as_expired() {
 
 #[tokio::test]
 async fn bad_requests_unknown_sticks_and_the_limits_are_refused() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     assert_eq!(
         send(&s.app, &owner, "nobody", &message("hi")).await.0,
@@ -611,7 +611,7 @@ async fn bad_requests_unknown_sticks_and_the_limits_are_refused() {
 
 #[tokio::test]
 async fn one_person_may_send_only_so_many_commands_a_minute() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let mut last = StatusCode::CREATED;
     for i in 0..21 {
@@ -628,7 +628,7 @@ async fn one_person_may_send_only_so_many_commands_a_minute() {
 
 #[tokio::test]
 async fn a_command_can_be_read_by_its_id_and_not_across_organizations() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, sent) = send(&s.app, &owner, "stick-a", &message("hi")).await;
     let request = Request::get(format!(
@@ -676,7 +676,7 @@ async fn stick_event(
 
 #[tokio::test]
 async fn screenshot_reaches_only_a_stick_that_reports_support() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let shot = json!({ "action": { "type": "screenshot" } });
     let admin = cookie(&s.app, "admin@example.org").await;
     let (status, answer) = send(&s.app, &admin, "stick-a", &shot).await;
@@ -715,7 +715,7 @@ async fn screenshot_reaches_only_a_stick_that_reports_support() {
 
 #[tokio::test]
 async fn messages_and_team_names_are_checked_and_the_team_is_shown() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let team = |name: &str| json!({ "team": name });
     for bad in [json!({}), team(""), team("a\nb"), team(&"x".repeat(65))] {
@@ -758,7 +758,7 @@ async fn messages_and_team_names_are_checked_and_the_team_is_shown() {
 
 #[tokio::test]
 async fn the_person_of_a_team_event_is_checked_and_shown() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let named = |team: &str, person: Value| json!({ "team": team, "person": person });
     // A person with a control character, past the length or not text is refused, as a team is.
@@ -879,7 +879,7 @@ async fn screenshot_of(
 
 #[tokio::test]
 async fn a_screenshot_is_shown_to_members_once_it_has_arrived_as_a_jpeg() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
@@ -939,7 +939,7 @@ async fn a_screenshot_is_shown_to_members_once_it_has_arrived_as_a_jpeg() {
 
 #[tokio::test]
 async fn an_old_screenshot_is_found_among_many_newer_recordings() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     heartbeat_with(&s.app, "stick-a", TOKEN_A, 1, false, true).await;
     let admin = cookie(&s.app, "admin@example.org").await;
     let shot = json!({ "action": { "type": "screenshot" } });
@@ -983,7 +983,7 @@ async fn thread(app: &Router, cookie: &str, stick: &str) -> (StatusCode, Value) 
 
 #[tokio::test]
 async fn a_thread_holds_what_the_stick_wrote_and_what_was_sent_to_it() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let sent = stick_event(
@@ -1047,7 +1047,7 @@ async fn a_thread_holds_what_the_stick_wrote_and_what_was_sent_to_it() {
 
 #[tokio::test]
 async fn only_admins_send_messages_and_the_text_and_list_are_checked() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let body = |text: &str, ids: &[&str]| json!({ "text": text, "stick_ids": ids });
@@ -1096,7 +1096,7 @@ fn item<'a>(batch: &'a Value, stick: &str, action: &str) -> &'a Value {
 
 #[tokio::test]
 async fn a_batch_queues_in_order_and_skips_offline_and_incapable_sticks_with_a_reason() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     // A can control recording; B is online but an old agent; neither has been seen yet.
     let (status, none) = post_batch(
@@ -1181,7 +1181,7 @@ async fn a_batch_queues_in_order_and_skips_offline_and_incapable_sticks_with_a_r
 
 #[tokio::test]
 async fn a_batch_needs_an_admin_a_clear_target_and_a_confirmed_count_for_what_ends_something() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     heartbeat_caps(&s.app, "stick-a", TOKEN_A, 1, (true, true, true)).await;
@@ -1288,7 +1288,7 @@ fn only_list(commands: &[SignedCommand]) -> (String, Vec<String>) {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One stick's story, in order.
 async fn allowed_sites_follow_the_contest_and_the_stick() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     make_contest(&s.app, &admin, "PUT").await;
@@ -1408,7 +1408,7 @@ async fn allowed_sites_follow_the_contest_and_the_stick() {
 
 #[tokio::test]
 async fn a_change_that_would_put_a_stick_over_the_limit_is_refused() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     make_contest(&s.app, &admin, "PUT").await;
     let many = |prefix: &str, count: usize| -> Vec<String> {
@@ -1450,7 +1450,7 @@ async fn a_change_that_would_put_a_stick_over_the_limit_is_refused() {
 /// A list that was replaced is still open for a while; it must never reach the stick again.
 #[tokio::test]
 async fn a_replaced_list_is_not_sent_again() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     make_contest(&s.app, &admin, "PUT").await;
     let change =
@@ -1526,7 +1526,7 @@ fn replace(list: &[&str]) -> Action {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One firewall's story, in order.
 async fn a_firewall_list_replaces_the_profile_and_a_sticks_own_wins() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     make_contest(&s.app, &admin, "PUT").await;
@@ -1672,7 +1672,7 @@ async fn a_firewall_list_replaces_the_profile_and_a_sticks_own_wins() {
 
 #[tokio::test]
 async fn a_reset_waits_until_the_stick_dropped_the_added_sites_it_should_not_have() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     make_contest(&s.app, &admin, "PUT").await;
     let whole = json!({ "stick": "stick-a", "set": ["a.org"] });
@@ -1733,7 +1733,7 @@ async fn a_reset_waits_until_the_stick_dropped_the_added_sites_it_should_not_hav
 
 #[tokio::test]
 async fn a_reported_firewall_larger_than_a_stick_may_send_is_not_shown() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let many = |n| (0..n).map(|i| format!("a{i}.org")).collect::<Vec<_>>();
     let long = |n| vec!["a".repeat(n)];

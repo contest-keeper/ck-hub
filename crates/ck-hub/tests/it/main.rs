@@ -4,6 +4,7 @@ mod api;
 mod auth_sweep;
 mod codeforces_watcher;
 mod commands;
+mod cosmos_fixture;
 mod csrf;
 mod enrol;
 mod follow;
