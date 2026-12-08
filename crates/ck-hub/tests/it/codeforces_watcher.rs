@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use ck_hub::{CodeforcesClient, JudgeKind, MemoryStore, Store, poll_once};
+use ck_hub::{CodeforcesClient, JudgeKind, Store, poll_once};
+
+use crate::cosmos_fixture::TestCosmos;
 
 /// Serves `pages[n]` for `from = n * count + 1` (an empty result after the last) and records
 /// every request line.
@@ -56,7 +58,7 @@ fn page(rows: &[String]) -> String {
     format!(r#"{{"status":"OK","result":[{}]}}"#, rows.join(","))
 }
 
-fn organization(store: &MemoryStore) -> String {
+fn organization(store: &TestCosmos) -> String {
     store
         .create_organization("org", "Org")
         .expect("write")
@@ -74,7 +76,9 @@ fn keeps_every_page_until_the_last_short_one() {
         ],
         2,
     );
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = CodeforcesClient::new(&base, None);
 
@@ -102,7 +106,9 @@ fn keeps_every_page_until_the_last_short_one() {
 #[test]
 fn a_second_poll_stops_at_what_it_already_has() {
     let (base, seen) = serve(vec![page(&[row(2, 10), row(1, 0)]), page(&[])], 2);
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = CodeforcesClient::new(&base, None);
     poll_once(
@@ -138,7 +144,9 @@ fn a_refusal_is_an_error_and_keeps_nothing() {
         vec![r#"{"status":"FAILED","comment":"contestId: not found"}"#.to_owned()],
         2,
     );
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = CodeforcesClient::new(&base, None);
 
@@ -163,7 +171,9 @@ fn a_refusal_is_an_error_and_keeps_nothing() {
 #[test]
 fn a_signed_client_sends_the_key_and_signature_but_not_the_secret() {
     let (base, seen) = serve(vec![page(&[])], 2);
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = CodeforcesClient::new(&base, Some(("KEY".to_owned(), "SECRET".to_owned())));
 
@@ -190,7 +200,9 @@ fn an_unreachable_judge_is_an_error_that_does_not_show_the_key() {
         "http://127.0.0.1:9",
         Some(("KEY".to_owned(), "S".to_owned())),
     );
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
 
     let error = poll_once(

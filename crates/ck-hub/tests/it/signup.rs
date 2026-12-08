@@ -2,10 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use ck_hub::{
     Hub, LoginError, MAIL_WINDOW_SECONDS, MAX_FAILED_LOGINS, MAX_MAILS_PER_ADDRESS, Mail, Mailer,
-    MemoryMailer, MemoryStore, PasswordCost, Registry, SignupError, TokenError,
-    VERIFY_LIFETIME_HOURS, token_after,
+    MemoryMailer, PasswordCost, Registry, SignupError, TokenError, VERIFY_LIFETIME_HOURS,
+    token_after,
 };
 use time::{Duration, OffsetDateTime};
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 const NEW: &str = "newcomer@example.org";
@@ -27,24 +29,21 @@ impl Setup {
     }
 }
 
-fn hub_with(now: &Arc<Mutex<OffsetDateTime>>) -> Hub {
+fn hub_with(now: &Arc<Mutex<OffsetDateTime>>) -> Option<Hub> {
+    let store = Arc::new(TestCosmos::new()?);
     let clock = {
         let now = Arc::clone(now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    Hub::new(
-        Registry::empty(),
-        Arc::new(MemoryStore::default()),
-        None,
-        clock,
+    Some(
+        Hub::new(Registry::empty(), store, None, clock).with_password_cost(PasswordCost {
+            memory_kib: 8,
+            passes: 1,
+        }),
     )
-    .with_password_cost(PasswordCost {
-        memory_kib: 8,
-        passes: 1,
-    })
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
     let now = Arc::new(Mutex::new(
         "2026-11-12T10:00:00Z"
             .parse::<ck_protocol::Timestamp>()
@@ -52,20 +51,20 @@ fn setup() -> Setup {
             .as_offset_date_time(),
     ));
     let mailer = Arc::new(MemoryMailer::default());
-    let hub = hub_with(&now).with_mail(
+    let hub = hub_with(&now)?.with_mail(
         Arc::clone(&mailer) as Arc<dyn Mailer>,
         "https://hub.example/",
     );
-    Setup {
+    Some(Setup {
         hub: Arc::new(hub),
         mailer,
         now,
-    }
+    })
 }
 
 #[test]
 fn registering_sends_a_link_and_the_account_cannot_log_in_until_it_is_used() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     assert_eq!(
         s.hub.login(NEW, PASSWORD).err(),
@@ -81,7 +80,7 @@ fn registering_sends_a_link_and_the_account_cannot_log_in_until_it_is_used() {
 
 #[test]
 fn the_hourly_clean_up_removes_an_account_nobody_confirmed_without_another_sign_up() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     s.advance(Duration::hours(47));
     s.hub.purge_expired().expect("purged");
@@ -99,7 +98,7 @@ fn the_hourly_clean_up_removes_an_account_nobody_confirmed_without_another_sign_
 
 #[test]
 fn a_wrong_password_is_still_a_wrong_password_for_an_unverified_account() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     assert_eq!(
         s.hub.login(NEW, "not the password!!").err(),
@@ -109,7 +108,7 @@ fn a_wrong_password_is_still_a_wrong_password_for_an_unverified_account() {
 
 #[test]
 fn a_verification_link_works_once_and_not_after_a_day() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     let token = s.link_token(NEW, "#verify=");
     s.hub.verify_email(&token).expect("first use");
@@ -125,7 +124,7 @@ fn a_verification_link_works_once_and_not_after_a_day() {
 
 #[test]
 fn registering_validates_input_and_needs_a_mailer() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     assert_eq!(
         s.hub.register_account("nope", PASSWORD),
         Err(SignupError::BadEmail)
@@ -136,7 +135,7 @@ fn registering_validates_input_and_needs_a_mailer() {
     );
     assert_eq!(s.mailer.sent(), Vec::<Mail>::new());
 
-    let bare = hub_with(&s.now);
+    let Some(bare) = hub_with(&s.now) else { return };
     assert_eq!(
         bare.register_account(NEW, PASSWORD),
         Err(SignupError::MailNotSetUp)
@@ -149,7 +148,7 @@ fn registering_validates_input_and_needs_a_mailer() {
 
 #[test]
 fn registering_a_known_address_looks_the_same_and_never_changes_the_account() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.create_user("ana@example.org", PASSWORD).expect("ana");
     s.hub
         .register_account("ana@example.org", "another long password")
@@ -170,7 +169,7 @@ fn registering_a_known_address_looks_the_same_and_never_changes_the_account() {
 
 #[test]
 fn registering_again_before_confirming_sends_a_fresh_link_and_keeps_the_first_password() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("first");
     let first = s.link_token(NEW, "#verify=");
     s.hub
@@ -190,7 +189,7 @@ fn registering_again_before_confirming_sends_a_fresh_link_and_keeps_the_first_pa
 
 #[test]
 fn mail_is_limited_per_address_and_the_answer_does_not_change() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     for _ in 0..MAX_MAILS_PER_ADDRESS + 2 {
         s.hub
             .register_account(NEW, PASSWORD)
@@ -204,7 +203,7 @@ fn mail_is_limited_per_address_and_the_answer_does_not_change() {
 
 #[test]
 fn a_reset_link_sets_a_new_password_ends_sessions_and_verifies() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.create_user("ana@example.org", PASSWORD).expect("ana");
     let (session, _) = s.hub.login("ana@example.org", PASSWORD).expect("login");
     s.hub
@@ -233,7 +232,7 @@ fn a_reset_link_sets_a_new_password_ends_sessions_and_verifies() {
 
 #[test]
 fn a_reset_for_an_unknown_address_sends_nothing_and_says_nothing() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub
         .request_password_reset("ghost@example.org")
         .expect("same answer");
@@ -242,7 +241,7 @@ fn a_reset_for_an_unknown_address_sends_nothing_and_says_nothing() {
 
 #[test]
 fn a_reset_clears_the_login_lockout_and_confirms_an_unverified_account() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     s.hub.request_password_reset(NEW).expect("asked");
     let token = s.link_token(NEW, "#reset=");
@@ -264,7 +263,7 @@ fn a_reset_clears_the_login_lockout_and_confirms_an_unverified_account() {
 
 #[test]
 fn unconfirmed_accounts_are_removed_after_two_days() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     s.advance(Duration::hours(49));
     s.hub
@@ -308,7 +307,7 @@ mod http {
 
     #[tokio::test]
     async fn the_whole_sign_up_through_http() {
-        let s = setup();
+        let Some(s) = setup() else { return };
         let app = ck_hub::router(Arc::clone(&s.hub));
         let json = |email: &str, password: &str| serde_json::json!({ "email": email, "password": password });
 
@@ -348,7 +347,7 @@ mod http {
 
     #[tokio::test]
     async fn reset_answers_the_same_for_every_address_and_a_short_password_keeps_the_link() {
-        let s = setup();
+        let Some(s) = setup() else { return };
         s.hub.create_user("ana@example.org", PASSWORD).expect("ana");
         let app = ck_hub::router(Arc::clone(&s.hub));
         let ask = |email: &str| serde_json::json!({ "email": email });
@@ -376,7 +375,7 @@ mod http {
 
     #[tokio::test]
     async fn one_source_cannot_keep_asking_for_mail() {
-        let s = setup();
+        let Some(s) = setup() else { return };
         let app = ck_hub::router(Arc::clone(&s.hub));
         let ask = |i: u32| serde_json::json!({ "email": format!("p{i}@example.org") });
         for i in 0..10 {
@@ -400,7 +399,8 @@ mod http {
     #[tokio::test]
     async fn without_mail_sign_up_and_reset_are_closed() {
         let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
-        let app = ck_hub::router(Arc::new(hub_with(&now)));
+        let Some(hub) = hub_with(&now) else { return };
+        let app = ck_hub::router(Arc::new(hub));
         let (status, _, _) = post(
             &app,
             "/api/v1/register",

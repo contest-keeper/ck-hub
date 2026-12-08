@@ -4,24 +4,24 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 
-use ck_hub::{
-    Hub, Mailer, MemoryMailer, MemoryStore, PasswordCost, Registry, Role, Store, router,
-    token_after,
-};
+use ck_hub::{Hub, Mailer, MemoryMailer, PasswordCost, Registry, Role, Store, router, token_after};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 
 struct Setup {
     hub: Arc<Hub>,
-    store: Arc<MemoryStore>,
+    store: Arc<TestCosmos>,
     mailer: Arc<MemoryMailer>,
     app: Router,
 }
 
-fn setup(with_mail: bool) -> Setup {
+fn setup(with_mail: bool) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let now = Arc::new(Mutex::new(
         "2026-11-15T10:00:00Z"
             .parse::<ck_protocol::Timestamp>()
@@ -29,7 +29,6 @@ fn setup(with_mail: bool) -> Setup {
             .as_offset_date_time(),
     ));
     let clock = Box::new(move || *now.lock().expect("clock"));
-    let store = Arc::new(MemoryStore::default());
     let mailer = Arc::new(MemoryMailer::default());
     let mut hub = Hub::new(
         Registry::empty(),
@@ -52,12 +51,12 @@ fn setup(with_mail: bool) -> Setup {
     hub.create_organization("rcpc", "RCPC", "owner@example.org")
         .expect("organization");
     let hub = Arc::new(hub);
-    Setup {
+    Some(Setup {
         app: router(Arc::clone(&hub)),
         hub,
         store,
         mailer,
-    }
+    })
 }
 
 async fn call(
@@ -107,7 +106,7 @@ impl Setup {
 
 #[tokio::test]
 async fn an_invitation_travels_from_the_owner_through_the_mail_to_a_new_member() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = s.cookie("owner@example.org");
     let (status, _) = call(
         &s.app,
@@ -188,7 +187,7 @@ async fn an_invitation_travels_from_the_owner_through_the_mail_to_a_new_member()
 
 #[tokio::test]
 async fn the_invitation_routes_refuse_what_the_roles_do_not_allow() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = s.cookie("owner@example.org");
     let invite = |cookie: Option<String>, path: &'static str, body: Value| {
         let app = s.app.clone();
@@ -245,7 +244,7 @@ async fn the_invitation_routes_refuse_what_the_roles_do_not_allow() {
         .await,
         StatusCode::NOT_FOUND
     );
-    let closed = setup(false);
+    let Some(closed) = setup(false) else { return };
     let cookie = closed.cookie("owner@example.org");
     let (status, _) = call(
         &closed.app,
@@ -260,7 +259,7 @@ async fn the_invitation_routes_refuse_what_the_roles_do_not_allow() {
 
 #[tokio::test]
 async fn members_and_invitations_are_removed_over_http() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = s.cookie("owner@example.org");
     s.hub.create_user("bo@example.org", PASSWORD).expect("bo");
     s.hub
@@ -339,7 +338,7 @@ async fn members_and_invitations_are_removed_over_http() {
 
 #[tokio::test]
 async fn staff_routes_are_hidden_from_everyone_else() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let normal = s.cookie("owner@example.org");
     let body = json!({"slug": "club", "name": "Club", "owner_email": "first@example.org"});
     let (status, _) = call(
