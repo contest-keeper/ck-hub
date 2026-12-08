@@ -100,3 +100,52 @@ fn a_submissions_row_carries_the_name_of_each_column_for_the_card_view() {
         )
     );
 }
+
+fn line_source(start: &str) -> &'static str {
+    PAGE.lines()
+        .find(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("the page script has a line starting {start}"))
+}
+
+/// Only one image is recommended: the newest stable Debian across hardware profiles, whatever order the
+/// manifest lists them in; a tie keeps the first.
+#[test]
+fn the_newest_stable_debian_image_is_the_one_recommended() {
+    let script = format!(
+        "{}\n{}\n{}\n\
+         const img = (family, version, profile) => ({{ family, version, profile }});\n\
+         const pick = (images) => {{ const r = pickRecommended(images); return r ? r.profile : null; }};\n\
+         const a = img('debian', '0.9.0', 'generic'), b = img('debian', '0.10.0', 'rpi');\n\
+         console.log(JSON.stringify([pick([a, b]), pick([b, a]),\n\
+           pick([img('debian', '0.1.0', 'x'), img('debian', '0.1.0', 'y')]),\n\
+           pick([img('ubuntu', '9.0.0', 'u'), img('debian', '0.2.0', 'd'), img('debian', '0.3.0-dev.1', 'dev')]),\n\
+           pick([img('debian-light', '1.0.0', 'l'), img('ubuntu', '1.0.0', 'u')])]));",
+        line_source("const isDevBuild"),
+        line_source("const RECOMMENDED_FAMILY"),
+        function_source("pickRecommended"),
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let picked: Vec<Option<String>> =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        picked,
+        [
+            Some("rpi".to_owned()),
+            Some("rpi".to_owned()),
+            Some("x".to_owned()),
+            Some("d".to_owned()),
+            None
+        ]
+    );
+}
