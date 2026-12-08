@@ -961,7 +961,7 @@ fn round_watchers(store: &Arc<dyn Store>, codeforces: &CodeforcesArgs) -> Arc<Wa
                 "https://codeforces.com",
                 credentials.clone(),
             )),
-            JudgeKind::Vjudge => Box::new(VjudgeClient::new("https://vjudge.net")),
+            JudgeKind::Vjudge => Box::new(VjudgeClient::new("https://vjudge.net").paced()),
         }),
     ))
 }

@@ -73,8 +73,13 @@ fn scan(job: &Scan) -> Result<usize, WatchError> {
         if job.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
             return Ok(total);
         }
-        let page =
-            page_waiting_out_limits(job.client, job.contest_id, from, job.page_size, job.pause)?;
+        let page = page_waiting_out_limits(
+            job.client,
+            job.contest_id,
+            from,
+            job.page_size,
+            (job.pause, job.stop),
+        )?;
         let added = job.store.add_judge_submissions(
             job.organization,
             job.judge.key(),
@@ -162,12 +167,13 @@ const LIMIT_RETRIES: u32 = 3;
 /// One page, asked again after a longer pause each time the judge says too many calls were made.
 /// A rate limit that does not end is [`CodeforcesError::Limited`]: the caller tries again later,
 /// it never takes it for a refusal.
+/// A stop asked for while waiting ends the wait, and the rate limit is returned.
 fn page_waiting_out_limits(
     client: &dyn Pages,
     contest_id: u64,
     from: u64,
     count: u64,
-    pause: Duration,
+    (pause, stop): (Duration, Option<&AtomicBool>),
 ) -> Result<Page, CodeforcesError> {
     let mut tries = 0;
     loop {
@@ -175,12 +181,24 @@ fn page_waiting_out_limits(
             Err(CodeforcesError::Limited(why)) if tries < LIMIT_RETRIES => {
                 tries += 1;
                 tracing::info!(contest_id, %why, "the judge asked to wait");
-                sleep(pause * (tries + 1));
+                let wait = pause * (tries + 1);
+                match stop {
+                    Some(stop) => {
+                        sleep_unless_stopped(wait, stop);
+                        if stop.load(Ordering::Relaxed) {
+                            return Err(CodeforcesError::Limited(why));
+                        }
+                    }
+                    None => sleep(wait),
+                }
             }
             other => return other,
         }
     }
 }
+
+/// Why a list holding other contests' rows is taken for a refusal.
+const OTHER_CONTESTS: &str = "the judge does not list this contest's submissions";
 
 /// The longest refusal reason kept: the judge's own short comment, never an address.
 const MAX_REASON: usize = 200;
@@ -207,7 +225,8 @@ pub enum ParticipantsRead {
 }
 
 /// Reads a contest's whole list of submissions, at most `max_pages` pages of `page_size`, and
-/// names everyone in it. `pause` sits between pages; Codeforces' own client also keeps its calls
+/// names everyone in it. A refusal on any page drops what earlier pages gave: half a list is never
+/// shown as the participants. `pause` sits between pages; Codeforces' own client also keeps its calls
 /// two seconds apart, and callers of one site queue for their turn.
 ///
 /// # Errors
@@ -226,7 +245,8 @@ pub fn participants(
         if read > 0 {
             sleep(pause);
         }
-        let page = match page_waiting_out_limits(client, contest_id, from, page_size, pause) {
+        let page = match page_waiting_out_limits(client, contest_id, from, page_size, (pause, None))
+        {
             Ok(page) => page,
             Err(CodeforcesError::Refused(why)) => {
                 return Ok(ParticipantsRead::Refused(
@@ -235,6 +255,11 @@ pub fn participants(
             }
             Err(error) => return Err(error),
         };
+        // `VJudge` drops the contest filter for a contest it will not show and lists everyone's
+        // newest runs (checked 2026-12-08): those are not this contest's participants.
+        if page.rows.iter().any(|row| row.contest_id != contest_id) {
+            return Ok(ParticipantsRead::Refused(OTHER_CONTESTS.to_owned()));
+        }
         rows.extend(page.rows);
         if page.raw < usize::try_from(page_size).unwrap_or(usize::MAX) {
             complete = true;
@@ -414,6 +439,39 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_other_contests_rows_is_a_refusal_not_participants() {
+        let mut stranger = row("stranger");
+        stranger.contest_id = 8;
+        let judge = Scripted::new(vec![Ok(Page {
+            rows: vec![row("ana"), stranger],
+            raw: 2,
+        })]);
+        assert_eq!(
+            read(&judge, 10).expect("read"),
+            ParticipantsRead::Refused(OTHER_CONTESTS.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_a_rate_limit() {
+        let judge = Scripted::new(vec![
+            Err(CodeforcesError::Limited("Call limit exceeded".to_owned())),
+            page(&["ana"], 1),
+        ]);
+        let stop = AtomicBool::new(true);
+        let started = Instant::now();
+        let found =
+            page_waiting_out_limits(&judge, 7, 1, 2, (Duration::from_secs(30), Some(&stop)));
+        assert!(matches!(found, Err(CodeforcesError::Limited(_))));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            judge.asked.locked().len(),
+            1,
+            "a stopped round is not asked again"
+        );
+    }
+
+    #[test]
     fn a_long_refusal_is_cut_short() {
         let judge = Scripted::new(vec![Err(CodeforcesError::Refused("x".repeat(500)))]);
         let ParticipantsRead::Refused(reason) = read(&judge, 10).expect("read") else {
@@ -461,7 +519,7 @@ mod tests {
             Err(CodeforcesError::Limited("Call limit exceeded".to_owned())),
             page(&["ana"], 1),
         ]);
-        let found = page_waiting_out_limits(&judge, 7, 1, 2, Duration::ZERO).expect("page");
+        let found = page_waiting_out_limits(&judge, 7, 1, 2, (Duration::ZERO, None)).expect("page");
         assert_eq!(found.rows.len(), 1);
         assert_eq!(*judge.asked.locked(), [1, 1]);
     }

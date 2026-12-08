@@ -194,6 +194,9 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     seen: Mutex<Seen>,
+    /// Calls take turns a [`CALL_GAP`] apart. Set for the background readers only, so a page
+    /// that asks live never queues behind them.
+    paced: bool,
 }
 
 impl Client {
@@ -209,7 +212,15 @@ impl Client {
             agent,
             base: base.trim_end_matches('/').to_owned(),
             seen: Mutex::default(),
+            paced: false,
         }
+    }
+
+    /// The same client, its calls to the public site taking turns [`CALL_GAP`] apart.
+    #[must_use]
+    pub fn paced(mut self) -> Self {
+        self.paced = self.base == PUBLIC_SITE;
+        self
     }
 
     /// One page of the contest's submissions, newest first. `from` starts at 1.
@@ -303,8 +314,8 @@ impl Client {
     }
 
     fn get(&self, url: &str) -> Result<String, CodeforcesError> {
-        // The watchers, the follower and the page all ask from one address; they queue for turns.
-        if self.base == PUBLIC_SITE {
+        // The paced readers of every round ask from one address; they queue for turns.
+        if self.paced {
             static LAST: Mutex<Option<Instant>> = Mutex::new(None);
             wait_turn(&LAST, CALL_GAP);
         }
@@ -327,14 +338,16 @@ const PUBLIC_SITE: &str = "https://vjudge.net";
 /// `VJudge` publishes no limit; one call a second keeps the Hub a quiet client.
 const CALL_GAP: Duration = Duration::from_secs(1);
 
-/// What an answer that is not `200` means: `429` (too many requests) and `503` pass, another
-/// server error is the site being down, and anything else is the judge refusing.
+/// What an answer that is not `200` means: `429` (too many requests) and `503` pass, a `403`
+/// (also what a bot check answers) or another server error is tried again later, and anything
+/// else is the judge refusing.
 fn refusal(status: u16) -> Option<CodeforcesError> {
     let why = format!("VJudge answered {status}");
     match status {
         200 => None,
         429 | 503 => Some(CodeforcesError::Limited(why)),
-        500..=599 => Some(CodeforcesError::Request(why)),
+        // A bot check answers 403 too: it passes, it is not the contest being closed.
+        403 | 500..=599 => Some(CodeforcesError::Request(why)),
         _ => Some(CodeforcesError::Refused(why)),
     }
 }
@@ -476,7 +489,7 @@ mod tests {
         assert!(refusal(200).is_none());
         assert!(matches!(refusal(429), Some(CodeforcesError::Limited(_))));
         assert!(matches!(refusal(503), Some(CodeforcesError::Limited(_))));
-        assert!(matches!(refusal(403), Some(CodeforcesError::Refused(_))));
+        assert!(matches!(refusal(403), Some(CodeforcesError::Request(_))));
         assert!(matches!(refusal(404), Some(CodeforcesError::Refused(_))));
         assert!(matches!(refusal(502), Some(CodeforcesError::Request(_))));
     }
