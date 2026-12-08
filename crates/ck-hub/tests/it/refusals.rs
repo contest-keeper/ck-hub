@@ -28,12 +28,17 @@ fn at(text: &str) -> OffsetDateTime {
 }
 
 fn setup() -> Setup {
+    setup_with("")
+}
+
+/// `extra` is added to the stick's registry entry, for example its credential scope.
+fn setup_with(extra: &str) -> Setup {
     let dir = TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("registry.json"),
         format!(
             r#"{{"sticks":[{{"stick_id":"stick-a","token":"{TOKEN}","team":"A","site":"Lab",
-               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}}]}}"#
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"{extra}}}]}}"#
         ),
     )
     .expect("registry");
@@ -264,4 +269,32 @@ fn a_restarted_hub_reads_the_stored_counts() {
         .refused_last_hour(&first.org, &stick())
         .expect("counts");
     assert_eq!(counts.bad_signature, 2);
+}
+
+#[test]
+fn a_stick_left_on_after_its_contest_is_not_counted_as_forged() {
+    // The credential ended at 10:00; the stick keeps sending correctly signed heartbeats.
+    let setup = setup_with(
+        r#","credential_scope":{"contest_id":"7","valid_from":"2026-11-12T08:00:00Z",
+           "valid_until":"2026-11-12T10:00:00Z"}"#,
+    );
+    let hub = &setup.hub;
+    for seq in 1..=3 {
+        let body = heartbeat(seq);
+        assert_eq!(
+            hub.accept_heartbeat(Some("stick-a"), Some(&sign(&body)), &body),
+            Err(Rejection::Unauthorized)
+        );
+    }
+    let body = heartbeat(4);
+    assert_eq!(
+        hub.replay_heartbeat(Some("stick-a"), Some(&sign(&body)), &body, at(START)),
+        Err(Rejection::Unauthorized)
+    );
+    assert_eq!(refused(&setup), RefusalCounts::default());
+
+    // A wrong signature is still a bad signature, inside the window or not.
+    let wrong = sign(b"something else");
+    let _ = hub.accept_heartbeat(Some("stick-a"), Some(&wrong), &heartbeat(5));
+    assert_eq!(refused(&setup).bad_signature, 1);
 }

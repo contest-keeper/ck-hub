@@ -505,7 +505,7 @@ impl Hub {
             .map(|checked| checked.seq)
             .map_err(Clone::clone);
         self.record(&logged, "accepted", "sequence not newer", stick_header);
-        self.count_refusal(stick_header, &logged, false);
+        self.count_refusal(stick_header, signature, body, &logged, false);
         let Checked {
             seq,
             organization,
@@ -555,7 +555,7 @@ impl Hub {
             .check(stick_header, signature, body, Some(received_at))
             .map(|checked| checked.seq);
         self.record(&result, "accepted", "sequence not newer", stick_header);
-        self.count_refusal(stick_header, &result, true);
+        self.count_refusal(stick_header, signature, body, &result, true);
         result
     }
 
@@ -846,6 +846,7 @@ impl Hub {
         }
         let deleted = self.store.delete_stick(organization, &id, (self.clock)())?;
         if deleted {
+            self.forget_refusals(organization, &id);
             self.stick_summaries
                 .locked()
                 .remove(&(organization.to_owned(), id));
@@ -920,7 +921,7 @@ impl Hub {
             "event already received",
             stick_header,
         );
-        self.count_refusal(stick_header, &result, false);
+        self.count_refusal(stick_header, signature, body, &result, false);
         result
     }
 
@@ -942,7 +943,7 @@ impl Hub {
             "event already received",
             stick_header,
         );
-        self.count_refusal(stick_header, &result, true);
+        self.count_refusal(stick_header, signature, body, &result, true);
         result
     }
 
@@ -1432,7 +1433,13 @@ impl Hub {
             let (network_alerts, bluetooth_alerts) =
                 self.alerts_of(organization, &entry.stick_id, &summary.alert_events)?;
             let allowed_sites = sites.effective(&entry.contest, entry.stick_id.as_str());
-            let refused = self.refused_last_hour(organization, &entry.stick_id)?;
+            // Counts that cannot be read leave the counts out, not the whole list.
+            let refused = self
+                .refused_last_hour(organization, &entry.stick_id)
+                .unwrap_or_else(|error| {
+                    tracing::warn!("the refusal counts could not be read: {error}");
+                    RefusalCounts::default()
+                });
             let sites_state = seen
                 .as_ref()
                 .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));

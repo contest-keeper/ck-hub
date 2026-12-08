@@ -70,6 +70,8 @@ impl Hub {
     pub(crate) fn count_refusal<T>(
         &self,
         stick_header: Option<&str>,
+        signature: Option<&str>,
+        body: &[u8],
         result: &Result<T, Rejection>,
         queued: bool,
     ) {
@@ -81,6 +83,15 @@ impl Hub {
             return;
         };
         let organization = match self.stick_secret(&id) {
+            // Signed by the stick, but outside its credential's window or for another contest: a
+            // stick left on after its contest sends these all the time, and none is lost or forged.
+            Ok(Some((_, token, _)))
+                if matches!(rejection, Rejection::Unauthorized)
+                    && signature
+                        .is_some_and(|signature| ck_crypto::verify(&token, body, signature)) =>
+            {
+                return;
+            }
             Ok(Some((organization, _, _))) => organization,
             Ok(None) => return,
             Err(error) => {
@@ -124,6 +135,15 @@ impl Hub {
                 .collect()
         };
         let mut first_error = None;
+        let oldest = window_start((self.clock)());
+        // Written hours outside the window are let go. A stick with none left goes too, unless the
+        // page has read its counts: then it stays, so a stick without refusals is not read again.
+        self.refusals.sticks.locked().retain(|_, stick| {
+            stick
+                .hours
+                .retain(|hour, counts| *hour >= oldest || !counts.pending.is_empty());
+            stick.loaded || !stick.hours.is_empty()
+        });
         for ((organization, id), hour, counts) in taken {
             let written = self.store.add_refusals(&organization, &id, hour, counts);
             let mut sticks = self.refusals.sticks.locked();
@@ -185,6 +205,16 @@ impl Hub {
             }
         }
         Ok(total)
+    }
+}
+
+impl Hub {
+    /// Forgets the counts of a deleted stick, so a later flush does not write them back.
+    pub(crate) fn forget_refusals(&self, organization: &str, stick: &StickId) {
+        self.refusals
+            .sticks
+            .locked()
+            .remove(&(organization.to_owned(), stick.clone()));
     }
 }
 

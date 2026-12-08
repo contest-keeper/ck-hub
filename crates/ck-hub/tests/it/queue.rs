@@ -134,13 +134,9 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
     assert_eq!(order, (1..=200).collect::<Vec<_>>());
     assert_eq!(kept[0].received_at, at(SENT) + Duration::seconds(1));
 
-    // Nothing is missing, so only the live body refused above is flagged; the outage is said
-    // instead.
+    // Nothing is missing, so nothing is flagged; the outage is said instead.
     let view = &hub.sticks(&org).expect("sticks")[0];
-    assert_eq!(
-        view.warnings,
-        ["reports refused in the last hour: 1 bad signature"]
-    );
+    assert_eq!(view.warnings, Vec::<String>::new());
     assert!(
         view.notes[0].contains("was unavailable. 200 reports"),
         "{:?}",
