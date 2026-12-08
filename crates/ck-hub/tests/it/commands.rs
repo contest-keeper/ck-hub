@@ -1838,8 +1838,12 @@ async fn a_capability_list_past_the_limits_is_refused() {
         let (status, _) = post_heartbeat(&s.app, TOKEN_A, &reporting(seq, list, None)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{list:?}");
     }
+    let mut window = reporting(3, &[], None);
+    window.contest_window_sha256 = Some("not a hash".to_owned());
+    let (status, _) = post_heartbeat(&s.app, TOKEN_A, &window).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     // A name the Hub does not know is fine: a newer stick may send it.
-    let (status, _) = post_heartbeat(&s.app, TOKEN_A, &reporting(3, &["from_later"], None)).await;
+    let (status, _) = post_heartbeat(&s.app, TOKEN_A, &reporting(4, &["from_later"], None)).await;
     assert_eq!(status, StatusCode::OK);
 }
 

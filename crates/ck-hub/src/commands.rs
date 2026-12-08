@@ -232,6 +232,13 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::SetAllowedSites { .. } => "set_allowed_sites",
         Action::ReplaceAllowedSites { .. } => "replace_allowed_sites",
         Action::ResetAllowedSites => "reset_allowed_sites",
+        Action::SetIdentityRequired { .. } => "set_identity_required",
+        Action::Resend { .. } => "resend",
+        Action::SelfTest => "self_test",
+        Action::Pause { .. } => "pause",
+        Action::Resume => "resume",
+        Action::SetContestWindow { .. } => "set_contest_window",
+        Action::Note { .. } => "note",
         _ => "other",
     }
 }

@@ -596,9 +596,10 @@ impl Hub {
         if heartbeat.stick_id != id {
             return Err(Rejection::BadRequest("the heartbeat is for another stick"));
         }
-        // The names are kept with the heartbeat and shown: a long or garbled list must not be.
-        if !ck_protocol::capability::is_valid_capability_list(&heartbeat.capabilities) {
-            return Err(Rejection::BadRequest("the capability list is not valid"));
+        // The capabilities and the window hash are kept with the heartbeat and trusted: a long or
+        // garbled list, or a hash that is not one, must not be.
+        if !heartbeat.reports_within_limits() {
+            return Err(Rejection::BadRequest("the heartbeat reports are not valid"));
         }
         // A stick must not fill the store: an over-limit report is dropped, the heartbeat is kept.
         if heartbeat
