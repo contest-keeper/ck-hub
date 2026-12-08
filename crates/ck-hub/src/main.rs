@@ -10,9 +10,9 @@ use ck_crypto::ConfigSigningKey;
 use ck_hub::{
     AcsMailer, AzureBlobs, CodeforcesClient, ConsoleMailer, CosmosAuth, CosmosStore,
     CreateUserError, DEFAULT_RETENTION_DAYS, Delegation, Download, Hub, JudgeKind,
-    MIN_PASSWORD_LENGTH, Mailer, MemoryStore, NewStick, OrganizationError, PasswordCost,
-    RegisterError, Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers,
-    add_member, create_organization, create_user, register_sticks, router,
+    MIN_PASSWORD_LENGTH, Mailer, NewStick, OrganizationError, PasswordCost, RegisterError,
+    Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
+    create_organization, create_user, register_sticks, router,
 };
 use ck_hub::{Inbox, Ingress, ingress_router, link_base};
 use clap::{Args, Parser, Subcommand};
@@ -232,8 +232,8 @@ struct VjudgeArgs {
 #[allow(clippy::struct_field_names)]
 #[derive(Args)]
 struct DatabaseArgs {
-    /// The address of the Cosmos DB account, like `https://ckhub.documents.azure.com:443/`. Without
-    /// it the Hub keeps everything in memory and forgets it when it stops
+    /// The address of the Cosmos DB account, like `https://ckhub.documents.azure.com:443/`. The Hub
+    /// and its commands need it
     #[arg(long, env = "CK_COSMOS_ENDPOINT")]
     cosmos_endpoint: Option<String>,
     /// The Azure region the Hub runs in, like `West Europe`. Required with the Cosmos address
@@ -256,12 +256,6 @@ struct DatabaseArgs {
     cosmos_key: Option<String>,
 }
 
-/// Where the Hub keeps its data, as the settings choose it.
-enum Backend {
-    Memory,
-    Cosmos(CosmosSettings),
-}
-
 struct CosmosSettings {
     endpoint: String,
     region: String,
@@ -271,7 +265,7 @@ struct CosmosSettings {
 }
 
 impl DatabaseArgs {
-    fn backend(self) -> Result<Backend, String> {
+    fn settings(self) -> Result<CosmosSettings, String> {
         let endpoint = self.cosmos_endpoint.filter(|e| !e.trim().is_empty());
         let region = self.cosmos_region.filter(|r| !r.trim().is_empty());
         match endpoint {
@@ -289,15 +283,15 @@ impl DatabaseArgs {
                 // The emulator key wins; it exists only in a build made for local tests.
                 #[cfg(feature = "cosmos-emulator")]
                 let auth = self.cosmos_key.map_or(auth, CosmosAuth::Key);
-                Ok(Backend::Cosmos(CosmosSettings {
+                Ok(CosmosSettings {
                     endpoint,
                     region,
                     database: self.cosmos_database,
                     container: self.cosmos_container,
                     auth,
-                }))
+                })
             }
-            None => Ok(Backend::Memory),
+            None => Err(NEEDS_DATABASE.to_owned()),
         }
     }
 }
@@ -396,23 +390,17 @@ async fn connect_cosmos(settings: CosmosSettings) -> Result<CosmosStore, String>
     .map_err(|e| e.to_string())
 }
 
-/// The store a one-off command works on: never memory, which would forget the work.
-async fn open_backend(backend: Backend) -> Result<Box<dyn Store>, String> {
-    match backend {
-        Backend::Cosmos(settings) => Ok(Box::new(connect_cosmos(settings).await?)),
-        Backend::Memory => Err(NEEDS_DATABASE.to_owned()),
-    }
+/// The store a one-off command works on.
+async fn open_backend(settings: CosmosSettings) -> Result<Box<dyn Store>, String> {
+    Ok(Box::new(connect_cosmos(settings).await?))
 }
 
 const NEEDS_DATABASE: &str =
-    "this needs a database: pass --cosmos-endpoint or set CK_COSMOS_ENDPOINT";
+    "the Hub needs a database: pass --cosmos-endpoint or set CK_COSMOS_ENDPOINT";
 
 async fn make_user(args: CreateUserArgs) -> Result<(), String> {
     // Checked before the password is asked for.
-    let backend = args.database.backend()?;
-    if matches!(backend, Backend::Memory) {
-        return Err(NEEDS_DATABASE.to_owned());
-    }
+    let settings = args.database.settings()?;
 
     // Typed at a prompt without echo, twice. It is never read from an argument or the environment,
     // so it does not end up in a shell history or a process list.
@@ -426,7 +414,7 @@ async fn make_user(args: CreateUserArgs) -> Result<(), String> {
         return Err("the two passwords are not the same".to_owned());
     }
 
-    let store = open_backend(backend).await?;
+    let store = open_backend(settings).await?;
     let email = args.email.clone();
     let result = tokio::task::spawn_blocking(move || {
         let result = create_user(
@@ -464,7 +452,7 @@ async fn with_store<T: Send + 'static>(
     database: DatabaseArgs,
     work: impl FnOnce(&dyn Store) -> T + Send + 'static,
 ) -> Result<T, String> {
-    let store = open_backend(database.backend()?).await?;
+    let store = open_backend(database.settings()?).await?;
     tokio::task::spawn_blocking(move || {
         let result = work(store.as_ref());
         // Dropped on this blocking thread, where closing the connection is safe.
@@ -564,7 +552,7 @@ async fn import_registry(args: ImportRegistryArgs) -> Result<(), String> {
     let file: File = serde_json::from_str(&text)
         .map_err(|e| format!("{} is not a registry file: {e}", args.file.display()))?;
 
-    let store = open_backend(args.database.backend()?).await?;
+    let store = open_backend(args.database.settings()?).await?;
     let slug = args.org;
     let result = tokio::task::spawn_blocking(move || {
         let result = match store.organization_by_slug(&slug) {
@@ -668,6 +656,8 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         );
     }
     let reply_to = reply_to(&args.mail_reply_to)?;
+    // A missing database is reported before any file is opened.
+    let settings = args.database.settings()?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
     // stick, and every heartbeat is refused.
     let registry = match &args.registry {
@@ -687,31 +677,16 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         ),
         None => None,
     };
-    let backend = args.database.backend()?;
-    let has_database = !matches!(backend, Backend::Memory);
-    let store: Arc<dyn Store> = match backend {
-        // Cosmos DB has no schema to migrate and no row security: organizations are kept apart by the
-        // partition key, and the store keeps its own small runtime.
-        Backend::Cosmos(settings) => {
-            let store = Arc::new(connect_cosmos(settings).await?);
-            // The store owns a runtime, which panics when it is dropped inside an async task, and
-            // the Hub's tasks and threads may hold the last reference at shutdown. This reference
-            // is never given back: the process is ending, and the operating system frees it.
-            Box::leak(Box::new(Arc::clone(&store)));
-            store
-        }
-        Backend::Memory => {
-            tracing::warn!(
-                "no database: everything is kept in memory, no organizer account exists, and the data                  is lost when the Hub stops"
-            );
-            Arc::new(MemoryStore::default())
-        }
+    // Cosmos DB has no schema to migrate and no row security: organizations are kept apart by the
+    // partition key, and the store keeps its own small runtime.
+    let store: Arc<dyn Store> = {
+        let store = Arc::new(connect_cosmos(settings).await?);
+        // The store owns a runtime, which panics when it is dropped inside an async task, and
+        // the Hub's tasks and threads may hold the last reference at shutdown. This reference
+        // is never given back: the process is ending, and the operating system frees it.
+        Box::leak(Box::new(Arc::clone(&store)));
+        store
     };
-    if args.registry.is_none() && !has_database {
-        tracing::warn!(
-            "no database and no --registry: the Hub knows no stick and refuses every heartbeat"
-        );
-    }
     let watchers = round_watchers(&store, &args.codeforces);
     start_contest_watchers(&watchers, &store, &args.codeforces, &args.vjudge).await?;
     let mut hub =
@@ -1084,23 +1059,18 @@ mod tests {
     }
 
     #[test]
-    fn no_settings_keep_the_memory_store() {
-        assert!(matches!(
-            settings(None, None).backend(),
-            Ok(Backend::Memory)
-        ));
-        // A region alone chooses nothing.
-        assert!(matches!(
-            settings(None, Some("West Europe")).backend(),
-            Ok(Backend::Memory)
-        ));
+    fn no_database_setting_is_refused() {
+        for region in [None, Some("West Europe")] {
+            let error = settings(None, region).settings().err().unwrap_or_default();
+            assert!(error.contains("CK_COSMOS_ENDPOINT"), "{error}");
+        }
     }
 
     #[test]
     fn cosmos_needs_its_region() {
         for region in [None, Some(" ")] {
             let error = settings(Some("https://c"), region)
-                .backend()
+                .settings()
                 .err()
                 .unwrap_or_default();
             assert!(error.contains("CK_COSMOS_REGION"), "{error}");
@@ -1109,9 +1079,7 @@ mod tests {
 
     #[test]
     fn the_endpoint_and_region_choose_cosmos() {
-        let Ok(Backend::Cosmos(chosen)) =
-            settings(Some("https://c"), Some("West Europe")).backend()
-        else {
+        let Ok(chosen) = settings(Some("https://c"), Some("West Europe")).settings() else {
             panic!("Cosmos DB was not chosen");
         };
         assert_eq!(chosen.region, "West Europe");
@@ -1123,7 +1091,7 @@ mod tests {
 
         let mut with_identity = settings(Some("https://c"), Some("West Europe"));
         with_identity.cosmos_client_id = Some("id".to_owned());
-        let Ok(Backend::Cosmos(chosen)) = with_identity.backend() else {
+        let Ok(chosen) = with_identity.settings() else {
             panic!("Cosmos DB was not chosen");
         };
         assert!(matches!(

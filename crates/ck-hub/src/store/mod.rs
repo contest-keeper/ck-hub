@@ -1,22 +1,18 @@
 //! Where the Hub keeps what sticks report.
 //!
 //! The rules (what to accept, what is a warning) live in the Hub. A store only keeps and returns
-//! data, so the same rules run on memory in tests and on Cosmos DB in production.
+//! data, so the rules are the ones the contract tests check on Cosmos DB.
 //!
 //! Events are append-only: a store never changes or deletes one.
-
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::activity::Activity;
-use crate::commands::{CommandState, StoredCommand, settled};
-use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
-use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
+use crate::commands::StoredCommand;
+use crate::enrol::{NewEnrolmentCode, Redemption};
+use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::recordings::Recording;
 use crate::sites::SiteScope;
 
@@ -212,9 +208,6 @@ pub struct SeenHeartbeat {
     pub received_at: OffsetDateTime,
     pub count: u64,
 }
-
-/// The first and last time a boot was heard from.
-type FirstAndLast = (OffsetDateTime, OffsetDateTime);
 
 /// When one boot of a stick was first and last heard from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1015,10 +1008,6 @@ pub struct ProfileSummary {
     pub name: String,
     pub updated_at: OffsetDateTime,
 }
-
-mod memory;
-
-pub use memory::MemoryStore;
 
 #[cfg(test)]
 mod tests {

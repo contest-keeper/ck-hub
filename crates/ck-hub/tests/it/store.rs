@@ -7,9 +7,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, JudgeKind, MemoryStore, NewUser, ParticipantsOutcome, ParticipantsRead, PasswordCost,
-    RefusalCounts, RefusalHour, Registry, Removal, Role, RoleChange, SiteScope, Store,
-    TokenPurpose,
+    Hub, JudgeKind, NewUser, ParticipantsOutcome, ParticipantsRead, PasswordCost, RefusalCounts,
+    RefusalHour, Registry, Removal, Role, RoleChange, SiteScope, Store, TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -84,25 +83,6 @@ fn boot_spans_contract(store: &dyn Store, org: &str, a_id: &StickId) {
     let late = store.boot_spans(org, a_id, time(3)).expect("read");
     assert_eq!(late.len(), 1);
     assert_eq!(late[0].boot_id, "boot-2");
-}
-
-/// What every store must do.
-fn the_store_contract(store: &dyn Store) {
-    let id = unique();
-    let org = store
-        .create_organization(&format!("{id}-contract"), "Contract")
-        .expect("write")
-        .expect("a new organization")
-        .id;
-    let a = format!("{id}-a");
-    let b = format!("{id}-b");
-    let a_id = StickId::parse(&a).expect("id");
-
-    heartbeats_and_events_contract(store, &org, &a, &b);
-    sticks_contract(store, &org, &a_id);
-    retirement_contract(store, &org, &a_id);
-    identity_contract(store);
-    hostile_ids_contract(store);
 }
 
 /// Heartbeats and events: what the Cosmos DB store implements first, so it runs this alone.
@@ -345,15 +325,6 @@ fn identity_contract(store: &dyn Store) {
     sessions_contract(store, &id, &user.id);
     verification_contract(store);
     invitations_contract(store);
-}
-
-fn concurrent_heartbeats(store: &dyn Store) {
-    let id = unique();
-    let org = store
-        .ensure_organization(&id, "Heartbeat race")
-        .expect("organization")
-        .id;
-    concurrent_heartbeats_in(store, &org);
 }
 
 fn concurrent_heartbeats_in(store: &dyn Store, org: &str) {
@@ -2668,15 +2639,6 @@ fn last_owner_contract(store: Arc<dyn Store>) {
     }
 }
 
-/// The same event twice is kept once, and the second call says so.
-fn repeat_event_contract(store: &dyn Store) {
-    let org = store
-        .ensure_organization(&unique(), "Repeat")
-        .expect("organization")
-        .id;
-    repeat_event_contract_in(store, &org);
-}
-
 fn repeat_event_contract_in(store: &dyn Store, org: &str) {
     let stick = StickId::parse("stick-repeat").expect("id");
     let mut first = event("stick-repeat", 1, "ana");
@@ -2724,15 +2686,6 @@ fn event_count_contract(store: &dyn Store) {
         );
     }
     assert_eq!(store.event_count(&org, &stick).expect("count"), 3);
-}
-
-/// What waited in the queue is stored after newer messages, but belongs where it was received.
-fn late_arrival_contract(store: &dyn Store) {
-    let org = store
-        .ensure_organization(&unique(), "Late")
-        .expect("organization")
-        .id;
-    late_arrival_contract_in(store, &org);
 }
 
 fn late_arrival_contract_in(store: &dyn Store, org: &str) {
@@ -2796,33 +2749,6 @@ fn late_arrival_contract_in(store: &dyn Store, org: &str) {
         .find(|span| span.boot_id == "second")
         .expect("the boot");
     assert_eq!((span.first_seen, span.last_seen), (time(5), time(30)));
-}
-
-#[test]
-fn the_memory_store_keeps_its_contract() {
-    late_arrival_contract(&MemoryStore::default());
-    repeat_event_contract(&MemoryStore::default());
-    event_count_contract(&MemoryStore::default());
-    last_owner_contract(Arc::new(MemoryStore::default()));
-    enrolment_contract(&MemoryStore::default());
-    scoped_enrolment_contract(&MemoryStore::default());
-    preregistered_enrolment_contract(&MemoryStore::default());
-    recoverable_enrolment_contract(&MemoryStore::default());
-    concurrent_heartbeats(&MemoryStore::default());
-    activity_contract(&MemoryStore::default());
-    allowed_sites_contract(&MemoryStore::default());
-    commands_contract(&MemoryStore::default());
-    recordings_contract(&MemoryStore::default());
-    profiles_contract(&MemoryStore::default());
-    contests_contract(&MemoryStore::default());
-    the_store_contract(&MemoryStore::default());
-    judge_contract(&MemoryStore::default());
-    organizations_are_kept_apart(&MemoryStore::default());
-    archive_contract(&MemoryStore::default(), true);
-    hardware_contract(&MemoryStore::default());
-    expected_config_contract(&MemoryStore::default());
-    refusals_contract(&MemoryStore::default());
-    participants_read_contract(&MemoryStore::default());
 }
 
 /// The local Cosmos DB emulator, or `None` (with a reason on stderr) to skip. With

@@ -23,5 +23,6 @@ mod signing;
 mod signup;
 mod startup;
 mod sticks;
+#[cfg(feature = "cosmos-emulator")]
 mod store;
 mod vjudge_watcher;
