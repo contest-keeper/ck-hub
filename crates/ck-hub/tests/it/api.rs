@@ -2066,9 +2066,14 @@ async fn the_script_recommends_only_the_debian_image() {
             .contains("\"debian-light\": \"Debian Light (experimental, C, C++ and Python only)\"")
     );
     assert!(script.contains("const RECOMMENDED_FAMILY = \"debian\";"));
-    assert!(script.contains(
-        "const recommended = image.latest && !isDevBuild(image) && image.family === RECOMMENDED_FAMILY;"
-    ));
+    // One image only: the newest stable Debian across hardware profiles, whatever the manifest order.
+    assert!(script.contains("function pickRecommended(images) {"));
+    assert!(script.contains("image.family === RECOMMENDED_FAMILY && !isDevBuild(image)"));
+    assert!(script.contains("const recommended = image === recommendedImage;"));
+    // The recommended image is listed first, even when another image comes before it.
+    assert!(
+        script.contains(".sort((a, b) => (b === recommendedImage) - (a === recommendedImage));")
+    );
 }
 
 #[tokio::test]
