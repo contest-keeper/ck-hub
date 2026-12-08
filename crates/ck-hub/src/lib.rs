@@ -120,10 +120,11 @@ pub use signup::{
 pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use store::{
-    BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
-    OfflineSpan, Organization, ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary,
-    RefusalCounts, RefusalHour, RefusalReason, Removal, Role, RoleChange, Round, SeenHeartbeat,
-    Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    BootSpan, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member, Membership,
+    NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome, ParticipantsRead, Profile,
+    ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal, Role, RoleChange, Round,
+    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
+    Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use vjudge::Client as VjudgeClient;

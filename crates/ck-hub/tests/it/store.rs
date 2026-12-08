@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, JudgeKind, NewUser, OfflineSpan, ParticipantsOutcome, ParticipantsRead, PasswordCost,
-    RefusalCounts, RefusalHour, Registry, Removal, Role, RoleChange, SiteScope, Store,
-    TokenPurpose,
+    Hole, HoleState, Hub, JudgeKind, NewUser, OfflineSpan, ParticipantsOutcome, ParticipantsRead,
+    PasswordCost, RefusalCounts, RefusalHour, Registry, Removal, Role, RoleChange, SiteScope,
+    Store, TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -2321,6 +2321,96 @@ fn participants_read_contract(store: &dyn Store) {
     );
 }
 
+fn holes_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let stick = StickId::parse(&format!("{id}-a")).expect("id");
+    // The longest boot id a stick may send.
+    let long_boot = "b".repeat(64);
+    let hole = |boot: &str, from: u64, to: u64| Hole {
+        stick_id: stick.clone(),
+        boot_id: boot.to_owned(),
+        found_from: from,
+        from_seq: from,
+        to_seq: to,
+        attempts: 0,
+        last_asked: time(10),
+        state: HoleState::Open,
+    };
+    let first = hole("boot-1", 5, 9);
+    assert!(store.add_hole(&one, &first).expect("write"));
+    assert!(
+        !store.add_hole(&one, &hole("boot-1", 5, 7)).expect("write"),
+        "one hole per stick, boot and start"
+    );
+    assert!(
+        store
+            .add_hole(&one, &hole(&long_boot, 2, 2))
+            .expect("write")
+    );
+    assert!(store.add_hole(&two, &first).expect("another organization"));
+
+    let asked = Hole {
+        from_seq: 6,
+        attempts: 1,
+        last_asked: time(80),
+        ..first.clone()
+    };
+    assert!(store.replace_hole(&one, &first, &asked).expect("write"));
+    assert!(
+        !store.replace_hole(&one, &first, &asked).expect("write"),
+        "a writer that read the old one loses"
+    );
+    let lost = Hole {
+        state: HoleState::Lost,
+        ..asked.clone()
+    };
+    assert!(store.replace_hole(&one, &asked, &lost).expect("write"));
+
+    assert_eq!(
+        store.holes(&one, &stick, false).expect("read"),
+        [hole(&long_boot, 2, 2), lost]
+    );
+    assert_eq!(
+        store.holes(&one, &stick, true).expect("read"),
+        [hole(&long_boot, 2, 2)],
+        "only the open ones"
+    );
+    assert_eq!(store.holes(&two, &stick, true).expect("read"), [first]);
+    let other = StickId::parse(&format!("{id}-b")).expect("id");
+    assert_eq!(store.holes(&one, &other, false).expect("read"), []);
+}
+
+fn event_of_boot_contract(store: &dyn Store) {
+    let id = unique();
+    let (org, stick) = (format!("{id}-org"), format!("{id}-a"));
+    let stick_id = StickId::parse(&stick).expect("id");
+    let kept = event(&stick, 3, "alice");
+    store
+        .append_event(&org, kept.clone(), time(5), None)
+        .expect("write");
+    let found = store
+        .event_of_boot(&org, &stick_id, "boot-1", 3)
+        .expect("read")
+        .expect("kept");
+    assert_eq!((found.event, found.received_at), (kept, time(5)));
+    for (boot, seq) in [("boot-1", 2), ("boot-2", 3)] {
+        assert!(
+            store
+                .event_of_boot(&org, &stick_id, boot, seq)
+                .expect("read")
+                .is_none()
+        );
+    }
+    assert!(
+        store
+            .event_of_boot(&format!("{id}-other"), &stick_id, "boot-1", 3)
+            .expect("read")
+            .is_none(),
+        "another organization's partition"
+    );
+}
+
 fn offline_contract(store: &dyn Store) {
     let id = unique();
     let (one, two) = (format!("{id}-one"), format!("{id}-two"));
@@ -2948,6 +3038,8 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     refusals_contract(&store);
     participants_read_contract(&store);
     offline_contract(&store);
+    holes_contract(&store);
+    event_of_boot_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.
     archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));

@@ -221,6 +221,39 @@ pub struct OfflineSpan {
     pub hub_outage: bool,
 }
 
+/// Events of one boot of a stick that the stick made and the Hub does not have (W1 1.4). The
+/// Hub asks for them again with `resend`; the record stays after the hole is settled, so the
+/// holes that were never filled can be flagged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hole {
+    pub stick_id: StickId,
+    pub boot_id: String,
+    /// The first sequence of the hole when it was recorded. With the stick and the boot it names
+    /// the record, so it never changes, while `from_seq` moves up as events arrive.
+    pub found_from: u64,
+    /// The first and last sequence still missing.
+    pub from_seq: u64,
+    pub to_seq: u64,
+    /// How many times the Hub asked the stick for it.
+    pub attempts: u32,
+    /// When the Hub last asked, or when it found the hole: the stick gets a minute either way.
+    pub last_asked: OffsetDateTime,
+    pub state: HoleState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoleState {
+    /// Still missing, and the Hub may ask for it.
+    Open,
+    /// Every event of it arrived.
+    Filled,
+    /// The stick said with `queue_gap` that it cannot send them.
+    Lost,
+    /// The Hub asked as often as it asks and stopped.
+    GaveUp,
+}
+
 /// When one boot of a stick was first and last heard from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootSpan {
@@ -693,6 +726,37 @@ pub trait Store: Send + Sync {
         organization: &str,
         before: OffsetDateTime,
     ) -> Result<(), StoreError>;
+
+    /// Keeps a new hole. `false`, and nothing changes, when the stick already has a hole of
+    /// that boot recorded from `found_from`.
+    fn add_hole(&self, organization: &str, hole: &Hole) -> Result<bool, StoreError>;
+
+    /// Replaces a hole kept with [`add_hole`](Self::add_hole), named by its stick, boot and
+    /// `found_from`, only if `seen` is what is kept now. `false` when it changed in between (the
+    /// caller reads again) or is gone.
+    fn replace_hole(
+        &self,
+        organization: &str,
+        seen: &Hole,
+        hole: &Hole,
+    ) -> Result<bool, StoreError>;
+
+    /// The holes of `stick`, the open ones only when `open_only`, by boot and then sequence.
+    fn holes(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        open_only: bool,
+    ) -> Result<Vec<Hole>, StoreError>;
+
+    /// The event `seq` of `boot`, if the store has it.
+    fn event_of_boot(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        boot: &str,
+        seq: u64,
+    ) -> Result<Option<StoredEvent>, StoreError>;
 
     /// Every organization, ordered by slug.
     fn organizations(&self) -> Result<Vec<Organization>, StoreError>;
