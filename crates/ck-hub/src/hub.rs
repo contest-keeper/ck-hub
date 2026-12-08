@@ -1429,6 +1429,7 @@ impl Hub {
         let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization)?, Vec::new());
         let contests = self.contests(organization)?;
+        let offline = self.offline_by_stick(organization)?;
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
             let boot = seen.as_ref().map(|s| s.heartbeat.boot_id.clone());
@@ -1457,11 +1458,10 @@ impl Hub {
                     tracing::warn!("the refusal counts could not be read: {error}");
                     RefusalCounts::default()
                 });
-            let offline_spans = self
-                .offline_of(organization, &entry.stick_id)?
-                .into_iter()
-                .map(OfflineView::from)
-                .collect();
+            let offline_spans = offline
+                .get(&entry.stick_id)
+                .map(|spans| spans.iter().cloned().map(OfflineView::from).collect())
+                .unwrap_or_default();
             let sites_state = seen
                 .as_ref()
                 .map(|s| sites_state(&allowed_sites, s.heartbeat.allowed_sites_sha256.as_deref()));

@@ -101,16 +101,14 @@ impl CosmosStore {
     pub(super) fn x_offline_spans(
         &self,
         organization: &str,
-        stick: &StickId,
         since: OffsetDateTime,
     ) -> Result<Vec<OfflineSpan>, StoreError> {
         self.query_docs::<OfflineDoc>(
             organization,
-            "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'offline' AND c.stick = @stick \
+            "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'offline' \
              AND (c.to_us = null OR c.from_us >= @since) ORDER BY c.from_us DESC",
             &[
                 ("@pk", organization.into()),
-                ("@stick", stick.as_str().into()),
                 ("@since", micros(since).into()),
             ],
         )?

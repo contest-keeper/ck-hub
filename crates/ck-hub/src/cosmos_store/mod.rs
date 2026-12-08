@@ -941,10 +941,9 @@ impl Store for CosmosStore {
     fn offline_spans(
         &self,
         organization: &str,
-        stick: &StickId,
         since: OffsetDateTime,
     ) -> Result<Vec<OfflineSpan>, StoreError> {
-        self.x_offline_spans(organization, stick, since)
+        self.x_offline_spans(organization, since)
     }
 
     fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError> {

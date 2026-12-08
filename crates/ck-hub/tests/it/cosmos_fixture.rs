@@ -117,7 +117,7 @@ macro_rules! store_methods {
         fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
         fn open_offline(&self, organization: &str, span: &OfflineSpan) -> Result<bool, StoreError>;
         fn close_offline(&self, organization: &str, stick: &StickId, to: OffsetDateTime, hub_outage: bool) -> Result<Option<OfflineSpan>, StoreError>;
-        fn offline_spans(&self, organization: &str, stick: &StickId, since: OffsetDateTime) -> Result<Vec<OfflineSpan>, StoreError>;
+        fn offline_spans(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<OfflineSpan>, StoreError>;
         fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
         fn delete_offline_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
         }

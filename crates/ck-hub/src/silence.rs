@@ -6,7 +6,7 @@
 //! contestant: one that began before this Hub started (it was down or being deployed), or one in
 //! which reports arrived through the ingress queue (the proxy could not reach the Hub).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use ck_protocol::StickId;
 use time::{Duration, OffsetDateTime};
@@ -63,10 +63,16 @@ impl Hub {
     /// # Errors
     /// [`StoreError`] when the sticks or the alerts cannot be read or kept.
     pub fn check_silence(&self) -> Result<(), StoreError> {
+        // One organization or stick that cannot be read must not stop the others: the first error
+        // is returned after all were tried.
+        let mut first = None;
         for organization in self.store.organizations()? {
-            self.check_silence_of(&organization.id)?;
+            if let Err(error) = self.check_silence_of(&organization.id) {
+                tracing::warn!(organization = %organization.id, "silence check failed: {error}");
+                first.get_or_insert(error);
+            }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     fn check_silence_of(&self, organization: &str) -> Result<(), StoreError> {
@@ -120,14 +126,23 @@ impl Hub {
         Ok(())
     }
 
-    /// The open alert of `stick` and its spans of the last day, newest first.
-    pub(crate) fn offline_of(
+    /// The open alert and the spans of the last day of every stick of the organization, newest
+    /// first, read once for the whole list.
+    pub(crate) fn offline_by_stick(
         &self,
         organization: &str,
-        stick: &StickId,
-    ) -> Result<Vec<OfflineSpan>, StoreError> {
-        self.store
-            .offline_spans(organization, stick, (self.clock)() - SPANS_SHOWN)
+    ) -> Result<HashMap<StickId, Vec<OfflineSpan>>, StoreError> {
+        let mut by_stick: HashMap<StickId, Vec<OfflineSpan>> = HashMap::new();
+        for span in self
+            .store
+            .offline_spans(organization, (self.clock)() - SPANS_SHOWN)?
+        {
+            by_stick
+                .entry(span.stick_id.clone())
+                .or_default()
+                .push(span);
+        }
+        Ok(by_stick)
     }
 }
 

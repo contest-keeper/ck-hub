@@ -673,11 +673,11 @@ pub trait Store: Send + Sync {
         hub_outage: bool,
     ) -> Result<Option<OfflineSpan>, StoreError>;
 
-    /// The silences of `stick` that are open or began at or after `since`, newest first.
+    /// The silences of every stick of the organization that are open or began at or after
+    /// `since`, newest first.
     fn offline_spans(
         &self,
         organization: &str,
-        stick: &StickId,
         since: OffsetDateTime,
     ) -> Result<Vec<OfflineSpan>, StoreError>;
 

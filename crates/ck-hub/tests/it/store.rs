@@ -2307,7 +2307,28 @@ fn offline_contract(store: &dyn Store) {
     assert_eq!(store.open_offline_spans(&one).expect("read"), []);
 
     assert!(store.open_offline(&one, &span(100)).expect("a new one"));
-    let shown = store.offline_spans(&one, &stick, time(0)).expect("read");
+    // Another stick of the same organization is in the answer too: the caller groups them.
+    let other = StickId::parse(&format!("{id}-b")).expect("id");
+    assert!(
+        store
+            .open_offline(
+                &one,
+                &OfflineSpan {
+                    stick_id: other.clone(),
+                    ..span(50)
+                }
+            )
+            .expect("write")
+    );
+    let all = store.offline_spans(&one, time(0)).expect("read");
+    assert!(all.iter().any(|s| s.stick_id == other));
+    assert!(
+        store
+            .close_offline(&one, &other, time(60), false)
+            .expect("write")
+            .is_some()
+    );
+    let shown: Vec<_> = all.into_iter().filter(|s| s.stick_id == stick).collect();
     assert_eq!(
         shown.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(),
         [(time(100), None), (time(10), Some(time(70)))],
@@ -2316,16 +2337,23 @@ fn offline_contract(store: &dyn Store) {
     // An open one is shown however old it is; a closed one only from `since`.
     assert_eq!(
         store
-            .offline_spans(&one, &stick, time(200))
+            .offline_spans(&one, time(200))
             .expect("read")
-            .len(),
+            .iter()
+            .filter(|s| s.stick_id == stick)
+            .count(),
         1
     );
 
     store
         .delete_offline_before(&one, time(200))
         .expect("delete");
-    let kept = store.offline_spans(&one, &stick, time(0)).expect("read");
+    let kept: Vec<_> = store
+        .offline_spans(&one, time(0))
+        .expect("read")
+        .into_iter()
+        .filter(|s| s.stick_id == stick)
+        .collect();
     assert_eq!(kept.len(), 1, "the open one stays");
     assert_eq!(store.open_offline_spans(&two).expect("read").len(), 1);
 }
