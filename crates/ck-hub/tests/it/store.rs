@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, JudgeKind, NewUser, ParticipantsOutcome, ParticipantsRead, PasswordCost, RefusalCounts,
-    RefusalHour, Registry, Removal, Role, RoleChange, SiteScope, Store, TokenPurpose,
+    Hub, JudgeKind, NewUser, OfflineSpan, ParticipantsOutcome, ParticipantsRead, PasswordCost,
+    RefusalCounts, RefusalHour, Registry, Removal, Role, RoleChange, SiteScope, Store,
+    TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -2269,6 +2270,66 @@ fn participants_read_contract(store: &dyn Store) {
     );
 }
 
+fn offline_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let stick = StickId::parse(&format!("{id}-a")).expect("id");
+    let span = |from: i64| OfflineSpan {
+        stick_id: stick.clone(),
+        from: time(from),
+        to: None,
+        hub_outage: false,
+    };
+    assert!(store.open_offline(&one, &span(10)).expect("write"));
+    assert!(
+        !store.open_offline(&one, &span(20)).expect("write"),
+        "one open silence per stick"
+    );
+    assert!(
+        store
+            .open_offline(&two, &span(10))
+            .expect("another organization")
+    );
+    assert_eq!(store.open_offline_spans(&one).expect("read"), [span(10)]);
+
+    let closed = store
+        .close_offline(&one, &stick, time(70), true)
+        .expect("write")
+        .expect("it was open");
+    assert_eq!((closed.to, closed.hub_outage), (Some(time(70)), true));
+    assert_eq!(
+        store
+            .close_offline(&one, &stick, time(80), false)
+            .expect("write"),
+        None,
+        "nothing open any more"
+    );
+    assert_eq!(store.open_offline_spans(&one).expect("read"), []);
+
+    assert!(store.open_offline(&one, &span(100)).expect("a new one"));
+    let shown = store.offline_spans(&one, &stick, time(0)).expect("read");
+    assert_eq!(
+        shown.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(),
+        [(time(100), None), (time(10), Some(time(70)))],
+        "newest first"
+    );
+    // An open one is shown however old it is; a closed one only from `since`.
+    assert_eq!(
+        store
+            .offline_spans(&one, &stick, time(200))
+            .expect("read")
+            .len(),
+        1
+    );
+
+    store
+        .delete_offline_before(&one, time(200))
+        .expect("delete");
+    let kept = store.offline_spans(&one, &stick, time(0)).expect("read");
+    assert_eq!(kept.len(), 1, "the open one stays");
+    assert_eq!(store.open_offline_spans(&two).expect("read").len(), 1);
+}
+
 fn expected_config_contract(store: &dyn Store) {
     let id = unique();
     let make = |tag: &str| {
@@ -2805,6 +2866,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     expected_config_contract(&store);
     refusals_contract(&store);
     participants_read_contract(&store);
+    offline_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.
     archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));

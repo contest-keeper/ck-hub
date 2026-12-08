@@ -21,6 +21,7 @@ mod recordings;
 mod refusals;
 mod signing;
 mod signup;
+mod silence;
 mod startup;
 mod sticks;
 #[cfg(feature = "cosmos-emulator")]

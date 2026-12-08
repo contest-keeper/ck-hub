@@ -735,6 +735,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     start_recording_purge(&hub);
     start_archive_purge(&hub);
     start_refusal_flush(&hub);
+    start_silence_watch(&hub);
     start_following(&hub);
     if let Some(queue) = args.queue_url.as_deref().filter(|url| !url.is_empty()) {
         start_inbox(&hub, queue, args.download.storage_client_id.clone())?;
@@ -893,6 +894,25 @@ fn start_refusal_flush(hub: &Arc<Hub>) {
         });
     if let Err(error) = started {
         tracing::error!("the refusal counts cannot be written: {error}");
+    }
+}
+
+/// Opens and closes the `offline` alerts of sticks inside their contest window every 10 seconds,
+/// on a thread of its own because the store blocks.
+fn start_silence_watch(hub: &Arc<Hub>) {
+    let hub = Arc::clone(hub);
+    let started = std::thread::Builder::new()
+        .name("silence-watch".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                if let Err(error) = hub.check_silence() {
+                    tracing::warn!("the offline alerts were not checked: {error}");
+                }
+            }
+        });
+    if let Err(error) = started {
+        tracing::error!("the offline alerts cannot be checked: {error}");
     }
 }
 

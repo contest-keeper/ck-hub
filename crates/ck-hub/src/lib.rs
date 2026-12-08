@@ -48,6 +48,7 @@ mod routes;
 mod secrets;
 mod signing;
 mod signup;
+mod silence;
 mod sites;
 mod source;
 mod status;
@@ -115,12 +116,13 @@ pub use signup::{
     RESET_LIFETIME_MINUTES, SignupError, TokenError, UNVERIFIED_LIFETIME_HOURS,
     VERIFY_LIFETIME_HOURS,
 };
+pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use store::{
     BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
-    Organization, ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary, RefusalCounts,
-    RefusalHour, RefusalReason, Removal, Role, RoleChange, Round, SeenHeartbeat, Stick,
-    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    OfflineSpan, Organization, ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary,
+    RefusalCounts, RefusalHour, RefusalReason, Removal, Role, RoleChange, Round, SeenHeartbeat,
+    Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use vjudge::Client as VjudgeClient;

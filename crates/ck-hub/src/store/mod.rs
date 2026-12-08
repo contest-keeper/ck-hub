@@ -209,6 +209,18 @@ pub struct SeenHeartbeat {
     pub count: u64,
 }
 
+/// A time a stick inside its contest window sent no heartbeat (W1 1.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineSpan {
+    pub stick_id: StickId,
+    /// When the last heartbeat before the silence arrived.
+    pub from: OffsetDateTime,
+    /// When the first heartbeat after it arrived; `None` while the stick is still silent.
+    pub to: Option<OffsetDateTime>,
+    /// The Hub was down or unreachable during it, so it is not held against the contestant.
+    pub hub_outage: bool,
+}
+
 /// When one boot of a stick was first and last heard from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootSpan {
@@ -646,6 +658,38 @@ pub trait Store: Send + Sync {
         email: &str,
         now: OffsetDateTime,
     ) -> Result<Vec<Invitation>, StoreError>;
+
+    /// Keeps `span` as the open silence of its stick. Returns false, and changes nothing, when
+    /// the stick already has one open.
+    fn open_offline(&self, organization: &str, span: &OfflineSpan) -> Result<bool, StoreError>;
+
+    /// Closes the open silence of `stick` at `to`. Returns the closed span, or `None` when none
+    /// was open.
+    fn close_offline(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        to: OffsetDateTime,
+        hub_outage: bool,
+    ) -> Result<Option<OfflineSpan>, StoreError>;
+
+    /// The silences of `stick` that are open or began at or after `since`, newest first.
+    fn offline_spans(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        since: OffsetDateTime,
+    ) -> Result<Vec<OfflineSpan>, StoreError>;
+
+    /// The open silences of every stick of the organization.
+    fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
+
+    /// Forgets the closed silences that began before `before`.
+    fn delete_offline_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError>;
 
     /// Every organization, ordered by slug.
     fn organizations(&self) -> Result<Vec<Organization>, StoreError>;
