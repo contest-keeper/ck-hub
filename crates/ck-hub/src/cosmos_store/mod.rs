@@ -295,8 +295,39 @@ struct EventDoc {
     event: serde_json::Value,
 }
 
+/// `text` as a part of a document id. Cosmos refuses `/`, `\`, `?` and `#` in an id, and the Hub
+/// takes them in an e-mail address or a boot id, so those (and a tab or line break, which it refuses
+/// too) become `%XX`.
+/// A `%` that two hexadecimal digits follow is written `%25`, so that two texts never share an id;
+/// any other text, which is every ordinary address and boot id, is its own id part, as before.
+fn id_part(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::fmt::Write;
+    let hex = |c: Option<char>| c.is_some_and(|c| c.is_ascii_hexdigit());
+    let mut out: Option<String> = None;
+    for (at, c) in text.char_indices() {
+        let escaped = match c {
+            '/' | '\\' | '?' | '#' | '\t' | '\n' | '\r' => true,
+            '%' => {
+                let mut rest = text[at + 1..].chars();
+                hex(rest.next()) && hex(rest.next())
+            }
+            _ => false,
+        };
+        if escaped {
+            let out = out.get_or_insert_with(|| text[..at].to_owned());
+            let mut bytes = [0; 4];
+            for byte in c.encode_utf8(&mut bytes).bytes() {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        } else if let Some(out) = out.as_mut() {
+            out.push(c);
+        }
+    }
+    out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
+}
+
 fn boot_id(stick: &StickId, boot: &str) -> String {
-    format!("boot:{}:{boot}", stick.as_str())
+    format!("boot:{}:{}", stick.as_str(), id_part(boot))
 }
 
 fn latest_id(stick: &StickId) -> String {
@@ -304,7 +335,7 @@ fn latest_id(stick: &StickId) -> String {
 }
 
 fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
-    format!("ev:{}:{boot}:{seq:020}", stick.as_str())
+    format!("ev:{}:{}:{seq:020}", stick.as_str(), id_part(boot))
 }
 
 fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {

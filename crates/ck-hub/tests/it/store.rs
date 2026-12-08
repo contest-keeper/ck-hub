@@ -102,6 +102,7 @@ fn the_store_contract(store: &dyn Store) {
     sticks_contract(store, &org, &a_id);
     retirement_contract(store, &org, &a_id);
     identity_contract(store);
+    hostile_ids_contract(store);
 }
 
 /// Heartbeats and events: what the Cosmos DB store implements first, so it runs this alone.
@@ -450,6 +451,124 @@ fn retirement_contract(store: &dyn Store, org: &str, existing: &StickId) {
     assert_eq!(owner, org);
     assert_eq!(retired.retired_at, Some(time(43)));
     assert_eq!(retired.machine_number, file.machine_number);
+}
+
+/// What Cosmos refuses in a document id (`/`, `\`, `?`, `#`) must not stop an address, or a boot id a
+/// stick names, from being stored and found again.
+fn hostile_ids_contract(store: &dyn Store) {
+    let id = unique();
+    let addresses = [
+        format!("{id}-a/b@example.org"),
+        format!("{id}-a\\b@example.org"),
+        format!("{id}-a?b@example.org"),
+        format!("{id}-a#b@example.org"),
+        format!("{id}-a\u{7}b@example.org"),
+        format!("{id}-<img/src=x/onerror=alert(1)>&\"'@example.org"),
+        format!("{id}-a%2Fb@example.org"),
+        format!("{id}-a%b@example.org"),
+        format!("{id}-ordinary@example.org"),
+    ];
+    let mut ids = Vec::new();
+    for email in &addresses {
+        let user = store
+            .create_user(NewUser {
+                email: email.clone(),
+                password_hash: "hash".to_owned(),
+                email_verified_at: None,
+                created_at: time(10),
+                pending: false,
+            })
+            .expect("write")
+            .unwrap_or_else(|| panic!("{email} is a new account"));
+        let found = store
+            .user_by_email(&email.to_uppercase())
+            .expect("read")
+            .unwrap_or_else(|| panic!("{email} is found again"));
+        assert_eq!(found.id, user.id, "{email}");
+        // The same address again is taken, and the lookalike addresses are not it.
+        assert!(
+            store
+                .create_user(NewUser {
+                    email: email.clone(),
+                    password_hash: "hash".to_owned(),
+                    email_verified_at: None,
+                    created_at: time(11),
+                    pending: false,
+                })
+                .expect("write")
+                .is_none()
+        );
+        ids.push(user.id);
+    }
+    ids.sort();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        addresses.len(),
+        "each address is its own account"
+    );
+    hostile_boot_and_lookup_ids_contract(store, &id);
+}
+
+/// A boot id comes from the stick, and a command, recording or profile name from a request: all may
+/// hold the characters Cosmos refuses in an id.
+fn hostile_boot_and_lookup_ids_contract(store: &dyn Store, id: &str) {
+    let org = store
+        .create_organization(&format!("{id}-ids"), "ids")
+        .expect("write")
+        .expect("a new organization");
+    let stick = StickId::parse("stick-a").expect("id");
+    for (n, boot) in [
+        "boot/1", "boot\\1", "boot?1", "boot#1", "boot%2F1", "boot%2f1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = n as u64 + 1;
+        store
+            .record_heartbeat(&org.id, heartbeat("stick-a", boot, seq), time(5))
+            .unwrap_or_else(|error| panic!("{boot}: {error:?}"));
+        assert_eq!(
+            store
+                .heartbeat_seq_of_boot(&org.id, &stick, boot)
+                .expect("read"),
+            Some(seq),
+            "{boot}"
+        );
+        assert!(
+            store
+                .boot_spans(&org.id, &stick, time(0))
+                .expect("read")
+                .iter()
+                .any(|span| span.boot_id == boot),
+            "{boot} is listed"
+        );
+        let mut stored = event("stick-a", 1, "ana");
+        boot.clone_into(&mut stored.boot_id);
+        assert!(
+            store
+                .append_event(&org.id, stored, time(6), None)
+                .unwrap_or_else(|error| panic!("{boot}: {error:?}")),
+            "{boot}"
+        );
+    }
+    assert_eq!(store.events(&org.id, &stick).expect("read").len(), 6);
+
+    // A name taken from a request or a stick's report is looked up without an error.
+    for name in ["a/b", "a\\b", "a?b", "a#b", "a%2Fb"] {
+        assert!(
+            store.command(&org.id, name).expect("read").is_none(),
+            "{name}"
+        );
+        assert!(
+            store.recording(&org.id, name).expect("read").is_none(),
+            "{name}"
+        );
+        assert!(
+            store.profile(&org.id, name).expect("read").is_none(),
+            "{name}"
+        );
+    }
 }
 
 fn verification_contract(store: &dyn Store) {
@@ -2727,6 +2846,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
     identity_contract(&store);
+    hostile_ids_contract(&store);
     profiles_contract(&store);
     big_wallpaper_contract(&store, &format!("{id}-wall"));
     contests_contract(&store);
