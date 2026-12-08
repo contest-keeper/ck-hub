@@ -656,6 +656,8 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         );
     }
     let reply_to = reply_to(&args.mail_reply_to)?;
+    // A missing database is reported before any file is opened.
+    let settings = args.database.settings()?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
     // stick, and every heartbeat is refused.
     let registry = match &args.registry {
@@ -678,7 +680,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     // Cosmos DB has no schema to migrate and no row security: organizations are kept apart by the
     // partition key, and the store keeps its own small runtime.
     let store: Arc<dyn Store> = {
-        let store = Arc::new(connect_cosmos(args.database.settings()?).await?);
+        let store = Arc::new(connect_cosmos(settings).await?);
         // The store owns a runtime, which panics when it is dropped inside an async task, and
         // the Hub's tasks and threads may hold the last reference at shutdown. This reference
         // is never given back: the process is ending, and the operating system frees it.
@@ -1057,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn no_settings_are_refused_for_there_is_no_memory_store() {
+    fn no_database_setting_is_refused() {
         for region in [None, Some("West Europe")] {
             let error = settings(None, region).settings().err().unwrap_or_default();
             assert!(error.contains("CK_COSMOS_ENDPOINT"), "{error}");
