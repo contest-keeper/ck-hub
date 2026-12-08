@@ -2055,10 +2055,10 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
     assert!(script.contains("() => thumbs.delete(recording.id)"));
 }
 
-/// As above, only the served script is looked at: the experimental light image has its own name and is
-/// never marked "Recommended", while the other families still can be.
+/// As above, only the served script is looked at: the experimental light image has its own name, and only
+/// the Debian image is marked "Recommended" and listed first.
 #[tokio::test]
-async fn the_script_never_recommends_the_experimental_light_image() {
+async fn the_script_recommends_only_the_debian_image() {
     let setup = setup();
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
@@ -2068,9 +2068,15 @@ async fn the_script_never_recommends_the_experimental_light_image() {
         script
             .contains("\"debian-light\": \"Debian Light (experimental, C, C++ and Python only)\"")
     );
-    assert!(script.contains(
-        "const recommended = image.latest && !isDevBuild(image) && image.family !== \"debian-light\";"
-    ));
+    assert!(script.contains("const RECOMMENDED_FAMILY = \"debian\";"));
+    // One image only: the newest stable Debian across hardware profiles, whatever the manifest order.
+    assert!(script.contains("function pickRecommended(images) {"));
+    assert!(script.contains("image.family === RECOMMENDED_FAMILY && !isDevBuild(image)"));
+    assert!(script.contains("const recommended = image === recommendedImage;"));
+    // The recommended image is listed first, even when another image comes before it.
+    assert!(
+        script.contains(".sort((a, b) => (b === recommendedImage) - (a === recommendedImage));")
+    );
 }
 
 #[tokio::test]
