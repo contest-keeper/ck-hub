@@ -19,6 +19,37 @@ jobs:
     uses: contest-keeper/.github/.github/workflows/rust-ci.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       nextest: true
+  # The Hub runs on Cosmos DB, so its store is tested there. The shared Rust job has no emulator and only
+  # prints a skip for the Cosmos tests; here a missing or broken emulator fails the run instead.
+  cosmos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CK_TEST_COSMOS_ENDPOINT: http://127.0.0.1:8081/
+      # The emulator's well-known key, the same for everyone (docs/configuration.md); not a secret.
+      CK_TEST_COSMOS_KEY: C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==
+      CK_TEST_COSMOS_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Started first, so it boots while the tests compile.
+      - name: Start the Cosmos DB emulator
+        run: |
+          docker run -d --name ck-cosmos-emu -p 127.0.0.1:8081:8081 -e PROTOCOL=http             mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --locked --features cosmos-emulator --no-run
+      - name: Wait for the emulator
+        run: |
+          for _ in $(seq 1 120); do
+            curl -sf -o /dev/null http://127.0.0.1:8081/ && exit 0
+            sleep 2
+          done
+          docker logs ck-cosmos-emu
+          exit 1
+      - run: cargo test --locked --features cosmos-emulator
+
   # THIRD-PARTY-LICENSES ships in the Hub image, so it must match Cargo.lock.
   licences:
     runs-on: ubuntu-latest

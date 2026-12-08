@@ -57,6 +57,8 @@ The emulator needs a short while to start accepting requests after `docker run` 
 
 Without the variables those tests print `skipped: ...` (run `cargo test --features cosmos-emulator -- --nocapture` to see it) and
 pass. Set `CK_TEST_COSMOS_REQUIRED=1` to make a missing emulator a failure.
+CI does that in the `cosmos` job of `.github/workflows/pr.yml`, which starts the emulator and fails when it does
+not answer.
 
 Events are append-only in the store, so every test uses ids no earlier run used.
 
