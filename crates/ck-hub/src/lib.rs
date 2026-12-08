@@ -84,7 +84,7 @@ pub use images::{Image, ImageSource, ImagesError, MANIFEST_BLOB, StaticImages, S
 pub use inbox::Inbox;
 pub use ingress::{Ingress, ingress_router};
 pub use invite::{AcceptError, INVITATION_LIFETIME_DAYS, InviteError, MemberError, StaffError};
-pub use judge::{EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
+pub use judge::{EventKey, JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent, submit_event};
 pub use letters::link_base;
 pub use mail::{ConsoleMailer, Mail, MailError, Mailer, MemoryMailer, token_after};
 pub use matcher::{Verdict, match_submissions};

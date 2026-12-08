@@ -210,8 +210,9 @@ function matches(stick) {
 
 function matchesFilter(stick) {
   if (filter === "online" && !stick.online) return false;
-  if (filter === "attn" && !needsLook(stick)) return false;
-  if (filter === "offline" && !isOffline(stick)) return false;
+  // The sidebar tiles leave out ended contests, so these two choices do too and list what the tile counts.
+  if (filter === "attn" && (!needsLook(stick) || contestOver(stick))) return false;
+  if (filter === "offline" && (!isOffline(stick) || contestOver(stick))) return false;
   if (filter === "new" && !neverSeen(stick)) return false;
   return true;
 }
@@ -2025,6 +2026,11 @@ function render(goto) {
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
 let contests = [];
 let contestsLoaded = false;
+// The organization `contests` was loaded for: another one's contests must never be looked up.
+let contestsOrg = null;
+let savesPending = 0;
+let contestsAt = 0;
+const ENDS_RETRY_MS = 30 * 1000;
 const isAdmin = () => myRole === "owner" || myRole === "admin";
 const contestUrl = (name) => "/api/v1/orgs/" + encodeURIComponent(org) + "/contests" + (name === undefined ? "" : "/" + encodeURIComponent(name));
 
@@ -2035,7 +2041,7 @@ async function loadContests() {
     const response = await fetch(contestUrl(), { cache: "no-store" });
     if (!response.ok) return false;
     const list = await response.json();
-    if (asked === org) contests = list;
+    if (asked === org) { contests = list; contestsOrg = asked; contestsAt = Date.now(); }
     return true;
   } catch (error) {
     return false;
@@ -2047,6 +2053,7 @@ async function loadContests() {
 let contestSaves = Promise.resolve();
 function saveContest(name, change) {
   const asked = org;
+  savesPending++;
   contestSaves = contestSaves.then(async () => {
     // An edit queued in one organization must never be sent to another one selected meanwhile.
     const message = document.getElementById("contest-msg");
@@ -2073,7 +2080,8 @@ function saveContest(name, change) {
     await loadContests();
     render();
     return true;
-  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub could not be reached."; return false; });
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub could not be reached."; return false; })
+    .finally(() => { savesPending--; });
   return contestSaves;
 }
 
@@ -3563,6 +3571,7 @@ async function refresh() {
       sticksLoaded = false;
       activity = [];
       contests = [];
+      contestsOrg = null;
       siteLists = noSites();
       editors.clear();
       profiles = [];
@@ -3688,6 +3697,8 @@ async function refresh() {
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
     if (page === "sticks" || page === "overview") render();
+    // Whatever changed the organization, its contests are loaded again.
+    if (contestsOrg !== org) contestsLoaded = false;
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
     if (!contestsLoaded) {
       const asked = org;
@@ -3695,6 +3706,10 @@ async function refresh() {
       // An organization switched meanwhile has its own load to make.
       if (asked === org) contestsLoaded = loaded;
     }
+    // The Hub works out contest end times after it answers, so a list may still lack some: asked again,
+    // but not at every poll. Not while a save is under way.
+    if (contestsLoaded && !savesPending && Date.now() - contestsAt > ENDS_RETRY_MS
+      && contests.some((c) => c.rounds && c.rounds.length && !c.ends_at)) await loadContests();
     // Every time, not once like the contests: another admin may be changing them during the round.
     await loadSites();
     if (myGen !== navGen) return;
@@ -3720,6 +3735,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   activity = [];
   confirmingClear = false;
   contests = [];
+  contestsOrg = null;
   siteLists = noSites();
   profiles = [];
   editingProfile = null;
@@ -3965,7 +3981,8 @@ setInterval(() => {
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
-  const live = sticks.filter((s) => !isInactive(s));
+  // Sticks of an ended contest are left out of the counters, as of the bell.
+  const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
   const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
@@ -4096,11 +4113,21 @@ async function clearActivity() {
 const ROUTINE = /^(saved|edited) the profile /;
 const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
 
+// A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
+// notifying, as they go offline while the room packs up. Their own pages still show everything.
+const QUIET_AFTER_MS = 30 * 60 * 1000;
+function contestOver(stick) {
+  const contest = stick && contestsOrg === org && contests.find((c) => c.name === stick.contest);
+  return !!(contest && contest.ends_at && Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS);
+}
+const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
+
 // The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
 function newsRows() {
   const kept = readNews();
-  if (!isAdmin()) return kept.events;
-  const logged = worthTelling().map((entry) => {
+  const events = kept.events.filter((item) => !stickOver(item.id));
+  if (!isAdmin()) return events;
+  const logged = worthTelling().filter((entry) => !stickOver(entry.stick_id)).map((entry) => {
     const at = Date.parse(entry.at);
     return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what,
       unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail };
@@ -4113,7 +4140,7 @@ function newsRows() {
   const inLog = (item) => !!item.logged
     && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
       && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
-  return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
+  return events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
 // What needs a person now, worked out from the sticks as they are: the bell and the overview show the
@@ -4138,7 +4165,7 @@ function openStick(id) {
 }
 
 function attentionOf(stick) {
-  if (isInactive(stick)) return [];
+  if (isInactive(stick) || contestOver(stick)) return [];
   const list = [];
   const name = teamName(stick);
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");

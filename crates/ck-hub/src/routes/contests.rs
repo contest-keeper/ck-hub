@@ -23,23 +23,38 @@ struct Listed {
     contest: Contest,
     #[serde(skip_serializing_if = "Option::is_none")]
     admin_password: Option<String>,
+    /// When its last round ends. The page stops notifying about the contest's sticks after it.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ends_at: Option<time::OffsetDateTime>,
 }
 
-fn listed(hub: &Hub, organization: &str, role: Role) -> Result<Vec<Listed>, StoreError> {
+fn listed(
+    hub: &Hub,
+    organization: &str,
+    role: Role,
+) -> Result<(Vec<Contest>, Vec<Listed>), StoreError> {
     // Only who may write sticks learns the password that opens them.
     let writes_sticks = role.allows(Role::Admin);
-    hub.contests(organization)?
-        .into_iter()
+    let stored = hub.contests(organization)?;
+    let list = stored
+        .iter()
+        .cloned()
         .map(|contest| {
             let admin_password = writes_sticks
                 .then(|| hub.admin_password(organization, &contest.name))
                 .transpose()?;
+            let ends_at = hub.contest_ends_at(&contest);
             Ok(Listed {
                 contest,
                 admin_password,
+                ends_at,
             })
         })
-        .collect()
+        .collect::<Result<_, StoreError>>()?;
+    Ok((stored, list))
 }
 
 pub(super) async fn contests_of(
@@ -51,10 +66,15 @@ pub(super) async fn contests_of(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
+    let judges = Arc::clone(&hub);
     match tokio::task::spawn_blocking(move || listed(&hub, &access.organization.id, access.role))
         .await
     {
-        Ok(Ok(contests)) => {
+        Ok(Ok((stored, contests))) => {
+            // After the answer is made: a slow judge delays the next list's end times, not this one.
+            drop(tokio::task::spawn_blocking(move || {
+                judges.warm_rounds(&stored);
+            }));
             ([("cache-control", "private, no-store")], Json(contests)).into_response()
         }
         Ok(Err(error)) => {

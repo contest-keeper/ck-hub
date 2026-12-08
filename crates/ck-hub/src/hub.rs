@@ -326,6 +326,8 @@ pub struct Hub {
     judged: Mutex<JudgedCache>,
     /// When each contest runs; a judge that does not answer is remembered too, for as long.
     rounds: Mutex<RoundCache>,
+    /// Rounds a background lookup is asking the judge about now, so a poll does not start another.
+    pub(crate) asking_rounds: Mutex<HashSet<(JudgeKind, u64)>>,
     /// Starts and stops the judge watchers of the contests' rounds, when the Hub runs them.
     pub(crate) watchers: Option<Arc<crate::rounds::Watchers>>,
     /// One change of the allowed sites at a time.
@@ -388,6 +390,7 @@ impl Hub {
             ingress_secret: None,
             judged: Mutex::new(HashMap::new()),
             rounds: Mutex::new(HashMap::new()),
+            asking_rounds: Mutex::new(HashSet::new()),
             watchers: None,
             site_changes: Mutex::new(()),
             stick_summaries: Mutex::new(HashMap::new()),
@@ -1304,7 +1307,7 @@ impl Hub {
 
     /// When the judge says the contest runs. Nothing when it cannot be asked or does not say: the
     /// page then leaves the times out instead of failing.
-    fn round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
+    pub(crate) fn round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
         let judge = self.judges.get(&kind)?;
         let now = (self.clock)();
         let key = (kind, contest_id);
@@ -1319,6 +1322,13 @@ impl Hub {
             cache.insert(key, (now, round));
         }
         round
+    }
+
+    /// What the judge last said about the contest, however long ago, without asking it. `None` when it was
+    /// never asked or did not say.
+    pub(crate) fn known_round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
+        let cache = self.rounds.lock().ok()?;
+        cache.get(&(kind, contest_id)).and_then(|(_, round)| *round)
     }
 
     pub(crate) fn stick_entries(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {

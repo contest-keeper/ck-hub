@@ -1944,7 +1944,7 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
     // Both lists read the filtered entries, and the definition is the third mention.
     assert!(script.contains("const entries = worthTelling();"));
-    assert!(script.contains("const logged = worthTelling().map("));
+    assert!(script.contains("const logged = worthTelling().filter("));
     let routes = include_str!("../../src/routes/profiles.rs");
     assert!(
         routes.contains("\"saved the profile {}\"") && routes.contains("\"edited the profile {}\"")
@@ -2291,4 +2291,226 @@ async fn a_network_alert_and_a_name_show_on_the_stick_list() {
         "the key is there, with no picture yet"
     );
     assert_eq!(stick["reported_person"], "Ana Pop");
+}
+
+/// A judge that knows when one round runs: 2285, from 10:00 to 12:00 on 12 November 2026.
+struct RoundJudge;
+
+impl Judge for RoundJudge {
+    fn submissions_of(
+        &self,
+        _contest_id: u64,
+        _handle: &str,
+    ) -> Result<Vec<ck_hub::JudgeSubmission>, ck_hub::CodeforcesError> {
+        Ok(Vec::new())
+    }
+
+    fn round_of(
+        &self,
+        contest_id: u64,
+    ) -> Result<Option<ck_hub::RoundWindow>, ck_hub::CodeforcesError> {
+        Ok((contest_id == 2285)
+            .then(|| ck_hub::RoundWindow::from_seconds(1_794_477_600, 2 * 60 * 60))
+            .flatten())
+    }
+}
+
+/// The contest list says when each contest ends, so the page can stop notifying about its sticks.
+/// A contest without a round, or whose judge does not say, has no end.
+#[tokio::test]
+async fn the_contest_list_says_when_each_contest_ends() {
+    let setup = setup_with(Some(Arc::new(RoundJudge)));
+    let contest = |name: &str, rounds: &[u64]| ck_hub::Contest {
+        name: name.to_owned(),
+        default_profile_id: None,
+        rounds: rounds
+            .iter()
+            .map(|&round_id| ck_hub::Round {
+                judge: ck_hub::JudgeKind::Codeforces,
+                round_id,
+            })
+            .collect(),
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization");
+    for (name, rounds) in [
+        ("Spring", &[2285][..]),
+        ("Unknown", &[99][..]),
+        ("Plain", &[][..]),
+    ] {
+        setup
+            .store
+            .put_contest(&organization.id, &contest(name, rounds))
+            .expect("kept");
+    }
+    let cookie = organizer_cookie(&setup.app).await;
+    // The list never waits for a judge: the first one may lack the end times, which a later one has
+    // once the Hub has asked in the background.
+    let mut listed = serde_json::Value::Null;
+    for _ in 0..100 {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("cookie", cookie.as_str())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        listed = serde_json::from_str(&text).expect("json");
+        if listed[0].get("ends_at").is_some() || listed[1].get("ends_at").is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let ends = |name: &str| {
+        listed
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|c| c["name"] == name)
+            .expect("listed")
+            .get("ends_at")
+            .cloned()
+    };
+    assert_eq!(
+        ends("Spring"),
+        Some(serde_json::json!("2026-11-12T12:00:00Z"))
+    );
+    assert_eq!(ends("Unknown"), None);
+    assert_eq!(ends("Plain"), None);
+}
+
+/// A judge that answers about round 2285 only once its gate is opened, or after ten seconds.
+struct Gate {
+    open: Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().expect("gate") = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Opens the gate when dropped, so a failed test leaves no judge request waiting.
+struct OpenOnDrop(Arc<Gate>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+struct GatedJudge(Arc<Gate>);
+
+impl Judge for GatedJudge {
+    fn submissions_of(
+        &self,
+        _contest_id: u64,
+        _handle: &str,
+    ) -> Result<Vec<ck_hub::JudgeSubmission>, ck_hub::CodeforcesError> {
+        Ok(Vec::new())
+    }
+
+    fn round_of(
+        &self,
+        _contest_id: u64,
+    ) -> Result<Option<ck_hub::RoundWindow>, ck_hub::CodeforcesError> {
+        let open = self.0.open.lock().expect("gate");
+        let _ = self
+            .0
+            .changed
+            .wait_timeout_while(open, std::time::Duration::from_secs(10), |open| !*open)
+            .expect("gate");
+        Ok(ck_hub::RoundWindow::from_seconds(
+            1_794_477_600,
+            2 * 60 * 60,
+        ))
+    }
+}
+
+/// The list answers while the judge is still being asked, without the end time; once the judge has
+/// answered, a later list has it.
+#[tokio::test]
+async fn the_contest_list_does_not_wait_for_the_judge() {
+    let gate = Arc::new(Gate {
+        open: Mutex::new(false),
+        changed: std::sync::Condvar::new(),
+    });
+    let _release = OpenOnDrop(Arc::clone(&gate));
+    let setup = setup_with(Some(Arc::new(GatedJudge(Arc::clone(&gate)))));
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization");
+    setup
+        .store
+        .put_contest(
+            &organization.id,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+            },
+        )
+        .expect("kept");
+    let cookie = organizer_cookie(&setup.app).await;
+    let list = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("cookie", cookie.as_str())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str::<serde_json::Value>(&text).expect("json")
+    };
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), list())
+        .await
+        .expect("the list waited for the judge");
+    assert_eq!(first[0].get("ends_at"), None);
+    gate.open();
+    let mut later = first;
+    for _ in 0..100 {
+        later = list().await;
+        if later[0].get("ends_at").is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        later[0].get("ends_at"),
+        Some(&serde_json::json!("2026-11-12T12:00:00Z"))
+    );
+}
+
+/// As above, only the served script is looked at: once a contest is over, its sticks are left out of
+/// the bell and of what needs attention.
+#[tokio::test]
+async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
+    let setup = setup();
+    let request = Request::get("/assets/app.js")
+        .body(Body::empty())
+        .expect("request");
+    let (_, script) = call(&setup.app, request).await;
+    assert!(script.contains("Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS"));
+    // Only the contests loaded for the organization shown count, and a change of it loads them again.
+    assert!(script.contains("contestsOrg === org && contests.find("));
+    assert!(script.contains("if (contestsOrg !== org) contestsLoaded = false;"));
+    // Contests are asked for again only while some lack their end time, and not at every poll.
+    assert!(script.contains("Date.now() - contestsAt > ENDS_RETRY_MS"));
+    assert!(script.contains("if (isInactive(stick) || contestOver(stick)) return [];"));
+    // The sidebar counters, and the two tile filters that list what they count, leave them out too.
+    assert!(
+        script.contains("const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));")
+    );
+    assert!(script.contains("filter === \"attn\" && (!needsLook(stick) || contestOver(stick))"));
+    assert!(script.contains("filter === \"offline\" && (!isOffline(stick) || contestOver(stick))"));
+    assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
+    assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }
