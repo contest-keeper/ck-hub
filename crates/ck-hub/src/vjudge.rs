@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::codeforces::{CodeforcesError, HISTORY_ROWS, Judge, STATUS_PAGE};
+use crate::codeforces::{CodeforcesError, HISTORY_ROWS, Judge, STATUS_PAGE, wait_turn};
 use crate::judge::{JudgeSubmission, RoundWindow};
 use crate::submissions::is_handle;
 use crate::watcher::Page;
@@ -303,6 +303,11 @@ impl Client {
     }
 
     fn get(&self, url: &str) -> Result<String, CodeforcesError> {
+        // The watchers, the follower and the page all ask from one address; they queue for turns.
+        if self.base == PUBLIC_SITE {
+            static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+            wait_turn(&LAST, CALL_GAP);
+        }
         let mut response = self
             .agent
             .get(url)
@@ -313,12 +318,24 @@ impl Client {
             .body_mut()
             .read_to_string()
             .map_err(|_| CodeforcesError::Request("cannot read the answer".to_owned()))?;
-        if status != 200 {
-            return Err(CodeforcesError::Refused(format!(
-                "VJudge answered {status}"
-            )));
-        }
-        Ok(body)
+        refusal(status).map_or(Ok(body), Err)
+    }
+}
+
+/// The real site, as opposed to a stand-in a test runs.
+const PUBLIC_SITE: &str = "https://vjudge.net";
+/// `VJudge` publishes no limit; one call a second keeps the Hub a quiet client.
+const CALL_GAP: Duration = Duration::from_secs(1);
+
+/// What an answer that is not `200` means: `429` (too many requests) and `503` pass, another
+/// server error is the site being down, and anything else is the judge refusing.
+fn refusal(status: u16) -> Option<CodeforcesError> {
+    let why = format!("VJudge answered {status}");
+    match status {
+        200 => None,
+        429 | 503 => Some(CodeforcesError::Limited(why)),
+        500..=599 => Some(CodeforcesError::Request(why)),
+        _ => Some(CodeforcesError::Refused(why)),
     }
 }
 
@@ -452,6 +469,16 @@ mod tests {
         ));
         assert!(parse_status(r#"{"data":[{"runId":"x"}]}"#).is_err());
         assert_eq!(parse_status("{}").expect("empty").len(), 0);
+    }
+
+    #[test]
+    fn too_many_requests_is_a_rate_limit_and_a_closed_contest_a_refusal() {
+        assert!(refusal(200).is_none());
+        assert!(matches!(refusal(429), Some(CodeforcesError::Limited(_))));
+        assert!(matches!(refusal(503), Some(CodeforcesError::Limited(_))));
+        assert!(matches!(refusal(403), Some(CodeforcesError::Refused(_))));
+        assert!(matches!(refusal(404), Some(CodeforcesError::Refused(_))));
+        assert!(matches!(refusal(502), Some(CodeforcesError::Request(_))));
     }
 
     #[test]

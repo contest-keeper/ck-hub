@@ -17,6 +17,9 @@ pub enum CodeforcesError {
     Malformed(String),
     #[error("Codeforces refused the request: {0}")]
     Refused(String),
+    /// The judge said too many calls were made: try again later. Never a refusal of the contest.
+    #[error("the judge asked to wait: {0}")]
+    Limited(String),
     #[error("the request failed: {0}")]
     Request(String),
 }
@@ -56,18 +59,28 @@ struct Member {
     handle: String,
 }
 
+/// What Codeforces says when calls come too fast (its API help page: "Call limit exceeded").
+const CALL_LIMIT: &str = "Call limit exceeded";
+
+/// A `FAILED` answer: a rate limit, which passes, or a refusal, which stays.
+fn failed(comment: Option<String>, status: String) -> CodeforcesError {
+    match comment {
+        Some(comment) if comment.contains(CALL_LIMIT) => CodeforcesError::Limited(comment),
+        comment => CodeforcesError::Refused(comment.unwrap_or(status)),
+    }
+}
+
 /// Reads the answer of `contest.status`. Codeforces lists the newest submission first.
 ///
 /// # Errors
-/// [`CodeforcesError::Refused`] when Codeforces says `FAILED`, [`CodeforcesError::Malformed`]
+/// [`CodeforcesError::Limited`] when Codeforces says calls come too fast,
+/// [`CodeforcesError::Refused`] when it says `FAILED` for anything else, [`CodeforcesError::Malformed`]
 /// when the body is not the expected JSON.
 pub fn parse_status(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
     let answer: Answer = serde_json::from_str(body)
         .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
     if answer.status != "OK" {
-        return Err(CodeforcesError::Refused(
-            answer.comment.unwrap_or(answer.status),
-        ));
+        return Err(failed(answer.comment, answer.status));
     }
     let mut submissions = Vec::with_capacity(answer.result.len());
     for row in answer.result {
@@ -109,15 +122,14 @@ struct ContestInfo {
 /// Reads the answer of `contest.standings` for when the contest runs.
 ///
 /// # Errors
-/// [`CodeforcesError::Refused`] when Codeforces says `FAILED`, [`CodeforcesError::Malformed`]
+/// [`CodeforcesError::Limited`] when Codeforces says calls come too fast,
+/// [`CodeforcesError::Refused`] when it says `FAILED` for anything else, [`CodeforcesError::Malformed`]
 /// when the body is not the expected JSON.
 pub fn parse_round(body: &str) -> Result<Option<RoundWindow>, CodeforcesError> {
     let answer: StandingsAnswer = serde_json::from_str(body)
         .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
     if answer.status != "OK" {
-        return Err(CodeforcesError::Refused(
-            answer.comment.unwrap_or(answer.status),
-        ));
+        return Err(failed(answer.comment, answer.status));
     }
     let info = answer.result.map(|result| result.contest);
     Ok(info.and_then(|info| {
@@ -167,7 +179,7 @@ const CALL_GAP: Duration = Duration::from_secs(2);
 
 /// Waits until `gap` has passed since the last turn taken from `last`, and takes the next one.
 /// Callers queue on the lock.
-fn wait_turn(last: &Mutex<Option<Instant>>, gap: Duration) {
+pub(crate) fn wait_turn(last: &Mutex<Option<Instant>>, gap: Duration) {
     let mut last = last.locked();
     if let Some(at) = *last {
         std::thread::sleep(gap.saturating_sub(at.elapsed()));
@@ -419,6 +431,28 @@ mod tests {
         let error = parse_status(r#"{"status":"FAILED","comment":"contestId: not found"}"#)
             .expect_err("refused");
         assert!(error.to_string().contains("contestId: not found"));
+    }
+
+    #[test]
+    fn a_rate_limit_is_not_a_refusal() {
+        let limited = r#"{"status":"FAILED","comment":"Call limit exceeded"}"#;
+        assert!(matches!(
+            parse_status(limited),
+            Err(CodeforcesError::Limited(_))
+        ));
+        assert!(matches!(
+            parse_round(limited),
+            Err(CodeforcesError::Limited(_))
+        ));
+        let private = r#"{"status":"FAILED","comment":"contestId: You have no access"}"#;
+        assert!(matches!(
+            parse_status(private),
+            Err(CodeforcesError::Refused(_))
+        ));
+        assert!(matches!(
+            parse_status(r#"{"status":"FAILED"}"#),
+            Err(CodeforcesError::Refused(why)) if why == "FAILED"
+        ));
     }
 
     #[test]

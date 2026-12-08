@@ -1,5 +1,6 @@
 //! Follows a contest on the judge and keeps what it reports.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -72,7 +73,8 @@ fn scan(job: &Scan) -> Result<usize, WatchError> {
         if job.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
             return Ok(total);
         }
-        let page = job.client.page(job.contest_id, from, job.page_size)?;
+        let page =
+            page_waiting_out_limits(job.client, job.contest_id, from, job.page_size, job.pause)?;
         let added = job.store.add_judge_submissions(
             job.organization,
             job.judge.key(),
@@ -154,6 +156,106 @@ pub fn backfill(
     })
 }
 
+/// How many times a page the judge refused for a rate limit is asked again before the read fails.
+const LIMIT_RETRIES: u32 = 3;
+
+/// One page, asked again after a longer pause each time the judge says too many calls were made.
+/// A rate limit that does not end is [`CodeforcesError::Limited`]: the caller tries again later,
+/// it never takes it for a refusal.
+fn page_waiting_out_limits(
+    client: &dyn Pages,
+    contest_id: u64,
+    from: u64,
+    count: u64,
+    pause: Duration,
+) -> Result<Page, CodeforcesError> {
+    let mut tries = 0;
+    loop {
+        match client.page(contest_id, from, count) {
+            Err(CodeforcesError::Limited(why)) if tries < LIMIT_RETRIES => {
+                tries += 1;
+                tracing::info!(contest_id, %why, "the judge asked to wait");
+                sleep(pause * (tries + 1));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The longest refusal reason kept: the judge's own short comment, never an address.
+const MAX_REASON: usize = 200;
+
+/// Everyone who submitted to a contest, as the judge's list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Participants {
+    /// Each handle once, capitals aside, as the judge first wrote it, in the order first met
+    /// (newest submission first).
+    pub handles: Vec<String>,
+    /// Every row read, newest first, so the same read also feeds the matcher.
+    pub rows: Vec<JudgeSubmission>,
+    /// `false` when the read stopped at the page cap before the oldest page.
+    pub complete: bool,
+}
+
+/// What reading a contest's participants found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParticipantsRead {
+    Known(Participants),
+    /// The judge will not show the contest (a private contest without access, an unknown id).
+    /// Nothing is guessed: the page says the participants are unknown, with this reason.
+    Refused(String),
+}
+
+/// Reads a contest's whole list of submissions, at most `max_pages` pages of `page_size`, and
+/// names everyone in it. `pause` sits between pages; Codeforces' own client also keeps its calls
+/// two seconds apart, and callers of one site queue for their turn.
+///
+/// # Errors
+/// The judge cannot be reached, answers something unreadable, or keeps refusing for a rate limit.
+pub fn participants(
+    client: &dyn Pages,
+    contest_id: u64,
+    page_size: u64,
+    pause: Duration,
+    max_pages: u64,
+) -> Result<ParticipantsRead, CodeforcesError> {
+    let mut rows = Vec::new();
+    let mut from = 1;
+    let mut complete = false;
+    for read in 0..max_pages {
+        if read > 0 {
+            sleep(pause);
+        }
+        let page = match page_waiting_out_limits(client, contest_id, from, page_size, pause) {
+            Ok(page) => page,
+            Err(CodeforcesError::Refused(why)) => {
+                return Ok(ParticipantsRead::Refused(
+                    why.chars().take(MAX_REASON).collect(),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        rows.extend(page.rows);
+        if page.raw < usize::try_from(page_size).unwrap_or(usize::MAX) {
+            complete = true;
+            break;
+        }
+        from += page_size;
+    }
+    let mut seen = HashSet::new();
+    let handles = rows
+        .iter()
+        .flat_map(|row| &row.handles)
+        .filter(|handle| seen.insert(handle.to_lowercase()))
+        .cloned()
+        .collect();
+    Ok(ParticipantsRead::Known(Participants {
+        handles,
+        rows,
+        complete,
+    }))
+}
+
 /// Sleeps `wait`, but wakes within a second of `stop` being set.
 fn sleep_unless_stopped(wait: Duration, stop: &AtomicBool) {
     let end = Instant::now() + wait;
@@ -202,5 +304,165 @@ pub fn run(
             }
         }
         sleep_unless_stopped(wait, stop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::lock::Locked;
+
+    /// A judge that answers pages from a script, one answer per call, and notes what was asked.
+    struct Scripted {
+        answers: Mutex<VecDeque<Result<Page, CodeforcesError>>>,
+        asked: Mutex<Vec<u64>>,
+    }
+
+    impl Scripted {
+        fn new(answers: Vec<Result<Page, CodeforcesError>>) -> Self {
+            Self {
+                answers: Mutex::new(answers.into()),
+                asked: Mutex::default(),
+            }
+        }
+    }
+
+    impl Pages for Scripted {
+        fn page(&self, _contest_id: u64, from: u64, _count: u64) -> Result<Page, CodeforcesError> {
+            self.asked.locked().push(from);
+            self.answers
+                .locked()
+                .pop_front()
+                .unwrap_or_else(|| Err(CodeforcesError::Request("asked too often".to_owned())))
+        }
+    }
+
+    fn row(handle: &str) -> JudgeSubmission {
+        JudgeSubmission {
+            submission_id: Some(1),
+            contest_id: 7,
+            handles: vec![handle.to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time"),
+        }
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // An answer of the script, like the errors beside it.
+    fn page(handles: &[&str], raw: usize) -> Result<Page, CodeforcesError> {
+        Ok(Page {
+            rows: handles.iter().map(|h| row(h)).collect(),
+            raw,
+        })
+    }
+
+    fn read(judge: &Scripted, max_pages: u64) -> Result<ParticipantsRead, CodeforcesError> {
+        participants(judge, 7, 2, Duration::ZERO, max_pages)
+    }
+
+    #[test]
+    fn reads_every_page_to_the_short_one_and_names_each_handle_once() {
+        let judge = Scripted::new(vec![
+            page(&["ana", "Bob"], 2),
+            page(&["bob", "cid"], 2),
+            page(&["ANA"], 1),
+        ]);
+        let ParticipantsRead::Known(found) = read(&judge, 10).expect("read") else {
+            panic!("known");
+        };
+        assert_eq!(*judge.asked.locked(), [1, 3, 5]);
+        assert_eq!(found.handles, ["ana", "Bob", "cid"]);
+        assert_eq!(found.rows.len(), 5, "every row is kept for the matcher");
+        assert!(found.complete);
+    }
+
+    #[test]
+    fn a_full_page_of_rows_that_cannot_be_kept_does_not_end_the_read() {
+        let judge = Scripted::new(vec![page(&[], 2), page(&["ana"], 1)]);
+        let ParticipantsRead::Known(found) = read(&judge, 10).expect("read") else {
+            panic!("known");
+        };
+        assert_eq!(found.handles, ["ana"]);
+    }
+
+    #[test]
+    fn stops_at_the_page_cap_and_says_the_list_is_not_complete() {
+        let judge = Scripted::new(vec![page(&["a", "b"], 2), page(&["c", "d"], 2)]);
+        let ParticipantsRead::Known(found) = read(&judge, 2).expect("read") else {
+            panic!("known");
+        };
+        assert_eq!(found.handles.len(), 4);
+        assert!(!found.complete);
+        assert_eq!(judge.asked.locked().len(), 2);
+    }
+
+    #[test]
+    fn a_private_contest_the_judge_refuses_is_refused_not_guessed() {
+        let judge = Scripted::new(vec![
+            page(&["ana"], 2),
+            Err(CodeforcesError::Refused(
+                "contestId: You have no access to the contest".to_owned(),
+            )),
+        ]);
+        assert_eq!(
+            read(&judge, 10).expect("read"),
+            ParticipantsRead::Refused("contestId: You have no access to the contest".to_owned()),
+            "half a list is not shown as the participants"
+        );
+    }
+
+    #[test]
+    fn a_long_refusal_is_cut_short() {
+        let judge = Scripted::new(vec![Err(CodeforcesError::Refused("x".repeat(500)))]);
+        let ParticipantsRead::Refused(reason) = read(&judge, 10).expect("read") else {
+            panic!("refused");
+        };
+        assert_eq!(reason.chars().count(), MAX_REASON);
+    }
+
+    #[test]
+    fn a_rate_limit_is_waited_out_and_the_same_page_asked_again() {
+        let limited = || Err(CodeforcesError::Limited("Call limit exceeded".to_owned()));
+        let judge = Scripted::new(vec![
+            page(&["ana"], 2),
+            limited(),
+            limited(),
+            page(&["bob"], 1),
+        ]);
+        let ParticipantsRead::Known(found) = read(&judge, 10).expect("read") else {
+            panic!("known");
+        };
+        assert_eq!(*judge.asked.locked(), [1, 3, 3, 3]);
+        assert_eq!(found.handles, ["ana", "bob"]);
+    }
+
+    #[test]
+    fn a_rate_limit_that_does_not_end_is_an_error_not_a_refusal() {
+        let limited = || Err(CodeforcesError::Limited("Call limit exceeded".to_owned()));
+        let judge = Scripted::new((0..=LIMIT_RETRIES).map(|_| limited()).collect());
+        assert!(matches!(read(&judge, 10), Err(CodeforcesError::Limited(_))));
+        assert_eq!(
+            judge.asked.locked().len(),
+            usize::try_from(LIMIT_RETRIES + 1).expect("small")
+        );
+    }
+
+    #[test]
+    fn a_judge_that_is_down_is_an_error() {
+        let judge = Scripted::new(vec![Err(CodeforcesError::Request("down".to_owned()))]);
+        assert!(matches!(read(&judge, 10), Err(CodeforcesError::Request(_))));
+    }
+
+    #[test]
+    fn the_watcher_scan_also_waits_out_a_rate_limit() {
+        let judge = Scripted::new(vec![
+            Err(CodeforcesError::Limited("Call limit exceeded".to_owned())),
+            page(&["ana"], 1),
+        ]);
+        let found = page_waiting_out_limits(&judge, 7, 1, 2, Duration::ZERO).expect("page");
+        assert_eq!(found.rows.len(), 1);
+        assert_eq!(*judge.asked.locked(), [1, 1]);
     }
 }
