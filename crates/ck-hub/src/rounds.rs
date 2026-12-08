@@ -38,7 +38,7 @@ impl Watchers {
         Self {
             store,
             client,
-            interval: Duration::from_secs(30),
+            interval: Duration::from_secs(120),
             max_wait: Duration::from_secs(600),
             running: Mutex::new(HashMap::new()),
             sync_lock: Mutex::new(()),
