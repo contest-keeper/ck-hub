@@ -2340,13 +2340,23 @@ async fn the_contest_list_says_when_each_contest_ends() {
             .put_contest(&organization.id, &contest(name, rounds))
             .expect("kept");
     }
-    let request = Request::get("/api/v1/orgs/default/contests")
-        .header("cookie", organizer_cookie(&setup.app).await)
-        .body(Body::empty())
-        .expect("request");
-    let (status, text) = call(&setup.app, request).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let listed: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let cookie = organizer_cookie(&setup.app).await;
+    // The list never waits for a judge: the first one may lack the end times, which a later one has
+    // once the Hub has asked in the background.
+    let mut listed = serde_json::Value::Null;
+    for _ in 0..100 {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("cookie", cookie.as_str())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        listed = serde_json::from_str(&text).expect("json");
+        if listed[0].get("ends_at").is_some() || listed[1].get("ends_at").is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let ends = |name: &str| {
         listed
             .as_array()
@@ -2375,6 +2385,9 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
     assert!(script.contains("Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS"));
+    // Only the contests loaded for the organization shown count, and a change of it loads them again.
+    assert!(script.contains("contestsOrg === org && contests.find("));
+    assert!(script.contains("if (contestsOrg !== org) contestsLoaded = false;"));
     assert!(script.contains("if (isInactive(stick) || contestOver(stick)) return [];"));
     assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
     assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));

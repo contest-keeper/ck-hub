@@ -81,15 +81,24 @@ impl Hub {
         self.store.contests(organization)
     }
 
-    /// When the contest's last round ends, as its judge says. `None` when it has no round or a judge
-    /// does not say for one of its rounds: the page then never treats the contest as over.
+    /// When the contest's last round ends, as its judges last said, without asking them. `None` when it
+    /// has no round or a judge has not said for one of its rounds yet: the page then never treats the
+    /// contest as over.
     pub(crate) fn contest_ends_at(&self, contest: &Contest) -> Option<OffsetDateTime> {
         let mut end = None;
         for round in &contest.rounds {
-            let window = self.round_of(round.judge, round.round_id)?;
+            let window = self.known_round_of(round.judge, round.round_id)?;
             end = end.max(Some(window.end));
         }
         end
+    }
+
+    /// Asks the judges about the rounds of these contests whose answer is missing or old. Slow when a
+    /// judge is: never call it while a request waits.
+    pub(crate) fn warm_rounds(&self, contests: &[Contest]) {
+        for round in contests.iter().flat_map(|contest| &contest.rounds) {
+            self.round_of(round.judge, round.round_id);
+        }
     }
 
     /// The password of the `admin` account on the contest's sticks, made on first need. It opens
