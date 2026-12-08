@@ -64,6 +64,8 @@ pub struct CosmosStore {
     runtime: tokio::runtime::Runtime,
     container: ContainerClient,
     judge_revisions: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    /// The last time used to order a command, so two queued at the same instant keep their order.
+    last_command_us: std::sync::atomic::AtomicI64,
 }
 
 fn failed(error: impl std::fmt::Display) -> StoreError {
@@ -131,6 +133,7 @@ impl CosmosStore {
             runtime,
             container,
             judge_revisions: std::sync::Mutex::default(),
+            last_command_us: std::sync::atomic::AtomicI64::new(i64::MIN),
         })
     }
 

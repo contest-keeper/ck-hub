@@ -58,6 +58,22 @@ fn from_doc(doc: CommandDoc) -> Result<StoredCommand, StoreError> {
 }
 
 impl CosmosStore {
+    /// The time a command is ordered by: its own, or one microsecond after the last command this
+    /// store ordered when that is not earlier. Commands queued at the same instant (a batch) then
+    /// keep the order they were queued in, as in the memory store, instead of the order of their ids.
+    /// Two Hub replicas queueing in the same microsecond still tie, and either order is fine then.
+    fn command_order_us(&self, created_us: i64) -> i64 {
+        use std::sync::atomic::Ordering;
+        let mut ordered = created_us;
+        let _ = self
+            .last_command_us
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+                ordered = created_us.max(last.saturating_add(1));
+                Some(ordered)
+            });
+        ordered
+    }
+
     // Cosmos has no row-level security: every call below uses `organization` as the partition.
     pub(super) fn x_queue_command(
         &self,
@@ -81,7 +97,7 @@ impl CosmosStore {
             delivered_us: command.delivered_at.map(micros),
             finished_us: command.finished_at.map(micros),
             expires_us: micros(command.signed.command.expires_at.as_offset_date_time()),
-            ord: ord(created_us, &id),
+            ord: ord(self.command_order_us(created_us), &id),
         };
         if self.create_doc(organization, &doc.id, &doc)? {
             Ok(())
