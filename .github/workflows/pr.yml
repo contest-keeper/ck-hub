@@ -36,7 +36,9 @@ jobs:
       # Started first, so it boots while the tests compile.
       - name: Start the Cosmos DB emulator
         run: |
-          docker run -d --name ck-cosmos-emu -p 127.0.0.1:8081:8081 -e PROTOCOL=http             mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+          # Pinned: vnext-preview is a moving tag, so a new build could change CI without a commit here.
+          image=mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37 # vnext-preview
+          docker run -d --name ck-cosmos-emu -p 127.0.0.1:8081:8081 -e PROTOCOL=http "$image"
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked --features cosmos-emulator --no-run
