@@ -7,9 +7,11 @@ use std::thread;
 use std::time::Duration;
 
 use ck_hub::{
-    CodeforcesError, JudgeKind, JudgeSubmission, MemoryStore, Page, Pages, Store, VjudgeClient,
-    backfill, poll_once,
+    CodeforcesError, JudgeKind, JudgeSubmission, Page, Pages, Store, VjudgeClient, backfill,
+    poll_once,
 };
+
+use crate::cosmos_fixture::TestCosmos;
 
 /// Serves `pages[n]` for `start = n * length` (an empty list after the last) with the given status,
 /// and records every request line.
@@ -59,7 +61,7 @@ fn page(rows: &[String]) -> String {
     format!(r#"{{"data":[{}]}}"#, rows.join(","))
 }
 
-fn organization(store: &MemoryStore) -> String {
+fn organization(store: &TestCosmos) -> String {
     store
         .create_organization("org", "Org")
         .expect("write")
@@ -78,7 +80,9 @@ fn keeps_every_page_under_vjudge_and_asks_for_the_contest_newest_first() {
         2,
         200,
     );
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = VjudgeClient::new(&base);
 
@@ -129,7 +133,9 @@ fn a_full_page_with_a_row_that_cannot_be_kept_is_not_the_last_page() {
         2,
         200,
     );
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = VjudgeClient::new(&base);
     let new = poll_once(
@@ -148,7 +154,9 @@ fn a_full_page_with_a_row_that_cannot_be_kept_is_not_the_last_page() {
 #[test]
 fn a_challenge_page_keeps_nothing_and_is_an_error() {
     let (base, _) = serve(vec!["<html>Just a moment...</html>".to_owned()], 2, 403);
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = VjudgeClient::new(&base);
     let error = poll_once(
@@ -176,7 +184,9 @@ fn a_down_server_is_an_error_that_keeps_nothing() {
     let closed = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", closed.local_addr().expect("addr"));
     drop(closed);
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = VjudgeClient::new(&base);
     assert!(
@@ -206,7 +216,9 @@ fn a_page_of_only_unusable_rows_does_not_end_the_poll() {
         2,
         200,
     );
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = VjudgeClient::new(&base);
     let new = poll_once(
@@ -262,7 +274,9 @@ impl Pages for FailsOnce {
 
 #[test]
 fn after_a_failed_page_a_backfill_reads_what_the_next_poll_would_skip() {
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let judge = FailsOnce {
         failed: std::cell::Cell::new(false),
@@ -346,7 +360,9 @@ fn a_contest_the_status_list_does_not_show_is_read_from_its_ranking_once_per_hal
             .expect("answer");
         }
     });
-    let store = MemoryStore::default();
+    let Some(store) = TestCosmos::new() else {
+        return;
+    };
     let org = organization(&store);
     let client = VjudgeClient::new(&base);
     let poll = || {
