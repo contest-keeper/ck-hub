@@ -5,10 +5,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of a picture";
@@ -32,14 +34,15 @@ struct Setup {
     vera: String,
 }
 
-async fn setup() -> Setup {
+async fn setup() -> Option<Setup> {
     setup_with(None).await
 }
 
-async fn setup_with(key: Option<&str>) -> Setup {
+async fn setup_with(key: Option<&str>) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let mut hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(time::OffsetDateTime::now_utc),
     )
@@ -64,14 +67,14 @@ async fn setup_with(key: Option<&str>) -> Setup {
         .expect("vera");
     let hub = Arc::new(hub);
     let app = router(Arc::clone(&hub));
-    Setup {
+    Some(Setup {
         ana: cookie_for(&app, "ana").await,
         bob: cookie_for(&app, "bob").await,
         vera: cookie_for(&app, "vera").await,
         app,
         hub,
         org_one,
-    }
+    })
 }
 
 async fn cookie_for(app: &Router, who: &str) -> String {
@@ -168,7 +171,7 @@ async fn put(s: &Setup, cookie: &str, id: &str, body: Value) -> Answer {
 
 #[tokio::test]
 async fn a_profile_is_saved_listed_read_and_its_wallpaper_served() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let saved = put(
         &s,
         &s.ana,
@@ -208,7 +211,7 @@ async fn a_profile_is_saved_listed_read_and_its_wallpaper_served() {
 
 #[tokio::test]
 async fn saving_again_replaces_the_profile_and_keeps_one_row() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Old", picture("wall.png", PNG))).await;
     let jpg = b"\xff\xd8\xff\xe0jpeg bytes";
     let again = put(&s, &s.ana, "p-1", profile("New", picture("photo.JPG", jpg))).await;
@@ -248,7 +251,7 @@ async fn saving_again_replaces_the_profile_and_keeps_one_row() {
 
 #[tokio::test]
 async fn another_organization_cannot_see_change_or_delete_a_profile() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Ours", picture("wall.png", PNG))).await;
 
     let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.bob), None)
@@ -273,7 +276,7 @@ async fn another_organization_cannot_see_change_or_delete_a_profile() {
 
 #[tokio::test]
 async fn deleting_removes_the_profile() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Finals", Value::Null)).await;
     let deleted = send(&s.app, "DELETE", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
@@ -285,7 +288,7 @@ async fn deleting_removes_the_profile() {
 
 #[tokio::test]
 async fn it_needs_a_session_and_the_admin_role() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Finals", Value::Null)).await;
     for (method, path) in [
         ("GET", "/api/v1/profiles"),
@@ -310,7 +313,7 @@ async fn it_needs_a_session_and_the_admin_role() {
 
 #[tokio::test]
 async fn wallpaper_names_must_be_plain_picture_names() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     for name in [
         "../wall.png",
         "a/wall.png",
@@ -346,7 +349,7 @@ async fn wallpaper_names_must_be_plain_picture_names() {
 
 #[tokio::test]
 async fn the_wallpaper_must_be_the_picture_its_name_says() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let wrong = put(
         &s,
         &s.ana,
@@ -404,7 +407,7 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
 
 #[tokio::test]
 async fn sizes_are_limited() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let mut big = PNG.to_vec();
     big.resize(5 * 1024 * 1024 + 1, 0);
     let too_big = put(&s, &s.ana, "p-1", profile("x", picture("wall.png", &big))).await;
@@ -436,7 +439,7 @@ async fn sizes_are_limited() {
 
 #[tokio::test]
 async fn ids_and_names_are_checked() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     for id in ["a.b", "a%20b", &"x".repeat(65)] {
         let answer = put(&s, &s.ana, id, profile("x", Value::Null)).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{id}");
@@ -458,7 +461,7 @@ async fn ids_and_names_are_checked() {
 
 #[tokio::test]
 async fn a_stranger_is_refused_before_a_big_profile_is_read() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let huge = "a".repeat(20 * 1024 * 1024);
     let body = json!({ "name": "x", "settings": { "t": huge }, "wallpaper": null });
     let answer = send(&s.app, "PUT", "/api/v1/profiles/p-9", None, Some(body)).await;
@@ -493,7 +496,9 @@ fn stored_wifi_password(s: &Setup, id: &str) -> Option<String> {
 
 #[tokio::test]
 async fn the_wifi_password_is_kept_encrypted_and_never_returned_over_http() {
-    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
     put(
         &s,
         &s.ana,
@@ -531,7 +536,7 @@ async fn the_wifi_password_is_kept_encrypted_and_never_returned_over_http() {
 
 #[tokio::test]
 async fn without_a_key_the_hub_keeps_no_wifi_password() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(
         &s,
         &s.ana,
@@ -546,7 +551,7 @@ async fn without_a_key_the_hub_keeps_no_wifi_password() {
 
 #[tokio::test]
 async fn contests_are_kept_per_organization_and_only_admins_change_them() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let rounds = json!([{ "judge": "codeforces", "round_id": 1234 }]);
     let url = "/api/v1/orgs/one/contests/RCPC%202026";
     let body = json!({ "default_profile_id": "p-1", "rounds": rounds });
@@ -638,7 +643,9 @@ async fn contests_are_kept_per_organization_and_only_admins_change_them() {
 
 #[tokio::test]
 async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wifi_password() {
-    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
     let mut body = profile("Finals", picture("wall.png", PNG));
     body["settings"]["wifi"] = json!({ "ssid": "venue", "password": "hunter2hunter2" });
     put(&s, &s.ana, "p-1", body).await;

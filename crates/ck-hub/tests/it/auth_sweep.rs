@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, router};
+use ck_hub::{Hub, PasswordCost, Registry, router};
 use tower::ServiceExt;
 
+use crate::cosmos_fixture::TestCosmos;
 use crate::csrf::{READ_ONLY, STATE_CHANGING};
 
 /// Routes anyone may call: they take no session. Each says why.
@@ -67,11 +68,14 @@ fn concrete(path: &str) -> String {
 
 #[tokio::test]
 async fn every_route_that_is_not_public_refuses_a_request_without_credentials() {
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let dir = tempfile::TempDir::new().expect("temp dir");
     fs::write(dir.path().join("registry.json"), r#"{"sticks":[]}"#).expect("registry");
     let hub = Hub::new(
         Registry::open(dir.path().join("registry.json")).expect("open"),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(|| time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")),
     )

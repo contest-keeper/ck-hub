@@ -2,17 +2,19 @@ use std::sync::{Arc, Mutex};
 
 use ck_hub::{
     AcceptError, Hub, INVITATION_LIFETIME_DAYS, InviteError, LoginError, MAX_MAILS_PER_ADDRESS,
-    Mailer, MemberError, MemoryMailer, MemoryStore, PasswordCost, Registry, Role, StaffError,
-    Store, token_after,
+    Mailer, MemberError, MemoryMailer, PasswordCost, Registry, Role, StaffError, Store,
+    token_after,
 };
 use time::{Duration, OffsetDateTime};
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 const SLUG: &str = "rcpc";
 
 struct Setup {
     hub: Hub,
-    store: Arc<MemoryStore>,
+    store: Arc<TestCosmos>,
     mailer: Arc<MemoryMailer>,
     now: Arc<Mutex<OffsetDateTime>>,
 }
@@ -37,7 +39,8 @@ impl Setup {
     }
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let now = Arc::new(Mutex::new(
         "2026-11-15T10:00:00Z"
             .parse::<ck_protocol::Timestamp>()
@@ -49,7 +52,6 @@ fn setup() -> Setup {
         Box::new(move || *now.lock().expect("clock"))
     };
     let mailer = Arc::new(MemoryMailer::default());
-    let store = Arc::new(MemoryStore::default());
     let hub = Hub::new(
         Registry::empty(),
         Arc::clone(&store) as Arc<dyn Store>,
@@ -68,18 +70,18 @@ fn setup() -> Setup {
         .expect("owner");
     hub.create_organization(SLUG, "RCPC", "owner@example.org")
         .expect("organization");
-    Setup {
+    Some(Setup {
         hub,
         store,
         mailer,
         now,
-    }
+    })
 }
 
 #[test]
 fn an_owner_invites_an_admin_and_an_admin_invites_a_viewer_and_nobody_invites_more_than_their_own_level()
  {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     let admin = s.member("admin@example.org", Role::Admin);
     let viewer = s.member("viewer@example.org", Role::Viewer);
@@ -105,7 +107,7 @@ fn an_owner_invites_an_admin_and_an_admin_invites_a_viewer_and_nobody_invites_mo
 
 #[test]
 fn an_invitation_is_accepted_only_by_the_account_with_that_address_and_only_once() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     s.hub
         .invite(&owner, SLUG, "Guest@Example.org", Role::Admin)
@@ -152,7 +154,7 @@ fn an_invitation_is_accepted_only_by_the_account_with_that_address_and_only_once
 
 #[test]
 fn inviting_again_replaces_the_open_invitation_and_the_old_link_stops_working() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     s.hub
         .invite(&owner, SLUG, "guest@example.org", Role::Viewer)
@@ -174,7 +176,7 @@ fn inviting_again_replaces_the_open_invitation_and_the_old_link_stops_working() 
 
 #[test]
 fn inviting_an_unknown_address_and_a_member_look_the_same_to_the_caller() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     s.member("bo@example.org", Role::Viewer);
     assert_eq!(
@@ -201,7 +203,7 @@ fn inviting_an_unknown_address_and_a_member_look_the_same_to_the_caller() {
 
 #[test]
 fn invitation_mail_is_limited_like_other_mail() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     for _ in 0..MAX_MAILS_PER_ADDRESS + 2 {
         s.hub
@@ -219,7 +221,7 @@ fn invitation_mail_is_limited_like_other_mail() {
 
 #[test]
 fn members_are_listed_and_removed_by_the_rules_and_the_last_owner_stays() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     let admin = s.member("admin@example.org", Role::Admin);
     let other_admin = s.member("admin2@example.org", Role::Admin);
@@ -271,7 +273,7 @@ fn members_are_listed_and_removed_by_the_rules_and_the_last_owner_stays() {
 
 #[test]
 fn only_owners_change_roles_and_a_lowered_admin_loses_admin_rights_at_once() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     let admin = s.member("admin@example.org", Role::Admin);
     let viewer = s.member("viewer@example.org", Role::Viewer);
@@ -358,7 +360,7 @@ fn only_owners_change_roles_and_a_lowered_admin_loses_admin_rights_at_once() {
 
 #[test]
 fn invitations_can_be_listed_and_revoked_by_those_who_may_make_them() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     let admin = s.member("admin@example.org", Role::Admin);
     s.hub
@@ -414,7 +416,7 @@ fn staff_session(s: &Setup) -> String {
 
 #[test]
 fn staff_make_an_organization_and_invite_its_first_owner() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let staff = staff_session(&s);
     let made = s
         .hub
@@ -432,7 +434,7 @@ fn staff_make_an_organization_and_invite_its_first_owner() {
 
 #[test]
 fn only_staff_may() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     assert_eq!(
         s.hub
@@ -452,7 +454,7 @@ fn only_staff_may() {
 
 #[test]
 fn staff_see_slugs_and_names_but_no_sticks() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let staff = staff_session(&s);
     let all = s.hub.staff_organizations(&staff).expect("list");
     assert_eq!(all.len(), 1);
@@ -465,7 +467,7 @@ fn staff_see_slugs_and_names_but_no_sticks() {
 
 #[test]
 fn a_bad_slug_or_a_taken_slug_is_refused() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let staff = staff_session(&s);
     let make =
         |slug: &str, email: &str| s.hub.staff_create_organization(&staff, slug, "Name", email);
@@ -485,7 +487,7 @@ fn a_bad_slug_or_a_taken_slug_is_refused() {
 
 #[test]
 fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     let staff = s.session("staff@example.org");
     let staff_id = s.hub.account(&staff).expect("staff").id;
@@ -526,7 +528,7 @@ fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
 
 #[test]
 fn an_invitee_sees_and_accepts_the_invitation_without_the_link() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = s.session("owner@example.org");
     let invitee = s.session("asked@example.org");
     let other = s.session("other@example.org");

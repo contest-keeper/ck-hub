@@ -3,11 +3,13 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 const STATE: &str = "a-random-state-of-enough-length";
@@ -17,19 +19,14 @@ struct Setup {
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
     let clock = {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(
-        Registry::empty(),
-        Arc::new(MemoryStore::default()),
-        None,
-        clock,
-    )
-    .with_password_cost(PasswordCost {
+    let hub = Hub::new(Registry::empty(), store, None, clock).with_password_cost(PasswordCost {
         memory_kib: 8,
         passes: 1,
     });
@@ -39,10 +36,10 @@ fn setup() -> Setup {
         .expect("organization");
     hub.add_member("default", "vera@example.org", Role::Viewer)
         .expect("vera");
-    Setup {
+    Some(Setup {
         app: router(Arc::new(hub)),
         now,
-    }
+    })
 }
 
 async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -123,7 +120,7 @@ fn code_of(redirect: &str) -> String {
 
 #[tokio::test]
 async fn a_signed_in_admin_is_sent_back_to_this_pc_with_a_code_and_the_state() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let cookie = cookie_for(&s.app, "ana@example.org").await;
     let (status, answer) = connect(&s.app, Some(&cookie), 49321, STATE).await;
     assert_eq!(status, StatusCode::OK);
@@ -134,7 +131,7 @@ async fn a_signed_in_admin_is_sent_back_to_this_pc_with_a_code_and_the_state() {
 
 #[tokio::test]
 async fn connecting_needs_a_session() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     assert_eq!(
         connect(&s.app, None, 49321, STATE).await.0,
         StatusCode::UNAUTHORIZED
@@ -149,7 +146,7 @@ async fn connecting_needs_a_session() {
 
 #[tokio::test]
 async fn a_port_or_state_the_forge_would_not_send_is_refused() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let cookie = cookie_for(&s.app, "ana@example.org").await;
     for (port, state) in [
         (80, STATE),
@@ -167,7 +164,7 @@ async fn a_port_or_state_the_forge_would_not_send_is_refused() {
 
 #[tokio::test]
 async fn the_code_gives_a_session_the_registry_route_accepts_as_a_bearer_token() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let cookie = cookie_for(&s.app, "ana@example.org").await;
     let (_, answer) = connect(&s.app, Some(&cookie), 49321, STATE).await;
     let code = code_of(answer["redirect"].as_str().expect("redirect"));
@@ -191,7 +188,7 @@ async fn the_code_gives_a_session_the_registry_route_accepts_as_a_bearer_token()
 
 #[tokio::test]
 async fn a_code_works_once() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let cookie = cookie_for(&s.app, "ana@example.org").await;
     let (_, answer) = connect(&s.app, Some(&cookie), 49321, STATE).await;
     let code = code_of(answer["redirect"].as_str().expect("redirect"));
@@ -201,7 +198,7 @@ async fn a_code_works_once() {
 
 #[tokio::test]
 async fn a_code_ends_after_a_minute_and_a_guess_gets_nothing() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let cookie = cookie_for(&s.app, "ana@example.org").await;
     let (_, answer) = connect(&s.app, Some(&cookie), 49321, STATE).await;
     let code = code_of(answer["redirect"].as_str().expect("redirect"));
@@ -212,7 +209,7 @@ async fn a_code_ends_after_a_minute_and_a_guess_gets_nothing() {
 
 #[tokio::test]
 async fn a_viewer_connects_but_the_registry_route_still_needs_an_admin() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let cookie = cookie_for(&s.app, "vera@example.org").await;
     let (_, answer) = connect(&s.app, Some(&cookie), 49321, STATE).await;
     let code = code_of(answer["redirect"].as_str().expect("redirect"));
@@ -230,7 +227,7 @@ async fn a_viewer_connects_but_the_registry_route_still_needs_an_admin() {
 
 #[tokio::test]
 async fn the_connect_page_is_served_without_a_session() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let request = Request::get("/forge/connect?port=49321&state=x")
         .body(Body::empty())
         .expect("request");
@@ -301,7 +298,7 @@ async fn answer(app: &Router, cookie: Option<&str>, code: &str, approve: bool) -
 
 #[tokio::test]
 async fn a_pairing_code_connects_forge_once_the_admin_agrees() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let (code, key) = start(&s.app).await;
     // Eight letters and digits without characters that look alike, shown as two groups of four.
     assert_eq!(code.len(), 9);
@@ -341,7 +338,7 @@ async fn a_pairing_code_connects_forge_once_the_admin_agrees() {
 
 #[tokio::test]
 async fn a_pairing_nobody_agrees_to_ends_after_ten_minutes() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let (code, key) = start(&s.app).await;
     *s.now.lock().expect("clock") += Duration::minutes(11);
     let cookie = cookie_for(&s.app, "ana@example.org").await;
@@ -354,7 +351,7 @@ async fn a_pairing_nobody_agrees_to_ends_after_ten_minutes() {
 
 #[tokio::test]
 async fn refusing_a_pairing_ends_it_and_no_session_is_made() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let (code, key) = start(&s.app).await;
     let cookie = cookie_for(&s.app, "ana@example.org").await;
     assert_eq!(
@@ -366,7 +363,7 @@ async fn refusing_a_pairing_ends_it_and_no_session_is_made() {
 
 #[tokio::test]
 async fn only_a_signed_in_person_can_answer_and_only_the_key_holder_can_collect() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let (code, key) = start(&s.app).await;
     assert_eq!(
         answer(&s.app, None, &code, true).await,
@@ -380,7 +377,7 @@ async fn only_a_signed_in_person_can_answer_and_only_the_key_holder_can_collect(
 
 #[tokio::test]
 async fn guessing_codes_is_stopped_after_a_few_wrong_ones() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let (code, _key) = start(&s.app).await;
     let cookie = cookie_for(&s.app, "vera@example.org").await;
     for _ in 0..5 {
@@ -398,7 +395,7 @@ async fn guessing_codes_is_stopped_after_a_few_wrong_ones() {
 
 #[tokio::test]
 async fn refusing_unknown_codes_counts_as_guessing_too() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let (code, _key) = start(&s.app).await;
     let cookie = cookie_for(&s.app, "vera@example.org").await;
     for _ in 0..5 {
@@ -416,7 +413,7 @@ async fn refusing_unknown_codes_counts_as_guessing_too() {
 
 #[tokio::test]
 async fn starting_pairings_is_limited_for_everyone_together() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     for round in 0..30 {
         let source = format!("198.51.100.{round}");
         let (status, _) =
@@ -436,7 +433,7 @@ async fn starting_pairings_is_limited_for_everyone_together() {
 
 #[tokio::test]
 async fn one_account_cannot_fill_the_shared_cap_of_open_codes() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let vera = cookie_for(&s.app, "vera@example.org").await;
     let ana = cookie_for(&s.app, "ana@example.org").await;
     let mut first = String::new();
@@ -456,7 +453,7 @@ async fn one_account_cannot_fill_the_shared_cap_of_open_codes() {
 
 #[tokio::test]
 async fn two_accounts_do_not_evict_each_others_code() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let ana = cookie_for(&s.app, "ana@example.org").await;
     let vera = cookie_for(&s.app, "vera@example.org").await;
     let (_, a) = connect(&s.app, Some(&ana), 49321, STATE).await;
@@ -469,7 +466,7 @@ async fn two_accounts_do_not_evict_each_others_code() {
 
 #[tokio::test]
 async fn one_source_over_its_limit_does_not_block_another() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let ana = cookie_for(&s.app, "ana@example.org").await;
     for _ in 0..10 {
         let (status, _) = connect_from(&s.app, Some(&ana), 49321, STATE, "192.0.2.1").await;
@@ -512,7 +509,7 @@ async fn one_source_over_its_limit_does_not_block_another() {
 
 #[tokio::test]
 async fn the_code_page_is_served_without_a_session_and_asks_for_the_code() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let response = s
         .app
         .clone()
