@@ -118,6 +118,5 @@ pub use store::{
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use vjudge::Client as VjudgeClient;
 pub use watcher::{
-    Page, Pages, Participants, ParticipantsRead, WatchError, backfill, participants, poll_once,
-    run as watch,
+    Page, Pages, Participants, Roster, WatchError, backfill, participants, poll_once, run as watch,
 };

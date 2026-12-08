@@ -217,7 +217,7 @@ pub struct Participants {
 
 /// What reading a contest's participants found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParticipantsRead {
+pub enum Roster {
     Known(Participants),
     /// The judge will not show the contest (a private contest without access, an unknown id).
     /// Nothing is guessed: the page says the participants are unknown, with this reason.
@@ -237,7 +237,7 @@ pub fn participants(
     page_size: u64,
     pause: Duration,
     max_pages: u64,
-) -> Result<ParticipantsRead, CodeforcesError> {
+) -> Result<Roster, CodeforcesError> {
     let mut rows = Vec::new();
     let mut from = 1;
     let mut complete = false;
@@ -249,16 +249,14 @@ pub fn participants(
         {
             Ok(page) => page,
             Err(CodeforcesError::Refused(why)) => {
-                return Ok(ParticipantsRead::Refused(
-                    why.chars().take(MAX_REASON).collect(),
-                ));
+                return Ok(Roster::Refused(why.chars().take(MAX_REASON).collect()));
             }
             Err(error) => return Err(error),
         };
         // `VJudge` drops the contest filter for a contest it will not show and lists everyone's
         // newest runs (checked 2026-12-08): those are not this contest's participants.
         if page.rows.iter().any(|row| row.contest_id != contest_id) {
-            return Ok(ParticipantsRead::Refused(OTHER_CONTESTS.to_owned()));
+            return Ok(Roster::Refused(OTHER_CONTESTS.to_owned()));
         }
         rows.extend(page.rows);
         if page.raw < usize::try_from(page_size).unwrap_or(usize::MAX) {
@@ -274,7 +272,7 @@ pub fn participants(
         .filter(|handle| seen.insert(handle.to_lowercase()))
         .cloned()
         .collect();
-    Ok(ParticipantsRead::Known(Participants {
+    Ok(Roster::Known(Participants {
         handles,
         rows,
         complete,
@@ -383,7 +381,7 @@ mod tests {
         })
     }
 
-    fn read(judge: &Scripted, max_pages: u64) -> Result<ParticipantsRead, CodeforcesError> {
+    fn read(judge: &Scripted, max_pages: u64) -> Result<Roster, CodeforcesError> {
         participants(judge, 7, 2, Duration::ZERO, max_pages)
     }
 
@@ -394,7 +392,7 @@ mod tests {
             page(&["bob", "cid"], 2),
             page(&["ANA"], 1),
         ]);
-        let ParticipantsRead::Known(found) = read(&judge, 10).expect("read") else {
+        let Roster::Known(found) = read(&judge, 10).expect("read") else {
             panic!("known");
         };
         assert_eq!(*judge.asked.locked(), [1, 3, 5]);
@@ -406,7 +404,7 @@ mod tests {
     #[test]
     fn a_full_page_of_rows_that_cannot_be_kept_does_not_end_the_read() {
         let judge = Scripted::new(vec![page(&[], 2), page(&["ana"], 1)]);
-        let ParticipantsRead::Known(found) = read(&judge, 10).expect("read") else {
+        let Roster::Known(found) = read(&judge, 10).expect("read") else {
             panic!("known");
         };
         assert_eq!(found.handles, ["ana"]);
@@ -415,7 +413,7 @@ mod tests {
     #[test]
     fn stops_at_the_page_cap_and_says_the_list_is_not_complete() {
         let judge = Scripted::new(vec![page(&["a", "b"], 2), page(&["c", "d"], 2)]);
-        let ParticipantsRead::Known(found) = read(&judge, 2).expect("read") else {
+        let Roster::Known(found) = read(&judge, 2).expect("read") else {
             panic!("known");
         };
         assert_eq!(found.handles.len(), 4);
@@ -433,7 +431,7 @@ mod tests {
         ]);
         assert_eq!(
             read(&judge, 10).expect("read"),
-            ParticipantsRead::Refused("contestId: You have no access to the contest".to_owned()),
+            Roster::Refused("contestId: You have no access to the contest".to_owned()),
             "half a list is not shown as the participants"
         );
     }
@@ -448,7 +446,7 @@ mod tests {
         })]);
         assert_eq!(
             read(&judge, 10).expect("read"),
-            ParticipantsRead::Refused(OTHER_CONTESTS.to_owned())
+            Roster::Refused(OTHER_CONTESTS.to_owned())
         );
     }
 
@@ -474,7 +472,7 @@ mod tests {
     #[test]
     fn a_long_refusal_is_cut_short() {
         let judge = Scripted::new(vec![Err(CodeforcesError::Refused("x".repeat(500)))]);
-        let ParticipantsRead::Refused(reason) = read(&judge, 10).expect("read") else {
+        let Roster::Refused(reason) = read(&judge, 10).expect("read") else {
             panic!("refused");
         };
         assert_eq!(reason.chars().count(), MAX_REASON);
@@ -489,7 +487,7 @@ mod tests {
             limited(),
             page(&["bob"], 1),
         ]);
-        let ParticipantsRead::Known(found) = read(&judge, 10).expect("read") else {
+        let Roster::Known(found) = read(&judge, 10).expect("read") else {
             panic!("known");
         };
         assert_eq!(*judge.asked.locked(), [1, 3, 3, 3]);
