@@ -1,13 +1,13 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ck_hub::{
-    AccessError, CreateUserError, Hub, LoginError, MAX_FAILED_LOGINS, MemoryStore,
-    NAME_LOCKOUT_SECONDS, OrganizationError, PasswordCost, Registry, Role, SESSION_LIFETIME_HOURS,
-    Store, router,
+    AccessError, CreateUserError, Hub, LoginError, MAX_FAILED_LOGINS, NAME_LOCKOUT_SECONDS,
+    OrganizationError, PasswordCost, Registry, Role, SESSION_LIFETIME_HOURS, Store, router,
 };
 use http_body_util::BodyExt;
 use tempfile::TempDir;
@@ -23,7 +23,8 @@ struct Setup {
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(dir.path().join("registry.json"), r#"{"sticks":[]}"#).expect("registry");
     let now = Arc::new(Mutex::new(
@@ -38,7 +39,7 @@ fn setup() -> Setup {
     };
     let hub = Hub::new(
         Registry::open(dir.path().join("registry.json")).expect("open"),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         clock,
     )
@@ -55,12 +56,12 @@ fn setup() -> Setup {
     hub.create_organization("other", "Other", "ana@example.org")
         .expect("another organization");
     let hub = Arc::new(hub);
-    Setup {
+    Some(Setup {
         _dir: dir,
         app: router(Arc::clone(&hub)),
         hub,
         now,
-    }
+    })
 }
 
 async fn post_login(
@@ -115,7 +116,7 @@ fn cookie_pair(set_cookie: &str) -> String {
 
 #[tokio::test]
 async fn the_page_is_public_but_the_data_and_the_session_need_a_login() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(get(&setup.app, "/", None).await.0, StatusCode::OK);
     assert_eq!(
         get(&setup.app, "/api/v1/orgs/default/sticks", None).await.0,
@@ -137,7 +138,7 @@ async fn the_page_is_public_but_the_data_and_the_session_need_a_login() {
 
 #[tokio::test]
 async fn logging_in_gives_a_locked_down_cookie_that_opens_the_data_until_logout() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (status, cookie, body) = post_login(&setup.app, "vera@example.org", PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let set = cookie.expect("a cookie");
@@ -178,7 +179,7 @@ async fn logging_in_gives_a_locked_down_cookie_that_opens_the_data_until_logout(
 
 #[tokio::test]
 async fn a_wrong_password_and_an_unknown_name_get_the_same_answer() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let wrong = post_login(&setup.app, "vera@example.org", "not the password at all").await;
     let unknown = post_login(&setup.app, "nobody@example.org", "not the password at all").await;
     assert_eq!(wrong.0, StatusCode::UNAUTHORIZED);
@@ -191,7 +192,7 @@ async fn a_wrong_password_and_an_unknown_name_get_the_same_answer() {
 
 #[test]
 fn access_is_checked_per_organization() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (viewer, _) = setup
         .hub
         .login("vera@example.org", PASSWORD)
@@ -218,7 +219,7 @@ fn access_is_checked_per_organization() {
 
 #[test]
 fn an_owner_may_do_everything_and_the_only_organization_is_found_without_a_slug() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (owner, _) = setup
         .hub
         .login("ana@example.org", PASSWORD)
@@ -243,7 +244,7 @@ fn an_owner_may_do_everything_and_the_only_organization_is_found_without_a_slug(
 
 #[test]
 fn organizations_have_checked_slugs_and_owners() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let make = |slug: &str, owner: &str| setup.hub.create_organization(slug, "Name", owner);
     assert_eq!(
         make("Bad Slug", "ana@example.org").err(),
@@ -280,7 +281,7 @@ fn organizations_have_checked_slugs_and_owners() {
 
 #[test]
 fn a_session_ends_after_its_lifetime() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (token, _) = setup
         .hub
         .login("vera@example.org", PASSWORD)
@@ -297,7 +298,7 @@ fn a_session_ends_after_its_lifetime() {
 
 #[test]
 fn too_many_wrong_passwords_lock_the_name_for_a_while_even_for_the_right_password() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for _ in 0..MAX_FAILED_LOGINS {
         assert_eq!(
             setup
@@ -323,7 +324,7 @@ fn too_many_wrong_passwords_lock_the_name_for_a_while_even_for_the_right_passwor
 
 #[tokio::test]
 async fn the_lock_is_a_429_over_http() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for _ in 0..MAX_FAILED_LOGINS {
         post_login(&setup.app, "vera@example.org", "wrong wrong wrong").await;
     }
@@ -335,7 +336,7 @@ async fn the_lock_is_a_429_over_http() {
 
 #[test]
 fn accounts_are_checked_when_made_and_only_hashes_are_kept() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let make = |email: &str, password: &str| setup.hub.create_user(email, password).err();
     assert_eq!(
         make("ana@example.org", PASSWORD),
@@ -366,7 +367,9 @@ fn accounts_are_checked_when_made_and_only_hashes_are_kept() {
 fn neither_the_password_nor_the_session_token_is_what_the_store_holds() {
     let dir = TempDir::new().expect("temp dir");
     fs::write(dir.path().join("registry.json"), r#"{"sticks":[]}"#).expect("registry");
-    let store = Arc::new(MemoryStore::default());
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let hub = Hub::new(
         Registry::open(dir.path().join("registry.json")).expect("open"),
         Arc::clone(&store) as Arc<dyn Store>,
@@ -402,7 +405,7 @@ fn neither_the_password_nor_the_session_token_is_what_the_store_holds() {
 
 #[tokio::test]
 async fn an_account_in_several_organizations_reaches_each_by_its_address() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (status, cookie, body) = post_login(&setup.app, "ana@example.org", PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let pair = cookie_pair(&cookie.expect("a cookie"));
@@ -440,7 +443,7 @@ async fn an_account_in_several_organizations_reaches_each_by_its_address() {
 
 #[tokio::test]
 async fn one_source_guessing_does_not_lock_login_for_another_source() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let from = |source: &'static str, name: String, password: &'static str| {
         let app = setup.app.clone();
         async move {
@@ -471,7 +474,7 @@ async fn one_source_guessing_does_not_lock_login_for_another_source() {
 
 #[tokio::test]
 async fn guessing_many_emails_does_not_lock_out_other_accounts() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for round in 0..100 {
         let source = format!("198.51.100.{round}");
         let request = Request::post("/api/v1/login")

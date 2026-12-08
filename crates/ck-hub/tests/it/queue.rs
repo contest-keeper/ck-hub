@@ -4,7 +4,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use ck_hub::{Hub, Inbox, MemoryStore, Registry, Rejection, Store};
+use crate::cosmos_fixture::TestCosmos;
+use ck_hub::{Hub, Inbox, Registry, Rejection, Store};
 use ck_protocol::{Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus};
 use ck_protocol::{RecordingMode, StickId, Token};
 use tempfile::TempDir;
@@ -20,11 +21,12 @@ fn at(text: &str) -> OffsetDateTime {
     OffsetDateTime::parse(text, &Rfc3339).expect("time")
 }
 
-fn hub() -> (TempDir, Arc<Hub>, Arc<MemoryStore>) {
+fn hub() -> Option<(TempDir, Arc<Hub>, Arc<TestCosmos>)> {
     hub_at(NOW)
 }
 
-fn hub_at(now: &'static str) -> (TempDir, Arc<Hub>, Arc<MemoryStore>) {
+fn hub_at(now: &'static str) -> Option<(TempDir, Arc<Hub>, Arc<TestCosmos>)> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("registry.json"),
@@ -37,9 +39,8 @@ fn hub_at(now: &'static str) -> (TempDir, Arc<Hub>, Arc<MemoryStore>) {
     )
     .expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
-    let store = Arc::new(MemoryStore::default());
     let hub = Hub::new(registry, store.clone(), None, Box::new(move || at(now)));
-    (dir, Arc::new(hub), store)
+    Some((dir, Arc::new(hub), store))
 }
 
 /// The events a stick chains in one boot, each naming the one before it.
@@ -106,7 +107,9 @@ fn signature(body: &[u8]) -> String {
 #[test]
 fn queued_messages_are_kept_as_of_when_they_were_received() {
     // A day after the window closed.
-    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
+    let Some((_dir, hub, store)) = hub_at("2026-11-13T15:00:00Z") else {
+        return;
+    };
     let stick = StickId::parse("stick-a").expect("id");
     let org = {
         // The same body sent live is refused.
@@ -161,7 +164,9 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
 
 #[test]
 fn an_expired_credential_cannot_accept_events_by_backdating_sent_at() {
-    let (_dir, hub, _store) = hub_at("2026-11-12T15:00:00Z");
+    let Some((_dir, hub, _store)) = hub_at("2026-11-12T15:00:00Z") else {
+        return;
+    };
     let send = |event: &Event| {
         let body = serde_json::to_vec(event).expect("json");
         hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body)
@@ -180,7 +185,9 @@ fn an_expired_credential_cannot_accept_events_by_backdating_sent_at() {
 
 #[test]
 fn a_gap_the_queue_fills_stops_being_a_warning() {
-    let (_dir, hub, store) = hub_at(SENT);
+    let Some((_dir, hub, store)) = hub_at(SENT) else {
+        return;
+    };
     let org = store
         .ensure_organization("default", "Default")
         .expect("organization")
@@ -211,7 +218,9 @@ fn a_gap_the_queue_fills_stops_being_a_warning() {
 /// only marked as queued, so the gap has to be found when the list is read.
 #[test]
 fn reports_a_stick_dropped_are_said_once_with_how_many() {
-    let (_dir, hub, store) = hub_at(SENT);
+    let Some((_dir, hub, store)) = hub_at(SENT) else {
+        return;
+    };
     let org = store
         .ensure_organization("default", "Default")
         .expect("organization")
@@ -271,7 +280,9 @@ fn serve(
 
 #[test]
 fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
-    let (_dir, hub, store) = hub();
+    let Some((_dir, hub, store)) = hub() else {
+        return;
+    };
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
     let body = event(1);
@@ -317,7 +328,9 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
 
 #[test]
 fn the_last_message_time_is_the_latest_one_received_not_the_last_stored() {
-    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
+    let Some((_dir, hub, store)) = hub_at("2026-11-13T15:00:00Z") else {
+        return;
+    };
     let stick = StickId::parse("stick-a").expect("id");
     let org = store
         .ensure_organization("default", "Default")

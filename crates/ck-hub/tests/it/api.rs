@@ -1,12 +1,13 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ck_hub::{
-    Download, Hub, Image, Judge, MAX_EVENTS_PER_BOOT, MAX_EVENTS_PER_STICK, MemoryStore,
-    ONLINE_WINDOW_SECONDS, PasswordCost, Registry, Role, StaticImages, Store, router,
+    Download, Hub, Image, Judge, MAX_EVENTS_PER_BOOT, MAX_EVENTS_PER_STICK, ONLINE_WINDOW_SECONDS,
+    PasswordCost, Registry, Role, StaticImages, Store, router,
 };
 use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
@@ -25,7 +26,7 @@ struct Setup {
     dir: TempDir,
     app: Router,
     now: Arc<Mutex<OffsetDateTime>>,
-    store: Arc<MemoryStore>,
+    store: Arc<TestCosmos>,
 }
 
 fn registry_json(sticks: &[(&str, &str, &str, u32)]) -> String {
@@ -42,15 +43,16 @@ fn registry_json(sticks: &[(&str, &str, &str, u32)]) -> String {
     format!(r#"{{"sticks":[{}]}}"#, entries.join(","))
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
     setup_with(None)
 }
 
-fn setup_with(judge: Option<Arc<dyn Judge>>) -> Setup {
+fn setup_with(judge: Option<Arc<dyn Judge>>) -> Option<Setup> {
     build(judge, false)
 }
 
-fn build(judge: Option<Arc<dyn Judge>>, with_images: bool) -> Setup {
+fn build(judge: Option<Arc<dyn Judge>>, with_images: bool) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(
         dir.path().join("registry.json"),
@@ -77,7 +79,6 @@ fn build(judge: Option<Arc<dyn Judge>>, with_images: bool) -> Setup {
         Box::new(move || *now.lock().expect("clock"))
     };
     // Hashing is made cheap here: the tests log in many times.
-    let store = Arc::new(MemoryStore::default());
     let hub =
         Hub::new(registry, store.clone(), Some(log), clock).with_password_cost(PasswordCost {
             memory_kib: 8,
@@ -129,12 +130,12 @@ fn build(judge: Option<Arc<dyn Judge>>, with_images: bool) -> Setup {
         hub
     };
     let app = router(Arc::new(hub));
-    Setup {
+    Some(Setup {
         dir,
         app,
         now,
         store,
-    }
+    })
 }
 
 fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
@@ -236,7 +237,7 @@ async fn list(app: &Router) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_signed_heartbeat_is_accepted_and_shows_in_the_list() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (status, body) = heartbeat(&setup.app, "boot-1", 1).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
@@ -259,7 +260,7 @@ async fn a_signed_heartbeat_is_accepted_and_shows_in_the_list() {
 
 #[tokio::test]
 async fn unsigned_forged_tampered_and_unknown_messages_are_refused() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let body = heartbeat_body("stick-a", "boot-1", 1);
     let good = sign(TOKEN_A, &body);
 
@@ -308,7 +309,7 @@ async fn unsigned_forged_tampered_and_unknown_messages_are_refused() {
 
 #[tokio::test]
 async fn a_message_must_be_for_the_stick_that_signed_it_and_must_be_a_heartbeat() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     // Stick B signs a heartbeat that says it is from stick A.
     let body = heartbeat_body("stick-a", "boot-1", 1);
     let (status, why) = send(
@@ -334,7 +335,7 @@ async fn a_message_must_be_for_the_stick_that_signed_it_and_must_be_a_heartbeat(
 
 #[tokio::test]
 async fn a_heartbeat_that_is_not_newer_is_refused_until_the_stick_boots_again() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(heartbeat(&setup.app, "boot-1", 1).await.0, StatusCode::OK);
     assert_eq!(heartbeat(&setup.app, "boot-1", 2).await.0, StatusCode::OK);
     assert_eq!(
@@ -361,7 +362,7 @@ async fn a_heartbeat_that_is_not_newer_is_refused_until_the_stick_boots_again() 
 
 #[tokio::test]
 async fn a_stick_that_goes_quiet_is_shown_offline() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(heartbeat(&setup.app, "boot-1", 1).await.0, StatusCode::OK);
     *setup.now.lock().expect("clock") += Duration::seconds(ONLINE_WINDOW_SECONDS);
     let sticks = list(&setup.app).await;
@@ -374,7 +375,7 @@ async fn a_stick_that_goes_quiet_is_shown_offline() {
 
 #[tokio::test]
 async fn a_stick_the_admin_adds_later_is_known_without_restarting() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let body = heartbeat_body("stick-c", "boot-1", 1);
     let signature = sign("token-of-stick-c", &body);
     let (status, _) = send(&setup.app, Some("stick-c"), Some(&signature), body.clone()).await;
@@ -396,7 +397,7 @@ async fn a_stick_the_admin_adds_later_is_known_without_restarting() {
 
 #[tokio::test]
 async fn a_registry_that_cannot_be_read_keeps_the_sticks_already_known() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(heartbeat(&setup.app, "boot-1", 1).await.0, StatusCode::OK);
     // The admin tool is half way through writing the file.
     fs::write(setup.dir.path().join("registry.json"), "{ \"sticks\": [").expect("half file");
@@ -405,7 +406,7 @@ async fn a_registry_that_cannot_be_read_keeps_the_sticks_already_known() {
 
 #[tokio::test]
 async fn the_log_names_what_happened_and_never_holds_a_secret_or_signature() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let body = heartbeat_body("stick-a", "boot-1", 1);
     let signature = sign(TOKEN_A, &body);
     send(&setup.app, Some("stick-a"), Some(&signature), body.clone()).await;
@@ -428,7 +429,7 @@ async fn the_log_names_what_happened_and_never_holds_a_secret_or_signature() {
 
 #[tokio::test]
 async fn an_oversized_body_is_refused_before_it_is_read() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let huge = vec![b'x'; 100 * 1024];
     let (status, _) = send(&setup.app, Some("stick-a"), Some("x"), huge).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
@@ -436,7 +437,7 @@ async fn an_oversized_body_is_refused_before_it_is_read() {
 
 #[tokio::test]
 async fn every_page_of_the_hub_is_served_at_its_own_address() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for path in [
         "/",
         "/sticks",
@@ -459,7 +460,7 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
 
 #[tokio::test]
 async fn the_fonts_of_the_design_are_served_and_nothing_else_is() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for (name, status) in [
         ("inter-latin.woff2", StatusCode::OK),
         ("jetbrains-mono-latin.woff2", StatusCode::OK),
@@ -482,7 +483,8 @@ async fn the_fonts_of_the_design_are_served_and_nothing_else_is() {
 
 #[tokio::test]
 async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tiles() {
-    let response = setup()
+    let Some(setup) = setup() else { return };
+    let response = setup
         .app
         .oneshot(Request::get("/").body(Body::empty()).expect("request"))
         .await
@@ -515,7 +517,7 @@ async fn the_signed_in_frame_has_breadcrumb_groups_search_notifications_and_tile
 
 #[tokio::test]
 async fn the_page_is_served_and_needs_nothing_from_outside() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let response = setup
         .app
         .clone()
@@ -646,7 +648,7 @@ fn next_hash(boot: &str, seq: u64, prev_hash: &str, user: &str) -> String {
 
 #[tokio::test]
 async fn a_chained_login_event_shows_who_is_logged_in() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let first = send_event(&setup.app, "b1", 1, FIRST_PREV_HASH, "ana").await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     let h1 = next_hash("b1", 1, FIRST_PREV_HASH, "ana");
@@ -668,7 +670,7 @@ async fn a_chained_login_event_shows_who_is_logged_in() {
 
 #[tokio::test]
 async fn network_events_make_a_history_with_sites_and_refused_requests() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let entries = serde_json::json!([
         { "t": 100, "method": "GET", "host": "Codeforces.com", "path": "/enter", "status": 200,
           "result": "TCP_MISS", "bytes": 1000, "ms": 50, "type": "text/html" },
@@ -851,7 +853,9 @@ async fn send_kind(
 
 #[tokio::test]
 async fn submissions_are_compared_with_the_judge_and_the_unreported_one_is_a_suspect() {
-    let setup = setup_with(Some(Arc::new(FakeJudge)));
+    let Some(setup) = setup_with(Some(Arc::new(FakeJudge))) else {
+        return;
+    };
     *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
         .parse::<ck_protocol::Timestamp>()
         .expect("time")
@@ -893,7 +897,7 @@ async fn submissions_are_compared_with_the_judge_and_the_unreported_one_is_a_sus
 
 #[tokio::test]
 async fn without_a_judge_the_submissions_say_nothing_is_compared() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let cookie = organizer_cookie(&setup.app).await;
     let request = Request::get("/api/v1/orgs/default/sticks/stick-a/submissions")
         .header("cookie", cookie)
@@ -924,7 +928,9 @@ impl Judge for DownJudge {
 #[tokio::test]
 async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_blank_the_stick_page()
 {
-    let setup = setup_with(Some(Arc::new(DownJudge)));
+    let Some(setup) = setup_with(Some(Arc::new(DownJudge))) else {
+        return;
+    };
     *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
         .parse::<ck_protocol::Timestamp>()
         .expect("time")
@@ -1014,7 +1020,9 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
 #[tokio::test]
 async fn the_stick_list_marks_a_stick_whose_account_submitted_from_elsewhere() {
     // The list counts only where the details page compares too: with a live judge.
-    let setup = setup_with(Some(Arc::new(DownJudge)));
+    let Some(setup) = setup_with(Some(Arc::new(DownJudge))) else {
+        return;
+    };
     *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
         .parse::<ck_protocol::Timestamp>()
         .expect("time")
@@ -1073,7 +1081,7 @@ async fn the_stick_list_marks_a_stick_whose_account_submitted_from_elsewhere() {
 
 #[tokio::test]
 async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from_codeforces() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     *setup.now.lock().expect("clock") = "2026-11-12T10:05:00Z"
         .parse::<ck_protocol::Timestamp>()
         .expect("time")
@@ -1171,7 +1179,7 @@ async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from
 
 #[tokio::test]
 async fn a_submission_event_is_counted_and_its_problem_and_language_are_shown() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(
         send_event(&setup.app, "b1", 1, FIRST_PREV_HASH, "ana")
             .await
@@ -1238,7 +1246,7 @@ async fn a_submission_event_is_counted_and_its_problem_and_language_are_shown() 
 
 #[tokio::test]
 async fn an_event_the_hub_already_has_is_a_conflict_and_forged_ones_are_refused() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(
         send_event(&setup.app, "b1", 1, FIRST_PREV_HASH, "ana")
             .await
@@ -1275,7 +1283,7 @@ async fn an_event_the_hub_already_has_is_a_conflict_and_forged_ones_are_refused(
 
 #[tokio::test]
 async fn two_boots_heard_at_the_same_time_are_flagged_but_a_reboot_is_not() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let tick = |seconds: i64| {
         *setup.now.lock().expect("clock") += Duration::seconds(seconds);
     };
@@ -1303,7 +1311,7 @@ async fn two_boots_heard_at_the_same_time_are_flagged_but_a_reboot_is_not() {
 
 #[tokio::test]
 async fn a_gap_a_changed_event_and_a_late_start_are_kept_as_warnings_not_refused() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(
         send_event(&setup.app, "b1", 1, FIRST_PREV_HASH, "ana")
             .await
@@ -1335,7 +1343,7 @@ async fn a_gap_a_changed_event_and_a_late_start_are_kept_as_warnings_not_refused
 
 #[tokio::test]
 async fn two_different_users_in_one_boot_are_a_warning_but_a_new_boot_starts_clean() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(
         send_event(&setup.app, "b1", 1, FIRST_PREV_HASH, "ana")
             .await
@@ -1373,7 +1381,7 @@ async fn two_different_users_in_one_boot_are_a_warning_but_a_new_boot_starts_cle
 /// cannot run a browser. Node can at least read the script, so this checks it when Node is there.
 #[tokio::test]
 async fn the_page_script_is_valid_javascript() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for path in ["/assets/theme.js", "/assets/app.js"] {
         let request = Request::get(path).body(Body::empty()).expect("request");
         let (_, script) = call(&setup.app, request).await;
@@ -1399,7 +1407,7 @@ async fn the_page_script_is_valid_javascript() {
 
 #[tokio::test]
 async fn a_recorded_heartbeat_of_an_older_boot_cannot_be_replayed() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     assert_eq!(heartbeat(&setup.app, "boot-1", 1).await.0, StatusCode::OK);
     assert_eq!(heartbeat(&setup.app, "boot-2", 1).await.0, StatusCode::OK);
     assert_eq!(
@@ -1410,7 +1418,7 @@ async fn a_recorded_heartbeat_of_an_older_boot_cannot_be_replayed() {
 
 #[tokio::test]
 async fn a_stick_that_sends_too_much_is_slowed_down_and_may_send_again_next_minute() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for seq in 1..=120 {
         assert_eq!(heartbeat(&setup.app, "b", seq).await.0, StatusCode::OK);
     }
@@ -1424,7 +1432,7 @@ async fn a_stick_that_sends_too_much_is_slowed_down_and_may_send_again_next_minu
 
 #[tokio::test]
 async fn values_the_database_could_not_keep_are_refused_once() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let body = heartbeat_body("stick-a", "boot", u64::MAX - 100);
     let signature = sign(TOKEN_A, &body);
     let (status, _) = send(&setup.app, Some("stick-a"), Some(&signature), body).await;
@@ -1439,7 +1447,7 @@ async fn values_the_database_could_not_keep_are_refused_once() {
 
 #[tokio::test]
 async fn every_answer_forbids_framing_and_outside_resources() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let response = setup
         .app
         .clone()
@@ -1462,7 +1470,7 @@ async fn every_answer_forbids_framing_and_outside_resources() {
 
 #[tokio::test]
 async fn the_forge_download_is_not_found_until_a_container_is_set() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let response = setup
         .app
         .oneshot(
@@ -1481,9 +1489,12 @@ async fn the_forge_download_sends_the_visitor_to_a_short_lived_link() {
     fs::write(dir.path().join("registry.json"), registry_json(&[])).expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
     let download = Download::new("ckdlabc12", "downloads", "a2V5LWZvci10ZXN0cw==").expect("valid");
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let hub = Hub::new(
         registry,
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(|| {
             "2026-11-14T12:00:00Z"
@@ -1526,7 +1537,9 @@ async fn the_forge_download_sends_the_visitor_to_a_short_lived_link() {
 
 #[tokio::test]
 async fn the_image_list_and_download_need_a_login() {
-    let setup = build(None, true);
+    let Some(setup) = build(None, true) else {
+        return;
+    };
     for path in [
         "/api/v1/images",
         "/download/image/keeper-os-0.3.0",
@@ -1543,7 +1556,7 @@ async fn the_image_list_and_download_need_a_login() {
 
 #[tokio::test]
 async fn an_unknown_page_answers_with_a_page_and_the_api_keeps_its_bare_404() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     for path in ["/nope", "/download/forge", "/download/forge/macos"] {
         let response = setup
             .app
@@ -1582,7 +1595,7 @@ async fn an_unknown_page_answers_with_a_page_and_the_api_keeps_its_bare_404() {
 
 #[tokio::test]
 async fn images_are_not_found_until_they_are_set_up() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let cookie = organizer_cookie(&setup.app).await;
     for path in ["/api/v1/images", "/download/image/keeper-os-0.3.0"] {
         let (status, _) = call(
@@ -1599,7 +1612,9 @@ async fn images_are_not_found_until_they_are_set_up() {
 
 #[tokio::test]
 async fn the_logged_out_image_page_has_the_same_headers_as_the_dashboard_and_no_image_data() {
-    let setup = build(None, true);
+    let Some(setup) = build(None, true) else {
+        return;
+    };
     let get = |path| {
         setup
             .app
@@ -1632,7 +1647,9 @@ async fn the_logged_out_image_page_has_the_same_headers_as_the_dashboard_and_no_
 
 #[tokio::test]
 async fn an_organizer_sees_the_manifest_without_the_storage_path() {
-    let setup = build(None, true);
+    let Some(setup) = build(None, true) else {
+        return;
+    };
     let cookie = organizer_cookie(&setup.app).await;
     let (status, text) = call(
         &setup.app,
@@ -1667,7 +1684,9 @@ async fn an_organizer_sees_the_manifest_without_the_storage_path() {
 
 #[tokio::test]
 async fn an_organizer_is_sent_to_a_five_minute_link_and_a_wrong_id_is_refused() {
-    let setup = build(None, true);
+    let Some(setup) = build(None, true) else {
+        return;
+    };
     let cookie = organizer_cookie(&setup.app).await;
     let response = setup
         .app
@@ -1707,7 +1726,9 @@ async fn an_organizer_is_sent_to_a_five_minute_link_and_a_wrong_id_is_refused() 
 
 #[tokio::test]
 async fn the_source_offer_of_an_image_is_served_through_a_short_link_to_organizers() {
-    let setup = build(None, true);
+    let Some(setup) = build(None, true) else {
+        return;
+    };
     let cookie = organizer_cookie(&setup.app).await;
     let response = setup
         .app
@@ -1741,7 +1762,7 @@ async fn the_source_offer_of_an_image_is_served_through_a_short_link_to_organize
 
 #[tokio::test]
 async fn the_page_has_the_command_buttons_with_a_confirm_step() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (status, page) = call(
         &setup.app,
         Request::get("/assets/app.js")
@@ -1771,7 +1792,7 @@ async fn the_page_has_the_command_buttons_with_a_confirm_step() {
 
 #[tokio::test]
 async fn a_boot_over_its_event_budget_is_told_to_wait_and_a_sequence_at_the_limit_is_kept() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (status, _) = send_event(&setup.app, "b", MAX_EVENTS_PER_BOOT + 1, "", "ana").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     let (status, _) = send_event(&setup.app, "b", MAX_EVENTS_PER_BOOT, "", "ana").await;
@@ -1787,7 +1808,9 @@ async fn a_stick_over_its_total_event_budget_is_told_to_wait_at_the_start_of_a_b
     )
     .expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
-    let store = Arc::new(MemoryStore::default());
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let hub = Hub::new(
         registry,
         store.clone(),
@@ -1798,12 +1821,14 @@ async fn a_stick_over_its_total_event_budget_is_told_to_wait_at_the_start_of_a_b
         .ensure_organization("default", "Default")
         .expect("org");
     let stick = StickId::parse("stick-a").expect("id");
-    // Five boots of 40 000 events each fill the budget.
-    for seq in 1..=MAX_EVENTS_PER_STICK {
+    // Filling the budget for real would take 200 000 appends: the store only claims them, and a
+    // few real events of one boot are enough for the answers below.
+    store.pretend_events(MAX_EVENTS_PER_STICK);
+    for seq in 1..=5 {
         let event = Event {
             stick_id: stick.clone(),
-            boot_id: format!("old-{}", (seq - 1) / 40_000),
-            seq: (seq - 1) % 40_000 + 1,
+            boot_id: "old-0".to_owned(),
+            seq,
             prev_hash: String::new(),
             sent_at: "2026-11-12T10:00:00Z".parse().expect("time"),
             kind: EventKind::Login,
@@ -1828,7 +1853,7 @@ async fn a_stick_over_its_total_event_budget_is_told_to_wait_at_the_start_of_a_b
 /// every pop-up showed on the page and could not be closed. A closed dialog must stay hidden.
 #[tokio::test]
 async fn a_closed_dialog_stays_hidden() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.css")
         .body(Body::empty())
         .expect("request");
@@ -1842,7 +1867,7 @@ async fn a_closed_dialog_stays_hidden() {
 /// as outside and closed the menu at once: the account, help and bell menus did nothing.
 #[tokio::test]
 async fn the_menus_close_only_on_clicks_outside_the_classes_the_page_has() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let (_, html) = call(
         &setup.app,
         Request::get("/").body(Body::empty()).expect("request"),
@@ -1884,9 +1909,12 @@ async fn the_menus_close_only_on_clicks_outside_the_classes_the_page_has() {
 #[tokio::test]
 async fn the_page_links_to_the_legal_texts_only_when_their_address_is_set() {
     for (legal, count) in [(None, 0), (Some("https://www.example/legal/"), 2)] {
+        let Some(store) = TestCosmos::new().map(Arc::new) else {
+            return;
+        };
         let mut hub = Hub::new(
             Registry::empty(),
-            Arc::new(MemoryStore::default()),
+            store,
             None,
             Box::new(OffsetDateTime::now_utc),
         );
@@ -1911,7 +1939,7 @@ async fn the_page_links_to_the_legal_texts_only_when_their_address_is_set() {
 /// and the firewall list in the Network tab.
 #[tokio::test]
 async fn the_dashboard_follows_the_ui_feedback() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let get = |path: &'static str| Request::get(path).body(Body::empty()).expect("request");
     let (_, script) = call(&setup.app, get("/assets/app.js")).await;
     let (_, page) = call(&setup.app, get("/sticks")).await;
@@ -1938,7 +1966,7 @@ async fn the_dashboard_follows_the_ui_feedback() {
 /// The filter matches the Hub's own wording, so a reworded entry must fail here.
 #[tokio::test]
 async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");
@@ -1959,7 +1987,7 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
 /// old choice of recipient is gone. It does not run them.
 #[tokio::test]
 async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");
@@ -1980,7 +2008,7 @@ async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
 /// it is retried for the sticks that did not do it.
 #[tokio::test]
 async fn an_action_that_ends_something_asks_first() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");
@@ -2021,7 +2049,7 @@ async fn an_action_that_ends_something_asks_first() {
 /// JavaScript test runner, so this checks the served script only.
 #[tokio::test]
 async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");
@@ -2041,7 +2069,7 @@ async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
 /// has no JavaScript test runner, so this checks the served script only.
 #[tokio::test]
 async fn the_script_flags_the_recordings_an_alert_links_to() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");
@@ -2059,7 +2087,7 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
 /// the Debian image is marked "Recommended" and listed first.
 #[tokio::test]
 async fn the_script_recommends_only_the_debian_image() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");
@@ -2081,7 +2109,9 @@ async fn the_script_recommends_only_the_debian_image() {
 
 #[tokio::test]
 async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect() {
-    let setup = setup_with(Some(Arc::new(FakeJudge)));
+    let Some(setup) = setup_with(Some(Arc::new(FakeJudge))) else {
+        return;
+    };
     let organization = setup
         .store
         .organization_by_slug("default")
@@ -2168,7 +2198,9 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
 
 #[tokio::test]
 async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
-    let setup = setup_with(Some(Arc::new(DownJudge)));
+    let Some(setup) = setup_with(Some(Arc::new(DownJudge))) else {
+        return;
+    };
     send_kind(
         &setup.app,
         1,
@@ -2195,7 +2227,9 @@ async fn a_judge_that_gives_no_history_says_so_instead_of_an_empty_list() {
 
 #[tokio::test]
 async fn a_vjudge_account_only_an_account_event_names_still_gets_a_history_note() {
-    let setup = setup_with(None);
+    let Some(setup) = setup_with(None) else {
+        return;
+    };
     send_kind(
         &setup.app,
         1,
@@ -2221,7 +2255,9 @@ async fn a_vjudge_account_only_an_account_event_names_still_gets_a_history_note(
 
 #[tokio::test]
 async fn a_network_alert_and_a_name_show_on_the_stick_list() {
-    let setup = setup_with(None);
+    let Some(setup) = setup_with(None) else {
+        return;
+    };
     let sent = [
         send_kind(
             &setup.app,
@@ -2317,7 +2353,9 @@ async fn stick_reporting(app: &Router, connectivity: serde_json::Value) -> serde
 
 #[tokio::test]
 async fn connectivity_reaches_the_stick_view() {
-    let setup = setup_with(None);
+    let Some(setup) = setup_with(None) else {
+        return;
+    };
     let stick = stick_reporting(
         &setup.app,
         serde_json::json!({
@@ -2336,7 +2374,9 @@ async fn connectivity_reaches_the_stick_view() {
 /// A stick must not fill the store: an over-limit report is dropped and the heartbeat kept.
 #[tokio::test]
 async fn an_over_limit_connectivity_report_is_dropped_but_the_heartbeat_is_kept() {
-    let setup = setup_with(None);
+    let Some(setup) = setup_with(None) else {
+        return;
+    };
     let devices: Vec<_> = (0..33)
         .map(|n| serde_json::json!({"address": format!("11:22:33:44:55:{n:02x}")}))
         .collect();
@@ -2348,7 +2388,9 @@ async fn an_over_limit_connectivity_report_is_dropped_but_the_heartbeat_is_kept(
 /// The dropped report may hold a NUL (a value the store cannot keep): the heartbeat must still be stored.
 #[tokio::test]
 async fn a_connectivity_report_with_a_nul_is_dropped_but_the_heartbeat_is_kept() {
-    let setup = setup_with(None);
+    let Some(setup) = setup_with(None) else {
+        return;
+    };
     let stick = stick_reporting(
         &setup.app,
         serde_json::json!({"local_overrides": ["wifi\u{0}"]}),
@@ -2360,7 +2402,9 @@ async fn a_connectivity_report_with_a_nul_is_dropped_but_the_heartbeat_is_kept()
 
 #[tokio::test]
 async fn a_bluetooth_alert_is_not_a_refused_site_on_the_stick_view() {
-    let setup = setup_with(None);
+    let Some(setup) = setup_with(None) else {
+        return;
+    };
     let what = "Bluetooth: sent 64 KiB to 11:22:33:44:55:66";
     let status = send_kind(
         &setup.app,
@@ -2409,7 +2453,9 @@ impl Judge for RoundJudge {
 /// A contest without a round, or whose judge does not say, has no end.
 #[tokio::test]
 async fn the_contest_list_says_when_each_contest_ends() {
-    let setup = setup_with(Some(Arc::new(RoundJudge)));
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
     let contest = |name: &str, rounds: &[u64]| ck_hub::Contest {
         name: name.to_owned(),
         default_profile_id: None,
@@ -2530,7 +2576,9 @@ async fn the_contest_list_does_not_wait_for_the_judge() {
         changed: std::sync::Condvar::new(),
     });
     let _release = OpenOnDrop(Arc::clone(&gate));
-    let setup = setup_with(Some(Arc::new(GatedJudge(Arc::clone(&gate)))));
+    let Some(setup) = setup_with(Some(Arc::new(GatedJudge(Arc::clone(&gate))))) else {
+        return;
+    };
     let organization = setup
         .store
         .organization_by_slug("default")
@@ -2583,7 +2631,7 @@ async fn the_contest_list_does_not_wait_for_the_judge() {
 /// the bell and of what needs attention.
 #[tokio::test]
 async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let request = Request::get("/assets/app.js")
         .body(Body::empty())
         .expect("request");

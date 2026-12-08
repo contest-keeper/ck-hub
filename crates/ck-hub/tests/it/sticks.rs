@@ -1,10 +1,11 @@
 use std::fs;
 use std::sync::Arc;
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -19,7 +20,8 @@ struct Setup {
     app: Router,
 }
 
-fn setup_with_registry(registry_json: &str) -> Setup {
+fn setup_with_registry(registry_json: &str) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     let registry = if registry_json.is_empty() {
         Registry::empty()
@@ -27,29 +29,24 @@ fn setup_with_registry(registry_json: &str) -> Setup {
         fs::write(dir.path().join("registry.json"), registry_json).expect("registry");
         Registry::open(dir.path().join("registry.json")).expect("open")
     };
-    let hub = Hub::new(
-        registry,
-        Arc::new(MemoryStore::default()),
-        None,
-        Box::new(OffsetDateTime::now_utc),
-    )
-    .with_password_cost(PasswordCost {
-        memory_kib: 8,
-        passes: 1,
-    });
+    let hub = Hub::new(registry, store, None, Box::new(OffsetDateTime::now_utc))
+        .with_password_cost(PasswordCost {
+            memory_kib: 8,
+            passes: 1,
+        });
     hub.create_user("ana@example.org", PASSWORD).expect("ana");
     hub.create_user("vera@example.org", PASSWORD).expect("vera");
     hub.create_organization("default", "Default", "ana@example.org")
         .expect("organization");
     hub.add_member("default", "vera@example.org", Role::Viewer)
         .expect("vera is a viewer");
-    Setup {
+    Some(Setup {
         dir,
         app: router(Arc::new(hub)),
-    }
+    })
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
     setup_with_registry("")
 }
 
@@ -107,7 +104,7 @@ fn stick(id: &str, token: &str) -> Value {
 
 #[tokio::test]
 async fn an_expired_credential_cannot_report_or_be_extended_with_the_same_key() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let mut expired = stick("stick-1", TOKEN);
     expired["credential_scope"] = json!({
@@ -191,7 +188,9 @@ async fn a_scoped_registry_credential_refuses_signed_assertions_for_another_cont
         "contest_id": "2042", "valid_from": "2001-01-01T00:00:00Z",
         "valid_until": "2099-01-01T00:00:00Z"
     });
-    let setup = setup_with_registry(&json!({"sticks": [scoped]}).to_string());
+    let Some(setup) = setup_with_registry(&json!({"sticks": [scoped]}).to_string()) else {
+        return;
+    };
     let mut heartbeat = heartbeat_body(id);
     heartbeat["contest_id"] = json!(1337);
     assert_eq!(
@@ -231,7 +230,7 @@ async fn list(app: &Router) -> Vec<Value> {
 
 #[tokio::test]
 async fn only_an_admin_may_register_sticks() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let body = stick("stick-1", TOKEN);
     assert_eq!(
         register(&setup.app, None, &body).await.0,
@@ -252,7 +251,7 @@ async fn only_an_admin_may_register_sticks() {
 
 #[tokio::test]
 async fn a_registered_stick_can_report_with_its_secret_and_shows_in_the_list() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     register(&setup.app, Some(&admin), &stick("stick-1", TOKEN)).await;
 
@@ -274,7 +273,7 @@ async fn a_registered_stick_can_report_with_its_secret_and_shows_in_the_list() {
 
 #[tokio::test]
 async fn registering_twice_changes_nothing_and_a_different_secret_is_refused() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     register(&setup.app, Some(&admin), &stick("stick-1", TOKEN)).await;
 
@@ -302,7 +301,7 @@ async fn registering_twice_changes_nothing_and_a_different_secret_is_refused() {
 
 #[tokio::test]
 async fn a_whole_registry_file_is_accepted_even_a_big_one() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     // The admin tool's registry has more fields than the Hub uses; they are ignored.
     let entries: Vec<Value> = (1..=400)
@@ -326,7 +325,7 @@ async fn a_whole_registry_file_is_accepted_even_a_big_one() {
 
 #[tokio::test]
 async fn a_bad_request_registers_nothing_at_all() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     // The second stick of the batch is wrong, so the first is not registered either.
     let batch = json!({ "sticks": [stick("stick-1", TOKEN), stick("stick-2", "short")] });
@@ -362,7 +361,9 @@ async fn a_bad_request_registers_nothing_at_all() {
 #[tokio::test]
 async fn a_stick_in_the_registry_file_cannot_be_given_another_secret() {
     let file = r#"{"sticks":[{"stick_id":"file-1","token":"the-secret-from-the-file-1","team":"F","site":"S","contest":"C","machine_number":1}]}"#;
-    let setup = setup_with_registry(file);
+    let Some(setup) = setup_with_registry(file) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let (status, answer) = register(&setup.app, Some(&admin), &stick("file-1", TOKEN)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
@@ -384,7 +385,7 @@ async fn a_stick_in_the_registry_file_cannot_be_given_another_secret() {
 
 #[tokio::test]
 async fn the_answers_never_contain_a_secret() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let request = Request::post("/api/v1/orgs/default/sticks")
         .header("content-type", "application/json")
@@ -403,7 +404,7 @@ async fn the_answers_never_contain_a_secret() {
 
 #[tokio::test]
 async fn a_bad_registration_names_the_wrong_field() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
 
     let (status, answer) =
@@ -428,10 +429,11 @@ async fn a_bad_registration_names_the_wrong_field() {
 }
 
 /// Two organizations with an owner each: ana owns "default", bo owns "other".
-fn two_organizations() -> Router {
+fn two_organizations() -> Option<Router> {
+    let store = Arc::new(TestCosmos::new()?);
     let hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(OffsetDateTime::now_utc),
     )
@@ -450,7 +452,7 @@ fn two_organizations() -> Router {
         hub.add_member(slug, "carla@example.org", Role::Admin)
             .expect("carla can administer both");
     }
-    router(Arc::new(hub))
+    Some(router(Arc::new(hub)))
 }
 
 async fn send(
@@ -478,7 +480,9 @@ async fn send(
 async fn retiring_a_file_key_is_idempotent_and_keeps_the_sticks_history() {
     let id = "legacy-stick";
     let registry = json!({ "sticks": [stick(id, TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let viewer = cookie_for(&setup.app, "vera@example.org").await;
     let path = "/api/v1/orgs/default/sticks/legacy-stick/credential";
@@ -541,7 +545,9 @@ async fn retiring_a_file_key_is_idempotent_and_keeps_the_sticks_history() {
 
 #[tokio::test]
 async fn sticks_and_heartbeats_of_one_organization_are_invisible_to_another() {
-    let app = two_organizations();
+    let Some(app) = two_organizations() else {
+        return;
+    };
     let ana = cookie_for(&app, "ana@example.org").await;
     let bo = cookie_for(&app, "bo@example.org").await;
     let mine = "/api/v1/orgs/default/sticks";
@@ -603,7 +609,9 @@ async fn sticks_and_heartbeats_of_one_organization_are_invisible_to_another() {
 async fn an_archived_stick_is_refused_until_restored_and_deleting_it_removes_it_for_good() {
     let id = "legacy-stick";
     let registry = json!({ "sticks": [stick(id, TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let viewer = cookie_for(&setup.app, "vera@example.org").await;
     let base = "/api/v1/orgs/default/sticks/legacy-stick";
@@ -714,9 +722,12 @@ async fn archived_sticks_are_deleted_when_their_time_is_up() {
 
     let offset = Arc::new(AtomicI64::new(0));
     let clock = Arc::clone(&offset);
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(move || {
             OffsetDateTime::now_utc() + time::Duration::seconds(clock.load(Ordering::SeqCst))
@@ -787,7 +798,9 @@ fn settings_warning(sticks: &[Value]) -> Option<String> {
 #[tokio::test]
 async fn a_stick_that_reports_other_settings_than_forge_wrote_is_flagged() {
     let registry = json!({ "sticks": [stick("legacy-stick", TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let viewer = cookie_for(&setup.app, "vera@example.org").await;
     let wrote = "ab".repeat(32);
@@ -870,7 +883,9 @@ async fn a_stick_that_reports_other_settings_than_forge_wrote_is_flagged() {
 #[tokio::test]
 async fn a_stick_that_refused_a_settings_file_is_flagged() {
     let registry = json!({ "sticks": [stick("legacy-stick", TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let report = |seq: u64, trust: Option<&str>| {
         let mut body = heartbeat_body("legacy-stick");
         body["seq"] = json!(seq);

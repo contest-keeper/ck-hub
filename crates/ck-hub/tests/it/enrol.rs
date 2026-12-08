@@ -3,10 +3,11 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, router};
 use ck_protocol::{
     Heartbeat, RecorderState, RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER,
     StickId, Token,
@@ -25,7 +26,8 @@ struct Setup {
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(
         dir.path().join("registry.json"),
@@ -45,12 +47,10 @@ fn setup() -> Setup {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock).with_password_cost(
-        PasswordCost {
-            memory_kib: 8,
-            passes: 1,
-        },
-    );
+    let hub = Hub::new(registry, store, None, clock).with_password_cost(PasswordCost {
+        memory_kib: 8,
+        passes: 1,
+    });
     for email in [
         "owner@example.org",
         "admin@example.org",
@@ -64,11 +64,11 @@ fn setup() -> Setup {
         .expect("an admin");
     hub.add_member("default", "viewer@example.org", Role::Viewer)
         .expect("a viewer");
-    Setup {
+    Some(Setup {
         _dir: dir,
         app: router(Arc::new(hub)),
         now,
-    }
+    })
 }
 
 async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -145,7 +145,7 @@ async fn claim(app: &Router, code: &str, stick_id: &str, token: &str) -> (Status
 
 #[tokio::test]
 async fn an_exact_claim_can_be_recovered_after_the_minted_code_expires() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, minted) = mint(&s.app, &owner, &json!({ "lifetime_minutes": 5 })).await;
     let code = minted["code"].as_str().expect("code");
@@ -179,7 +179,7 @@ async fn an_exact_claim_can_be_recovered_after_the_minted_code_expires() {
 
 #[tokio::test]
 async fn recovery_requires_a_claimed_credential_that_has_not_been_retired() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, minted) = mint(&s.app, &owner, &json!({})).await;
     let code = minted["code"].as_str().expect("code");
@@ -210,7 +210,7 @@ async fn recovery_requires_a_claimed_credential_that_has_not_been_retired() {
 
 #[tokio::test]
 async fn a_redeemed_key_keeps_its_contest_window() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie(&setup.app, "admin@example.org").await;
     let created = *setup.now.lock().expect("clock");
     let valid_from = created + Duration::minutes(5);
@@ -277,7 +277,7 @@ async fn heartbeat(app: &Router, stick: &str, token: &str) -> StatusCode {
 
 #[tokio::test]
 async fn only_an_admin_or_owner_may_make_a_code() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let viewer = cookie(&s.app, "viewer@example.org").await;
     assert_eq!(
         mint(&s.app, &viewer, &json!({})).await.0,
@@ -298,7 +298,7 @@ async fn only_an_admin_or_owner_may_make_a_code() {
 
 #[tokio::test]
 async fn a_stick_trades_the_code_once_and_the_secret_it_gets_works() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let spec =
         json!({ "team": "Team Z", "site": "Lab 9", "contest": "Final", "machine_number": 7 });
@@ -347,7 +347,7 @@ async fn a_stick_trades_the_code_once_and_the_secret_it_gets_works() {
 
 #[tokio::test]
 async fn a_code_that_ran_out_or_never_existed_gets_the_same_answer() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, minted) = mint(&s.app, &owner, &json!({ "lifetime_minutes": 5 })).await;
     let code = minted["code"].as_str().expect("code").to_owned();
@@ -362,7 +362,7 @@ async fn a_code_that_ran_out_or_never_existed_gets_the_same_answer() {
 
 #[tokio::test]
 async fn a_flood_of_wrong_codes_slows_only_that_key_and_never_blocks_other_sticks() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, minted) = mint(&s.app, &owner, &json!({ "lifetime_minutes": 5 })).await;
     let valid_code = minted["code"].as_str().expect("code").to_owned();
@@ -400,7 +400,7 @@ async fn a_flood_of_wrong_codes_slows_only_that_key_and_never_blocks_other_stick
 
 #[tokio::test]
 async fn bad_requests_for_a_code_are_refused() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     for body in [
         json!({ "lifetime_minutes": 1 }),
@@ -430,7 +430,7 @@ async fn bad_requests_for_a_code_are_refused() {
 
 #[tokio::test]
 async fn one_person_may_make_only_so_many_codes_a_minute() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     for i in 0..30 {
         assert_eq!(
@@ -466,7 +466,7 @@ async fn hardware_write(app: &Router, cookie: &str, body: &Value) -> (StatusCode
 
 #[tokio::test]
 async fn writing_the_same_disk_again_shows_the_stick_as_rewritten() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let disk = json!({ "fingerprint": "ab".repeat(32), "serial_hint": "1234" });
@@ -551,7 +551,7 @@ async fn writing_the_same_disk_again_shows_the_stick_as_rewritten() {
 
 #[tokio::test]
 async fn one_source_guessing_codes_does_not_lock_enrolment_for_another() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (_, minted) = mint(&s.app, &owner, &json!({ "lifetime_minutes": 5 })).await;
     let code = minted["code"].as_str().expect("code").to_owned();
@@ -573,7 +573,7 @@ async fn one_source_guessing_codes_does_not_lock_enrolment_for_another() {
 
 #[tokio::test]
 async fn a_preregistered_stick_appears_unactivated_before_boot_and_activates_on_claim() {
-    let s = setup();
+    let Some(s) = setup() else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let id = "664ce6e2-d29d-4eb7-a3f3-e4e806382d7b";
     let disk = json!({ "fingerprint": "ab".repeat(32), "serial_hint": "1234" });

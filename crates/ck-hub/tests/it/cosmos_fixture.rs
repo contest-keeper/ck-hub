@@ -28,7 +28,6 @@ macro_rules! store_methods {
         fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>) -> Result<bool, StoreError>;
         fn last_event_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<StoredEvent>, StoreError>;
         fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
-        fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError>;
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
         fn add_judge_submissions(&self, organization: &str, judge: &str, submissions: &[JudgeSubmission], received_at: OffsetDateTime) -> Result<usize, StoreError>;
         fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;
@@ -139,12 +138,16 @@ impl TestCosmos {
         eprintln!("skipped: build with --features cosmos-emulator to run against Cosmos DB");
         None
     }
+
+    pub fn pretend_events(&self, _more: u64) {
+        match *self {}
+    }
 }
 
 #[cfg(feature = "cosmos-emulator")]
 mod emulator {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
     const REGION: &str = "West Europe";
     const DATABASE: &str = "ckhub-test";
@@ -236,6 +239,8 @@ mod emulator {
         endpoint: String,
         key: String,
         container: String,
+        /// Counted on top of the events the store holds (see [`Self::pretend_events`]).
+        extra_events: AtomicU64,
         /// Last, so it is given back after the container is removed.
         _permit: Permit,
     }
@@ -295,8 +300,15 @@ mod emulator {
                 endpoint,
                 key,
                 container,
+                extra_events: AtomicU64::new(0),
                 _permit: permit,
             })
+        }
+
+        /// Makes `event_count` report `more` events beyond those stored, for a limit that is too
+        /// large to fill for real (a test must not append 200 000 events to a database).
+        pub fn pretend_events(&self, more: u64) {
+            self.extra_events.store(more, Ordering::Relaxed);
         }
 
         fn call<R: Send>(&self, work: impl FnOnce(&CosmosStore) -> R + Send) -> R {
@@ -345,6 +357,11 @@ mod emulator {
 
     impl Store for TestCosmos {
         store_methods!(delegate);
+
+        fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError> {
+            let stored = self.call(|store| store.event_count(organization, stick))?;
+            Ok(stored + self.extra_events.load(Ordering::Relaxed))
+        }
     }
 
     #[cfg(test)]
@@ -391,4 +408,8 @@ macro_rules! never {
 #[cfg(not(feature = "cosmos-emulator"))]
 impl Store for TestCosmos {
     store_methods!(never);
+
+    fn event_count(&self, _organization: &str, _stick: &StickId) -> Result<u64, StoreError> {
+        match *self {}
+    }
 }

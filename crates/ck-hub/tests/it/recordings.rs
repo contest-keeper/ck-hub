@@ -4,12 +4,12 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ck_hub::{
-    CHUNK_BYTES, Hub, MAX_CHUNKS_PER_MINUTE, MemoryBlobs, MemoryStore, PasswordCost, Registry,
-    Role, router,
+    CHUNK_BYTES, Hub, MAX_CHUNKS_PER_MINUTE, MemoryBlobs, PasswordCost, Registry, Role, router,
 };
 use ck_protocol::{SIGNATURE_HEADER, STICK_HEADER, Token};
 use http_body_util::BodyExt;
@@ -28,14 +28,15 @@ struct Setup {
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
-fn setup(with_storage: bool) -> Setup {
+fn setup(with_storage: bool) -> Option<Setup> {
     setup_with(with_storage, |blobs| blobs)
 }
 
 fn setup_with(
     with_storage: bool,
     wrap: impl FnOnce(Arc<MemoryBlobs>) -> Arc<dyn ck_hub::Blobs>,
-) -> Setup {
+) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(
         dir.path().join("registry.json"),
@@ -56,11 +57,10 @@ fn setup_with(
         Box::new(move || *now.lock().expect("clock"))
     };
     let blobs = Arc::new(MemoryBlobs::default());
-    let mut hub = Hub::new(registry, Arc::new(MemoryStore::default()), None, clock)
-        .with_password_cost(PasswordCost {
-            memory_kib: 8,
-            passes: 1,
-        });
+    let mut hub = Hub::new(registry, store, None, clock).with_password_cost(PasswordCost {
+        memory_kib: 8,
+        passes: 1,
+    });
     if with_storage {
         hub = hub.with_recordings(wrap(blobs.clone()), 30);
     }
@@ -72,13 +72,13 @@ fn setup_with(
     hub.add_member("default", "viewer@example.org", Role::Viewer)
         .expect("a viewer");
     let hub = Arc::new(hub);
-    Setup {
+    Some(Setup {
         dir,
         app: router(Arc::clone(&hub)),
         hub,
         blobs,
         now,
-    }
+    })
 }
 
 async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value, Option<String>) {
@@ -203,7 +203,7 @@ async fn complete(app: &Router, stick: &str, token: &str, id: &str) -> (StatusCo
 
 #[tokio::test]
 async fn a_scoped_recording_can_finish_during_its_day_of_grace() {
-    let setup = setup(true);
+    let Some(setup) = setup(true) else { return };
     let path = setup.dir.path().join("registry.json");
     let mut registry: Value =
         serde_json::from_slice(&fs::read(&path).expect("fixture registry")).expect("json");
@@ -277,7 +277,7 @@ async fn upload_whole(s: &Setup, file: &str) -> (String, Vec<u8>) {
 
 #[tokio::test]
 async fn a_file_uploaded_in_chunks_is_stored_whole_and_listed() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let (id, data) = upload_whole(&s, "screen-1.mkv").await;
     let blob = s.blobs.names();
     assert_eq!(blob.len(), 1);
@@ -299,7 +299,7 @@ async fn a_file_uploaded_in_chunks_is_stored_whole_and_listed() {
 
 #[tokio::test]
 async fn an_interrupted_upload_resumes_where_it_stopped() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(2 * CHUNK_BYTES + 1000);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "cut.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -341,7 +341,7 @@ async fn an_interrupted_upload_resumes_where_it_stopped() {
 
 #[tokio::test]
 async fn a_bad_signature_a_bad_hash_or_a_wrong_size_is_refused() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 10);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "x.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -396,7 +396,7 @@ async fn a_bad_signature_a_bad_hash_or_a_wrong_size_is_refused() {
 
 #[tokio::test]
 async fn a_chunk_over_the_limit_is_refused_before_it_is_read() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 10);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "big.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -414,7 +414,7 @@ async fn a_chunk_over_the_limit_is_refused_before_it_is_read() {
 
 #[tokio::test]
 async fn a_stick_cannot_touch_another_sticks_recording() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(100);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "mine.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -428,7 +428,7 @@ async fn a_stick_cannot_touch_another_sticks_recording() {
 
 #[tokio::test]
 async fn the_file_name_size_and_open_upload_limits_hold() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(100);
     for bad in ["../etc/passwd", ".hidden", "", "a b.mkv"] {
         let (code, _) = start(&s.app, "stick-a", "token-of-stick-a", bad, &data).await;
@@ -464,7 +464,7 @@ async fn the_file_name_size_and_open_upload_limits_hold() {
 
 #[tokio::test]
 async fn upload_calls_have_a_budget_of_their_own_that_resets_each_minute() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(100);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "busy.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -495,7 +495,7 @@ async fn fetch(
 
 #[tokio::test]
 async fn organizers_watch_through_the_hub_and_only_their_own() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let (id, data) = upload_whole(&s, "watch.mkv").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
 
@@ -560,7 +560,7 @@ async fn organizers_watch_through_the_hub_and_only_their_own() {
 
 #[tokio::test]
 async fn expired_recordings_and_abandoned_uploads_are_removed_with_their_bytes() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let (_, _) = upload_whole(&s, "old.mkv").await;
     let data = bytes_of(100);
     let (_, abandoned) = start(&s.app, "stick-a", "token-of-stick-a", "lost.mkv", &data).await;
@@ -586,7 +586,7 @@ async fn expired_recordings_and_abandoned_uploads_are_removed_with_their_bytes()
 
 #[tokio::test]
 async fn without_storage_the_routes_do_not_exist() {
-    let s = setup(false);
+    let Some(s) = setup(false) else { return };
     let (code, _) = start(
         &s.app,
         "stick-a",
@@ -600,7 +600,7 @@ async fn without_storage_the_routes_do_not_exist() {
 
 #[tokio::test]
 async fn deleting_an_archived_stick_removes_its_recording_files_from_storage() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     upload_whole(&s, "one.mkv").await;
     upload_whole(&s, "two.mkv").await;
     assert_eq!(s.blobs.names().len(), 2);
@@ -648,7 +648,7 @@ async fn deleting_an_archived_stick_removes_its_recording_files_from_storage() {
 
 #[tokio::test]
 async fn an_unsigned_chunk_is_refused_before_its_body_is_read() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 10);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "big.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -666,7 +666,7 @@ async fn an_unsigned_chunk_is_refused_before_its_body_is_read() {
 
 #[tokio::test]
 async fn a_duration_the_database_cannot_keep_is_a_bad_request() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(10);
     let body = json!({
         "file": "a.mkv", "kind": "video", "size": data.len(), "sha256": sha(&data),
@@ -699,7 +699,7 @@ impl http_body::Body for Stalled {
 
 #[tokio::test(start_paused = true)]
 async fn a_chunk_body_that_never_arrives_times_out_and_frees_its_slot() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 10);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "slow.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -735,7 +735,7 @@ async fn a_chunk_body_that_never_arrives_times_out_and_frees_its_slot() {
 
 #[tokio::test]
 async fn a_stick_s_recordings_come_as_one_zip_for_members_only() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let (_, data) = upload_whole(&s, "one.mkv").await;
     upload_whole(&s, "two.mkv").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
@@ -847,7 +847,7 @@ async fn spawn_in_flight_chunk(
 
 #[tokio::test]
 async fn chunk_sender_checks_bounds_completion_and_per_stick_inflight_limit_before_slot() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 10);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "bounds.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -946,7 +946,7 @@ async fn chunk_sender_checks_bounds_completion_and_per_stick_inflight_limit_befo
 
 #[tokio::test]
 async fn complete_upload_refuses_missing_or_mismatched_staged_blocks() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 100);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "check.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -1001,7 +1001,7 @@ async fn complete_upload_refuses_missing_or_mismatched_staged_blocks() {
 
 #[tokio::test]
 async fn complete_upload_finishes_when_the_blob_was_committed_but_the_record_was_not() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let data = bytes_of(CHUNK_BYTES + 100);
     let (_, started) = start(&s.app, "stick-a", "token-of-stick-a", "retry.mkv", &data).await;
     let id = started["id"].as_str().expect("id").to_owned();
@@ -1090,7 +1090,7 @@ impl ck_hub::Blobs for GatedBlobs {
 #[tokio::test]
 async fn a_dropped_request_keeps_its_stick_slot_until_the_write_returns() {
     let gate = Arc::new(std::sync::OnceLock::new());
-    let s = setup_with(true, {
+    let Some(s) = setup_with(true, {
         let gate = Arc::clone(&gate);
         move |inner| {
             let blobs = Arc::new(GatedBlobs {
@@ -1102,7 +1102,9 @@ async fn a_dropped_request_keeps_its_stick_slot_until_the_write_returns() {
             gate.set(Arc::clone(&blobs)).ok();
             blobs
         }
-    });
+    }) else {
+        return;
+    };
     let gate = gate.get().expect("gate").clone();
     let _open_at_end = OpenOnDrop(Arc::clone(&gate));
     let data = bytes_of(CHUNK_BYTES + 10);
