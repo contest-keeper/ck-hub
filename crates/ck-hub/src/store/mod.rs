@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use crate::activity::Activity;
 use crate::commands::{CommandState, StoredCommand, settled};
 use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
-use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
+use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
 use crate::recordings::Recording;
 use crate::sites::SiteScope;
 
@@ -291,6 +291,80 @@ pub struct RefusalHour {
     pub counts: RefusalCounts,
 }
 
+/// The longest judge comment a refused participants read keeps.
+pub const MAX_PARTICIPANTS_REASON: usize = 200;
+
+/// What the Hub learned the last time it asked a judge for a contest's participants (W3 3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ParticipantsOutcome {
+    Known,
+    /// The judge refused, with its short comment.
+    Refused {
+        reason: String,
+    },
+}
+
+impl ParticipantsOutcome {
+    /// A refusal with the judge's comment, made safe to keep and show (see [`Self::safe`]).
+    #[must_use]
+    pub fn refused(comment: &str) -> Self {
+        Self::Refused {
+            reason: safe_reason(comment),
+        }
+    }
+
+    /// The same outcome with a reason safe to keep and show. Both stores keep only this, so a
+    /// refusal built without [`ParticipantsOutcome::refused`] is made safe too.
+    #[must_use]
+    pub fn safe(&self) -> Self {
+        match self {
+            Self::Known => Self::Known,
+            Self::Refused { reason } => Self::refused(reason),
+        }
+    }
+}
+
+/// The reason a judge gave, cut to [`MAX_PARTICIPANTS_REASON`] characters, with control characters
+/// as spaces. A reason that may hold a judge call's address or query, which carries its API key,
+/// is replaced.
+fn safe_reason(comment: &str) -> String {
+    let lower = comment.to_ascii_lowercase();
+    let leaks = lower.contains("://")
+        || lower.contains("apikey=")
+        || lower.contains("apisig=")
+        || (lower.contains('?') && lower.contains('='));
+    if leaks {
+        return "the judge refused".to_owned();
+    }
+    comment
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_PARTICIPANTS_REASON)
+        .collect()
+}
+
+impl ParticipantsRead {
+    /// The read as the stores keep it: see [`ParticipantsOutcome::safe`].
+    #[must_use]
+    pub fn safe(&self) -> Self {
+        Self {
+            outcome: self.outcome.safe(),
+            ..self.clone()
+        }
+    }
+}
+
+/// The last participants read of one contest on one judge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParticipantsRead {
+    pub judge: JudgeKind,
+    pub contest_id: u64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub read_at: OffsetDateTime,
+    pub outcome: ParticipantsOutcome,
+}
+
 /// Lightweight cursor describing a stick's stored event stream without loading all events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventCursor {
@@ -414,6 +488,22 @@ pub trait Store: Send + Sync {
         judge: &str,
         contest_id: u64,
     ) -> Result<Vec<JudgeSubmission>, StoreError>;
+
+    /// Keeps `read` as the last participants read of its judge and contest, replacing the one
+    /// before it. A refusal reason is kept as [`ParticipantsRead::safe`] makes it.
+    fn put_participants_read(
+        &self,
+        organization: &str,
+        read: &ParticipantsRead,
+    ) -> Result<(), StoreError>;
+
+    /// The last participants read of `contest_id` on `judge`, if there was one.
+    fn participants_read(
+        &self,
+        organization: &str,
+        judge: JudgeKind,
+        contest_id: u64,
+    ) -> Result<Option<ParticipantsRead>, StoreError>;
 
     /// What every stick of the organization reported as submitted to Codeforces, in the order
     /// the Hub received it. Events that are not well-formed Codeforces submits are left out.
@@ -881,7 +971,7 @@ pub trait Store: Send + Sync {
 /// One round of a judge a contest follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Round {
-    pub judge: crate::JudgeKind,
+    pub judge: JudgeKind,
     pub round_id: u64,
 }
 
@@ -929,3 +1019,68 @@ pub struct ProfileSummary {
 mod memory;
 
 pub use memory::MemoryStore;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_keeps_no_address_and_at_most_200_characters() {
+        let generic = ParticipantsOutcome::Refused {
+            reason: "the judge refused".to_owned(),
+        };
+        for leaked in [
+            "failed: https://codeforces.com/api/contest.standings?apiKey=k&apiSig=s",
+            "see http://judge.example/x",
+            "FTP://host",
+            "failed contest.standings?contestId=7&time=1",
+            "bad APIKEY=k",
+            "check APISIG=s",
+        ] {
+            assert_eq!(ParticipantsOutcome::refused(leaked), generic, "{leaked}");
+        }
+        let ParticipantsOutcome::Refused { reason } =
+            ParticipantsOutcome::refused(&"é".repeat(300))
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(reason.chars().count(), MAX_PARTICIPANTS_REASON);
+        // A marker past the first 200 characters still replaces the whole reason.
+        let late = format!("{} https://judge.example/?apiKey=k", "é".repeat(250));
+        assert_eq!(ParticipantsOutcome::refused(&late), generic);
+        for kept in ["", "contestId: not found", "Contest «7» is private"] {
+            assert_eq!(
+                ParticipantsOutcome::refused(kept),
+                ParticipantsOutcome::Refused {
+                    reason: kept.to_owned()
+                },
+                "{kept}"
+            );
+        }
+        // The judge's own words about the key name it, but hold no key.
+        assert_eq!(
+            ParticipantsOutcome::refused("apiKey: Incorrect API key"),
+            ParticipantsOutcome::Refused {
+                reason: "apiKey: Incorrect API key".to_owned()
+            }
+        );
+        assert_eq!(
+            ParticipantsOutcome::refused("contest\nnot\u{1b} found"),
+            ParticipantsOutcome::Refused {
+                reason: "contest not  found".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_refusal_built_directly_is_made_safe() {
+        let built = ParticipantsOutcome::Refused {
+            reason: "failed contest.standings?apiKey=k".to_owned(),
+        };
+        assert_eq!(built.safe(), ParticipantsOutcome::refused("x?y=z"));
+        assert_eq!(
+            ParticipantsOutcome::Known.safe(),
+            ParticipantsOutcome::Known
+        );
+    }
+}
