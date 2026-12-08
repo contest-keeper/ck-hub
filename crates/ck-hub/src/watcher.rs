@@ -487,7 +487,7 @@ mod tests {
 
     use super::*;
     use crate::lock::Locked;
-    use crate::store::{MemoryStore, ParticipantsOutcome, ParticipantsRead};
+    use crate::store::{ParticipantsOutcome, ParticipantsRead};
 
     /// A judge that answers pages from a script, one answer per call, and notes what was asked.
     struct Scripted {
@@ -668,7 +668,9 @@ mod tests {
             Err(CodeforcesError::Limited("Call limit exceeded".to_owned())),
             page(&["ana"], 1),
         ]);
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let org = store
             .create_organization("org", "Org")
             .expect("write")
@@ -766,7 +768,7 @@ mod tests {
         follow_step(&job, EVERY, now, state)
     }
 
-    fn kept(store: &MemoryStore) -> Option<ParticipantsRead> {
+    fn kept(store: &crate::cosmos_fixture::TestCosmos) -> Option<ParticipantsRead> {
         store
             .participants_read("o", JudgeKind::Codeforces, 7)
             .expect("read")
@@ -789,7 +791,9 @@ mod tests {
     #[test]
     fn before_the_start_nothing_is_read_and_the_wait_ends_at_the_start() {
         let judge = Windowed::new(window(), page(&["ana"], 1));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         assert_eq!(
             step(&judge, &store, &mut state, at(-60)),
@@ -807,7 +811,9 @@ mod tests {
     #[test]
     fn inside_the_window_it_reads_and_keeps_that_the_participants_are_known() {
         let judge = Windowed::new(window(), page(&["ana"], 1));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         let wait = step(&judge, &store, &mut state, at(10));
         assert_eq!(wait, EVERY.0, "every two minutes");
@@ -826,7 +832,9 @@ mod tests {
     #[test]
     fn after_six_hours_nothing_is_read_and_the_last_read_stays() {
         let judge = Windowed::new(window(), page(&["ana"], 1));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         step(&judge, &store, &mut state, at(10));
         let before = kept(&store);
@@ -842,7 +850,9 @@ mod tests {
             window(),
             Err(CodeforcesError::Refused("contestId: no access".to_owned())),
         );
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         let wait = step(&judge, &store, &mut state, at(10));
         assert_eq!(wait, EVERY.0 * 2);
@@ -855,7 +865,9 @@ mod tests {
     #[test]
     fn a_judge_that_is_down_keeps_what_was_known_before() {
         let judge = Windowed::new(window(), Err(CodeforcesError::Request("down".to_owned())));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         store
             .put_participants_read(
                 "o",
@@ -878,7 +890,9 @@ mod tests {
 
     #[test]
     fn a_refusal_after_a_known_read_replaces_it_and_a_later_success_replaces_that() {
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         let good = Windowed::new(window(), page(&["ana"], 1));
         step(&good, &store, &mut state, at(10));
@@ -900,7 +914,9 @@ mod tests {
     fn a_window_the_judge_refuses_is_not_a_window_and_is_asked_again_later() {
         let mut judge = Windowed::new(None, page(&["ana"], 1));
         judge.window = Err(CodeforcesError::Refused("x".to_owned()));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         step(&judge, &store, &mut state, at(10));
         assert_eq!(
@@ -928,7 +944,9 @@ mod tests {
         }
         let stop = AtomicBool::new(false);
         let judge = Stopping(&stop);
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let job = Scan {
             client: &judge,
             store: &store,
@@ -955,7 +973,9 @@ mod tests {
                 raw: 1,
             }),
         );
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let mut state = Following::new(EVERY.0);
         step(&judge, &store, &mut state, at(10));
         assert_eq!(

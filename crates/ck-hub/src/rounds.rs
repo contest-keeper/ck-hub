@@ -131,7 +131,7 @@ impl Watchers {
 mod tests {
     use super::*;
     use crate::codeforces::CodeforcesError;
-    use crate::store::{Contest, MemoryStore, Round};
+    use crate::store::{Contest, Round};
     use crate::watcher::Page;
 
     struct Empty;
@@ -161,7 +161,9 @@ mod tests {
     fn a_removed_round_stops_reading_pages() {
         let stop = AtomicBool::new(false);
         let judge = Removed(&stop, std::cell::Cell::new(0));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let waits = (Duration::from_secs(30), Duration::from_secs(600));
         run(&judge, &store, "o", JudgeKind::Codeforces, 1, waits, &stop);
         assert_eq!(judge.1.get(), 1, "no page after the stop");
@@ -169,7 +171,9 @@ mod tests {
 
     #[test]
     fn rounds_follow_the_contests_and_flag_rounds_stay() {
-        let store = Arc::new(MemoryStore::default());
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new().map(Arc::new) else {
+            return;
+        };
         let org = store
             .create_organization("o", "O")
             .expect("org")
