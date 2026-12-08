@@ -149,3 +149,49 @@ fn the_newest_stable_debian_image_is_the_one_recommended() {
         ]
     );
 }
+
+/// The stick-details renderers take text a stick chose: markup stays literal text, a missing field or an
+/// empty list still renders, a zero is shown, and the alert tables of one device and of the whole list page apart.
+#[test]
+fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_table_apart() {
+    let script = format!(
+        "const text = (n) => (n.text ?? '') + (n.children || []).map(text).join('|');
+         const el = (tag, className, t) => ({{ tag, className, text: t, children: [], appendChild(c) {{ this.children.push(c); return c; }} }});
+         const bytesText = (n) => n + ' B', btService = (u) => u;
+         const alertPicture = () => 'No picture';
+         const ids = [];
+         const proofTable = (head, rows, id) => {{ ids.push(id); return el('table'); }};
+{}\n{}\n{}\n{}\
+         const evil = '<img src=x onerror=alert(1)>';
+         const net = networkSection({{ last: {{ connectivity: {{ networks: [{{ name: evil, signal_percent: 0 }}, {{}}], local_overrides: [evil] }} }} }});
+         const none = networkSection({{ last: {{ connectivity: {{}} }} }});
+         const alerts = Array.from({{ length: 12 }}, (_, n) => ({{ at: n, what: 'Bluetooth: sent to AA:BB' }}));
+         const device = deviceDetails({{ bluetooth_alerts: alerts }}, {{ address: 'AA:BB', name: evil }});
+         const bare = deviceDetails({{}}, {{}});
+         bluetoothAlertTable(alerts, 'all');
+         console.log(JSON.stringify([text(net), text(none), text(device).includes(evil), text(bare).length > 0, ids]));",
+        function_source("factList"),
+        function_source("networkSection"),
+        function_source("deviceDetails"),
+        function_source("bluetoothAlertTable"),
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let seen: (String, String, bool, bool, Vec<String>) =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert!(seen.0.contains("<img src=x onerror=alert(1)>"), "{seen:?}");
+    assert!(seen.0.contains("0%"), "a zero signal is shown: {seen:?}");
+    assert!(seen.1.contains("offline / no network"), "{seen:?}");
+    assert!(seen.2 && seen.3, "{seen:?}");
+    assert_eq!(seen.4, ["bt:device:AA:BB", "bt:all"]);
+}
