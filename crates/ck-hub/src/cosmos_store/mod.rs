@@ -137,6 +137,25 @@ impl CosmosStore {
         })
     }
 
+    /// A client of the local emulator at `endpoint`, signed in with its key.
+    #[cfg(feature = "cosmos-emulator")]
+    async fn emulator_client(
+        endpoint: &str,
+        key: &str,
+        region: &str,
+    ) -> Result<CosmosClient, StoreError> {
+        let endpoint: AccountEndpoint = endpoint.parse().map_err(failed)?;
+        let account = AccountReference::with_authentication_key(
+            endpoint,
+            azure_core::credentials::Secret::from(key.to_owned()),
+        );
+        let strategy = RoutingStrategy::ProximityTo(region.to_owned().into());
+        CosmosClient::builder()
+            .build(account, strategy)
+            .await
+            .map_err(failed)
+    }
+
     /// Makes the database and container of a local emulator, so a test starts from nothing.
     #[cfg(feature = "cosmos-emulator")]
     pub fn create_emulator_container(
@@ -152,16 +171,7 @@ impl CosmosStore {
             .build()
             .map_err(failed)?;
         runtime.block_on(async {
-            let endpoint: AccountEndpoint = endpoint.parse().map_err(failed)?;
-            let account = AccountReference::with_authentication_key(
-                endpoint,
-                azure_core::credentials::Secret::from(key.to_owned()),
-            );
-            let strategy = RoutingStrategy::ProximityTo(region.to_owned().into());
-            let client = CosmosClient::builder()
-                .build(account, strategy)
-                .await
-                .map_err(failed)?;
+            let client = Self::emulator_client(endpoint, key, region).await?;
             // Both fail with 409 when they exist already, which is fine for a test run.
             let _ = client.create_database(database, None).await;
             let _ = client
@@ -171,6 +181,37 @@ impl CosmosStore {
                     None,
                 )
                 .await;
+            Ok(())
+        })
+    }
+
+    /// Removes a container made by [`Self::create_emulator_container`], so a test run leaves
+    /// nothing behind on the local emulator.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the emulator cannot be reached or refuses.
+    #[cfg(feature = "cosmos-emulator")]
+    pub fn delete_emulator_container(
+        endpoint: &str,
+        key: &str,
+        region: &str,
+        database: &str,
+        container: &str,
+    ) -> Result<(), StoreError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(failed)?;
+        runtime.block_on(async {
+            Self::emulator_client(endpoint, key, region)
+                .await?
+                .database_client(database)
+                .container_client(container, None)
+                .await
+                .map_err(failed)?
+                .delete(None)
+                .await
+                .map_err(failed)?;
             Ok(())
         })
     }
