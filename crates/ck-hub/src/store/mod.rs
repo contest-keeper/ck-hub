@@ -1029,6 +1029,8 @@ mod tests {
         };
         for leaked in [
             "failed: https://codeforces.com/api/contest.standings?apiKey=k&apiSig=s",
+            "see http://judge.example/x",
+            "FTP://host",
             "failed contest.standings?contestId=7&time=1",
             "bad APIKEY=k",
             "check APISIG=s",
@@ -1041,6 +1043,18 @@ mod tests {
             panic!("a refusal");
         };
         assert_eq!(reason.chars().count(), MAX_PARTICIPANTS_REASON);
+        // A marker past the first 200 characters still replaces the whole reason.
+        let late = format!("{} https://judge.example/?apiKey=k", "é".repeat(250));
+        assert_eq!(ParticipantsOutcome::refused(&late), generic);
+        for kept in ["", "contestId: not found", "Contest «7» is private"] {
+            assert_eq!(
+                ParticipantsOutcome::refused(kept),
+                ParticipantsOutcome::Refused {
+                    reason: kept.to_owned()
+                },
+                "{kept}"
+            );
+        }
         // The judge's own words about the key name it, but hold no key.
         assert_eq!(
             ParticipantsOutcome::refused("apiKey: Incorrect API key"),
