@@ -243,7 +243,8 @@ pub use emulator::TestCosmos;
 #[cfg(not(feature = "cosmos-emulator"))]
 macro_rules! delegate {
     ($(fn $name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
-        $(fn $name(&self $(, $arg: $ty)*) -> $ret {
+        $(#[allow(unused_variables)]
+        fn $name(&self $(, $arg: $ty)*) -> $ret {
             match *self {}
         })*
     };
