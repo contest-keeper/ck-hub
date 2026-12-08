@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, RoleChange, SiteScope, Store,
-    TokenPurpose,
+    Hub, MemoryStore, NewUser, PasswordCost, RefusalCounts, RefusalHour, Registry, Removal, Role,
+    RoleChange, SiteScope, Store, TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -2015,6 +2015,59 @@ fn hardware_contract(store: &dyn Store) {
     assert_eq!(store.hardware(&two).expect("read")[0].write_count, 1);
 }
 
+fn refusals_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let stick = StickId::parse(&format!("{id}-a")).expect("id");
+    let hour = |n: i64| time(n * 3600);
+    let counts = |bad_signature: u64, queued: u64| RefusalCounts {
+        bad_signature,
+        queued,
+        ..RefusalCounts::default()
+    };
+    store
+        .add_refusals(&one, &stick, hour(2), counts(1, 0))
+        .expect("write");
+    store
+        .add_refusals(&one, &stick, hour(2), counts(2, 1))
+        .expect("added to the same hour");
+    store
+        .add_refusals(&one, &stick, hour(1), counts(0, 4))
+        .expect("write");
+    store
+        .add_refusals(&two, &stick, hour(2), counts(9, 9))
+        .expect("another organization");
+
+    let found = store.refusals(&one, &stick, hour(1)).expect("read");
+    assert_eq!(
+        found,
+        vec![
+            RefusalHour {
+                hour: hour(1),
+                counts: counts(0, 4)
+            },
+            RefusalHour {
+                hour: hour(2),
+                counts: counts(3, 1)
+            },
+        ]
+    );
+    let later = store.refusals(&one, &stick, hour(2)).expect("read");
+    assert_eq!(later.len(), 1);
+
+    store.delete_refusals_before(&one, hour(2)).expect("delete");
+    let kept = store.refusals(&one, &stick, hour(0)).expect("read");
+    assert_eq!(
+        kept.iter().map(|row| row.hour).collect::<Vec<_>>(),
+        [hour(2)]
+    );
+    assert_eq!(
+        store.refusals(&two, &stick, hour(0)).expect("read").len(),
+        1,
+        "another organization keeps its counts"
+    );
+}
+
 fn expected_config_contract(store: &dyn Store) {
     let id = unique();
     let make = |tag: &str| {
@@ -2506,6 +2559,7 @@ fn the_memory_store_keeps_its_contract() {
     archive_contract(&MemoryStore::default(), true);
     hardware_contract(&MemoryStore::default());
     expected_config_contract(&MemoryStore::default());
+    refusals_contract(&MemoryStore::default());
 }
 
 /// The local Cosmos DB emulator, or `None` (with a reason on stderr) to skip. With
@@ -2560,6 +2614,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     recoverable_enrolment_contract(&store);
     hardware_contract(&store);
     expected_config_contract(&store);
+    refusals_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.
     archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));

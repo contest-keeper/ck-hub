@@ -17,6 +17,7 @@ mod page_export;
 mod profiles;
 mod queue;
 mod recordings;
+mod refusals;
 mod signing;
 mod signup;
 mod startup;

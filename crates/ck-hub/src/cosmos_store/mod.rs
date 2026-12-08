@@ -10,6 +10,7 @@ mod docs;
 mod identity;
 mod org_data;
 mod recordings;
+mod refusals;
 mod sites;
 mod sticks;
 
@@ -36,8 +37,9 @@ use crate::recordings::Recording;
 use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
-    Organization, Profile, ProfileSummary, Removal, Role, RoleChange, SeenHeartbeat, Stick,
-    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    Organization, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal, Role, RoleChange,
+    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
+    Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -895,6 +897,33 @@ impl Store for CosmosStore {
         now: OffsetDateTime,
     ) -> Result<bool, StoreError> {
         self.x_delete_stick(organization, id, now)
+    }
+
+    fn add_refusals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        hour: OffsetDateTime,
+        counts: RefusalCounts,
+    ) -> Result<(), StoreError> {
+        self.x_add_refusals(organization, stick, hour, counts)
+    }
+
+    fn refusals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        since: OffsetDateTime,
+    ) -> Result<Vec<RefusalHour>, StoreError> {
+        self.x_refusals(organization, stick, since)
+    }
+
+    fn delete_refusals_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.x_delete_refusals_before(organization, before)
     }
 
     fn stick(&self, id: &StickId) -> Result<Option<(String, Stick)>, StoreError> {

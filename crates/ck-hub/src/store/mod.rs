@@ -224,6 +224,73 @@ pub struct BootSpan {
     pub last_seen: OffsetDateTime,
 }
 
+/// Why the Hub refused a body a known stick sent, counted per stick and hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    /// The signature did not match, or the stick's credential was not valid for it.
+    BadSignature,
+    /// A sequence the Hub already had. The stick counts it as sent, so nothing is lost.
+    Replay,
+    /// A body that cannot be read or kept.
+    Malformed,
+    /// A body that waited in the ingress queue and was refused. The proxy answered 202 for it, so
+    /// the stick no longer has it to send again.
+    Queued,
+}
+
+/// How many bodies of one stick were refused, per reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusalCounts {
+    pub bad_signature: u64,
+    pub replay: u64,
+    pub malformed: u64,
+    pub queued: u64,
+}
+
+impl RefusalCounts {
+    pub fn add(&mut self, reason: RefusalReason, count: u64) {
+        let slot = match reason {
+            RefusalReason::BadSignature => &mut self.bad_signature,
+            RefusalReason::Replay => &mut self.replay,
+            RefusalReason::Malformed => &mut self.malformed,
+            RefusalReason::Queued => &mut self.queued,
+        };
+        *slot = slot.saturating_add(count);
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.add(RefusalReason::BadSignature, other.bad_signature);
+        self.add(RefusalReason::Replay, other.replay);
+        self.add(RefusalReason::Malformed, other.malformed);
+        self.add(RefusalReason::Queued, other.queued);
+    }
+
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.lost().saturating_add(self.replay)
+    }
+
+    /// The refusals whose body the Hub may never get: every reason but a replay.
+    #[must_use]
+    pub fn lost(&self) -> u64 {
+        self.bad_signature
+            .saturating_add(self.malformed)
+            .saturating_add(self.queued)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+}
+
+/// The refusals of one stick in the hour that starts at `hour`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusalHour {
+    pub hour: OffsetDateTime,
+    pub counts: RefusalCounts,
+}
+
 /// Lightweight cursor describing a stick's stored event stream without loading all events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventCursor {
@@ -571,6 +638,30 @@ pub trait Store: Send + Sync {
         id: &StickId,
         now: OffsetDateTime,
     ) -> Result<bool, StoreError>;
+
+    /// Adds `counts` to the refusals of `stick` in the hour that starts at `hour`.
+    fn add_refusals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        hour: OffsetDateTime,
+        counts: RefusalCounts,
+    ) -> Result<(), StoreError>;
+
+    /// The refusals of `stick` in the hours that start at or after `since`, oldest first.
+    fn refusals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        since: OffsetDateTime,
+    ) -> Result<Vec<RefusalHour>, StoreError>;
+
+    /// Forgets the refusal hours that start before `before`.
+    fn delete_refusals_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError>;
 
     /// The stick with this id and the organization it belongs to.
     fn stick(&self, id: &StickId) -> Result<Option<(String, Stick)>, StoreError>;

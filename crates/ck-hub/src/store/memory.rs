@@ -5,9 +5,9 @@ use super::{
     EnrolledStick, Event, EventCursor, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation,
     JudgeSubmission, Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser,
     OffsetDateTime, Ordering, Organization, Profile, ProfileSummary, Recording, Redemption,
-    Removal, Role, RoleChange, SeenHeartbeat, SiteScope, Stick, StickHardware, StickId, Store,
-    StoreError, StoredCommand, StoredEvent, SubmitEvent, Token, TokenPurpose, User, Wallpaper,
-    settled, submit_event,
+    RefusalCounts, RefusalHour, Removal, Role, RoleChange, SeenHeartbeat, SiteScope, Stick,
+    StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent, Token,
+    TokenPurpose, User, Wallpaper, settled, submit_event,
 };
 use crate::lock::Locked;
 
@@ -55,6 +55,8 @@ pub struct MemoryStore {
     /// Per code hash: the organization, what it was minted for and whether it is used.
     enrolment_codes: Mutex<HashMap<String, KeptCode>>,
     recordings: Mutex<Vec<(String, Recording)>>,
+    /// Per (organization, stick, start of the hour): the bodies refused.
+    refusals: Mutex<HashMap<(String, StickId, OffsetDateTime), RefusalCounts>>,
 }
 
 struct KeptCode {
@@ -1113,7 +1115,56 @@ impl Store for MemoryStore {
         self.recordings
             .locked()
             .retain(|(org, recording)| !(org == organization && recording.stick_id == id.as_str()));
+        self.refusals
+            .locked()
+            .retain(|(org, stick, _), _| !(org == organization && stick == id));
         Ok(true)
+    }
+
+    fn add_refusals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        hour: OffsetDateTime,
+        counts: RefusalCounts,
+    ) -> Result<(), StoreError> {
+        self.refusals
+            .locked()
+            .entry((organization.to_owned(), stick.clone(), hour))
+            .or_default()
+            .merge(&counts);
+        Ok(())
+    }
+
+    fn refusals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        since: OffsetDateTime,
+    ) -> Result<Vec<RefusalHour>, StoreError> {
+        let mut found: Vec<RefusalHour> = self
+            .refusals
+            .locked()
+            .iter()
+            .filter(|((org, id, hour), _)| org == organization && id == stick && *hour >= since)
+            .map(|((_, _, hour), counts)| RefusalHour {
+                hour: *hour,
+                counts: *counts,
+            })
+            .collect();
+        found.sort_by_key(|row| row.hour);
+        Ok(found)
+    }
+
+    fn delete_refusals_before(
+        &self,
+        organization: &str,
+        before: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.refusals
+            .locked()
+            .retain(|(org, _, hour), _| !(org == organization && *hour < before));
+        Ok(())
     }
 
     fn stick(&self, id: &StickId) -> Result<Option<(String, Stick)>, StoreError> {

@@ -1226,6 +1226,12 @@ function facts(stick) {
     add("Written", disk.write_count === 1 ? "once" : disk.write_count + " times (rewritten)");
   }
   add("Web activity", stick.network_requests + " requests, " + stick.blocked_requests + " blocked");
+  const refused = stick.refused_last_hour;
+  if (refused) {
+    const parts = [[refused.bad_signature, "bad signature"], [refused.malformed, "unreadable"], [refused.queued, "refused from the queue"], [refused.replay, "already received"]]
+      .filter(([count]) => count > 0).map(([count, what]) => count + " " + what);
+    if (parts.length) add("Reports refused (last hour)", parts.join(", "));
+  }
   add("Submissions", String(stick.submissions));
   const sub = stick.last_submission;
   if (sub) {
