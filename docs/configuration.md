@@ -10,8 +10,7 @@ Every flag also has an environment variable where noted. See also [accounts](acc
   region the Hub runs in, like `West Europe`); `--cosmos-database` (`CK_COSMOS_DATABASE`, default
   `ckhub`) and `--cosmos-container` (`CK_COSMOS_CONTAINER`, default `hub`) name where the data is. The
   Hub signs in with the managed identity whose client id is in `AZURE_CLIENT_ID`, or, when that is not
-  set, with the developer tools (`az login`). Without a Cosmos address everything is kept in memory and
-  lost when the Hub stops, and it says so in its log. Every `ck-hub` command that needs the data
+  set, with the developer tools (`az login`). Without a Cosmos address the Hub does not start. Every `ck-hub` command that needs the data
   (`create-user`, `create-org`, `add-member`, `make-staff`, `revoke-staff`, `import-registry`) takes the
   same Cosmos settings. A build with the `cosmos-emulator` feature (local tests only, never a release)
   also reads `CK_COSMOS_KEY`, the account key of the local emulator. See [non-relational-store.md](non-relational-store.md)
