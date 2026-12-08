@@ -645,7 +645,8 @@ impl Hub {
             )));
         }
         // A queued heartbeat is old news: what it says was made may have arrived since.
-        if let Some(head) = head
+        // A head past what the Hub keeps of a boot is no hole it could ever fill.
+        if let Some(head) = head.filter(|head| *head <= MAX_EVENTS_PER_BOOT)
             && all_sent
             && queued_at.is_none()
         {
