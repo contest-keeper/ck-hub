@@ -1808,12 +1808,16 @@ async fn a_capability_action_reaches_only_a_stick_that_lists_it() {
     let test = json!({ "action": { "type": "self_test" } });
     let (status, answer) = send(&s.app, &admin, "stick-a", &test).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    // Another capability does not stand in for this one.
+    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["pause", "resend"], None)).await;
+    let (status, answer) = send(&s.app, &admin, "stick-a", &test).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
 
     // Sent while the stick listed it, then the stick went back to an agent without it.
-    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["self_test"], None)).await;
+    post_heartbeat(&s.app, TOKEN_A, &reporting(2, &["self_test"], None)).await;
     let (status, answer) = send(&s.app, &admin, "stick-a", &test).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
-    let (status, reply) = post_heartbeat(&s.app, TOKEN_A, &reporting(2, &[], None)).await;
+    let (status, reply) = post_heartbeat(&s.app, TOKEN_A, &reporting(3, &[], None)).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(
         reply["commands"].as_array().map_or(0, Vec::len),
@@ -1821,9 +1825,9 @@ async fn a_capability_action_reaches_only_a_stick_that_lists_it() {
         "{reply}"
     );
 
-    post_heartbeat(&s.app, TOKEN_A, &reporting(3, &["self_test"], None)).await;
+    post_heartbeat(&s.app, TOKEN_A, &reporting(4, &["self_test"], None)).await;
     send(&s.app, &admin, "stick-a", &test).await;
-    let (_, reply) = post_heartbeat(&s.app, TOKEN_A, &reporting(4, &["self_test"], None)).await;
+    let (_, reply) = post_heartbeat(&s.app, TOKEN_A, &reporting(5, &["self_test"], None)).await;
     let commands: Vec<SignedCommand> =
         serde_json::from_value(reply["commands"].clone()).expect("commands");
     assert!(matches!(commands.as_slice(), [one] if one.command.action == Action::SelfTest));
