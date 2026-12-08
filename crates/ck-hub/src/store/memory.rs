@@ -3,11 +3,11 @@
 use super::{
     Activity, AtomicU64, BootSpan, CLAIM_RECOVERY, CommandAck, CommandState, Contest,
     EnrolledStick, Event, EventCursor, FirstAndLast, Hardware, HashMap, Heartbeat, Invitation,
-    JudgeSubmission, Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser,
-    OffsetDateTime, Ordering, Organization, Profile, ProfileSummary, Recording, Redemption,
-    RefusalCounts, RefusalHour, Removal, Role, RoleChange, SeenHeartbeat, SiteScope, Stick,
-    StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent, Token,
-    TokenPurpose, User, Wallpaper, settled, submit_event,
+    JudgeKind, JudgeSubmission, Member, Membership, Mutex, NewEnrolmentCode, NewProfile, NewUser,
+    OffsetDateTime, Ordering, Organization, ParticipantsRead, Profile, ProfileSummary, Recording,
+    Redemption, RefusalCounts, RefusalHour, Removal, Role, RoleChange, SeenHeartbeat, SiteScope,
+    Stick, StickHardware, StickId, Store, StoreError, StoredCommand, StoredEvent, SubmitEvent,
+    Token, TokenPurpose, User, Wallpaper, settled, submit_event,
 };
 use crate::lock::Locked;
 
@@ -57,6 +57,7 @@ pub struct MemoryStore {
     recordings: Mutex<Vec<(String, Recording)>>,
     /// Per (organization, stick, start of the hour): the bodies refused.
     refusals: Mutex<HashMap<(String, StickId, OffsetDateTime), RefusalCounts>>,
+    participants_reads: Mutex<HashMap<(String, JudgeKind, u64), ParticipantsRead>>,
 }
 
 struct KeptCode {
@@ -463,6 +464,31 @@ impl Store for MemoryStore {
             .collect();
         found.sort_by_key(|s| s.submitted_at);
         Ok(found)
+    }
+
+    fn put_participants_read(
+        &self,
+        organization: &str,
+        read: &ParticipantsRead,
+    ) -> Result<(), StoreError> {
+        self.participants_reads.locked().insert(
+            (organization.to_owned(), read.judge, read.contest_id),
+            read.clone(),
+        );
+        Ok(())
+    }
+
+    fn participants_read(
+        &self,
+        organization: &str,
+        judge: JudgeKind,
+        contest_id: u64,
+    ) -> Result<Option<ParticipantsRead>, StoreError> {
+        Ok(self
+            .participants_reads
+            .locked()
+            .get(&(organization.to_owned(), judge, contest_id))
+            .cloned())
     }
 
     fn submission_events(&self, organization: &str) -> Result<Vec<SubmitEvent>, StoreError> {

@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use crate::activity::Activity;
 use crate::commands::{CommandState, StoredCommand, settled};
 use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
-use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
+use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent, submit_event};
 use crate::recordings::Recording;
 use crate::sites::SiteScope;
 
@@ -289,6 +289,42 @@ impl RefusalCounts {
 pub struct RefusalHour {
     pub hour: OffsetDateTime,
     pub counts: RefusalCounts,
+/// The longest judge comment a refused participants read keeps.
+pub const MAX_PARTICIPANTS_REASON: usize = 200;
+
+/// What the Hub learned the last time it asked a judge for a contest's participants (W3 3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ParticipantsOutcome {
+    Known,
+    /// The judge refused, with its short comment.
+    Refused {
+        reason: String,
+    },
+}
+
+impl ParticipantsOutcome {
+    /// A refusal with the judge's comment, cut to [`MAX_PARTICIPANTS_REASON`] characters. A comment
+    /// that holds an address is replaced: the address of a judge call carries its API key.
+    #[must_use]
+    pub fn refused(comment: &str) -> Self {
+        let reason = if comment.contains("://") {
+            "the judge refused".to_owned()
+        } else {
+            comment.chars().take(MAX_PARTICIPANTS_REASON).collect()
+        };
+        Self::Refused { reason }
+    }
+}
+
+/// The last participants read of one contest on one judge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParticipantsRead {
+    pub judge: JudgeKind,
+    pub contest_id: u64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub read_at: OffsetDateTime,
+    pub outcome: ParticipantsOutcome,
 }
 
 /// Lightweight cursor describing a stick's stored event stream without loading all events.
@@ -414,6 +450,22 @@ pub trait Store: Send + Sync {
         judge: &str,
         contest_id: u64,
     ) -> Result<Vec<JudgeSubmission>, StoreError>;
+
+    /// Keeps `read` as the last participants read of its judge and contest, replacing the one
+    /// before it.
+    fn put_participants_read(
+        &self,
+        organization: &str,
+        read: &ParticipantsRead,
+    ) -> Result<(), StoreError>;
+
+    /// The last participants read of `contest_id` on `judge`, if there was one.
+    fn participants_read(
+        &self,
+        organization: &str,
+        judge: JudgeKind,
+        contest_id: u64,
+    ) -> Result<Option<ParticipantsRead>, StoreError>;
 
     /// What every stick of the organization reported as submitted to Codeforces, in the order
     /// the Hub received it. Events that are not well-formed Codeforces submits are left out.
@@ -881,7 +933,7 @@ pub trait Store: Send + Sync {
 /// One round of a judge a contest follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Round {
-    pub judge: crate::JudgeKind,
+    pub judge: JudgeKind,
     pub round_id: u64,
 }
 
@@ -929,3 +981,27 @@ pub struct ProfileSummary {
 mod memory;
 
 pub use memory::MemoryStore;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_keeps_no_address_and_at_most_200_characters() {
+        let leaked = ParticipantsOutcome::refused(
+            "failed: https://codeforces.com/api/contest.standings?apiKey=k&apiSig=s",
+        );
+        assert_eq!(
+            leaked,
+            ParticipantsOutcome::Refused {
+                reason: "the judge refused".to_owned()
+            }
+        );
+        let ParticipantsOutcome::Refused { reason } =
+            ParticipantsOutcome::refused(&"é".repeat(300))
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(reason.chars().count(), MAX_PARTICIPANTS_REASON);
+    }
+}

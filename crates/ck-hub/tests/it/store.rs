@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, MemoryStore, NewUser, PasswordCost, RefusalCounts, RefusalHour, Registry, Removal, Role,
-    RoleChange, SiteScope, Store, TokenPurpose,
+    Hub, JudgeKind, MemoryStore, NewUser, ParticipantsOutcome, ParticipantsRead, PasswordCost,
+    RefusalCounts, RefusalHour, Registry, Removal, Role, RoleChange, SiteScope, Store,
+    TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -2065,6 +2066,61 @@ fn refusals_contract(store: &dyn Store) {
         store.refusals(&two, &stick, hour(0)).expect("read").len(),
         1,
         "another organization keeps its counts"
+fn participants_read_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read"),
+        None
+    );
+    let refused = ParticipantsRead {
+        judge: JudgeKind::Codeforces,
+        contest_id: 7,
+        read_at: time(1),
+        outcome: ParticipantsOutcome::refused("contestId: You have no access to this contest"),
+    };
+    store.put_participants_read(&one, &refused).expect("write");
+    let known = ParticipantsRead {
+        read_at: time(2),
+        outcome: ParticipantsOutcome::Known,
+        ..refused.clone()
+    };
+    // The same contest on the other judge, and in another organization, are kept apart.
+    let other_judge = ParticipantsRead {
+        judge: JudgeKind::Vjudge,
+        ..refused.clone()
+    };
+    store
+        .put_participants_read(&one, &other_judge)
+        .expect("write");
+    store.put_participants_read(&two, &known).expect("write");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read"),
+        Some(refused)
+    );
+
+    store.put_participants_read(&one, &known).expect("replaced");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read"),
+        Some(known)
+    );
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Vjudge, 7)
+            .expect("read"),
+        Some(other_judge)
+    );
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 8)
+            .expect("read"),
+        None
     );
 }
 
@@ -2560,6 +2616,7 @@ fn the_memory_store_keeps_its_contract() {
     hardware_contract(&MemoryStore::default());
     expected_config_contract(&MemoryStore::default());
     refusals_contract(&MemoryStore::default());
+    participants_read_contract(&MemoryStore::default());
 }
 
 /// The local Cosmos DB emulator, or `None` (with a reason on stderr) to skip. With
@@ -2615,6 +2672,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     hardware_contract(&store);
     expected_config_contract(&store);
     refusals_contract(&store);
+    participants_read_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.
     archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));

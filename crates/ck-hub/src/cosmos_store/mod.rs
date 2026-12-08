@@ -9,6 +9,7 @@ mod commands;
 mod docs;
 mod identity;
 mod org_data;
+mod participants;
 mod recordings;
 mod refusals;
 mod sites;
@@ -31,13 +32,14 @@ use time::OffsetDateTime;
 use crate::activity::Activity;
 use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
-use crate::judge::{JudgeSubmission, SubmitEvent};
+use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::lock::Locked;
 use crate::recordings::Recording;
 use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
-    Organization, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal, Role, RoleChange,
+    Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal,
+    Role, RoleChange,
     SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
     Wallpaper,
 };
@@ -630,6 +632,23 @@ impl Store for CosmosStore {
         contest_id: u64,
     ) -> Result<Vec<JudgeSubmission>, StoreError> {
         self.x_judge_submissions(organization, judge, contest_id)
+    }
+
+    fn put_participants_read(
+        &self,
+        organization: &str,
+        read: &ParticipantsRead,
+    ) -> Result<(), StoreError> {
+        self.x_put_participants_read(organization, read)
+    }
+
+    fn participants_read(
+        &self,
+        organization: &str,
+        judge: JudgeKind,
+        contest_id: u64,
+    ) -> Result<Option<ParticipantsRead>, StoreError> {
+        self.x_participants_read(organization, judge, contest_id)
     }
 
     fn submission_events(&self, organization: &str) -> Result<Vec<SubmitEvent>, StoreError> {
