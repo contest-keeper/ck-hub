@@ -2348,6 +2348,14 @@ fn holes_contract(store: &dyn Store) {
             .add_hole(&one, &hole(&long_boot, 2, 2))
             .expect("write")
     );
+    // A boot that extends another sorts after it, whatever the ids do.
+    for (boot, from) in [("boot-1-x", 1), ("boot-1", 20)] {
+        assert!(
+            store
+                .add_hole(&one, &hole(boot, from, from))
+                .expect("write")
+        );
+    }
     assert!(store.add_hole(&two, &first).expect("another organization"));
 
     let asked = Hole {
@@ -2369,11 +2377,20 @@ fn holes_contract(store: &dyn Store) {
 
     assert_eq!(
         store.holes(&one, &stick, false).expect("read"),
-        [hole(&long_boot, 2, 2), lost]
+        [
+            hole(&long_boot, 2, 2),
+            lost,
+            hole("boot-1", 20, 20),
+            hole("boot-1-x", 1, 1)
+        ]
     );
     assert_eq!(
         store.holes(&one, &stick, true).expect("read"),
-        [hole(&long_boot, 2, 2)],
+        [
+            hole(&long_boot, 2, 2),
+            hole("boot-1", 20, 20),
+            hole("boot-1-x", 1, 1)
+        ],
         "only the open ones"
     );
     assert_eq!(store.holes(&two, &stick, true).expect("read"), [first]);

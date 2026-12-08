@@ -1,5 +1,6 @@
 //! Holes in the event chains of sticks (W1 1.4), in the partition of the stick's organization.
-//! Id `hole:<stick>:<boot>:<found_from as 20 digits>`. The stick is kept as `stick`, so deleting
+//! Id `hole:<stick>:<boot>:<found_from as 20 digits>`, with the boot hashed when the id would be too
+//! long for Cosmos (`hashed_id`). The stick is kept as `stick`, so deleting
 //! the stick removes them with its other documents.
 
 use ck_protocol::StickId;
@@ -97,19 +98,22 @@ impl CosmosStore {
         } else {
             ""
         };
-        self.query_docs::<HoleDoc>(
-            organization,
-            &format!(
-                "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'hole' AND c.stick = @stick{open} \
-                 ORDER BY c.id"
-            ),
-            &[
-                ("@pk", organization.into()),
-                ("@stick", stick.as_str().into()),
-            ],
-        )?
-        .into_iter()
-        .map(hole)
-        .collect()
+        let mut holes = self
+            .query_docs::<HoleDoc>(
+                organization,
+                &format!(
+                    "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'hole' AND c.stick = @stick{open}"
+                ),
+                &[
+                    ("@pk", organization.into()),
+                    ("@stick", stick.as_str().into()),
+                ],
+            )?
+            .into_iter()
+            .map(hole)
+            .collect::<Result<Vec<_>, _>>()?;
+        // Sorted here: the id order is not the boot order once a boot is escaped or hashed.
+        holes.sort_by(|a, b| (&a.boot_id, a.found_from).cmp(&(&b.boot_id, b.found_from)));
+        Ok(holes)
     }
 }
