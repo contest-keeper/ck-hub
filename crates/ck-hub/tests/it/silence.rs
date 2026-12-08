@@ -3,9 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::bodies::heartbeat_body;
 use crate::cosmos_fixture::TestCosmos;
 use ck_hub::{Hub, OfflineView, Registry, Store};
-use ck_protocol::{Heartbeat, RecorderState, RecorderStatus, RecordingMode, StickId, Token};
+use ck_protocol::Token;
 use tempfile::TempDir;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -66,37 +67,8 @@ fn hub_on(dir: &TempDir, store: &Arc<TestCosmos>, now: &Arc<Mutex<OffsetDateTime
     Hub::new(registry(dir), store.clone(), None, clock)
 }
 
-fn stick() -> StickId {
-    StickId::parse("stick-a").expect("id")
-}
-
 fn heartbeat(seq: u64) -> Vec<u8> {
-    serde_json::to_vec(&Heartbeat {
-        stick_id: stick(),
-        boot_id: "boot-1".to_owned(),
-        seq,
-        sent_at: START.parse().expect("time"),
-        uptime_s: 60,
-        hostname: "pc".to_owned(),
-        image_version: "1".to_owned(),
-        config_sha256: "0".repeat(64),
-        team: "A".to_owned(),
-        site: "Lab".to_owned(),
-        recording: RecorderStatus {
-            mode: RecordingMode::Off,
-            state: RecorderState::Off,
-        },
-        screen_unlock: false,
-        screenshot: false,
-        recording_control: false,
-        allowed_sites_sha256: None,
-        firewall: None,
-        identity_required: None,
-        event_head: None,
-        config_trust: None,
-        connectivity: None,
-    })
-    .expect("json")
+    heartbeat_body(seq, START)
 }
 
 impl Setup {

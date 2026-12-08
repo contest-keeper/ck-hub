@@ -2,6 +2,7 @@ mod accounts;
 mod acs_mail;
 mod api;
 mod auth_sweep;
+mod bodies;
 mod codeforces_watcher;
 mod commands;
 mod cosmos_fixture;
