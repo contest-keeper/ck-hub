@@ -255,7 +255,8 @@ struct EventDoc {
 }
 
 /// `text` as a part of a document id. Cosmos refuses `/`, `\`, `?` and `#` in an id, and the Hub
-/// takes them in an e-mail address or a boot id, so those (and control characters) become `%XX`.
+/// takes them in an e-mail address or a boot id, so those (and a tab or line break, which it refuses
+/// too) become `%XX`.
 /// A `%` that two hexadecimal digits follow is written `%25`, so that two texts never share an id;
 /// any other text, which is every ordinary address and boot id, is its own id part, as before.
 fn id_part(text: &str) -> std::borrow::Cow<'_, str> {
@@ -264,8 +265,7 @@ fn id_part(text: &str) -> std::borrow::Cow<'_, str> {
     let mut out: Option<String> = None;
     for (at, c) in text.char_indices() {
         let escaped = match c {
-            '/' | '\\' | '?' | '#' => true,
-            c if c.is_control() => true,
+            '/' | '\\' | '?' | '#' | '\t' | '\n' | '\r' => true,
             '%' => {
                 let mut rest = text[at + 1..].chars();
                 hex(rest.next()) && hex(rest.next())

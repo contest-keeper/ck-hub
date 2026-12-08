@@ -462,6 +462,7 @@ fn hostile_ids_contract(store: &dyn Store) {
         format!("{id}-a\\b@example.org"),
         format!("{id}-a?b@example.org"),
         format!("{id}-a#b@example.org"),
+        format!("{id}-a\u{7}b@example.org"),
         format!("{id}-<img/src=x/onerror=alert(1)>&\"'@example.org"),
         format!("{id}-a%2Fb@example.org"),
         format!("{id}-a%b@example.org"),

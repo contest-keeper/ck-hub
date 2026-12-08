@@ -141,7 +141,7 @@ fn legacy_email_id(email: &str) -> Option<String> {
     let raw = format!("email:{}", lower(email));
     let storable = !raw
         .chars()
-        .any(|c| matches!(c, '/' | '\\' | '?' | '#') || c.is_control());
+        .any(|c| matches!(c, '/' | '\\' | '?' | '#' | '\t' | '\n' | '\r'));
     (storable && raw != email_id(email)).then_some(raw)
 }
 
@@ -230,8 +230,8 @@ impl CosmosStore {
             user_id,
         };
         // An address claimed under its legacy id is taken, though the escaped id is free.
-        if legacy_email_id(&user.email)
-            .is_some_and(|legacy| matches!(self.read::<EmailDoc>(GLOBAL, &legacy), Ok(Some(_))))
+        if let Some(legacy) = legacy_email_id(&user.email)
+            && self.read::<EmailDoc>(GLOBAL, &legacy)?.is_some()
         {
             return Ok(None);
         }
@@ -890,7 +890,9 @@ mod tests {
             email_id("a/b\\c?d#e@x.org"),
             "email:a%2Fb%5Cc%3Fd%23e@x.org"
         );
-        assert_eq!(email_id("a\u{7}b@x.org"), "email:a%07b@x.org");
+        assert_eq!(email_id("a\tb@x.org"), "email:a%09b@x.org");
+        // Other control characters are fine for Cosmos and keep the id they had.
+        assert_eq!(email_id("a\u{7}b@x.org"), "email:a\u{7}b@x.org");
         // `/` written as an escape in the address is not the same address as `/`.
         assert_ne!(email_id("a%2Fb@x.org"), email_id("a/b@x.org"));
         assert_eq!(email_id("a%2Fb@x.org"), "email:a%252fb@x.org");
