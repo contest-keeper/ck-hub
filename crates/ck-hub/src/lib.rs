@@ -1,6 +1,8 @@
 //! Keeper Hub: the server the sticks report to. It receives their signed heartbeats and events and
 //! shows organizers the state of every stick.
 
+#[cfg(test)]
+extern crate self as ck_hub;
 mod account_watch;
 mod accounts;
 mod acs_mail;
@@ -10,6 +12,11 @@ mod codeforces;
 mod commands;
 mod contest;
 mod contests;
+/// The Cosmos DB test store of the integration tests, for the unit tests that need a store too.
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
+#[path = "../tests/it/cosmos_fixture.rs"]
+mod cosmos_fixture;
 mod cosmos_store;
 mod credentials;
 mod csrf;

@@ -242,7 +242,6 @@ impl Hub {
 mod tests {
     use super::*;
     use crate::commands::Features;
-    use crate::lock::Locked;
 
     #[test]
     fn only_the_actions_that_end_something_need_confirming() {
@@ -260,7 +259,9 @@ mod tests {
         use crate::store::Store;
         use ck_protocol::{Heartbeat, RecorderState, RecorderStatus, RecordingMode};
 
-        let store = std::sync::Arc::new(crate::MemoryStore::default());
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new().map(std::sync::Arc::new) else {
+            return;
+        };
         let org = store
             .ensure_organization("default", "Default")
             .expect("write")
@@ -326,7 +327,7 @@ mod tests {
         let lock = [Action::LockScreen];
 
         // Nothing queued yet: the failure is the answer, as before.
-        *store.command_room.locked() = Some(0);
+        *store.hooks.command_room.lock().expect("room") = Some(0);
         assert!(matches!(
             hub.run_batch(&org, &sender, &targets, &lock, None, None),
             Err(CommandError::Store(_))
@@ -336,7 +337,7 @@ mod tests {
             Err(CommandError::Store(_))
         ));
 
-        *store.command_room.locked() = Some(1);
+        *store.hooks.command_room.lock().expect("room") = Some(1);
         let batch = hub
             .run_batch(&org, &sender, &targets, &lock, None, None)
             .expect("partial");
@@ -344,7 +345,7 @@ mod tests {
         assert!(batch.items[0].command_id.is_some());
         assert_eq!(batch.items[1].reason.as_deref(), Some(NOT_CONFIRMED));
 
-        *store.command_room.locked() = Some(2);
+        *store.hooks.command_room.lock().expect("room") = Some(2);
         let sent = hub
             .send_message(&org, &sender, &sticks, "hello")
             .expect("partial");

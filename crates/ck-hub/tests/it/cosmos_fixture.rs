@@ -27,11 +27,9 @@ macro_rules! store_methods {
         fn heartbeat_seq_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<u64>, StoreError>;
         fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>) -> Result<bool, StoreError>;
         fn last_event_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<StoredEvent>, StoreError>;
-        fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
         fn add_judge_submissions(&self, organization: &str, judge: &str, submissions: &[JudgeSubmission], received_at: OffsetDateTime) -> Result<usize, StoreError>;
         fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;
-        fn judge_submissions(&self, organization: &str, judge: &str, contest_id: u64) -> Result<Vec<JudgeSubmission>, StoreError>;
         fn put_participants_read(&self, organization: &str, read: &ParticipantsRead) -> Result<(), StoreError>;
         fn participants_read(&self, organization: &str, judge: JudgeKind, contest_id: u64) -> Result<Option<ParticipantsRead>, StoreError>;
         fn submission_events(&self, organization: &str) -> Result<Vec<SubmitEvent>, StoreError>;
@@ -99,7 +97,6 @@ macro_rules! store_methods {
         fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;
         fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError>;
         fn delete_activity_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
-        fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError>;
         fn pending_commands(&self, organization: &str, stick: &StickId, now: OffsetDateTime) -> Result<Vec<StoredCommand>, StoreError>;
         fn mark_commands_delivered(&self, organization: &str, ids: &[String], now: OffsetDateTime) -> Result<(), StoreError>;
         fn record_command_ack(&self, organization: &str, stick: &StickId, ack: &CommandAck, now: OffsetDateTime) -> Result<bool, StoreError>;
@@ -122,10 +119,28 @@ macro_rules! store_methods {
     };
 }
 
+/// What a test can switch or read on a [`TestCosmos`], in place of the hooks the in-memory store had.
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct Hooks {
+    /// How many times `events` was called.
+    pub event_reads: std::sync::atomic::AtomicUsize,
+    /// While set, `judge_submissions` fails.
+    pub fail_judge_reads: std::sync::atomic::AtomicBool,
+    /// `Some(n)`: `queue_command` fails once `n` commands have been queued through this store.
+    pub command_room: std::sync::Mutex<Option<usize>>,
+    queued_commands: std::sync::atomic::AtomicUsize,
+    extra_events: std::sync::atomic::AtomicU64,
+}
+
 /// Without the `cosmos-emulator` feature there is no way to make a container: no test store, so
 /// every test that needs one is skipped.
 #[cfg(not(feature = "cosmos-emulator"))]
-pub enum TestCosmos {}
+#[allow(dead_code)]
+pub struct TestCosmos {
+    pub hooks: Hooks,
+    never: std::convert::Infallible,
+}
 
 #[cfg(not(feature = "cosmos-emulator"))]
 impl TestCosmos {
@@ -140,14 +155,14 @@ impl TestCosmos {
     }
 
     pub fn pretend_events(&self, _more: u64) {
-        match *self {}
+        match self.never {}
     }
 }
 
 #[cfg(feature = "cosmos-emulator")]
 mod emulator {
     use super::*;
-    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     const REGION: &str = "West Europe";
     const DATABASE: &str = "ckhub-test";
@@ -239,8 +254,8 @@ mod emulator {
         endpoint: String,
         key: String,
         container: String,
-        /// Counted on top of the events the store holds (see [`Self::pretend_events`]).
-        extra_events: AtomicU64,
+        /// What a test switches or reads.
+        pub hooks: Hooks,
         /// Last, so it is given back after the container is removed.
         _permit: Permit,
     }
@@ -300,7 +315,7 @@ mod emulator {
                 endpoint,
                 key,
                 container,
-                extra_events: AtomicU64::new(0),
+                hooks: Hooks::default(),
                 _permit: permit,
             })
         }
@@ -308,7 +323,7 @@ mod emulator {
         /// Makes `event_count` report `more` events beyond those stored, for a limit that is too
         /// large to fill for real (a test must not append 200 000 events to a database).
         pub fn pretend_events(&self, more: u64) {
-            self.extra_events.store(more, Ordering::Relaxed);
+            self.hooks.extra_events.store(more, Ordering::Relaxed);
         }
 
         fn call<R: Send>(&self, work: impl FnOnce(&CosmosStore) -> R + Send) -> R {
@@ -358,9 +373,44 @@ mod emulator {
     impl Store for TestCosmos {
         store_methods!(delegate);
 
+        fn events(
+            &self,
+            organization: &str,
+            stick: &StickId,
+        ) -> Result<Vec<StoredEvent>, StoreError> {
+            self.hooks.event_reads.fetch_add(1, Ordering::Relaxed);
+            self.call(|store| store.events(organization, stick))
+        }
+
+        fn judge_submissions(
+            &self,
+            organization: &str,
+            judge: &str,
+            contest_id: u64,
+        ) -> Result<Vec<JudgeSubmission>, StoreError> {
+            if self.hooks.fail_judge_reads.load(Ordering::Relaxed) {
+                return Err(StoreError("judge store read failed".to_owned()));
+            }
+            self.call(|store| store.judge_submissions(organization, judge, contest_id))
+        }
+
+        fn queue_command(
+            &self,
+            organization: &str,
+            command: StoredCommand,
+        ) -> Result<(), StoreError> {
+            let room = *self.hooks.command_room.lock().expect("room");
+            if room.is_some_and(|room| self.hooks.queued_commands.load(Ordering::Relaxed) >= room) {
+                return Err(StoreError("the test store is full".to_owned()));
+            }
+            self.call(|store| store.queue_command(organization, command))?;
+            self.hooks.queued_commands.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
         fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError> {
             let stored = self.call(|store| store.event_count(organization, stick))?;
-            Ok(stored + self.extra_events.load(Ordering::Relaxed))
+            Ok(stored + self.hooks.extra_events.load(Ordering::Relaxed))
         }
     }
 
@@ -400,7 +450,7 @@ macro_rules! never {
     ($(fn $name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
         $(#[allow(unused_variables)]
         fn $name(&self $(, $arg: $ty)*) -> $ret {
-            match *self {}
+            match self.never {}
         })*
     };
 }
@@ -410,6 +460,31 @@ impl Store for TestCosmos {
     store_methods!(never);
 
     fn event_count(&self, _organization: &str, _stick: &StickId) -> Result<u64, StoreError> {
-        match *self {}
+        match self.never {}
+    }
+
+    fn events(
+        &self,
+        _organization: &str,
+        _stick: &StickId,
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        match self.never {}
+    }
+
+    fn judge_submissions(
+        &self,
+        _organization: &str,
+        _judge: &str,
+        _contest_id: u64,
+    ) -> Result<Vec<JudgeSubmission>, StoreError> {
+        match self.never {}
+    }
+
+    fn queue_command(
+        &self,
+        _organization: &str,
+        _command: StoredCommand,
+    ) -> Result<(), StoreError> {
+        match self.never {}
     }
 }

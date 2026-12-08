@@ -2190,7 +2190,7 @@ mod tests {
     }
 
     fn append_test_event(
-        store: &crate::store::MemoryStore,
+        store: &crate::cosmos_fixture::TestCosmos,
         org: &str,
         stick: &StickId,
         seq: u64,
@@ -2216,15 +2216,16 @@ mod tests {
             .expect("append");
     }
 
-    fn setup_counting_hub(
-        now: OffsetDateTime,
-    ) -> (
+    type CountingHubSetup = (
         tempfile::TempDir,
         Hub,
-        Arc<crate::store::MemoryStore>,
+        Arc<crate::cosmos_fixture::TestCosmos>,
         Arc<CountingJudge>,
         String,
-    ) {
+    );
+
+    fn setup_counting_hub(now: OffsetDateTime) -> Option<CountingHubSetup> {
+        let store = Arc::new(crate::cosmos_fixture::TestCosmos::new()?);
         let dir = tempfile::TempDir::new().expect("temp dir");
         std::fs::write(
             dir.path().join("registry.json"),
@@ -2233,7 +2234,6 @@ mod tests {
         )
         .expect("registry");
         let registry = Registry::open(dir.path().join("registry.json")).expect("open");
-        let store = Arc::new(crate::store::MemoryStore::default());
         let judge = Arc::new(CountingJudge(std::sync::atomic::AtomicUsize::new(0)));
         let hub = Hub::new(registry, store.clone(), None, Box::new(move || now))
             .with_judge(judge.clone());
@@ -2241,13 +2241,15 @@ mod tests {
             .ensure_organization("default", "Default")
             .expect("org")
             .id;
-        (dir, hub, store, judge, org)
+        Some((dir, hub, store, judge, org))
     }
 
     #[test]
     fn submissions_view_caps_live_judge_calls_and_falls_back_to_kept_rows() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
-        let (_dir, hub, store, judge, org) = setup_counting_hub(now);
+        let Some((_dir, hub, store, judge, org)) = setup_counting_hub(now) else {
+            return;
+        };
         let stick = StickId::parse("stick-a").expect("id");
         // 3 handles x 4 contests = 12 pairs, exceeding MAX_LIVE_JUDGE_CALLS (8).
         for (i, handle) in ["h1", "h2", "h3"].into_iter().enumerate() {
@@ -2310,7 +2312,7 @@ mod tests {
     }
 
     fn record_test_heartbeat(
-        store: &crate::store::MemoryStore,
+        store: &crate::cosmos_fixture::TestCosmos,
         org: &str,
         stick: &StickId,
         boot_id: &str,
@@ -2350,15 +2352,16 @@ mod tests {
             .expect("hb");
     }
 
-    fn setup_cache_test_hub(
-        t0: OffsetDateTime,
-    ) -> (
+    type CacheHubSetup = (
         tempfile::TempDir,
         Hub,
-        Arc<crate::store::MemoryStore>,
+        Arc<crate::cosmos_fixture::TestCosmos>,
         Arc<Mutex<OffsetDateTime>>,
         String,
-    ) {
+    );
+
+    fn setup_cache_test_hub(t0: OffsetDateTime) -> Option<CacheHubSetup> {
+        let store = Arc::new(crate::cosmos_fixture::TestCosmos::new()?);
         let now = Arc::new(Mutex::new(t0));
         let dir = tempfile::TempDir::new().expect("temp dir");
         std::fs::write(
@@ -2368,7 +2371,6 @@ mod tests {
         )
         .expect("registry");
         let registry = Registry::open(dir.path().join("registry.json")).expect("open");
-        let store = Arc::new(crate::store::MemoryStore::default());
         let clock_now = Arc::clone(&now);
         let hub = Hub::new(
             registry,
@@ -2383,7 +2385,7 @@ mod tests {
             .ensure_organization("default", "Default")
             .expect("org")
             .id;
-        (dir, hub, store, now, org)
+        Some((dir, hub, store, now, org))
     }
 
     #[test]
@@ -2391,7 +2393,9 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
-        let (_dir, hub, store, now, org) = setup_cache_test_hub(t0);
+        let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
         let stick = StickId::parse("stick-a").expect("id");
         append_test_event(
             &store,
@@ -2415,7 +2419,7 @@ mod tests {
 
         record_test_heartbeat(&store, &org, &stick, "boot-1", 1, t0);
         let first = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 1);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 1);
         assert_eq!(first[0].events, 2);
         assert_eq!(first[0].current_user.as_deref(), Some("ana"));
@@ -2424,7 +2428,7 @@ mod tests {
         *now.locked() = t0 + Duration::seconds(5);
         record_test_heartbeat(&store, &org, &stick, "boot-1", 2, t0 + Duration::seconds(5));
         let second = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 1);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 1);
         assert_eq!(second[0].events, 2);
         assert_eq!(second[0].current_user.as_deref(), Some("ana"));
@@ -2435,7 +2439,9 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
-        let (_dir, hub, store, now, org) = setup_cache_test_hub(t0);
+        let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
         let stick = StickId::parse("stick-a").expect("id");
         append_test_event(
             &store,
@@ -2485,7 +2491,7 @@ mod tests {
             t1,
         );
         let after_event = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
         assert_eq!(after_event[0].reported_team.as_deref(), Some("Team A"));
 
         // 2. New judge submission invalidates via judge_revision.
@@ -2504,13 +2510,13 @@ mod tests {
             )
             .expect("seed");
         let after_judge = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 3);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 3);
         assert_eq!(after_judge[0].submission_problems, 1);
 
         // 3. Reboot heartbeat invalidates via boot_id.
         record_test_heartbeat(&store, &org, &stick, "boot-2", 1, t1 + Duration::seconds(5));
         let after_boot = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 4);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 4);
         assert_eq!(after_boot[0].current_user, None);
 
         // 4. Advancing past WINDOW + GRACE invalidates pending unconfirmed submit.
@@ -2525,11 +2531,11 @@ mod tests {
             t1 + Duration::seconds(10),
         );
         assert_eq!(hub.sticks(&org).expect("sticks")[0].submission_problems, 1);
-        let reads_before_grace = store.event_reads.load(Ordering::Relaxed);
+        let reads_before_grace = store.hooks.event_reads.load(Ordering::Relaxed);
         *now.locked() = t1 + Duration::seconds(200);
         let after_grace = hub.sticks(&org).expect("sticks");
         assert_eq!(
-            store.event_reads.load(Ordering::Relaxed),
+            store.hooks.event_reads.load(Ordering::Relaxed),
             reads_before_grace + 1
         );
         assert_eq!(after_grace[0].submission_problems, 2);
@@ -2541,7 +2547,9 @@ mod tests {
 
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
         let t_poll = t0 + Duration::seconds(200);
-        let (_dir, hub, store, _now, org) = setup_cache_test_hub(t_poll);
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t_poll) else {
+            return;
+        };
         let stick_a = StickId::parse("stick-a").expect("id");
         let stick_b = StickId::parse("stick-b").expect("id");
 
@@ -2648,7 +2656,9 @@ mod tests {
 
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
         let t_poll = t0 + Duration::seconds(200);
-        let (_dir, hub, store, _now, org) = setup_cache_test_hub(t_poll);
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t_poll) else {
+            return;
+        };
         let stick = StickId::parse("stick-a").expect("id");
 
         append_test_event(
@@ -2685,22 +2695,22 @@ mod tests {
             )
             .expect("seed");
 
-        store.fail_judge_reads.store(true, Ordering::Relaxed);
+        store.hooks.fail_judge_reads.store(true, Ordering::Relaxed);
         let failed = hub.sticks(&org).expect("sticks with failed judge read");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 1);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 1);
         assert_eq!(failed[0].submission_problems, 0);
 
         // Next unchanged poll retries after recovery because the failed read was not cached.
-        store.fail_judge_reads.store(false, Ordering::Relaxed);
+        store.hooks.fail_judge_reads.store(false, Ordering::Relaxed);
         let recovered = hub.sticks(&org).expect("sticks after recovery");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
         assert_eq!(recovered[0].submission_problems, 2);
 
         // Subsequent unchanged poll hits the cache populated by the successful read.
         let cached = hub.sticks(&org).expect("sticks cached");
-        assert_eq!(store.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
         assert_eq!(cached[0].submission_problems, 2);
     }
