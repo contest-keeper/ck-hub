@@ -2505,6 +2505,12 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
     // Contests are asked for again only while some lack their end time, and not at every poll.
     assert!(script.contains("Date.now() - contestsAt > ENDS_RETRY_MS"));
     assert!(script.contains("if (isInactive(stick) || contestOver(stick)) return [];"));
+    // The sidebar counters, and the two tile filters that list what they count, leave them out too.
+    assert!(
+        script.contains("const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));")
+    );
+    assert!(script.contains("filter === \"attn\" && (!needsLook(stick) || contestOver(stick))"));
+    assert!(script.contains("filter === \"offline\" && (!isOffline(stick) || contestOver(stick))"));
     assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
     assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }

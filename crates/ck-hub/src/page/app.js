@@ -210,8 +210,9 @@ function matches(stick) {
 
 function matchesFilter(stick) {
   if (filter === "online" && !stick.online) return false;
-  if (filter === "attn" && !needsLook(stick)) return false;
-  if (filter === "offline" && !isOffline(stick)) return false;
+  // The sidebar tiles leave out ended contests, so these two choices do too and list what the tile counts.
+  if (filter === "attn" && (!needsLook(stick) || contestOver(stick))) return false;
+  if (filter === "offline" && (!isOffline(stick) || contestOver(stick))) return false;
   if (filter === "new" && !neverSeen(stick)) return false;
   return true;
 }
@@ -3980,7 +3981,8 @@ setInterval(() => {
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
-  const live = sticks.filter((s) => !isInactive(s));
+  // Sticks of an ended contest are left out of the counters, as of the bell.
+  const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
   const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
