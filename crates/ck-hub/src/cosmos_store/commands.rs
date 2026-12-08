@@ -58,6 +58,20 @@ fn from_doc(doc: CommandDoc) -> Result<StoredCommand, StoreError> {
 }
 
 impl CosmosStore {
+    /// The order key of a command: its time, then a number from this store. Commands queued at
+    /// the same instant (a batch) so keep the order they were queued in, instead of the order of
+    /// their ids; any other order is the time, as in the memory store. Two Hub replicas queueing in
+    /// the same microsecond still tie on the number, and either order is fine then.
+    fn command_order(&self, created_us: i64, id: &str) -> String {
+        let seq = self
+            .command_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        format!(
+            "{:020}:{seq:020}:{id}",
+            i128::from(created_us) + (1_i128 << 63)
+        )
+    }
+
     // Cosmos has no row-level security: every call below uses `organization` as the partition.
     pub(super) fn x_queue_command(
         &self,
@@ -81,7 +95,7 @@ impl CosmosStore {
             delivered_us: command.delivered_at.map(micros),
             finished_us: command.finished_at.map(micros),
             expires_us: micros(command.signed.command.expires_at.as_offset_date_time()),
-            ord: ord(created_us, &id),
+            ord: self.command_order(created_us, &id),
         };
         if self.create_doc(organization, &doc.id, &doc)? {
             Ok(())
