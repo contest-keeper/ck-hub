@@ -23,7 +23,7 @@ macro_rules! store_methods {
         fn commit_stick_sessions(&self, organization: &str, stick: &Stick, next: &StickSessions) -> Result<bool, StoreError>;
         fn saw_boot(&self, organization: &str, stick: &StickId, boot: &str, at: OffsetDateTime) -> Result<(), StoreError>;
         fn record_heartbeat_from(&self, organization: &str, heartbeat: Heartbeat, received_at: OffsetDateTime, network: Option<std::net::IpAddr>, queued: bool) -> Result<Option<u64>, StoreError>;
-        fn heartbeat_network_changed(&self, organization: &str, stick: &StickId, start: OffsetDateTime, end: OffsetDateTime) -> Result<bool, StoreError>;
+        fn heartbeat_networks(&self, organization: &str, stick: &StickId, start: OffsetDateTime, end: OffsetDateTime) -> Result<Vec<std::net::IpAddr>, StoreError>;
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;
         fn boot_spans(&self, organization: &str, stick: &StickId, heard_since: OffsetDateTime) -> Result<Vec<BootSpan>, StoreError>;
         fn heartbeat_seq_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<u64>, StoreError>;

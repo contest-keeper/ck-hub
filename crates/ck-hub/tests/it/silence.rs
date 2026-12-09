@@ -283,7 +283,9 @@ async fn only_a_trusted_heartbeat_on_a_different_network_raises_a_warning() {
         ("192.0.2.1", true, 0),
         ("203.0.113.1", false, 0),
         ("invalid", true, 0),
-        ("203.0.113.12", true, 1),
+        ("203.0.113.12", true, 0),
+        ("203.0.113.13", true, 0),
+        ("203.0.113.14", true, 1),
         ("198.51.100.42", true, 1),
     ]
     .into_iter()
