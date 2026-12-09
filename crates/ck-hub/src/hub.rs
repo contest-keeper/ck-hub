@@ -1529,10 +1529,22 @@ impl Hub {
         kind: JudgeKind,
         contest_id: u64,
     ) -> Result<ContestView, StoreError> {
-        let judged = self
+        self.contest_submissions_for(organization, kind, contest_id, None)
+    }
+
+    /// Judge submissions and roster for a named organizer contest using this round.
+    #[allow(clippy::too_many_lines)] // One report, assembled from the round and its roster.
+    pub fn contest_submissions_for(
+        &self,
+        organization: &str,
+        kind: JudgeKind,
+        contest_id: u64,
+        organizer_contest: Option<&str>,
+    ) -> Result<ContestView, StoreError> {
+        let mut judged = self
             .store
             .judge_submissions(organization, kind.key(), contest_id)?;
-        let events: Vec<SubmitEvent> = self
+        let mut events: Vec<SubmitEvent> = self
             .store
             .submission_events(organization)?
             .into_iter()
@@ -1545,35 +1557,72 @@ impl Hub {
         };
         let sticks = self.stick_entries(organization)?;
         let contests = self.contests(organization)?;
-        let configured = crate::contests::window_near(
-            crate::contests::windows_for_round(&*self.store, organization, round)?,
-            now,
-        );
+        let related: Vec<_> = contests
+            .iter()
+            .filter(|c| c.rounds.contains(&round))
+            .collect();
+        // An unqualified request cannot choose a venue when the round has several.
+        let selected = match organizer_contest {
+            Some(name) => related.iter().copied().find(|c| c.name == name),
+            None => match related.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            },
+        };
+        let configured = selected
+            .map(|contest| crate::contests::profile_window(&*self.store, organization, contest))
+            .transpose()?
+            .flatten();
         let judge_window = if configured.is_none() {
             self.round_of(kind, contest_id)
         } else {
             None
         };
-        let roster = self.roster(organization, &sticks, &contests, now)?;
+        let roster = if selected.is_some() {
+            self.roster(organization, &sticks, &contests, now)?
+        } else {
+            Vec::new()
+        };
+        let assigned = |entry: &&crate::roster::StickRoster| {
+            entry.round == round && selected.is_some_and(|c| c.name == entry.contest)
+        };
         let window = configured
             .or_else(|| {
                 crate::contests::window_near(
-                    roster
-                        .iter()
-                        .filter(|entry| entry.round == round)
-                        .map(|entry| entry.window),
+                    roster.iter().filter(assigned).map(|entry| entry.window),
                     now,
                 )
             })
             .or(judge_window);
         let current: Vec<_> = roster
             .iter()
+            .filter(assigned)
             .filter(|entry| {
-                entry.round == round
-                    && window
-                        .is_some_and(|w| w.start < entry.window.end && entry.window.start < w.end)
+                window.is_some_and(|w| w.start < entry.window.end && entry.window.start < w.end)
             })
             .collect();
+        let roster_flags = self.roster_flags(organization, &current, &judged, &events)?;
+        let mut ambiguous = false;
+        if let Some((contest, window)) = selected.zip(window).filter(|_| related.len() > 1) {
+            for other in related
+                .into_iter()
+                .filter(|other| other.name != contest.name)
+            {
+                let other_window =
+                    crate::contests::profile_window(&*self.store, organization, other)?
+                        .or(judge_window);
+                if other_window.is_none_or(|w| w.start < window.end && window.start < w.end) {
+                    ambiguous = true;
+                    break;
+                }
+            }
+            judged.retain(|row| (window.start..window.end).contains(&row.submitted_at));
+            events.retain(|event| {
+                current
+                    .iter()
+                    .any(|entry| entry.stick.as_str() == event.key.0)
+            });
+        }
 
         // shortcut: reads the older events too for rows outside the roster window. Keep handles
         // apart when an organization's events no longer fit that.
@@ -1592,19 +1641,22 @@ impl Hub {
             .filter(|entry| {
                 entry.round.judge == kind
                     && window.is_some_and(|w| entry.window.end <= w.start)
-                    && !current.iter().any(|c| c.contest == entry.contest)
+                    && selected.is_some_and(|c| c.name != entry.contest)
             })
             .flat_map(crate::roster::StickRoster::handles)
             .map(str::to_ascii_lowercase)
             .collect();
         let roster_scope = window
             .filter(|w| w.start <= now)
-            .filter(|_| !current.is_empty() || contests.iter().any(|c| c.rounds.contains(&round)))
+            .filter(|_| selected.is_some())
             .map(|window| contest::RosterScope {
                 window,
                 people: &current_handles,
                 earlier: &earlier,
-                venue_only: if kind == JudgeKind::Vjudge {
+                ambiguous,
+                venue_only: if ambiguous {
+                    None
+                } else if kind == JudgeKind::Vjudge {
                     Some(true)
                 } else {
                     self.judges
@@ -1615,7 +1667,7 @@ impl Hub {
         let mut view = contest::view(contest_id, &judged, &events, &people, roster_scope.as_ref());
         view.site = kind.site();
         view.round = window;
-        view.roster_flags = self.roster_flags(organization, &current, &judged, &events)?;
+        view.roster_flags = roster_flags;
         if let Some(read) = self
             .store
             .participants_read(organization, kind, contest_id)?

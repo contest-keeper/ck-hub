@@ -104,6 +104,7 @@ pub(crate) struct RosterScope<'a> {
     pub(crate) earlier: &'a HashSet<String>,
     pub(crate) people: &'a HashSet<String>,
     pub(crate) venue_only: Option<bool>,
+    pub(crate) ambiguous: bool,
 }
 
 /// With roster evidence, unmatched in-window strangers go in their own list. Outside that window
@@ -142,11 +143,12 @@ pub(crate) fn view(
         let roster_flag = if stranger {
             within_roster
                 .filter(|r| {
-                    r.venue_only == Some(true)
-                        || submission
-                            .handles
-                            .iter()
-                            .any(|h| r.earlier.contains(&h.to_ascii_lowercase()))
+                    !r.ambiguous
+                        && (r.venue_only == Some(true)
+                            || submission
+                                .handles
+                                .iter()
+                                .any(|h| r.earlier.contains(&h.to_ascii_lowercase())))
                 })
                 .map(|_| "handle_not_on_any_stick")
         } else {
@@ -206,6 +208,7 @@ pub(crate) fn view(
         judge_read_at: None,
         judge_stale: false,
         roster_note: roster.and_then(|r| match r.venue_only {
+            _ if r.ambiguous => Some("Several organiser contests share this judge round. Unknown handles are listed without a flag."),
             Some(true) => None,
             Some(false) => Some("Public round: only handles seen on a stick in this or an earlier contest are checked."),
             None => Some("The judge did not confirm who can participate. Only handles seen on a stick in this or an earlier contest are checked."),
@@ -334,6 +337,7 @@ mod tests {
             earlier: &earlier,
             people: &people,
             venue_only: Some(false),
+            ambiguous: false,
         };
         let public = view(1, &submissions, &events, &people, Some(&scope));
         let unknown = &public.submissions_not_from_a_stick;
@@ -359,6 +363,19 @@ mod tests {
         );
         assert_eq!(venue.suspect, 2);
         assert!(venue.submissions_not_from_a_stick.iter().all(|r| r.suspect));
+        let shared = view(
+            1,
+            &submissions,
+            &events,
+            &people,
+            Some(&RosterScope {
+                venue_only: Some(true),
+                ambiguous: true,
+                ..scope
+            }),
+        );
+        assert_eq!(shared.suspect, 0);
+        assert_eq!(shared.submissions_not_from_a_stick.len(), 2);
     }
 
     #[test]

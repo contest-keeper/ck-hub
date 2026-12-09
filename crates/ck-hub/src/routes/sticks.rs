@@ -207,10 +207,11 @@ pub(super) async fn submissions_of(
     }
 }
 
-/// `?judge=vjudge` asks for a `VJudge` contest; without it the contest is a Codeforces one.
+/// The judge round, optionally scoped to a named organizer contest.
 #[derive(serde::Deserialize)]
 pub(super) struct ContestQuery {
     judge: Option<String>,
+    organizer_contest: Option<String>,
 }
 
 pub(super) async fn contest_submissions_of(
@@ -230,7 +231,12 @@ pub(super) async fn contest_submissions_of(
                 return (StatusCode::NOT_FOUND, "The contest was not found.").into_response();
             };
             match tokio::task::spawn_blocking(move || {
-                hub.contest_submissions(&access.organization.id, kind, contest)
+                hub.contest_submissions_for(
+                    &access.organization.id,
+                    kind,
+                    contest,
+                    query.organizer_contest.as_deref(),
+                )
             })
             .await
             {

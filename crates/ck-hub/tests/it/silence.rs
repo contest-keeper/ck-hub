@@ -495,3 +495,108 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
             .any(|text| text.contains("also used"))
     );
 }
+
+#[test]
+fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
+    let now = at(START) + Duration::minutes(30);
+    let Some(setup) = setup_at(now) else {
+        return;
+    };
+    let judge = ck_hub::JudgeKind::Vjudge;
+    let round = Round { judge, round_id: 7 };
+    for (name, minutes) in [("Spring", 0), ("Autumn", 15)] {
+        let start = at(START) + Duration::minutes(minutes);
+        let window = ck_protocol::ContestWindow {
+            start: start.into(),
+            end: (start + Duration::hours(2)).into(),
+        };
+        setup
+            .store
+            .put_profile(
+                &setup.org,
+                ck_hub::NewProfile {
+                    id: name.to_owned(),
+                    name: name.to_owned(),
+                    wallpaper: None,
+                    settings: serde_json::json!({"contest_window": window}),
+                },
+                now,
+            )
+            .expect("profile");
+        setup
+            .store
+            .put_contest(
+                &setup.org,
+                &Contest {
+                    name: name.to_owned(),
+                    default_profile_id: Some(name.to_owned()),
+                    rounds: vec![round],
+                },
+            )
+            .expect("contest");
+    }
+    let stick = StickId::parse("stick-a").expect("stick");
+    setup
+        .store
+        .append_event(
+            &setup.org,
+            Event {
+                stick_id: stick,
+                boot_id: "boot".to_owned(),
+                seq: 1,
+                prev_hash: FIRST_PREV_HASH.to_owned(),
+                sent_at: now.into(),
+                kind: EventKind::Submission,
+                payload: serde_json::json!({
+                    "platform": "vjudge", "username": "spring", "contest_id": 7, "submission_id": 1,
+                    "problem": "A"
+                }),
+            },
+            now,
+            None,
+        )
+        .expect("submission");
+    setup
+        .store
+        .add_judge_submissions(
+            &setup.org,
+            judge.key(),
+            &[JudgeSubmission {
+                submission_id: Some(1),
+                contest_id: 7,
+                handles: vec!["spring".to_owned()],
+                problem_index: "A".to_owned(),
+                submitted_at: now,
+            }],
+            now,
+        )
+        .expect("judge row");
+
+    let spring = setup
+        .hub
+        .contest_submissions_for(&setup.org, judge, 7, Some("Spring"))
+        .expect("spring");
+    let autumn = setup
+        .hub
+        .contest_submissions_for(&setup.org, judge, 7, Some("Autumn"))
+        .expect("autumn");
+    assert_eq!(spring.round.expect("spring window").start, at(START));
+    assert_eq!(
+        autumn.round.expect("autumn window").start,
+        at(START) + Duration::minutes(15)
+    );
+    assert_eq!(spring.matched, 1);
+    assert_eq!(autumn.matched, 0);
+    assert_eq!(autumn.submissions_not_from_a_stick.len(), 1);
+    assert_eq!(autumn.submissions_not_from_a_stick[0].roster_flag, None);
+    assert_eq!(autumn.roster_flags, Vec::new());
+
+    let unqualified = setup
+        .hub
+        .contest_submissions(&setup.org, judge, 7)
+        .expect("legacy round");
+    assert_eq!(unqualified.matched, 1);
+    assert_eq!(unqualified.round, None);
+    assert_eq!(unqualified.roster_flags, Vec::new());
+    assert_eq!(unqualified.submissions_not_from_a_stick, Vec::new());
+}
