@@ -29,6 +29,23 @@ pub struct StickFlags {
     pub flags: Vec<Flag>,
 }
 
+/// The handle the stick is bound to in the round running at `now`: none before the round starts
+/// or after it ends, so the room board does not name a finished contestant.
+pub(crate) fn current_handle(
+    roster: &[StickRoster],
+    stick: &StickId,
+    now: OffsetDateTime,
+) -> Option<String> {
+    roster
+        .iter()
+        .filter(|binding| {
+            binding.stick == *stick && binding.window.start <= now && now < binding.window.end
+        })
+        .max_by_key(|binding| binding.window.start)
+        .and_then(|binding| binding.bound.as_ref())
+        .map(|bound| bound.handle.clone())
+}
+
 impl StickRoster {
     pub(crate) fn handles(&self) -> impl Iterator<Item = &str> {
         self.seen
@@ -240,6 +257,38 @@ mod tests {
     use super::*;
     use crate::judge::JudgeKind;
     use time::Duration;
+
+    #[test]
+    fn a_bound_handle_is_current_only_while_its_round_runs() {
+        let start = OffsetDateTime::UNIX_EPOCH;
+        let stick = StickId::parse("stick-a").expect("stick");
+        let binding = StickRoster {
+            stick: stick.clone(),
+            contest: "Here".to_owned(),
+            round: Round {
+                judge: JudgeKind::Codeforces,
+                round_id: 7,
+            },
+            window: RoundWindow {
+                start,
+                end: start + Duration::hours(1),
+            },
+            bound: Some(BoundHandle {
+                handle: "ana".to_owned(),
+                at: start,
+                source: EventKind::Login,
+            }),
+            seen: Vec::new(),
+        };
+        let roster = [binding];
+        let handle = |at| current_handle(&roster, &stick, at);
+        assert_eq!(handle(start - Duration::minutes(1)), None);
+        assert_eq!(
+            handle(start + Duration::minutes(30)).as_deref(),
+            Some("ana")
+        );
+        assert_eq!(handle(start + Duration::hours(1)), None);
+    }
 
     #[test]
     fn shared_bindings_and_switches_are_case_insensitive_and_contest_local() {

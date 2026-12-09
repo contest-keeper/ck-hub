@@ -230,6 +230,7 @@ async fn the_legacy_probe_waits_for_a_slow_hub_and_reuses_the_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
 async fn only_authorized_incidents_are_persisted_and_public_html_escapes_their_text() {
     let hub = serve(Router::new().fallback(|headers: HeaderMap| async move {
         if headers
@@ -267,9 +268,11 @@ async fn only_authorized_incidents_are_persisted_and_public_html_escapes_their_t
     }))
     .await;
     let proxy = proxy_with_status(&hub, &blob, Some(format!("{blob}/hours.json"))).await;
+    let current = ck_crypto::sha256_hex(b"[]");
     let edit = |cookie, body: String| {
         Request::put("/api/v1/orgs/default/status/incidents")
             .header("content-type", "application/json")
+            .header("x-ck-incidents-revision", current.as_str())
             .header("cookie", cookie)
             .body(Body::from(body))
             .expect("request")

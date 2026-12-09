@@ -2142,14 +2142,7 @@ impl Hub {
                 sites_state,
                 readiness: None,
                 venue_network,
-                bound_handle: roster
-                    .iter()
-                    .filter(|binding| {
-                        binding.stick == entry.stick_id && binding.window.start <= now
-                    })
-                    .max_by_key(|binding| binding.window.start)
-                    .and_then(|binding| binding.bound.as_ref())
-                    .map(|bound| bound.handle.clone()),
+                bound_handle: crate::roster::current_handle(&roster, &entry.stick_id, now),
                 firewall,
                 events: summary.events,
                 last_event_at: summary.last_event_at,

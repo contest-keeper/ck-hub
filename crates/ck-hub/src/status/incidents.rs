@@ -115,10 +115,12 @@ impl Incidents {
             // An empty public response may mean the incident document is still unreadable.
             return StatusCode::SERVICE_UNAVAILABLE;
         };
-        // Do not overwrite another administrator's edit while a whole-list update was in flight.
-        if expected_revision.is_some_and(|expected| {
-            revision(latest).is_none_or(|revision| expected.as_bytes() != revision.as_bytes())
-        }) {
+        // Do not overwrite another administrator's edit while a whole-list update was in flight. A
+        // client that names no revision cannot prove it saw the current list, so it is refused too.
+        let Some(expected) = expected_revision else {
+            return StatusCode::PRECONDITION_REQUIRED;
+        };
+        if revision(latest).is_none_or(|revision| expected.as_bytes() != revision.as_bytes()) {
             return StatusCode::PRECONDITION_FAILED;
         }
         drop(kept);
@@ -153,6 +155,10 @@ mod tests {
         assert_eq!(
             incidents.replace(&identity, b"[]", Some(&old)),
             StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(
+            incidents.replace(&identity, b"[]", None),
+            StatusCode::PRECONDITION_REQUIRED
         );
     }
 }
