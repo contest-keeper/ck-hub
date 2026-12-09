@@ -1198,11 +1198,8 @@ impl Hub {
             .inspect_err(|error| self.record_blob_error(error))
             .map_err(|_| StoreError("the recording cannot be read from storage".to_owned()))?;
         let reader = read_media(reader, || {
-            organization_identity(
-                self.store.as_ref(),
-                self.sessions.key_wrapping.as_deref(),
-                organization,
-            )
+            self.sessions
+                .organization_identity(self.store.as_ref(), organization)
         })?;
         Ok(picture_or_video(recording.kind, reader))
     }
@@ -1369,7 +1366,7 @@ impl Archive {
                 .blobs
                 .open(&file.blob)
                 .map_err(|_| std::io::Error::other("a recording could not be read"))?;
-            let reader = read_media(raw, || {
+            let opened = read_media(raw, || {
                 if let Some(identity) = &identity {
                     return Ok(identity.clone());
                 }
@@ -1381,9 +1378,26 @@ impl Archive {
                 identity = Some(key.clone());
                 Ok(key)
             })
-            .map_err(std::io::Error::other)?;
-            let mut reader = picture_or_video(file.kind, reader)
-                .ok_or_else(|| std::io::Error::other("a snapshot is not a JPEG"))?;
+            .map_err(|error| error.to_string())
+            .and_then(|reader| {
+                picture_or_video(file.kind, reader)
+                    .ok_or_else(|| "a snapshot is not a JPEG".to_owned())
+            });
+            // One bad file (for example another recipient's ciphertext) must not truncate every other
+            // recording of the stick, so it is replaced by a note.
+            let mut reader = match opened {
+                Ok(reader) => reader,
+                Err(reason) => {
+                    tracing::warn!(file = %file.name, %reason, "a recording was left out of the archive");
+                    zip.start_file(format!("{}.unreadable.txt", file.name), options)
+                        .map_err(std::io::Error::other)?;
+                    std::io::Write::write_all(
+                        &mut zip,
+                        format!("This recording could not be read: {reason}.\n").as_bytes(),
+                    )?;
+                    continue;
+                }
+            };
             zip.start_file(file.name.as_str(), options)
                 .map_err(std::io::Error::other)?;
             std::io::copy(&mut reader, &mut zip)?;
