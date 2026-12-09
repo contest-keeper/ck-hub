@@ -3451,6 +3451,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_newest_device_reports_are_read_in_receipt_order() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, _hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let stick = StickId::parse("stick-a").expect("id");
+        let total = u64::from(crate::device_inventory::MAX_DEVICE_REPORTS) + 5;
+        for seq in 1..=total {
+            append_test_event(&store, &org, &stick, seq, EventKind::Devices, json!({}), t0);
+        }
+        let kept = store.device_events(&org, &stick).expect("events");
+        assert_eq!(
+            kept.len(),
+            crate::device_inventory::MAX_DEVICE_REPORTS as usize
+        );
+        assert_eq!(kept.last().map(|item| item.event.seq), Some(total));
+        assert!(
+            kept.windows(2)
+                .all(|pair| pair[0].event.seq < pair[1].event.seq)
+        );
+    }
+
+    #[test]
     fn stick_summary_skips_cache_when_judge_store_read_fails() {
         use std::sync::atomic::Ordering;
 
