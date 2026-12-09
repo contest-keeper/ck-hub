@@ -1029,8 +1029,44 @@ async fn dashboard_health_requires_membership_and_keeps_sticks_and_judges_in_the
     assert!(data["judges"][0]["last_success"].is_null());
     assert_eq!(data["queueing"], false);
     assert!(data["queue_counts"].is_null());
+    assert!(
+        data["last_hour"].is_object(),
+        "the operator admin sees Hub-wide counters"
+    );
     let (status, data) = send(&app, "GET", theirs, &bo, None).await;
+    // A customer organization's admin must not see Hub-wide counters of every tenant.
+    assert!(
+        data.get("last_hour").is_none() && data.get("version").is_none(),
+        "{data}"
+    );
     assert_eq!(status, StatusCode::OK, "{data}");
     assert_eq!(data["sticks"], json!([]));
     assert_eq!(data["judges"], json!([]));
+}
+
+#[tokio::test]
+async fn public_incidents_are_editable_only_by_an_operator_admin() {
+    let Some(app) = two_organizations() else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let edit = |slug: &str, cookie: &str| {
+        Request::put(format!("/api/v1/orgs/{slug}/status/incidents"))
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::empty())
+            .expect("request")
+    };
+    // `other` is a customer: its owner may not write the platform-wide list.
+    assert_eq!(
+        call(&app, edit("other", &bo)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, edit("default", &ana)).await.0,
+        StatusCode::NO_CONTENT
+    );
 }
