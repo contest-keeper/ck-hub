@@ -87,8 +87,8 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null) {
     }
     box.appendChild(list);
   }
-  const addRows = (listed, rowKey) => {
-    const shown = listed.slice(0, contestRows.get(rowKey) || ROW_STEP);
+  const addRows = (listed, key) => {
+    const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
     box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
       shown.map((s) => [[
         new Date(s.submitted_at).toLocaleTimeString(),
@@ -100,10 +100,10 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null) {
           : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
           : "No stick report",
         s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
-      ], s.suspect ? "refused" : "ok"]), "contest:" + rowKey));
+      ], s.suspect ? "refused" : "ok"]), "contest:" + key));
     if (listed.length > shown.length) {
-      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + rowKey, () => {
-        contestRows.set(rowKey, shown.length + ROW_STEP);
+      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
+        contestRows.set(key, shown.length + ROW_STEP);
         render();
       }));
     }
