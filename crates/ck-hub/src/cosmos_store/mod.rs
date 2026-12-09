@@ -464,12 +464,13 @@ impl CosmosStore {
         stick: &StickId,
         extra: &str,
         boot: Option<&str>,
-        top: bool,
+        // With a limit the newest events are returned, newest first.
+        top: Option<u32>,
     ) -> Result<Vec<EventDoc>, StoreError> {
         let text = format!(
             "SELECT {} * FROM c WHERE c.pk = @pk AND c.stick = @stick{extra} ORDER BY c.ord {}",
-            if top { "TOP 1" } else { "" },
-            if top { "DESC" } else { "ASC" },
+            top.map_or_else(String::new, |limit| format!("TOP {limit}")),
+            if top.is_some() { "DESC" } else { "ASC" },
         );
         let mut query = Query::from(text)
             .with_parameter("@pk", organization)
@@ -827,7 +828,7 @@ impl Store for CosmosStore {
                 stick,
                 " AND STARTSWITH(c.id, 'ev:')",
                 None,
-                true,
+                Some(1),
             )?
             .into_iter()
             .next()
@@ -852,7 +853,7 @@ impl Store for CosmosStore {
             stick,
             " AND c.event.kind IN ('login', 'submission')",
             None,
-            false,
+            None,
         )?
         .into_iter()
         .map(stored_event)
@@ -876,7 +877,7 @@ impl Store for CosmosStore {
             stick,
             " AND STARTSWITH(c.id, 'ev:')",
             None,
-            false,
+            None,
         )?
         .into_iter()
         .map(stored_event)
@@ -888,16 +889,16 @@ impl Store for CosmosStore {
         organization: &str,
         stick: &StickId,
     ) -> Result<Vec<StoredEvent>, StoreError> {
-        self.events_of(
+        // Each report can be 160 KiB, so only the newest ones are read.
+        let mut newest = self.events_of(
             organization,
             stick,
             " AND c.event.kind = 'devices'",
             None,
-            false,
-        )?
-        .into_iter()
-        .map(stored_event)
-        .collect()
+            Some(crate::device_inventory::MAX_DEVICE_REPORTS),
+        )?;
+        newest.reverse();
+        newest.into_iter().map(stored_event).collect()
     }
 
     fn add_judge_submissions(

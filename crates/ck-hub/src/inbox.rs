@@ -199,7 +199,14 @@ impl Inbox {
             }
             // It can never be accepted, and left in place it would block the ones behind it.
             Ok(_) | Err(ureq::Error::BodyExceedsLimit(_)) => {
-                tracing::warn!("a queued message is too large and is dropped");
+                // Dropping loses data, so say whose message it was and how large it can be.
+                let stick = property(&headers, STICK_HEADER);
+                tracing::warn!(
+                    stick = stick.as_deref().unwrap_or("unknown"),
+                    limit,
+                    events,
+                    "a queued message is too large and is dropped"
+                );
             }
             Err(_) => return Err("a queued message cannot be read".to_owned()),
         }

@@ -12,6 +12,8 @@ use crate::store::{BootSpan, SeenHeartbeat, StoreError, StoredEvent};
 
 /// The digest and the event travel independently, including while a queue drains.
 const REPORT_GRACE: Duration = Duration::seconds(120);
+/// How many of a stick's newest device reports the Hub reads: each may be 160 KiB.
+pub(crate) const MAX_DEVICE_REPORTS: u32 = 200;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeviceReading {
