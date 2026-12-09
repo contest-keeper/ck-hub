@@ -39,21 +39,33 @@ pub(super) async fn heartbeat(
     // The store may talk to a database, which blocks. That belongs on a thread of its own, never
     // on the threads that serve requests.
     let result = tokio::task::spawn_blocking(move || {
-        hub.accept_heartbeat_with(
+        let (seq, commands) = hub.accept_heartbeat_with(
             stick.as_deref(),
             signature.as_deref(),
             &body,
             &session,
             network,
-        )
+            |contest| {
+                // A slow judge must never hold up a stick's heartbeat.
+                let hub = Arc::clone(&hub);
+                drop(tokio::task::spawn_blocking(move || {
+                    hub.warm_rounds(&[contest]);
+                }));
+            },
+        )?;
+        let hub_time = ck_protocol::Timestamp::from((hub.clock)());
+        Ok::<_, Rejection>((seq, commands, hub_time))
     })
     .await;
-    // The commands waiting for the stick ride in the answer; with none the answer is as before.
     match result {
-        Ok(Ok((seq, commands))) if !commands.is_empty() => {
-            Json(json!({ "accepted": seq, "commands": commands })).into_response()
+        Ok(Ok((seq, commands, hub_time))) => {
+            let mut answer = json!({ "accepted": seq, "hub_time": hub_time });
+            if !commands.is_empty() {
+                answer["commands"] = json!(commands);
+            }
+            Json(answer).into_response()
         }
-        other => accepted(other.map(|answer| answer.map(|(seq, _)| seq))),
+        other => accepted(other.map(|answer| answer.map(|(seq, _, _)| seq))),
     }
 }
 

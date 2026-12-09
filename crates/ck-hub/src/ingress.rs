@@ -21,6 +21,7 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::inbox::Inbox;
+use crate::judge::JudgeKind;
 use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, streamed};
 use crate::source::{CLIENT_ADDRESS, INGRESS_SECRET, PUBLIC_HOST, source_of};
 use crate::status::{
@@ -34,8 +35,10 @@ const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 /// of a recording, which the Hub also has to store, may take minutes.
 const HUB_WAIT: Duration = Duration::from_secs(30);
 const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
-/// Older agents wait five seconds for public status.
-const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(2);
+/// The legacy Hub status probe gives a sleeping Hub time to wake up.
+const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
+/// Component probes run in the background with their own shorter timeout.
+const COMPONENT_WAIT: Duration = Duration::from_secs(2);
 /// The largest body the Hub takes is a profile with its wallpaper, under 8 MiB.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 /// The most the Hub answers to a stick's report: the commands waiting for it.
@@ -110,7 +113,6 @@ impl Ingress {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(60));
-                saver.observe_components();
                 saver.save_status();
                 saver.status.incidents.load(&saver.queue);
             }
@@ -134,49 +136,56 @@ impl Ingress {
             .is_ok_and(|answer| answer.status().is_success())
     }
 
-    fn observe_components(&self) {
+    pub(crate) fn observe_components(&self) {
         let now = OffsetDateTime::now_utc();
-        let probe = |url: &str, private: bool| {
+        let ask = |url: &str, private: bool| {
             let mut request = self
                 .agent
                 .get(url)
                 .config()
-                .timeout_global(Some(HUB_WAIT_FOR_STATUS))
+                .timeout_global(Some(COMPONENT_WAIT))
                 .build();
             if private {
                 request = request.header(PROBE_HEADER, &self.secret);
             }
-            request.call().map(|response| response.status()).ok()
+            request.call()
         };
+        let probe = |url: &str, private| ask(url, private).ok().map(|answer| answer.status());
         let dependency =
             |name| match probe(&format!("{}/api/v1/status/probes/{name}", self.hub), true) {
                 Some(StatusCode::OK) => Condition::Ok,
                 Some(StatusCode::NO_CONTENT) => Condition::Idle,
                 _ => Condition::Outage,
             };
+        let judge = |url: &str, kind| {
+            ask(url, false)
+                .ok()
+                .filter(|answer| answer.status() == StatusCode::OK)
+                .and_then(|answer| {
+                    answer
+                        .into_body()
+                        .with_config()
+                        .limit(32 * 1024)
+                        .read_to_string()
+                        .ok()
+                })
+                .is_some_and(|body| judge_reply_is_valid(kind, &body))
+        };
         let judge_reads = match (
-            probe(
+            judge(
                 "https://codeforces.com/api/contest.status?contestId=2000&from=1&count=1",
-                false,
+                JudgeKind::Codeforces,
             ),
-            probe(
+            judge(
                 "https://vjudge.net/status/data?draw=1&start=0&length=1&contestId=0",
-                false,
+                JudgeKind::Vjudge,
             ),
         ) {
-            (Some(StatusCode::OK), Some(StatusCode::OK)) => Condition::Ok,
-            (Some(StatusCode::OK), _) | (_, Some(StatusCode::OK)) => Condition::Delayed,
-            _ => Condition::Outage,
+            (true, true) => Condition::Ok,
+            (false, false) => Condition::Outage,
+            _ => Condition::Delayed,
         };
         for (component, condition) in [
-            (
-                Component::Hub,
-                if self.hub_answers() {
-                    Condition::Ok
-                } else {
-                    Condition::Outage
-                },
-            ),
             (
                 Component::StickReports,
                 if probe(&format!("{}/healthz", self.hub), false) == Some(StatusCode::OK) {
@@ -426,6 +435,17 @@ fn hub_answered(status: StatusCode) -> bool {
     status.is_success() || matches!(status.as_u16(), 400 | 401 | 409 | 413 | 429)
 }
 
+fn judge_reply_is_valid(kind: JudgeKind, body: &str) -> bool {
+    match kind {
+        JudgeKind::Codeforces => crate::codeforces::parse_status(body).is_ok(),
+        JudgeKind::Vjudge => {
+            serde_json::from_str::<serde_json::Value>(body)
+                .is_ok_and(|reply| reply.get("error").is_none_or(serde_json::Value::is_null))
+                && crate::vjudge::parse_page(body, None).is_ok()
+        }
+    }
+}
+
 /// Drops the headers about the connection, the ones the sender names included.
 fn strip(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = headers
@@ -525,4 +545,30 @@ pub fn ingress_router(ingress: Arc<Ingress>) -> Router {
         .route(INCIDENTS_ROUTE, put(forward))
         .fallback(forward)
         .with_state(ingress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn judge_http_success_still_needs_a_valid_api_reply() {
+        assert!(judge_reply_is_valid(
+            JudgeKind::Codeforces,
+            r#"{"status":"OK","result":[]}"#
+        ));
+        assert!(!judge_reply_is_valid(
+            JudgeKind::Codeforces,
+            r#"{"status":"FAILED","result":[]}"#
+        ));
+        assert!(judge_reply_is_valid(JudgeKind::Vjudge, r#"{"data":[]}"#));
+        assert!(!judge_reply_is_valid(
+            JudgeKind::Vjudge,
+            r#"{"data":[],"error":"Unavailable"}"#
+        ));
+        assert!(!judge_reply_is_valid(
+            JudgeKind::Vjudge,
+            "<html>Sign in</html>"
+        ));
+    }
 }

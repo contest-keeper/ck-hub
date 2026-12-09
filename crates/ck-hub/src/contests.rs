@@ -138,12 +138,21 @@ impl Hub {
     /// has no round or a judge has not said for one of its rounds yet: the page then never treats the
     /// contest as over.
     pub(crate) fn contest_ends_at(&self, contest: &Contest) -> Option<OffsetDateTime> {
-        let mut end = None;
-        for round in &contest.rounds {
-            let window = self.known_round_of(round.judge, round.round_id)?;
-            end = end.max(Some(window.end));
+        self.contest_round_window(contest).map(|window| window.end)
+    }
+
+    pub(crate) fn contest_round_window(&self, contest: &Contest) -> Option<RoundWindow> {
+        let mut windows = contest
+            .rounds
+            .iter()
+            .map(|round| self.known_round_of(round.judge, round.round_id));
+        let mut combined = windows.next()??;
+        for window in windows {
+            let window = window?;
+            combined.start = combined.start.min(window.start);
+            combined.end = combined.end.max(window.end);
         }
-        end
+        Some(combined)
     }
 
     /// Asks the judges about the rounds of these contests whose answer is missing or old. Slow when a

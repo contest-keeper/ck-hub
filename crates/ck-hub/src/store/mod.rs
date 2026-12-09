@@ -977,6 +977,9 @@ pub trait Store: Send + Sync {
     /// Keeps a contest of the organization, replacing the one with the same name.
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError>;
 
+    /// One contest, by its exact name within the organization.
+    fn contest(&self, organization: &str, name: &str) -> Result<Option<Contest>, StoreError>;
+
     /// The organization's contests, by name.
     fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError>;
 

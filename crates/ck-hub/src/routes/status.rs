@@ -35,7 +35,7 @@ pub(super) async fn dependency(
             "recordings" => hub
                 .recordings
                 .as_ref()
-                .map(|(blobs, _)| blobs.committed_size(".keeper-status-probe").is_ok()),
+                .map(|(blobs, _)| blobs.upload_storage_available()),
             "downloads" => {
                 hub.images
                     .as_ref()

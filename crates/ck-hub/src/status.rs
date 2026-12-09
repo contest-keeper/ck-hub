@@ -142,6 +142,7 @@ pub(crate) struct Status {
     url: Option<String>,
     /// An async lock: viewers waiting for one answer hold no thread, which reports need.
     probe: tokio::sync::Mutex<Option<(Instant, bool)>>,
+    component_probe: Mutex<()>,
     /// A history that could not be read is not overwritten.
     unread: Mutex<bool>,
     pub(crate) incidents: Incidents,
@@ -159,6 +160,7 @@ impl Status {
             incidents: Incidents::new(url.as_deref()),
             url,
             probe: tokio::sync::Mutex::new(None),
+            component_probe: Mutex::default(),
             unread: Mutex::new(false),
         }
     }
@@ -345,6 +347,13 @@ async fn ask_hub(ingress: Arc<Ingress>) -> bool {
     if !up {
         ingress.status.count_legacy(now, Outcome::Queued);
     }
+    // The legacy cached answer never waits for the component probes or starts competing probes.
+    let components = Arc::clone(&ingress);
+    drop(std::thread::spawn(move || {
+        if let Ok(_one_probe) = components.status.component_probe.try_lock() {
+            components.observe_components();
+        }
+    }));
     up
 }
 

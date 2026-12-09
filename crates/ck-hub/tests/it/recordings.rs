@@ -1205,6 +1205,10 @@ struct GatedBlobs {
 }
 
 impl ck_hub::Blobs for GatedBlobs {
+    fn upload_storage_available(&self) -> bool {
+        self.inner.upload_storage_available()
+    }
+
     fn put_block(&self, blob: &str, block_id: &str, bytes: &[u8]) -> Result<(), ck_hub::BlobError> {
         self.started
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

@@ -198,6 +198,38 @@ async fn public_status_keeps_the_legacy_shape_when_the_hub_is_down() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_legacy_probe_waits_for_a_slow_hub_and_reuses_the_answer() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let upstream = serve(Router::new().route(
+        "/",
+        axum::routing::get({
+            let calls = Arc::clone(&calls);
+            move || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(2200)).await;
+                    StatusCode::OK
+                }
+            }
+        }),
+    ))
+    .await;
+    let queue = queue(Shared::default()).await;
+    let app = proxy(&upstream, &queue).await;
+    for _ in 0..2 {
+        let request = Request::get("/status.json")
+            .body(Body::empty())
+            .expect("request");
+        let (status, _, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK);
+        let data: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(data["hub"], "up");
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_authorized_incidents_are_persisted_and_public_html_escapes_their_text() {
     let hub = serve(Router::new().fallback(|headers: HeaderMap| async move {
         if headers

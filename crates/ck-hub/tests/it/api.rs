@@ -2531,10 +2531,9 @@ impl Judge for RoundJudge {
     }
 }
 
-/// The contest list says when each contest ends, so the page can stop notifying about its sticks.
-/// A contest without a round, or whose judge does not say, has no end.
+/// Forge reads both UTC boundaries. A contest with no known round has neither.
 #[tokio::test]
-async fn the_contest_list_says_when_each_contest_ends() {
+async fn the_contest_list_says_when_each_contest_starts_and_ends() {
     let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
         return;
     };
@@ -2581,22 +2580,189 @@ async fn the_contest_list_says_when_each_contest_ends() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    let ends = |name: &str| {
+    let boundary = |name: &str, field: &str| {
         listed
             .as_array()
             .expect("a list")
             .iter()
             .find(|c| c["name"] == name)
             .expect("listed")
-            .get("ends_at")
+            .get(field)
             .cloned()
     };
     assert_eq!(
-        ends("Spring"),
+        boundary("Spring", "starts_at"),
+        Some(serde_json::json!("2026-11-12T10:00:00Z"))
+    );
+    assert_eq!(
+        boundary("Spring", "ends_at"),
         Some(serde_json::json!("2026-11-12T12:00:00Z"))
     );
-    assert_eq!(ends("Unknown"), None);
-    assert_eq!(ends("Plain"), None);
+    for contest in ["Unknown", "Plain"] {
+        assert_eq!(boundary(contest, "starts_at"), None);
+        assert_eq!(boundary(contest, "ends_at"), None);
+    }
+}
+
+#[tokio::test]
+async fn countdown_updates_are_signed_capability_gated_and_limited_per_stick() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization");
+    setup
+        .store
+        .put_contest(
+            &organization.id,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+            },
+        )
+        .expect("kept");
+    let start = "2026-11-12T10:00:00Z".parse().expect("start");
+    let end = "2026-11-12T12:00:00Z".parse().expect("end");
+    let hash = ck_protocol::contest_window_sha256(start, end);
+    let expected = ck_protocol::Action::SetContestWindow { start, end };
+    let send_report = |seq, countdown, hash: Option<String>| {
+        let mut report: Heartbeat =
+            serde_json::from_slice(&heartbeat_body("stick-a", "boot-1", seq)).expect("fixture");
+        if countdown {
+            report
+                .capabilities
+                .push(ck_protocol::capability::COUNTDOWN.to_owned());
+        }
+        report.contest_window_sha256 = hash;
+        let body = serde_json::to_vec(&report).expect("json");
+        let signature = sign(TOKEN_A, &body);
+        let app = &setup.app;
+        async move {
+            let (status, text) = send(app, Some("stick-a"), Some(&signature), body).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            let value: serde_json::Value = serde_json::from_str(&text).expect("reply");
+            assert_eq!(value["accepted"], seq);
+            let reply: ck_protocol::HeartbeatReply =
+                serde_json::from_value(value.clone()).expect("wire reply");
+            if reply.commands.is_empty() {
+                assert!(value.get("commands").is_none());
+            }
+            reply
+        }
+    };
+    let legacy = send_report(1, false, Some("0".repeat(64))).await;
+    assert_eq!(legacy.hub_time, Some(start));
+    assert_eq!(legacy.commands, []);
+
+    // Heartbeats warm the window by themselves.
+    let mut seq = 2;
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let reply = send_report(seq, true, None).await;
+            seq += 1;
+            if let Some(command) = reply.commands.into_iter().next() {
+                break command;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("expected the cached contest window");
+    assert_eq!(first.command.action, expected);
+    ck_crypto::verify_command(&Token::new(TOKEN_A), &first).expect("signed for this stick");
+
+    *setup.now.lock().expect("clock") += Duration::seconds(59);
+    assert_eq!(send_report(seq, true, None).await.commands, []);
+    *setup.now.lock().expect("clock") += Duration::seconds(1);
+    assert_eq!(send_report(seq + 1, true, Some(hash)).await.commands, []);
+    let retry = send_report(seq + 2, true, Some("0".repeat(64))).await;
+    assert_eq!(retry.commands.len(), 1);
+    assert_eq!(retry.commands[0].command.action, expected);
+    assert_ne!(retry.commands[0].command.id, first.command.id);
+    assert_eq!(retry.hub_time, Some(retry.commands[0].command.issued_at));
+}
+
+#[tokio::test]
+async fn an_organizer_window_overrides_a_rescheduled_gym_on_the_list_and_on_sticks() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization");
+    let window = ck_protocol::ContestWindow {
+        start: "2026-11-13T10:00:00Z".parse().expect("start"),
+        end: "2026-11-13T13:00:00Z".parse().expect("extended end"),
+    };
+    setup
+        .store
+        .put_profile(
+            &organization.id,
+            ck_hub::NewProfile {
+                id: "gym".to_owned(),
+                name: "Gym".to_owned(),
+                settings: serde_json::json!({"contest_window": window}),
+                wallpaper: None,
+            },
+            *setup.now.lock().expect("clock"),
+        )
+        .expect("profile");
+    setup
+        .store
+        .put_contest(
+            &organization.id,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: Some("gym".to_owned()),
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+            },
+        )
+        .expect("contest");
+    let cookie = organizer_cookie(&setup.app).await;
+    let list = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("cookie", cookie.as_str())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str::<serde_json::Value>(&text).expect("json")
+    };
+    assert_eq!(
+        list().await[0]["starts_at"],
+        serde_json::json!(window.start)
+    );
+    assert_eq!(list().await[0]["ends_at"], serde_json::json!(window.end));
+    let mut report: Heartbeat =
+        serde_json::from_slice(&heartbeat_body("stick-a", "boot-1", 1)).expect("fixture");
+    report
+        .capabilities
+        .push(ck_protocol::capability::COUNTDOWN.to_owned());
+    let body = serde_json::to_vec(&report).expect("json");
+    let signature = sign(TOKEN_A, &body);
+    let (status, text) = send(&setup.app, Some("stick-a"), Some(&signature), body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let reply: ck_protocol::HeartbeatReply = serde_json::from_str(&text).expect("wire reply");
+    assert_eq!(reply.commands.len(), 1);
+    assert_eq!(
+        reply.commands[0].command.action,
+        ck_protocol::Action::SetContestWindow {
+            start: window.start,
+            end: window.end,
+        },
+    );
 }
 
 /// A judge that answers about round 2285 only once its gate is opened, or after ten seconds.
