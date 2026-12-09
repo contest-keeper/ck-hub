@@ -1,0 +1,526 @@
+//! Retention (W7 7.2): the daily job deletes what is past the organization's retention and nothing
+//! inside it, skips held contests and contests whose end is not known, and the setting is refused
+//! when it is wrong or not an owner's.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use ck_hub::{
+    CodeforcesError, Contest, Hub, Judge, JudgeKind, JudgeSubmission, ParticipantsOutcome,
+    ParticipantsRead, PasswordCost, RefusalCounts, RefusalReason, Registry, Round, RoundWindow,
+    Store, router,
+};
+use ck_protocol::{
+    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
+    StickId, Token,
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime};
+use tower::ServiceExt;
+
+use crate::cosmos_fixture::TestCosmos;
+
+const PASSWORD: &str = "correct horse battery";
+const ROUND: u64 = 77;
+
+fn now() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")
+}
+
+/// The first moment kept at the default 90 days: a document made then is inside the retention.
+fn cutoff() -> OffsetDateTime {
+    now() - Duration::days(90)
+}
+
+const PAST: Duration = Duration::microseconds(-1);
+const INSIDE: Duration = Duration::microseconds(1);
+
+/// A judge that says when the round ends.
+struct Ends(OffsetDateTime);
+
+impl Judge for Ends {
+    fn submissions_of(&self, _: u64, _: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        Ok(Vec::new())
+    }
+
+    fn round_of(&self, _: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        Ok(Some(RoundWindow {
+            start: self.0 - Duration::hours(2),
+            end: self.0,
+        }))
+    }
+}
+
+struct Setup {
+    hub: Arc<Hub>,
+    store: Arc<TestCosmos>,
+    app: Router,
+    org: String,
+}
+
+fn setup(judge: Option<Arc<dyn Judge>>) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
+    let clock = Box::new(now);
+    let mut hub = Hub::new(
+        Registry::empty(),
+        Arc::clone(&store) as Arc<dyn Store>,
+        None,
+        clock,
+    )
+    .with_password_cost(PasswordCost {
+        memory_kib: 8,
+        passes: 1,
+    });
+    if let Some(judge) = judge {
+        hub = hub.with_judge(judge);
+    }
+    hub.create_user("owner@example.org", PASSWORD)
+        .expect("owner");
+    let org = hub
+        .create_organization("rcpc", "RCPC", "owner@example.org")
+        .expect("organization");
+    let hub = Arc::new(hub);
+    Some(Setup {
+        app: router(Arc::clone(&hub)),
+        org: org.id,
+        hub,
+        store,
+    })
+}
+
+fn heartbeat(stick: &str) -> Heartbeat {
+    Heartbeat {
+        stick_id: StickId::parse(stick).expect("id"),
+        boot_id: "boot-1".to_owned(),
+        seq: 1,
+        sent_at: now().into(),
+        uptime_s: 10,
+        hostname: "pc".to_owned(),
+        image_version: "1".to_owned(),
+        config_sha256: "0".repeat(64),
+        team: "A".to_owned(),
+        site: "Lab".to_owned(),
+        recording: RecorderStatus {
+            mode: RecordingMode::Off,
+            state: RecorderState::Off,
+        },
+        screen_unlock: false,
+        screenshot: false,
+        recording_control: false,
+        allowed_sites_sha256: None,
+        firewall: None,
+        identity_required: None,
+        event_head: None,
+        config_trust: None,
+        connectivity: None,
+        capabilities: Vec::new(),
+        contest_window_sha256: None,
+        queue: None,
+        protection: None,
+        clock_offset_ms: None,
+    }
+}
+
+impl Setup {
+    fn add_stick(&self, id: &str, contest: &str) -> StickId {
+        let stick_id = StickId::parse(id).expect("id");
+        assert!(
+            self.store
+                .add_stick(
+                    &self.org,
+                    ck_hub::Stick {
+                        stick_id: stick_id.clone(),
+                        token: Token::new(format!("secret-of-{id}-0123456789")),
+                        credential_scope: None,
+                        retired_at: None,
+                        archived_at: None,
+                        delete_after: None,
+                        deleted_at: None,
+                        team: String::new(),
+                        site: String::new(),
+                        contest: contest.to_owned(),
+                        machine_number: None,
+                    }
+                )
+                .expect("stick")
+        );
+        stick_id
+    }
+
+    fn contest(&self, name: &str, round: Option<u64>) {
+        self.store
+            .put_contest(
+                &self.org,
+                &Contest {
+                    name: name.to_owned(),
+                    default_profile_id: None,
+                    rounds: round
+                        .map(|round_id| {
+                            vec![Round {
+                                judge: JudgeKind::Codeforces,
+                                round_id,
+                            }]
+                        })
+                        .unwrap_or_default(),
+                },
+            )
+            .expect("contest");
+    }
+
+    /// One document of every kind the job deletes, all made at `at`.
+    fn seed(&self, stick: &StickId, at: OffsetDateTime) {
+        let org = &self.org;
+        self.store
+            .record_heartbeat(org, heartbeat(stick.as_str()), at)
+            .expect("heartbeat");
+        let event = Event {
+            stick_id: stick.clone(),
+            boot_id: "boot-1".to_owned(),
+            seq: 1,
+            prev_hash: FIRST_PREV_HASH.to_owned(),
+            sent_at: at.into(),
+            kind: EventKind::Login,
+            payload: json!({ "username": "ana" }),
+        };
+        self.store
+            .append_event(org, event, at, None)
+            .expect("event");
+        let mut counts = RefusalCounts::default();
+        counts.add(RefusalReason::Replay, 1);
+        self.store
+            .add_refusals(org, stick, at, counts)
+            .expect("refusals");
+    }
+
+    /// Judge data of the round, made at `at`.
+    fn seed_judge(&self, round: u64, at: OffsetDateTime) {
+        let row = JudgeSubmission {
+            submission_id: Some(1),
+            contest_id: round,
+            handles: vec!["ana".to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: at,
+        };
+        self.store
+            .add_judge_submissions(&self.org, "codeforces", &[row], at)
+            .expect("submission");
+        self.store
+            .put_participants_read(
+                &self.org,
+                &ParticipantsRead {
+                    judge: JudgeKind::Codeforces,
+                    contest_id: round,
+                    read_at: at,
+                    outcome: ParticipantsOutcome::Known,
+                },
+            )
+            .expect("participants");
+    }
+
+    /// How many documents of each kind seeded for `stick` and `round` are left.
+    fn left(&self, stick: &StickId, round: u64) -> [usize; 5] {
+        let org = &self.org;
+        let epoch = OffsetDateTime::UNIX_EPOCH;
+        [
+            usize::try_from(self.store.event_count(org, stick).expect("count")).expect("fits"),
+            self.store
+                .boot_spans(org, stick, epoch)
+                .expect("boots")
+                .len(),
+            usize::from(self.store.last_heartbeat(org, stick).expect("hb").is_some()),
+            self.store
+                .judge_submissions(org, "codeforces", round)
+                .expect("submissions")
+                .len(),
+            usize::from(
+                self.store
+                    .participants_read(org, JudgeKind::Codeforces, round)
+                    .expect("participants")
+                    .is_some(),
+            ),
+        ]
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/api/v1/orgs/rcpc/retention");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        let body = body.map_or_else(Body::empty, |b| {
+            request = std::mem::take(&mut request).header("content-type", "application/json");
+            Body::from(b.to_string())
+        });
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(body).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn cookie(&self, email: &str) -> String {
+        if self.hub.login(email, PASSWORD).is_err() {
+            self.hub.create_user(email, PASSWORD).expect("user");
+        }
+        format!(
+            "ck_session={}",
+            self.hub.login(email, PASSWORD).expect("login").0
+        )
+    }
+}
+
+#[test]
+fn what_is_one_microsecond_past_the_cutoff_goes_with_a_record_that_only_counts() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    s.seed(&stick, cutoff() + PAST);
+    s.seed_judge(ROUND, cutoff() + PAST);
+    assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
+    // Another organization's data is untouched.
+    let other = s
+        .store
+        .create_organization("other", "Other")
+        .expect("org")
+        .expect("new");
+    let theirs = StickId::parse("stick-z").expect("id");
+    s.store
+        .record_heartbeat(&other.id, heartbeat("stick-z"), cutoff() + PAST)
+        .expect("heartbeat");
+
+    let deleted = s.hub.run_retention().expect("run");
+
+    assert_eq!(s.left(&stick, ROUND), [0; 5]);
+    assert!(deleted > 0);
+    assert!(
+        s.store
+            .last_heartbeat(&other.id, &theirs)
+            .expect("hb")
+            .is_some()
+    );
+    let (_, records) = s.hub.retention_of(&s.org).expect("records");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].days, 90);
+    let counts: Vec<_> = records[0]
+        .counts
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("boots", 1),
+            ("events", 1),
+            ("heartbeats", 1),
+            ("judge_submissions", 1),
+            ("participants", 1),
+            ("refusals", 1)
+        ]
+    );
+    // Run again: nothing is left, so nothing is counted twice.
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.hub.retention_of(&s.org).expect("records").1.len(), 1);
+}
+
+#[test]
+fn nothing_inside_the_retention_is_deleted() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    // Exactly at the cutoff and just inside it.
+    s.seed(&stick, cutoff());
+    s.seed_judge(ROUND, cutoff() + INSIDE);
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
+    assert_eq!(s.hub.retention_of(&s.org).expect("records").1.len(), 0);
+}
+
+#[test]
+fn a_contest_whose_end_is_unknown_keeps_its_old_data() {
+    // No judge is configured, as after a restart: the round's end cannot be known.
+    let Some(s) = setup(None) else { return };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    s.seed(&stick, cutoff() + PAST);
+    s.seed_judge(ROUND, cutoff() + PAST);
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
+}
+
+#[test]
+fn a_contest_that_ended_inside_the_retention_keeps_old_documents_and_one_that_ended_before_loses_them()
+ {
+    // The round ended one day inside the retention, the old documents are older than the cutoff.
+    let Some(s) = setup(Some(Arc::new(Ends(cutoff() + Duration::days(1))))) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    s.seed(&stick, cutoff() + PAST);
+    s.seed_judge(ROUND, cutoff() + PAST);
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
+
+    // The same, with a round that ended a day before the cutoff.
+    let Some(s) = setup(Some(Arc::new(Ends(cutoff() - Duration::days(1))))) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    s.seed(&stick, cutoff() + PAST);
+    s.seed_judge(ROUND, cutoff() + PAST);
+    s.hub.run_retention().expect("run");
+    assert_eq!(s.left(&stick, ROUND), [0; 5]);
+}
+
+#[test]
+fn a_held_contest_is_skipped_until_the_hold_is_lifted() {
+    let Some(s) = setup(Some(Arc::new(Ends(cutoff() - Duration::days(1))))) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    s.seed(&stick, cutoff() + PAST);
+    s.seed_judge(ROUND, cutoff() + PAST);
+    s.hub
+        .set_retention(&s.org, 90, vec!["Spring".to_owned()])
+        .expect("hold");
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
+    s.hub.set_retention(&s.org, 90, Vec::new()).expect("lift");
+    assert!(s.hub.run_retention().expect("run") > 0);
+    assert_eq!(s.left(&stick, ROUND), [0; 5]);
+}
+
+#[test]
+fn a_stick_moved_out_of_a_held_contest_keeps_the_data_of_that_contest() {
+    let Some(s) = setup(Some(Arc::new(Ends(cutoff() - Duration::days(1))))) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    // The stick no longer names the held contest, so its own age rule would delete these.
+    let stick = s.add_stick("stick-a", "");
+    s.seed(&stick, cutoff() - Duration::days(1) - Duration::hours(1));
+    s.hub
+        .set_retention(&s.org, 90, vec!["Spring".to_owned()])
+        .expect("hold");
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.left(&stick, ROUND)[..3], [1, 1, 1]);
+}
+
+#[test]
+fn a_shorter_period_does_not_lift_a_hold() {
+    let Some(s) = setup(Some(Arc::new(Ends(cutoff() - Duration::days(1))))) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    s.seed(&stick, now() - Duration::days(200));
+    s.seed_judge(ROUND, now() - Duration::days(200));
+    s.hub
+        .set_retention(&s.org, 30, vec!["Spring".to_owned()])
+        .expect("hold");
+    assert_eq!(s.hub.run_retention().expect("run"), 0);
+    assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
+}
+
+#[test]
+fn a_run_stops_at_the_limit() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    s.seed(&stick, cutoff() + PAST);
+    // `delete_stick_data_before` is what the cap reaches: asked for 2 of 3 kinds, it deletes 2.
+    let counts = s
+        .store
+        .delete_stick_data_before(&s.org, &stick, cutoff(), 2)
+        .expect("delete");
+    assert_eq!(counts.values().sum::<u64>(), 2);
+}
+
+#[tokio::test]
+async fn the_setting_is_refused_when_wrong_or_not_an_owners() {
+    let Some(s) = setup(None) else { return };
+    let owner = s.cookie("owner@example.org");
+    let (status, body) = s.call("GET", Some(&owner), None).await;
+    assert_eq!((status, body["days"].clone()), (StatusCode::OK, json!(90)));
+    for days in [29, 366] {
+        let (status, _) = s
+            .call(
+                "PUT",
+                Some(&owner),
+                Some(json!({"days": days, "holds": []})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{days} days");
+    }
+    // A request without `holds` must not lift them.
+    let (status, _) = s.call("PUT", Some(&owner), Some(json!({"days": 60}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = s
+        .call(
+            "PUT",
+            Some(&owner),
+            Some(json!({"days": 60, "holds": [""]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(s.hub.retention_of(&s.org).expect("read").0.days, 90);
+
+    let viewer = s.cookie("viewer@example.org");
+    s.hub
+        .add_member("rcpc", "viewer@example.org", ck_hub::Role::Viewer)
+        .expect("member");
+    let (status, _) = s
+        .call("PUT", Some(&viewer), Some(json!({"days": 60, "holds": []})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let stranger = s.cookie("stranger@example.org");
+    let (status, _) = s
+        .call(
+            "PUT",
+            Some(&stranger),
+            Some(json!({"days": 60, "holds": []})),
+        )
+        .await;
+    assert!(
+        status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+        "{status}"
+    );
+    let (status, _) = s
+        .call("PUT", None, Some(json!({"days": 60, "holds": []})))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = s
+        .call(
+            "PUT",
+            Some(&owner),
+            Some(json!({"days": 60, "holds": ["Spring", "Spring"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = s.call("GET", Some(&owner), None).await;
+    assert_eq!(
+        (body["days"].clone(), body["holds"].clone()),
+        (json!(60), json!(["Spring"]))
+    );
+}

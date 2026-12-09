@@ -43,6 +43,7 @@ mod organizations;
 mod profiles;
 mod recordings;
 mod reports;
+mod retention;
 mod sites;
 mod sticks;
 
@@ -77,6 +78,7 @@ use recordings::{
     view_recording, view_screenshot,
 };
 use reports::{event, heartbeat};
+use retention::{MAX_RETENTION_BODY_BYTES, retention_of, save_retention};
 use sites::{MAX_SITES_BODY_BYTES, allowed_sites_of, change_sites_in};
 use sticks::{
     MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, network_of,
@@ -251,6 +253,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
             axum::routing::put(save_contest)
                 .layer(DefaultBodyLimit::max(MAX_CONTEST_BODY_BYTES))
                 .delete(remove_contest),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/retention",
+            get(retention_of)
+                .put(save_retention)
+                .layer(DefaultBodyLimit::max(MAX_RETENTION_BODY_BYTES)),
         )
         .route("/api/v1/orgs/{slug}/sticks/{id}/network", get(network_of))
         .route("/api/v1/orgs/{slug}/members", get(members_of))

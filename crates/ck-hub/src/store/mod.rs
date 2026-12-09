@@ -14,6 +14,7 @@ use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::recordings::Recording;
+use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 
 #[derive(Debug, thiserror::Error)]
@@ -1070,6 +1071,53 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Recording>, StoreError>;
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
+
+    /// The retention setting of an organization (W7 7.2); the default until one is saved.
+    fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError>;
+
+    fn put_retention(
+        &self,
+        organization: &str,
+        settings: &RetentionSettings,
+    ) -> Result<(), StoreError>;
+
+    /// Deletes up to `limit` documents of `stick` that are older than `before`: events, boots, the
+    /// latest heartbeat, holes, closed silences, refusal counts and commands. Counts per kind.
+    fn delete_stick_data_before(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        before: OffsetDateTime,
+        limit: usize,
+    ) -> Result<Counts, StoreError>;
+
+    /// The judge rounds the organization keeps submissions or participants reads of.
+    fn judge_rounds(&self, organization: &str) -> Result<Vec<(JudgeKind, u64)>, StoreError>;
+
+    /// Deletes up to `limit` submissions of one judge round received before `before`, and the
+    /// participants read of that round when it was made before `before`. Counts per kind.
+    fn delete_judge_data_before(
+        &self,
+        organization: &str,
+        judge: JudgeKind,
+        contest_id: u64,
+        before: OffsetDateTime,
+        limit: usize,
+    ) -> Result<Counts, StoreError>;
+
+    /// Keeps what a retention run deleted: counts, never content.
+    fn add_deletion_record(
+        &self,
+        organization: &str,
+        record: &DeletionRecord,
+    ) -> Result<(), StoreError>;
+
+    /// The newest records first.
+    fn deletion_records(
+        &self,
+        organization: &str,
+        limit: u32,
+    ) -> Result<Vec<DeletionRecord>, StoreError>;
 }
 
 /// One round of a judge a contest follows.

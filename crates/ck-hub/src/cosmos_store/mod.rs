@@ -14,6 +14,7 @@ mod org_data;
 mod participants;
 mod recordings;
 mod refusals;
+mod retention;
 mod sites;
 mod sticks;
 
@@ -37,6 +38,7 @@ use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::lock::Locked;
 use crate::recordings::Recording;
+use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership, NewProfile,
@@ -1368,5 +1370,58 @@ impl Store for CosmosStore {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError> {
         self.x_delete_recording(organization, id)
+    }
+
+    fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError> {
+        self.x_retention(organization)
+    }
+
+    fn put_retention(
+        &self,
+        organization: &str,
+        settings: &RetentionSettings,
+    ) -> Result<(), StoreError> {
+        self.x_put_retention(organization, settings)
+    }
+
+    fn delete_stick_data_before(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        before: OffsetDateTime,
+        limit: usize,
+    ) -> Result<Counts, StoreError> {
+        self.x_delete_stick_data_before(organization, stick, before, limit)
+    }
+
+    fn judge_rounds(&self, organization: &str) -> Result<Vec<(JudgeKind, u64)>, StoreError> {
+        self.x_judge_rounds(organization)
+    }
+
+    fn delete_judge_data_before(
+        &self,
+        organization: &str,
+        judge: JudgeKind,
+        contest_id: u64,
+        before: OffsetDateTime,
+        limit: usize,
+    ) -> Result<Counts, StoreError> {
+        self.x_delete_judge_data_before(organization, judge, contest_id, before, limit)
+    }
+
+    fn add_deletion_record(
+        &self,
+        organization: &str,
+        record: &DeletionRecord,
+    ) -> Result<(), StoreError> {
+        self.x_add_deletion_record(organization, record)
+    }
+
+    fn deletion_records(
+        &self,
+        organization: &str,
+        limit: u32,
+    ) -> Result<Vec<DeletionRecord>, StoreError> {
+        self.x_deletion_records(organization, limit)
     }
 }
