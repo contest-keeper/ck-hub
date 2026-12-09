@@ -2900,3 +2900,180 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
     assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
     assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }
+
+#[tokio::test]
+async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
+    let Some(setup) = setup() else { return };
+    let default = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org");
+    let private = setup
+        .store
+        .ensure_organization("private", "Private")
+        .expect("org");
+    let name = "Spring <img src=x>";
+    let contest = ck_hub::Contest {
+        name: name.into(),
+        default_profile_id: None,
+        rounds: Vec::new(),
+    };
+    setup
+        .store
+        .put_contest(&default.id, &contest)
+        .expect("kept");
+    setup
+        .store
+        .put_contest(&private.id, &contest)
+        .expect("kept");
+    let cookie = organizer_cookie(&setup.app).await;
+    let encoded = "Spring%20%3Cimg%20src=x%3E";
+    for (org, name, session, expected) in [
+        ("default", encoded, None, StatusCode::UNAUTHORIZED),
+        (
+            "private",
+            encoded,
+            Some(cookie.as_str()),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "default",
+            "Unknown",
+            Some(cookie.as_str()),
+            StatusCode::NOT_FOUND,
+        ),
+        ("default", encoded, Some(cookie.as_str()), StatusCode::OK),
+    ] {
+        for suffix in ["report", "report.json"] {
+            let mut req = Request::get(format!("/api/v1/orgs/{org}/contests/{name}/{suffix}"));
+            if let Some(session) = session {
+                req = req.header("cookie", session);
+            }
+            let response = setup
+                .app
+                .clone()
+                .oneshot(req.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), expected);
+            if expected != StatusCode::OK {
+                continue;
+            }
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes();
+            let body = std::str::from_utf8(&body).expect("text");
+            if suffix == "report" {
+                assert!(body.contains("Spring &lt;img src=x&gt;"));
+                assert!(!body.contains("<img"));
+            } else {
+                let report: serde_json::Value = serde_json::from_str(body).expect("JSON");
+                assert_eq!(report["contest"], contest.name);
+                assert_eq!(report["contestants"], serde_json::json!([]));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let at = time::macros::datetime!(2026-11-12 10:05 UTC);
+    *setup.now.lock().expect("clock") = at;
+    let org = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org");
+    for name in ["Spring", "Autumn"] {
+        setup
+            .store
+            .put_contest(
+                &org.id,
+                &ck_hub::Contest {
+                    name: name.into(),
+                    default_profile_id: None,
+                    rounds: vec![ck_hub::Round {
+                        judge: ck_hub::JudgeKind::Codeforces,
+                        round_id: 2285,
+                    }],
+                },
+            )
+            .expect("contest");
+    }
+    let autumn: ck_hub::Stick = serde_json::from_value(serde_json::json!({
+        "stick_id": "stick-c", "token": ck_crypto::generate_stick_token().expose(),
+        "contest": "Autumn", "team": "Autumn team",
+    }))
+    .expect("stick");
+    setup.store.add_stick(&org.id, autumn).expect("stick");
+    let row = |id, handle: &str, when| ck_hub::JudgeSubmission {
+        submission_id: Some(id),
+        contest_id: 2285,
+        handles: vec![handle.into()],
+        problem_index: "A".into(),
+        submitted_at: when,
+    };
+    setup
+        .store
+        .add_judge_submissions(
+            &org.id,
+            "codeforces",
+            &[
+                row(800, "alice", at),
+                row(900, "bob", at),
+                row(901, "alice", at - Duration::hours(1)),
+            ],
+            at,
+        )
+        .expect("judge rows");
+    for (seq, kind, payload) in [
+        (
+            1,
+            EventKind::Login,
+            serde_json::json!({"platform": "codeforces", "username": "alice"}),
+        ),
+        (
+            2,
+            EventKind::Submission,
+            serde_json::json!({"platform": "codeforces", "username": "alice",
+             "contest_id": "2285", "problem": "A", "language": "91", "accepted": true, "submission_id": 800}),
+        ),
+    ] {
+        assert_eq!(
+            send_kind(&setup.app, seq, kind, payload).await,
+            StatusCode::OK
+        );
+    }
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/contests/Spring/report.json")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let report: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let people = report["contestants"].as_array().expect("people");
+    let ids = people
+        .iter()
+        .flat_map(|person| person["submissions"].as_array().expect("submissions"))
+        .map(|row| row["submission_id"].as_u64().expect("id"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [800], "{text}");
+    let sticks = people
+        .iter()
+        .flat_map(|person| person["sticks"].as_array().expect("sticks"))
+        .map(|stick| stick["stick_id"].as_str().expect("id"))
+        .collect::<Vec<_>>();
+    assert!(
+        sticks.contains(&"stick-a") && !sticks.contains(&"stick-c"),
+        "{text}"
+    );
+}

@@ -140,6 +140,8 @@ pub struct StickView {
     /// `applied`, `pending` or `unsupported`, once the stick has sent a heartbeat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites_state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<crate::readiness::Readiness>,
     /// The whole allowlist: what was saved, what the stick reports and how the two compare.
     pub firewall: FirewallView,
     /// Events received from this stick since the Hub started.
@@ -1617,13 +1619,24 @@ impl Hub {
     }
 
     /// Judge submissions and roster for a named organizer contest using this round.
-    #[allow(clippy::too_many_lines)] // One report, assembled from the round and its roster.
     pub fn contest_submissions_for(
         &self,
         organization: &str,
         kind: JudgeKind,
         contest_id: u64,
         organizer_contest: Option<&str>,
+    ) -> Result<ContestView, StoreError> {
+        self.contest_evidence(organization, kind, contest_id, organizer_contest, None)
+    }
+
+    #[allow(clippy::too_many_lines)] // One report, assembled from the round and its roster.
+    pub(crate) fn contest_evidence(
+        &self,
+        organization: &str,
+        kind: JudgeKind,
+        contest_id: u64,
+        organizer_contest: Option<&str>,
+        report_sticks: Option<&[Stick]>,
     ) -> Result<ContestView, StoreError> {
         let mut judged = self
             .store
@@ -1685,7 +1698,11 @@ impl Hub {
                 window.is_some_and(|w| w.start < entry.window.end && entry.window.start < w.end)
             })
             .collect();
-        let roster_flags = self.roster_flags(organization, &current, &judged, &events)?;
+        let roster_flags = if report_sticks.is_none() {
+            self.roster_flags(organization, &current, &judged, &events)?
+        } else {
+            Vec::new()
+        };
         let mut ambiguous = false;
         if let Some((contest, window)) = selected.zip(window).filter(|_| related.len() > 1) {
             for other in related
@@ -1708,12 +1725,25 @@ impl Hub {
             });
         }
 
+        if let Some(report_sticks) = report_sticks {
+            // An export only matches evidence from this contest's assigned sticks and known window.
+            judged.retain(|row| crate::report::within(window, row.submitted_at));
+            let ids: HashSet<_> = report_sticks
+                .iter()
+                .map(|stick| stick.stick_id.as_str())
+                .collect();
+            events.retain(|event| {
+                ids.contains(event.key.0.as_str()) && crate::report::within(window, event.at)
+            });
+        }
         // shortcut: reads the older events too for rows outside the roster window. Keep handles
         // apart when an organization's events no longer fit that.
         let mut people = HashSet::new();
-        for stick in &sticks {
-            let stored = self.store.events(organization, &stick.stick_id)?;
-            people.extend(submissions::people_of(kind, &stored));
+        if report_sticks.is_none() {
+            for stick in &sticks {
+                let stored = self.store.events(organization, &stick.stick_id)?;
+                people.extend(submissions::people_of(kind, &stored));
+            }
         }
         let current_handles = current
             .iter()
@@ -1751,7 +1781,25 @@ impl Hub {
         let mut view = contest::view(contest_id, &judged, &events, &people, roster_scope.as_ref());
         view.site = kind.site();
         view.round = window;
-        view.roster_flags = roster_flags;
+        view.roster_flags = if report_sticks.is_some() {
+            self.roster_flags(organization, &current, &judged, &events)?
+        } else {
+            roster_flags
+        };
+        if report_sticks.is_some() {
+            // Shared simultaneous rounds cannot assign unmatched judge rows to a venue.
+            if ambiguous {
+                view.submissions.retain(|row| row.stick_id.is_some());
+                for entry in &mut view.roster_flags {
+                    entry
+                        .flags
+                        .retain(|flag| flag.kind != "bound_handle_submits_elsewhere");
+                }
+            }
+            // Unflagged public-round strangers are outside this contest's participant scope.
+            view.submissions_not_from_a_stick
+                .retain(|row| row.roster_flag.is_some());
+        }
         if let Some(read) = self
             .store
             .participants_read(organization, kind, contest_id)?
@@ -1863,6 +1911,7 @@ impl Hub {
         let roster = self.roster(organization, &entries, &contests, now)?;
         let roster_flags = self.stick_roster_flags(organization, &roster, &kept)?;
         let offline = self.offline_by_stick(organization)?;
+        let mut readiness_windows = HashMap::new();
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
             let boot = seen.as_ref().map(|s| s.heartbeat.boot_id.clone());
@@ -1926,6 +1975,35 @@ impl Hub {
                     text: "Two copies used the stick's signing secret.".to_owned(),
                 });
             }
+            let venue_network = seen.as_ref().and_then(|seen| seen.network);
+            let assigned = crate::roster::contest_of(entry, &contests);
+            let window_matches = if let Some(contest) = assigned {
+                let window = if let Some(window) = readiness_windows.get(&contest.name) {
+                    *window
+                } else {
+                    let window = crate::contests::profile_window(
+                        self.store.as_ref(),
+                        organization,
+                        contest,
+                    )?
+                    .or_else(|| self.contest_round_window(contest));
+                    readiness_windows.insert(contest.name.clone(), window);
+                    window
+                };
+                window
+                    .zip(
+                        seen.as_ref()
+                            .and_then(|s| s.heartbeat.contest_window_sha256.as_deref()),
+                    )
+                    .map(|(window, hash)| {
+                        hash.eq_ignore_ascii_case(&ck_protocol::contest_window_sha256(
+                            window.start.into(),
+                            window.end.into(),
+                        ))
+                    })
+            } else {
+                None
+            };
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -1946,7 +2024,7 @@ impl Hub {
                 clock_offset_ms: s.heartbeat.clock_offset_ms,
                 capabilities: s.heartbeat.capabilities.clone(),
             });
-            views.push(StickView {
+            let mut view = StickView {
                 stick_id: entry.stick_id.to_string(),
                 team: entry.team.clone(),
                 site: entry.site.clone(),
@@ -1975,6 +2053,7 @@ impl Hub {
                 last,
                 allowed_sites,
                 sites_state,
+                readiness: None,
                 firewall,
                 events: summary.events,
                 last_event_at: summary.last_event_at,
@@ -2009,7 +2088,16 @@ impl Hub {
                     found.extend(trust_warning(trust));
                     found
                 },
+            };
+            view.readiness = assigned.map(|contest| {
+                crate::readiness::Readiness::assess(
+                    &contest.name,
+                    venue_network,
+                    &view,
+                    window_matches,
+                )
             });
+            views.push(view);
         }
         Ok(views)
     }
@@ -2329,7 +2417,7 @@ fn person_of(payload: &serde_json::Value) -> Result<Option<String>, ()> {
 }
 
 /// The contestant's name the stick last sent with its team name. One that fails the check is never shown.
-fn reported_person(stored: &[StoredEvent]) -> Option<String> {
+pub(crate) fn reported_person(stored: &[StoredEvent]) -> Option<String> {
     let named = stored
         .iter()
         .rev()
@@ -2629,7 +2717,7 @@ fn warnings(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
 /// reports wrongly. Shown once the stick reports the offset (it needs the Hub's `hub_time`).
 const CLOCK_WARN_MS: u64 = 120_000;
 
-fn clock_warning(offset_ms: Option<i64>) -> Option<String> {
+pub(crate) fn clock_warning(offset_ms: Option<i64>) -> Option<String> {
     // `unsigned_abs`: the number comes from the stick, so it may be any i64.
     let off = offset_ms?.unsigned_abs();
     (off > CLOCK_WARN_MS).then(|| {

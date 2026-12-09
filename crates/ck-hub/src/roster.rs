@@ -51,7 +51,7 @@ impl StickRoster {
 
 /// A profile's numeric scope names the judge round; the Hub contest name distinguishes venues
 /// using the same round. An unrelated label must not override a credential's contest.
-fn contest_of<'a>(stick: &Stick, contests: &'a [Contest]) -> Option<&'a Contest> {
+pub(crate) fn contest_of<'a>(stick: &Stick, contests: &'a [Contest]) -> Option<&'a Contest> {
     let Some(scope) = &stick.credential_scope else {
         return contests.iter().find(|c| c.name == stick.contest);
     };

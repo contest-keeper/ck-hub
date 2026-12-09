@@ -5,20 +5,14 @@ use std::process::Command;
 
 const PAGE: &str = include_str!("../../src/page/app.js");
 
-fn cell_text_source() -> &'static str {
-    PAGE.lines()
-        .find(|line| line.trim_start().starts_with("const cellText"))
-        .expect("the export defines cellText")
-        .trim()
-}
-
 #[test]
 fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
     let script = format!(
         "{}\nconsole.log(JSON.stringify([\
-         cellText('=HYPERLINK(\"x\")'), cellText('+1'), cellText('-1'), cellText('@sum'),\
-         cellText('\\tx'), cellText('\\rx'), cellText('Team A'), cellText('say \"hi\"'), cellText(7), cellText(null)]));",
-        cell_text_source()
+         csvCell('=HYPERLINK(\"x\")'), csvCell('+1'), csvCell('-1'), csvCell('@sum'),\
+         csvCell('\\tx'), csvCell('\\rx'), csvCell('\\n=1'), csvCell('  @sum'), \
+         csvCell('Team A'), csvCell('say \"hi\"'), csvCell(7), csvCell(null)]));",
+        function_source("csvCell")
     );
     let output = match Command::new("node").args(["-e", &script]).output() {
         Ok(output) => output,
@@ -43,6 +37,8 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
             "\"'@sum\"",
             "\"'\tx\"",
             "\"'\rx\"",
+            "\"'\n=1\"",
+            "\"'  @sum\"",
             "\"Team A\"",
             "\"say \"\"hi\"\"\"",
             "\"7\"",

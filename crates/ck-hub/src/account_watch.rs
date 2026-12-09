@@ -41,9 +41,14 @@ pub struct AlertView {
 /// not shown, so nothing a stick sends reaches the page unchecked. `recordings` are the stick's.
 #[must_use]
 pub fn alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
+    let mut alerts = firewall_alerts(stored, recordings);
+    alerts.truncate(MAX_ALERTS);
+    alerts
+}
+
+pub(crate) fn firewall_alerts(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertView> {
     let mut found = every_alert(stored, recordings);
     found.retain(|a| !is_bluetooth(&a.what));
-    found.truncate(MAX_ALERTS);
     found
 }
 

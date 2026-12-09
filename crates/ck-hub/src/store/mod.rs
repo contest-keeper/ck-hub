@@ -215,6 +215,8 @@ pub struct Membership {
 #[derive(Debug, Clone)]
 pub struct SeenHeartbeat {
     pub heartbeat: Heartbeat,
+    /// The masked client network observed by the Hub for this heartbeat, when known.
+    pub network: Option<std::net::IpAddr>,
     pub received_at: OffsetDateTime,
     pub count: u64,
 }
