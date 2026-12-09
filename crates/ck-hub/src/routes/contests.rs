@@ -166,3 +166,58 @@ pub(super) async fn remove_contest(
         Err(_) => unavailable(),
     }
 }
+
+async fn jury_response(
+    hub: Arc<Hub>,
+    slug: String,
+    contest: String,
+    headers: HeaderMap,
+    html: bool,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let org = access.organization;
+    let slug = org.slug;
+    match tokio::task::spawn_blocking(move || hub.jury_report(&org.id, &contest)).await {
+        Ok(Ok(Some(report))) => {
+            let cache = [("cache-control", "private, no-store")];
+            if html {
+                (cache, super::Html(crate::report::html(&report, &slug))).into_response()
+            } else {
+                (
+                    cache,
+                    [(
+                        "content-disposition",
+                        "attachment; filename=\"jury-report.json\"",
+                    )],
+                    Json(report),
+                )
+                    .into_response()
+            }
+        }
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The contest was not found.").into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+pub(super) async fn jury_html(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    jury_response(hub, slug, contest, headers, true).await
+}
+
+pub(super) async fn jury_json(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    jury_response(hub, slug, contest, headers, false).await
+}

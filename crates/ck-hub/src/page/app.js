@@ -2956,6 +2956,78 @@ function contestTiles(members, data) {
   return tiles;
 }
 
+async function downloadJuryCsv(name) {
+  const response = await fetch(contestUrl(name) + "/report.json", { cache: "no-store" });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const report = await response.json();
+  const lines = [["Contest", "Judge", "Round", "Contestant", "Handles", "Submission", "Problem", "Time",
+    "Stick", "Matched by", "Flagged", "Reason", "Evidence weight"].join(",")];
+  for (const person of report.contestants) {
+    for (const row of person.submissions) {
+      lines.push([report.contest, judgeName(row.judge), row.round_id, person.handle, row.handles.join(", "),
+        row.submission_id ?? row.stick_submission_id, row.problem, row.submitted_at, row.stick_id,
+        row.matched_by, row.suspect ? "yes" : "no", row.detail,
+        report.unavailable_reason].map(csvCell).join(","));
+    }
+  }
+  saveCsv(lines, "jury-report.csv");
+}
+
+function juryReportLinks(name) {
+  const row = el("div", "row");
+  const url = contestUrl(name) + "/report";
+  const status = el("span", "muted");
+  status.setAttribute("role", "status");
+  const csv = act("Download CSV", "jury-csv:" + name, async () => {
+    status.textContent = "Preparing CSV…";
+    try {
+      await downloadJuryCsv(name);
+      status.textContent = "";
+    } catch {
+      status.textContent = "The jury report could not be downloaded.";
+    }
+  });
+  row.append(link("Printable jury report", url), csv, link("Download JSON", url + ".json"), status);
+  return row;
+}
+
+function readinessBoard(name) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Readiness board"));
+  const networks = new Map();
+  const rank = { failing: 0, warning: 1, ready: 2 };
+  for (const stick of sticks) {
+    const readiness = stick.readiness;
+    if (isInactive(stick) || readiness?.contest !== name) continue;
+    const network = readiness.network || "Network not reported";
+    if (!networks.has(network)) networks.set(network, []);
+    networks.get(network).push(stick);
+  }
+  if (!networks.size) {
+    box.appendChild(el("p", "muted", "No active sticks assigned."));
+    return box;
+  }
+  const groups = [...networks].map(([network, members]) => [
+    network, members.sort((a, b) => rank[a.readiness.status] - rank[b.readiness.status]),
+  ]);
+  groups.sort((a, b) => rank[a[1][0].readiness.status] - rank[b[1][0].readiness.status]
+    || a[0].localeCompare(b[0]));
+  const labels = { failing: ["Failing", "off"], warning: ["Warning", "warn"], ready: ["Ready", "on"] };
+  for (const [network, members] of groups) {
+    box.appendChild(el("h5", "", network));
+    const list = el("ul", "chiplist");
+    for (const stick of members) {
+      const [label, tone] = labels[stick.readiness.status];
+      const item = el("li");
+      item.append(el("span", "pill " + tone, label), el("strong", "", withPerson(stick)),
+        document.createTextNode(stick.readiness.issues.join(" · ")));
+      list.appendChild(item);
+    }
+    box.appendChild(list);
+  }
+  return box;
+}
+
 function contestCard(contest) {
   const card = el("div", "card well stack");
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
@@ -3014,7 +3086,10 @@ function contestCard(contest) {
     }
     card.appendChild(top);
   }
-  card.appendChild(contestTiles(members, first));
+  card.append(juryReportLinks(contest.name), contestTiles(members, first));
+  if (!contest.ends_at || Date.parse(contest.ends_at) > Date.now()) {
+    card.appendChild(readinessBoard(contest.name));
+  }
   if (members.length) {
     const list = el("ul", "chiplist");
     for (const s of members) {
@@ -4945,17 +5020,26 @@ document.getElementById("density").addEventListener("click", (event) => {
   document.getElementById("sticks-table").dataset.density = compact ? "compact" : "comfortable";
 });
 document.getElementById("act-refresh").addEventListener("click", () => refresh());
+function csvCell(value) {
+  const text = String(value ?? "");
+  // Spreadsheet apps can discard leading whitespace before interpreting a formula.
+  const prefix = /^[\t\r\n]|^\s*[=+\-@＝＋－＠]/u.test(text) ? "'" : "";
+  return '"' + prefix + text.replace(/"/g, '""') + '"';
+}
+
+function saveCsv(lines, filename) {
+  const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 document.getElementById("act-export").addEventListener("click", () => {
-  // Text that starts with = + - @ (or a tab or CR) would run as a formula in a spreadsheet; a stick sends its own team name.
-  const cellText = (value) => '"' + String(value ?? "").replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""') + '"';
   const lines = [["Machine", "Stick", "Team", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
   for (const stick of sticks.filter(matches)) {
-    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(cellText).join(","));
+    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(csvCell).join(","));
   }
-  const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "sticks.csv";
-  link.click();
-  URL.revokeObjectURL(url);
+  saveCsv(lines, "sticks.csv");
 });

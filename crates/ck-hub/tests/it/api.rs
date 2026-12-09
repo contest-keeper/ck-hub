@@ -2900,3 +2900,308 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
     assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
     assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }
+
+#[tokio::test]
+async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
+    let Some(setup) = setup() else { return };
+    let default = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org");
+    let private = setup
+        .store
+        .ensure_organization("private", "Private")
+        .expect("org");
+    let name = "Spring <img src=x>";
+    let contest = ck_hub::Contest {
+        name: name.into(),
+        default_profile_id: None,
+        rounds: Vec::new(),
+    };
+    setup
+        .store
+        .put_contest(&default.id, &contest)
+        .expect("kept");
+    setup
+        .store
+        .put_contest(&private.id, &contest)
+        .expect("kept");
+    let cookie = organizer_cookie(&setup.app).await;
+    let style_path = "/assets/jury-report.css";
+    let req = Request::get(style_path)
+        .body(Body::empty())
+        .expect("request");
+    let css = setup.app.clone().oneshot(req).await.expect("stylesheet");
+    assert_eq!(css.status(), StatusCode::OK);
+    assert_eq!(css.headers()["content-type"], "text/css; charset=utf-8");
+    let bytes = css
+        .into_body()
+        .collect()
+        .await
+        .expect("stylesheet body")
+        .to_bytes();
+    assert!(String::from_utf8_lossy(&bytes).contains("@media print"));
+    let encoded = "Spring%20%3Cimg%20src=x%3E";
+    for (org, name, session, expected) in [
+        ("default", encoded, None, StatusCode::UNAUTHORIZED),
+        (
+            "private",
+            encoded,
+            Some(cookie.as_str()),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "default",
+            "Unknown",
+            Some(cookie.as_str()),
+            StatusCode::NOT_FOUND,
+        ),
+        ("default", encoded, Some(cookie.as_str()), StatusCode::OK),
+    ] {
+        for suffix in ["report", "report.json"] {
+            let mut req = Request::get(format!("/api/v1/orgs/{org}/contests/{name}/{suffix}"));
+            if let Some(session) = session {
+                req = req.header("cookie", session);
+            }
+            let response = setup
+                .app
+                .clone()
+                .oneshot(req.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), expected);
+            if expected != StatusCode::OK {
+                continue;
+            }
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            if suffix == "report" {
+                assert!(
+                    response.headers()["content-security-policy"]
+                        .to_str()
+                        .expect("CSP")
+                        .contains("style-src 'self'")
+                );
+            }
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes();
+            let body = std::str::from_utf8(&body).expect("text");
+            if suffix == "report" {
+                assert!(body.contains("Spring &lt;img src=x&gt;"));
+                assert!(!body.contains("<img"));
+                assert!(body.contains(&format!(r#"href="{style_path}""#)));
+            } else {
+                let report: serde_json::Value = serde_json::from_str(body).expect("JSON");
+                assert_eq!(report["contest"], contest.name);
+                assert_eq!(report["contestants"], serde_json::json!([]));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let at = time::macros::datetime!(2026-11-12 10:05 UTC);
+    *setup.now.lock().expect("clock") = at;
+    let org = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org");
+    for name in ["Spring", "Autumn"] {
+        setup
+            .store
+            .put_contest(
+                &org.id,
+                &ck_hub::Contest {
+                    name: name.into(),
+                    default_profile_id: None,
+                    rounds: vec![ck_hub::Round {
+                        judge: ck_hub::JudgeKind::Codeforces,
+                        round_id: 2285,
+                    }],
+                },
+            )
+            .expect("contest");
+    }
+    let autumn: ck_hub::Stick = serde_json::from_value(serde_json::json!({
+        "stick_id": "stick-c", "token": ck_crypto::generate_stick_token().expose(),
+        "contest": "Autumn", "team": "Autumn team",
+    }))
+    .expect("stick");
+    setup.store.add_stick(&org.id, autumn).expect("stick");
+    let row = |id, handle: &str, when| ck_hub::JudgeSubmission {
+        submission_id: Some(id),
+        contest_id: 2285,
+        handles: vec![handle.into()],
+        problem_index: "A".into(),
+        submitted_at: when,
+    };
+    setup
+        .store
+        .add_judge_submissions(
+            &org.id,
+            "codeforces",
+            &[
+                row(800, "alice", at),
+                row(900, "bob", at),
+                row(901, "alice", at - Duration::hours(1)),
+            ],
+            at,
+        )
+        .expect("judge rows");
+    for (seq, kind, payload) in [
+        (
+            1,
+            EventKind::Login,
+            serde_json::json!({"platform": "codeforces", "username": "alice"}),
+        ),
+        (
+            2,
+            EventKind::Submission,
+            serde_json::json!({"platform": "codeforces", "username": "alice",
+             "contest_id": "2285", "problem": "A", "language": "91", "accepted": true, "submission_id": 800}),
+        ),
+    ] {
+        assert_eq!(
+            send_kind(&setup.app, seq, kind, payload).await,
+            StatusCode::OK
+        );
+    }
+    let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/contests/Spring/report.json")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let report: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let people = report["contestants"].as_array().expect("people");
+    let ids = people
+        .iter()
+        .flat_map(|person| person["submissions"].as_array().expect("submissions"))
+        .map(|row| row["submission_id"].as_u64().expect("id"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [800], "{text}");
+    let sticks = people
+        .iter()
+        .flat_map(|person| person["sticks"].as_array().expect("sticks"))
+        .map(|stick| stick["stick_id"].as_str().expect("id"))
+        .collect::<Vec<_>>();
+    assert!(
+        sticks.contains(&"stick-a") && !sticks.contains(&"stick-c"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address() {
+    let Some(setup) = setup() else { return };
+    let now = time::macros::datetime!(2026-11-12 10:05 UTC);
+    *setup.now.lock().expect("clock") = now;
+    let org = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org");
+    let start = "2026-11-12T10:10:00Z".parse().expect("start");
+    let end = "2026-11-12T12:00:00Z".parse().expect("end");
+    let window = ck_protocol::ContestWindow { start, end };
+    setup
+        .store
+        .put_profile(
+            &org.id,
+            ck_hub::NewProfile {
+                id: "spring".into(),
+                name: "Spring".into(),
+                settings: serde_json::json!({"contest_window": window}),
+                wallpaper: None,
+            },
+            now,
+        )
+        .expect("profile");
+    setup
+        .store
+        .put_contest(
+            &org.id,
+            &ck_hub::Contest {
+                name: "Spring".into(),
+                default_profile_id: Some("spring".into()),
+                rounds: Vec::new(),
+            },
+        )
+        .expect("contest");
+
+    let boot = serde_json::json!({
+        "image_version": "test", "fingerprint_sha256": "a".repeat(64), "clean_shutdown": true,
+        "protection": {"secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi"}
+    });
+    let self_test = serde_json::json!({
+        "trigger": "schedule", "checks": [{"name": "lang.cpp", "ok": true, "duration_ms": 5}]
+    });
+    for (seq, kind, payload) in [
+        (1, EventKind::Boot, boot),
+        (2, EventKind::SelfTest, self_test),
+    ] {
+        assert_eq!(
+            send_kind(&setup.app, seq, kind, payload).await,
+            StatusCode::OK
+        );
+    }
+    let cookie = organizer_cookie(&setup.app).await;
+    let peer = "203.0.113.91:12345"
+        .parse::<std::net::SocketAddr>()
+        .expect("address");
+    for (seq, hash, status) in [
+        (1, ck_protocol::contest_window_sha256(start, end), "ready"),
+        (2, "c".repeat(64), "failing"),
+    ] {
+        let mut heartbeat: Heartbeat =
+            serde_json::from_slice(&heartbeat_body("stick-a", "boot-1234567890", seq))
+                .expect("heartbeat");
+        heartbeat.sent_at = now.into();
+        heartbeat.contest_window_sha256 = Some(hash);
+        heartbeat.allowed_sites_sha256 = Some(ck_protocol::allowed_sites_sha256(&[]));
+        heartbeat.clock_offset_ms = Some(0);
+        heartbeat.queue = Some(ck_protocol::QueueState {
+            disk_free_mb: 1024,
+            ..Default::default()
+        });
+        let body = serde_json::to_vec(&heartbeat).expect("body");
+        let request = Request::post("/api/v1/heartbeat")
+            .extension(axum::extract::ConnectInfo(peer))
+            .header(STICK_HEADER, "stick-a")
+            .header(SIGNATURE_HEADER, sign(TOKEN_A, &body))
+            .body(Body::from(body))
+            .expect("request");
+        assert_eq!(call(&setup.app, request).await.0, StatusCode::OK);
+        let request = Request::get("/api/v1/orgs/default/sticks")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .expect("request");
+        let (code, text) = call(&setup.app, request).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        let sticks: Vec<serde_json::Value> = serde_json::from_str(&text).expect("JSON");
+        let stick = sticks
+            .iter()
+            .find(|stick| stick["stick_id"] == "stick-a")
+            .expect("assigned stick");
+        let readiness = &stick["readiness"];
+        assert_eq!(readiness["contest"], "Spring");
+        assert_eq!(readiness["network"], "203.0.113.0");
+        assert_eq!(readiness["status"], status, "{readiness}");
+        let expected = if seq == 1 {
+            Vec::new()
+        } else {
+            vec!["Contest window differs from the Hub"]
+        };
+        assert_eq!(readiness["issues"], serde_json::json!(expected));
+    }
+}

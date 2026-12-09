@@ -59,7 +59,9 @@ use activity::{activity_in, delete_activity_in};
 use commands::{
     commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
 };
-use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
+use contests::{
+    MAX_CONTEST_BODY_BYTES, contests_of, jury_html, jury_json, remove_contest, save_contest,
+};
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
 };
@@ -141,6 +143,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
+        .route("/assets/jury-report.css", get(jury_report_css))
         .route("/assets/app.css", get(app_css))
         .route("/assets/ck.css", get(ck_css))
         .route("/favicon.svg", get(logo_svg))
@@ -264,6 +267,14 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         // `{contest}` above is a judge's round number; here it is the contest's name.
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report",
+            get(jury_html),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report.json",
+            get(jury_json),
+        )
         .route(
             "/api/v1/orgs/{slug}/contests/{name}",
             axum::routing::put(save_contest)
@@ -436,6 +447,13 @@ async fn healthz(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
 
 async fn app_js() -> impl IntoResponse {
     asset("text/javascript; charset=utf-8", APP_JS)
+}
+
+async fn jury_report_css() -> impl IntoResponse {
+    asset(
+        "text/css; charset=utf-8",
+        include_str!("../page/jury-report.css"),
+    )
 }
 
 async fn app_css() -> impl IntoResponse {

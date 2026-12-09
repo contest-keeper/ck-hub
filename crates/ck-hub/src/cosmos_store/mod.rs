@@ -300,6 +300,8 @@ struct LatestDoc {
     received_us: i64,
     count: u64,
     heartbeat: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network: Option<IpAddr>,
 }
 
 /// Only the masked address is retained, independently of the latest heartbeat snapshot.
@@ -544,6 +546,7 @@ impl Store for CosmosStore {
                     stick: stick.as_str().to_owned(),
                     received_us: doc.received_us,
                     heartbeat: doc.heartbeat.clone(),
+                    network: doc.network,
                 },
                 _ => LatestDoc {
                     id: latest_key.clone(),
@@ -554,6 +557,7 @@ impl Store for CosmosStore {
                         .map_or(at, |(doc, _)| doc.received_us.max(at)),
                     count: latest.as_ref().map_or(0, |(doc, _)| doc.count) + 1,
                     heartbeat: json.clone(),
+                    network: network.as_ref().map(|entry| entry.network),
                 },
             };
             let mut batch = TransactionalBatch::new(organization.to_owned());
@@ -629,6 +633,7 @@ impl Store for CosmosStore {
         };
         Ok(Some(SeenHeartbeat {
             heartbeat: serde_json::from_value(doc.heartbeat).map_err(failed)?,
+            network: doc.network,
             received_at: from_micros(doc.received_us)?,
             count: doc.count,
         }))
