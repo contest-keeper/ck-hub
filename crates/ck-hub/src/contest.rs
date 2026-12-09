@@ -14,6 +14,27 @@ use crate::judge::{EventKey, JudgeSubmission, RoundWindow, SubmitEvent, without_
 use crate::matcher::{Verdict, match_submissions};
 use crate::submissions::{Reason, WINDOW};
 
+/// How long a running contest may go without a read of its judge before the page says so.
+pub const STALE_AFTER: Duration = Duration::minutes(5);
+
+/// Whether the judge's list is out of date: the round runs (or is still followed after its end) and
+/// there was no good read for [`STALE_AFTER`]. Not said when the judge gives no round, because the
+/// Hub then cannot tell whether a read is due.
+#[must_use]
+pub fn judge_stale(
+    round: Option<RoundWindow>,
+    read_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+) -> bool {
+    let Some(round) = round else { return false };
+    if now < round.start || now >= round.end + crate::watcher::FOLLOW_AFTER {
+        return false;
+    }
+    // A read from before the round began says nothing about it; the first one is due after the start.
+    let last = read_at.map_or(round.start, |at| at.max(round.start));
+    now - last > STALE_AFTER
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct ContestView {
     pub contest_id: u64,
@@ -21,6 +42,16 @@ pub struct ContestView {
     pub site: &'static str,
     /// When the judge says the round starts and ends; `None` when it did not say.
     pub round: Option<RoundWindow>,
+    /// When the judge's participants were last read in full; `None` when they were not, or the last
+    /// answer was a refusal.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub judge_read_at: Option<OffsetDateTime>,
+    /// The contest is on and the judge was not read for [`STALE_AFTER`]: the lists below may miss
+    /// submissions, so the page must not call them all clear.
+    pub judge_stale: bool,
     /// Newest first.
     pub submissions: Vec<ContestRow>,
     pub matched: usize,
@@ -122,6 +153,8 @@ pub(crate) fn view(
         contest_id,
         site: "",
         round: None,
+        judge_read_at: None,
+        judge_stale: false,
         matched: rows.iter().filter(|row| row.stick_id.is_some()).count(),
         suspect: rows.iter().filter(|row| row.suspect).count(),
         submissions: rows,
@@ -157,6 +190,28 @@ mod tests {
             submission_id: id,
             accepted: true,
         }
+    }
+
+    #[test]
+    fn a_running_contest_is_stale_after_five_minutes_without_a_read() {
+        let round = Some(RoundWindow {
+            start: at(0),
+            end: at(7200),
+        });
+        // Before the start, nothing is due.
+        assert!(!judge_stale(round, None, at(-3600)));
+        // Never read: stale five minutes after the start, not before.
+        assert!(!judge_stale(round, None, at(300)));
+        assert!(judge_stale(round, None, at(301)));
+        // A read from before the start does not count.
+        assert!(judge_stale(round, Some(at(-60)), at(301)));
+        // A fresh read clears it; an old one does not.
+        assert!(!judge_stale(round, Some(at(3000)), at(3300)));
+        assert!(judge_stale(round, Some(at(3000)), at(3301)));
+        // The judge gave no round: nothing can be said.
+        assert!(!judge_stale(None, None, at(3301)));
+        // Long after the follow period it is history.
+        assert!(!judge_stale(round, None, at(7200 + 6 * 3600)));
     }
 
     #[test]

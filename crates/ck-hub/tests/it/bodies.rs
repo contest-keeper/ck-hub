@@ -4,7 +4,16 @@ use ck_protocol::{Heartbeat, RecorderState, RecorderStatus, RecordingMode, Stick
 
 /// A heartbeat of `stick-a`, boot `boot-1`, sent at `sent_at` (RFC 3339).
 pub fn heartbeat_body(seq: u64, sent_at: &str) -> Vec<u8> {
-    serde_json::to_vec(&Heartbeat {
+    heartbeat_body_with(seq, sent_at, |_| {})
+}
+
+/// The same, after `change` has edited the heartbeat.
+pub fn heartbeat_body_with(
+    seq: u64,
+    sent_at: &str,
+    change: impl FnOnce(&mut Heartbeat),
+) -> Vec<u8> {
+    let mut heartbeat = Heartbeat {
         stick_id: StickId::parse("stick-a").expect("id"),
         boot_id: "boot-1".to_owned(),
         seq,
@@ -33,6 +42,7 @@ pub fn heartbeat_body(seq: u64, sent_at: &str) -> Vec<u8> {
         queue: None,
         protection: None,
         clock_offset_ms: None,
-    })
-    .expect("json")
+    };
+    change(&mut heartbeat);
+    serde_json::to_vec(&heartbeat).expect("json")
 }

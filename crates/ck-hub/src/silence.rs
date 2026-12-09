@@ -12,6 +12,7 @@ use ck_protocol::StickId;
 use time::{Duration, OffsetDateTime};
 
 use crate::hub::Hub;
+use crate::judge::{JudgeKind, RoundWindow};
 use crate::lock::Locked;
 use crate::store::{Contest, OfflineSpan, Stick, StoreError};
 
@@ -21,6 +22,29 @@ pub const OFFLINE_AFTER: Duration = Duration::seconds(45);
 const SPANS_SHOWN: Duration = Duration::hours(24);
 /// How long the times of queued reports are remembered: longer than any silence worth an alert.
 const QUEUED_KEPT: Duration = Duration::days(1);
+
+/// The windows `stick` is expected to run in: its credential's, then the rounds of its Hub contest
+/// as `round` knows them. The silence alert and the stick's flags both read them from here, so
+/// they never disagree about what inside the window means.
+pub(crate) fn windows_of<'a>(
+    stick: &Stick,
+    contests: &'a [Contest],
+    round: impl Fn(JudgeKind, u64) -> Option<RoundWindow> + 'a,
+) -> impl Iterator<Item = (OffsetDateTime, OffsetDateTime)> + 'a {
+    let scope = stick
+        .credential_scope
+        .as_ref()
+        .map(|scope| (scope.valid_from, scope.valid_until));
+    let name = stick.contest.clone();
+    // Lazy: a credential window that holds `now` must not wait for a judge to say its rounds.
+    let rounds = contests
+        .iter()
+        .filter(move |contest| contest.name == name)
+        .flat_map(|contest| &contest.rounds)
+        .filter_map(move |r| round(r.judge, r.round_id))
+        .map(|window| (window.start, window.end));
+    scope.into_iter().chain(rounds)
+}
 
 impl Hub {
     /// Remembers that a report arrived through the ingress queue as of `received_at`.
@@ -43,19 +67,8 @@ impl Hub {
     /// Whether `stick` is inside its contest window at `now`: its credential's window, or a round
     /// of its Hub contest as the judge reports it.
     fn in_contest_window(&self, stick: &Stick, contests: &[Contest], now: OffsetDateTime) -> bool {
-        if stick
-            .credential_scope
-            .as_ref()
-            .is_some_and(|scope| scope.valid_from <= now && now < scope.valid_until)
-        {
-            return true;
-        }
-        contests
-            .iter()
-            .filter(|contest| contest.name == stick.contest)
-            .flat_map(|contest| &contest.rounds)
-            .filter_map(|round| self.round_of(round.judge, round.round_id))
-            .any(|window| window.start <= now && now < window.end)
+        windows_of(stick, contests, |kind, id| self.round_of(kind, id))
+            .any(|(start, end)| start <= now && now < end)
     }
 
     /// Opens and closes the `offline` alerts of every organization. Runs every 10 s.
@@ -167,5 +180,44 @@ impl From<OfflineSpan> for OfflineView {
             to: span.to,
             hub_outage: span.hub_outage,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Round;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_credential_window_that_holds_now_does_not_ask_for_the_rounds() {
+        let stick: Stick = serde_json::from_value(serde_json::json!({
+            "stick_id": "stick-a", "token": "t", "team": "A", "site": "Lab", "contest": "Spring",
+            "image": "x.img", "created_at": "2026-11-10T15:22:00",
+            "credential_scope": { "contest_id": "7", "valid_from": "2026-11-12T10:00:00Z",
+                                  "valid_until": "2026-11-12T15:00:00Z" }
+        }))
+        .expect("stick");
+        let contests = [Contest {
+            name: "Spring".to_owned(),
+            default_profile_id: None,
+            rounds: vec![Round {
+                judge: JudgeKind::Codeforces,
+                round_id: 7,
+            }],
+        }];
+        let asked = Cell::new(0);
+        let now = OffsetDateTime::from_unix_timestamp(1_794_481_200).expect("11:00");
+        let inside = windows_of(&stick, &contests, |_, _| {
+            asked.set(asked.get() + 1);
+            None
+        })
+        .any(|(start, end)| start <= now && now < end);
+        assert!(inside);
+        assert_eq!(
+            asked.get(),
+            0,
+            "the judge was asked although the credential window held now"
+        );
     }
 }

@@ -25,6 +25,7 @@ mod delegation;
 mod download;
 mod enrol;
 mod fallback;
+mod flags;
 mod follow;
 mod forge;
 mod health;

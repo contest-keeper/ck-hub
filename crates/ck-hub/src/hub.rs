@@ -26,6 +26,7 @@ use crate::credentials::CredentialScope;
 use crate::download::Download;
 use crate::enrol::KEEP_DAYS;
 use crate::fallback;
+use crate::flags;
 use crate::follow::Follows;
 use crate::images::ImageSource;
 use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
@@ -52,9 +53,6 @@ struct ContestAssertion {
 /// A stick sends a heartbeat every few seconds and a few events; this leaves room for a burst and
 /// stops a stick with a leaked secret from filling the database.
 const MAX_MESSAGES_PER_MINUTE: u32 = 120;
-/// More distinct boot IDs than this on one stick indicates anomalous boot churn (e.g. resetting
-/// the hash chain or credential sharing across machines).
-const MAX_NORMAL_BOOTS: usize = 5;
 /// Maximum synchronous live judge calls per stick submissions view so cold caches stay bounded.
 const MAX_LIVE_JUDGE_CALLS: usize = 8;
 
@@ -245,6 +243,8 @@ pub struct LastHeartbeat {
     /// The stick's event queue and free disk; absent when it does not report them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<ck_protocol::QueueState>,
+    /// The stick's clock minus the Hub's, in ms, as the stick measured it at its last reply.
+    pub clock_offset_ms: Option<i64>,
     /// What the stick says it can do; the page offers a capability button only for one listed.
     pub capabilities: Vec<String>,
 }
@@ -289,7 +289,10 @@ struct StickEventSummary {
     alert_events: Vec<StoredEvent>,
     protection: Option<boot_report::BootProtection>,
     self_test: Option<self_test::SelfTestView>,
+    /// Every window, newest first; the view lists the newest few.
     fallback: Vec<fallback::FallbackWindow>,
+    /// The boots of the stick, oldest first, for the flags of its contest window.
+    boots: Vec<flags::BootStart>,
     accounts: Vec<account_watch::AccountView>,
     account_switched: bool,
     network_flag: Option<String>,
@@ -1428,6 +1431,13 @@ impl Hub {
         let mut view = contest::view(contest_id, &judged, &events, &people);
         view.site = kind.site();
         view.round = self.round_of(kind, contest_id);
+        // Only a full read counts: a refusal also leaves a record, and clears nothing.
+        view.judge_read_at = self
+            .store
+            .participants_read(organization, kind, contest_id)?
+            .filter(|read| read.outcome == crate::store::ParticipantsOutcome::Known)
+            .map(|read| read.read_at);
+        view.judge_stale = contest::judge_stale(view.round, view.judge_read_at, (self.clock)());
         Ok(view)
     }
 
@@ -1542,6 +1552,19 @@ impl Hub {
                 sites.firewall(&entry.contest, entry.stick_id.as_str()),
                 seen.as_ref().map(|s| &s.heartbeat),
             );
+            let queue_full_since = seen
+                .as_ref()
+                .and_then(|s| s.heartbeat.queue.as_ref()?.full_since)
+                .map(ck_protocol::Timestamp::as_offset_date_time);
+            let clock_offset_ms = seen.as_ref().and_then(|s| s.heartbeat.clock_offset_ms);
+            let window_flags = self.window_flags_of(
+                organization,
+                entry,
+                &contests,
+                &summary,
+                queue_full_since,
+                now,
+            );
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -1559,6 +1582,7 @@ impl Hub {
                 heartbeats: s.count,
                 connectivity: s.heartbeat.connectivity.clone(),
                 queue: s.heartbeat.queue.clone(),
+                clock_offset_ms: s.heartbeat.clock_offset_ms,
                 capabilities: s.heartbeat.capabilities.clone(),
             });
             views.push(StickView {
@@ -1606,7 +1630,7 @@ impl Hub {
                 bluetooth_alerts,
                 protection: summary.protection,
                 self_test: summary.self_test,
-                fallback: summary.fallback,
+                fallback: summary.fallback.into_iter().take(fallback::SHOWN).collect(),
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
@@ -1615,6 +1639,8 @@ impl Hub {
                 offline_spans,
                 warnings: {
                     let mut found = summary.warnings;
+                    found.extend(window_flags.into_iter().map(|flag| flag.text));
+                    found.extend(clock_warning(clock_offset_ms));
                     found.extend(refusal_warning(&refused));
                     found.extend(self.two_places(organization, &entry.stick_id, now)?);
                     found.extend(config_warning(wrote, reported.as_deref()));
@@ -1624,6 +1650,52 @@ impl Hub {
             });
         }
         Ok(views)
+    }
+
+    /// The flags of the stick's contest window (W1 1.7). Not part of the cached summary: the window
+    /// and the queue change without a new event.
+    ///
+    /// shortcut: reads the stick's holes from the store on every list; keep the answer in the
+    /// summary's cache when that is slow.
+    fn window_flags_of(
+        &self,
+        organization: &str,
+        stick: &Stick,
+        contests: &[Contest],
+        summary: &StickEventSummary,
+        queue_full_since: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Vec<flags::Flag> {
+        // `known_round_of`, never `round_of`: this runs on every list and must not call the judge.
+        let windows =
+            crate::silence::windows_of(stick, contests, |kind, id| self.known_round_of(kind, id))
+                .collect::<Vec<_>>();
+        // The one running now, else the latest that ended.
+        let window = windows
+            .iter()
+            .find(|(start, end)| *start <= now && now < *end)
+            .or_else(|| {
+                windows
+                    .iter()
+                    .filter(|(start, _)| *start <= now)
+                    .max_by_key(|(_, end)| *end)
+            })
+            .copied();
+        // Always: a hole the stick gave up on is flagged with or without a window.
+        let holes = self
+            .store
+            .holes(organization, &stick.stick_id, false)
+            .unwrap_or_else(|error| {
+                tracing::warn!("the holes of a stick could not be read: {error}");
+                Vec::new()
+            });
+        flags::window_flags(&flags::Input {
+            window,
+            boots: &summary.boots,
+            holes: &holes,
+            queue_full_since,
+            fallback: &summary.fallback,
+        })
     }
 
     fn stick_summary(
@@ -1690,6 +1762,7 @@ impl Hub {
             protection: boot_report::of_boot(&stored, boot),
             self_test: self_test::latest(&stored, boot),
             fallback: fallback_windows,
+            boots: flags::boot_starts(&stored),
             accounts: review.accounts,
             account_switched: review.switched,
             network_flag: review.network_flag,
@@ -2140,6 +2213,34 @@ fn warnings(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
     found
 }
 
+/// A stick clock this far from the Hub's (either way) is worth a warning: it dates the stick's
+/// reports wrongly. Shown once the stick reports the offset (it needs the Hub's `hub_time`).
+const CLOCK_WARN_MS: u64 = 120_000;
+
+fn clock_warning(offset_ms: Option<i64>) -> Option<String> {
+    // `unsigned_abs`: the number comes from the stick, so it may be any i64.
+    let off = offset_ms?.unsigned_abs();
+    (off > CLOCK_WARN_MS).then(|| {
+        format!(
+            "The stick's clock is {} {} the Hub's.",
+            time_span(off / 1000),
+            if offset_ms.is_some_and(i64::is_negative) {
+                "behind"
+            } else {
+                "ahead of"
+            }
+        )
+    })
+}
+
+fn time_span(seconds: u64) -> String {
+    if seconds >= 3600 {
+        format!("{} h {} min", seconds / 3600, seconds % 3600 / 60)
+    } else {
+        format!("{} min {} s", seconds / 60, seconds % 60)
+    }
+}
+
 /// What is wrong with `event` when `previous` is the closest earlier event kept of its boot.
 fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str> {
     match previous {
@@ -2163,17 +2264,6 @@ fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str
 /// list slow.
 fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
     let mut found = Vec::new();
-    let boots: HashSet<&str> = stored
-        .iter()
-        .map(|item| item.event.boot_id.as_str())
-        .collect();
-    if boots.len() > MAX_NORMAL_BOOTS {
-        // Guard: repeated reboots or rotated boot IDs reset the per-boot hash chain and sequence budget.
-        found.push(format!(
-            "Anomalous boot churn: {} distinct boot IDs seen from this stick.",
-            boots.len()
-        ));
-    }
     if stored.iter().all(|item| item.integrity.is_none()) {
         return found;
     }
@@ -2262,38 +2352,6 @@ fn minute_of(at: &OffsetDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn event_in_boot(boot_id: &str, seq: u64) -> StoredEvent {
-        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
-        StoredEvent {
-            received_at: now,
-            integrity: None,
-            event: Event {
-                stick_id: StickId::parse("stick-a").expect("id"),
-                boot_id: boot_id.to_owned(),
-                seq,
-                prev_hash: FIRST_PREV_HASH.to_owned(),
-                sent_at: now.into(),
-                kind: EventKind::Login,
-                payload: json!({"username": "ana"}),
-            },
-        }
-    }
-
-    #[test]
-    fn flags_anomalous_boot_churn_over_five_distinct_boots() {
-        let normal: Vec<StoredEvent> = (1..=5)
-            .map(|n| event_in_boot(&format!("boot-{n}"), 1))
-            .collect();
-        assert_eq!(chain_warnings(&normal), Vec::<String>::new());
-
-        let churn: Vec<StoredEvent> = (1..=6)
-            .map(|n| event_in_boot(&format!("boot-{n}"), 1))
-            .collect();
-        let warnings = chain_warnings(&churn);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("6 distinct boot IDs"));
-    }
 
     struct CountingJudge(std::sync::atomic::AtomicUsize);
 

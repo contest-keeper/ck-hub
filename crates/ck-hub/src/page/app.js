@@ -55,6 +55,8 @@ function contestPanel(contest, kind = "codeforces") {
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
+  // Said before any list: a list from an unread judge must not look like "all clear".
+  if (data.judge_stale) box.appendChild(el("p", "bad", "Judge not read" + (data.judge_read_at ? " since " + new Date(data.judge_read_at).toLocaleString() : " yet") + ". The list below may be missing submissions."));
   const only = data.suspect > 0 && !showEvery.has(key);
   const label = el("label", "check", " Only suspect");
   const check = el("input");
@@ -1274,6 +1276,7 @@ function facts(stick) {
     const waiting = queue.pending + " report(s) waiting" + (queue.oldest_pending_seq ? " from #" + queue.oldest_pending_seq : "") + ", " + queue.recordings_pending + " recording(s) to upload, " + queue.disk_free_mb + " MB free";
     add("Report queue", queue.full_since ? "FULL since " + new Date(queue.full_since).toLocaleString() + ": " + waiting : waiting);
   }
+  if (last && last.clock_offset_ms != null) add("Clock", Math.abs(last.clock_offset_ms) < 1000 ? "matches the Hub" : (Math.abs(last.clock_offset_ms) / 1000).toFixed(0) + " s " + (last.clock_offset_ms > 0 ? "ahead of" : "behind") + " the Hub");
   add("Web activity", stick.network_requests + " requests, " + stick.blocked_requests + " blocked");
   const refused = stick.refused_last_hour;
   if (refused) {
