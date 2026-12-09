@@ -2073,3 +2073,70 @@ async fn the_latest_self_test_is_shown_and_the_button_needs_the_capability() {
         "green"
     );
 }
+
+#[tokio::test]
+async fn a_fallback_window_is_a_warning_only_while_it_is_open() {
+    let Some(s) = setup() else { return };
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let report = |state: &str, reason: &str, at: &str| json!({ "state": state, "at": at, "reason": reason, "ssid": "Lab" });
+    let on_boot = |name: &str| {
+        let mut heartbeat = reporting(1, &[], None);
+        heartbeat.boot_id = name.to_owned();
+        heartbeat
+    };
+    let warned = |view: &Value| {
+        view["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("network fallback")))
+    };
+
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-f1")).await;
+    assert_eq!(
+        stick_view(&s.app, &viewer, "stick-a").await["fallback"],
+        json!([])
+    );
+
+    let opened = report(
+        "opened",
+        "hub_and_judges_unreachable",
+        "2026-11-12T10:00:00Z",
+    );
+    let sent = stick_event_in(
+        &s.app,
+        "boot-f1",
+        "stick-a",
+        TOKEN_A,
+        EventKind::Fallback,
+        opened,
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let view = stick_view(&s.app, &viewer, "stick-a").await;
+    assert_eq!(view["fallback"][0]["state"], "open");
+    assert_eq!(view["fallback"][0]["ssid"], "Lab");
+    assert!(warned(&view), "{view}");
+
+    // The stick went down with it open: the end is unknown, and nobody is warned about the past.
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-f2")).await;
+    let view = stick_view(&s.app, &viewer, "stick-a").await;
+    assert_eq!(view["fallback"][0]["state"], "lost");
+    assert!(!warned(&view), "{view}");
+
+    // A close from a later boot does not end a window it did not open.
+    let closed = report("closed", "hub_back", "2026-11-12T10:30:00Z");
+    let sent = stick_event_in(
+        &s.app,
+        "boot-f2",
+        "stick-a",
+        TOKEN_A,
+        EventKind::Fallback,
+        closed,
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let view = stick_view(&s.app, &viewer, "stick-a").await;
+    assert_eq!(view["fallback"][0]["state"], "lost");
+    assert!(!warned(&view), "{view}");
+}

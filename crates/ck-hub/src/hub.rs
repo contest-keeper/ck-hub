@@ -25,6 +25,7 @@ use crate::contest::{self, ContestView};
 use crate::credentials::CredentialScope;
 use crate::download::Download;
 use crate::enrol::KEEP_DAYS;
+use crate::fallback;
 use crate::follow::Follows;
 use crate::images::ImageSource;
 use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
@@ -167,6 +168,8 @@ pub struct StickView {
     /// What the stick reported about its protection when this boot began; absent when the Hub has no
     /// `Boot` event of this boot. The stick's own word, which a changed OS can fake.
     pub protection: Option<boot_report::BootProtection>,
+    /// When the network fallback was open, newest first; empty when it never was.
+    pub fallback: Vec<fallback::FallbackWindow>,
     /// The latest self-test the stick reported; absent when it never sent one.
     pub self_test: Option<self_test::SelfTestView>,
     /// What the firewall flagged, newest first, with the picture taken then.
@@ -286,6 +289,7 @@ struct StickEventSummary {
     alert_events: Vec<StoredEvent>,
     protection: Option<boot_report::BootProtection>,
     self_test: Option<self_test::SelfTestView>,
+    fallback: Vec<fallback::FallbackWindow>,
     accounts: Vec<account_watch::AccountView>,
     account_switched: bool,
     network_flag: Option<String>,
@@ -1602,6 +1606,7 @@ impl Hub {
                 bluetooth_alerts,
                 protection: summary.protection,
                 self_test: summary.self_test,
+                fallback: summary.fallback,
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
@@ -1659,7 +1664,10 @@ impl Hub {
             kept.problems_with_grace(&stored, now);
         let (network_requests, blocked_requests) = network::counts(&stored);
         let review = account_watch::review(&stored, marked);
+        let fallback_windows = fallback::windows(&stored, boot);
         let mut found_warnings = warnings(&stored, boot);
+        // Only while it is open on this boot: a past window is history, not something to act on.
+        found_warnings.extend(fallback::open_warning(&fallback_windows));
         found_warnings.extend(problem_warning(submission_problems));
         found_warnings.extend(review.warnings);
         let summary = StickEventSummary {
@@ -1681,6 +1689,7 @@ impl Hub {
                 .collect(),
             protection: boot_report::of_boot(&stored, boot),
             self_test: self_test::latest(&stored, boot),
+            fallback: fallback_windows,
             accounts: review.accounts,
             account_switched: review.switched,
             network_flag: review.network_flag,
