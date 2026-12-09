@@ -7,9 +7,10 @@ use base64::Engine;
 use ck_hub::{Hub, Registry, SecretBox, Stick, Store, router};
 use ck_protocol::{
     BootMode, ENROL_SECRET_ID, EVENT_SIGNATURE_DOMAIN, Event, EventKind, FIRST_PREV_HASH,
-    KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, Protection, SECRET_ID_HEADER, SESSION_PATH,
-    SESSION_SIGNATURE_DOMAIN, SIGNATURE_HEADER, SIGNATURE_VERSION_HEADER, SIGNATURE_VERSION_TAGGED,
-    STICK_HEADER, SessionReply, SessionRequest, StickId, Token,
+    HEARTBEAT_PATH, HEARTBEAT_SIGNATURE_DOMAIN, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, Protection,
+    SECRET_ID_HEADER, SESSION_PATH, SESSION_SIGNATURE_DOMAIN, SIGNATURE_HEADER,
+    SIGNATURE_VERSION_HEADER, SIGNATURE_VERSION_TAGGED, STICK_HEADER, SessionReply, SessionRequest,
+    StickId, Token, UPLOAD_START_SIGNATURE_DOMAIN,
 };
 use http_body_util::BodyExt;
 use time::{Duration, OffsetDateTime};
@@ -30,6 +31,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Option<Self> {
+        Self::new_with(|hub| hub)
+    }
+
+    fn new_with(configure: impl FnOnce(Hub) -> Hub) -> Option<Self> {
         let store = Arc::new(TestCosmos::new()?);
         let org = store
             .ensure_organization("default", "Default")
@@ -55,7 +60,7 @@ impl Fixture {
             Box::new(move || *clock.lock().expect("clock")),
         )
         .with_emulator_session_key(SecretBox::from_base64(&kek).expect("key"));
-        let app = router(Arc::new(hub));
+        let app = router(Arc::new(configure(hub)));
         Some(Self {
             store,
             org,
@@ -87,6 +92,24 @@ impl Fixture {
         signature: &str,
         key: Option<(&str, &str)>,
     ) -> (StatusCode, Vec<u8>) {
+        self.post_version(
+            path,
+            body,
+            signature,
+            key,
+            key.map(|_| SIGNATURE_VERSION_TAGGED),
+        )
+        .await
+    }
+
+    async fn post_version(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        signature: &str,
+        key: Option<(&str, &str)>,
+        version: Option<&str>,
+    ) -> (StatusCode, Vec<u8>) {
         let mut request = Request::post(path)
             .header(STICK_HEADER, self.stick.as_str())
             .header(SIGNATURE_HEADER, signature)
@@ -94,8 +117,10 @@ impl Fixture {
         if let Some((id, kind)) = key {
             request = request
                 .header(SECRET_ID_HEADER, id)
-                .header(KEY_HEADER, kind)
-                .header(SIGNATURE_VERSION_HEADER, SIGNATURE_VERSION_TAGGED);
+                .header(KEY_HEADER, kind);
+        }
+        if let Some(version) = version {
+            request = request.header(SIGNATURE_VERSION_HEADER, version);
         }
         let response = self
             .app
@@ -132,6 +157,13 @@ impl Fixture {
         offline: &[&str],
         fingerprint: &str,
     ) -> (StatusCode, Vec<u8>) {
+        let body = self.session_body(boot, id, offline, fingerprint);
+        let sig =
+            ck_crypto::sign_tagged(SESSION_SIGNATURE_DOMAIN, secret.expose().as_bytes(), &body);
+        self.post(SESSION_PATH, body, &sig, None).await
+    }
+
+    fn session_body(&self, boot: &str, id: &str, offline: &[&str], fingerprint: &str) -> Vec<u8> {
         let request = SessionRequest {
             stick_id: self.stick.clone(),
             boot_id: boot.to_owned(),
@@ -146,10 +178,7 @@ impl Fixture {
             sent_at: (*self.now.lock().expect("clock")).into(),
             offline_boots: offline.iter().map(|boot| (*boot).to_owned()).collect(),
         };
-        let body = serde_json::to_vec(&request).expect("session");
-        let sig =
-            ck_crypto::sign_tagged(SESSION_SIGNATURE_DOMAIN, secret.expose().as_bytes(), &body);
-        self.post(SESSION_PATH, body, &sig, None).await
+        serde_json::to_vec(&request).expect("session")
     }
 
     async fn rotate(&self, boot: &str, offline: &[&str]) -> SessionReply {
@@ -216,6 +245,105 @@ impl Fixture {
             .cloned_at
             .is_some()
     }
+}
+
+#[tokio::test]
+async fn reports_and_upload_starts_accept_v1_and_their_own_v2_tag() {
+    let Some(f) =
+        Fixture::new_with(|hub| hub.with_recordings(Arc::new(ck_hub::MemoryBlobs::default()), 30))
+    else {
+        return;
+    };
+    let heartbeat = |boot: &str| {
+        serde_json::to_vec(&serde_json::json!({
+            "stick_id": f.stick, "boot_id": boot, "seq": 1,
+            "sent_at": ck_protocol::Timestamp::from(*f.now.lock().expect("clock")),
+            "uptime_s": 45, "hostname": "test", "image_version": "test",
+            "config_sha256": "0".repeat(64), "team": "Test", "site": "Lab",
+            "recording": {"mode": "low", "state": "recording"},
+        }))
+        .expect("heartbeat")
+    };
+    let upload = |file: &str| {
+        let start = serde_json::json!({
+            "file": file, "kind": "video", "size": 6, "sha256": ck_crypto::sha256_hex(b"sample"),
+            "started_at": ck_protocol::Timestamp::from(*f.now.lock().expect("clock")),
+            "duration_s": 1,
+        });
+        serde_json::to_vec(&start).expect("upload start")
+    };
+    let sign = |domain: &[u8], body: &[u8]| {
+        ck_crypto::sign_tagged(domain, f.initial.expose().as_bytes(), body)
+    };
+    for (path, domain, v1, v2) in [
+        (
+            HEARTBEAT_PATH,
+            HEARTBEAT_SIGNATURE_DOMAIN,
+            heartbeat("legacy-boot"),
+            heartbeat("tagged-boot"),
+        ),
+        (
+            "/api/v1/events",
+            EVENT_SIGNATURE_DOMAIN,
+            f.event("legacy-boot", 1),
+            f.event("tagged-boot", 1),
+        ),
+        (
+            "/api/v1/recordings",
+            UPLOAD_START_SIGNATURE_DOMAIN,
+            upload("legacy.mkv"),
+            upload("tagged.mkv"),
+        ),
+    ] {
+        let v1_sig = sign(b"", &v1);
+        assert_eq!(
+            f.post(path, v1, &v1_sig, None).await.0,
+            StatusCode::OK,
+            "{path}"
+        );
+        let wrong = sign(SESSION_SIGNATURE_DOMAIN, &v2);
+        assert_eq!(
+            f.post_version(path, v2.clone(), &wrong, None, Some("2"))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED,
+            "{path}",
+        );
+        let right = sign(domain, &v2);
+        assert_eq!(
+            f.post_version(path, v2, &right, None, Some("2")).await.0,
+            StatusCode::OK,
+            "{path}",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_always_tagged_and_rejects_an_unsupported_version() {
+    let Some(f) = Fixture::new() else { return };
+    let body = f.session_body("boot-a", ENROL_SECRET_ID, &[], &"ab".repeat(32));
+    let signature = ck_crypto::sign_tagged(
+        SESSION_SIGNATURE_DOMAIN,
+        f.initial.expose().as_bytes(),
+        &body,
+    );
+    assert_eq!(
+        f.post_version(SESSION_PATH, body.clone(), &signature, None, Some("3"))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED,
+    );
+    let untagged = ck_crypto::sign(&f.initial, &body);
+    assert_eq!(
+        f.post(SESSION_PATH, body.clone(), &untagged, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        f.post_version(SESSION_PATH, body, &signature, None, Some("2"))
+            .await
+            .0,
+        StatusCode::OK,
+    );
 }
 
 #[tokio::test]

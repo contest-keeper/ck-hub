@@ -16,7 +16,10 @@ pub(super) async fn stick_session(
     body: Bytes,
 ) -> Response {
     let (stick, signature) = auth_headers(&headers);
+    let session = super::session_headers(&headers);
     let response = match tokio::task::spawn_blocking(move || {
+        // Session requests have always used their tag. The header only selects a supported version.
+        session.domain(ck_protocol::SESSION_SIGNATURE_DOMAIN)?;
         hub.rotate_session(stick.as_deref(), signature.as_deref(), &body, &source)
     })
     .await
