@@ -926,6 +926,46 @@ async fn a_stick_s_recordings_come_as_one_zip_for_members_only() {
     assert_eq!(call(&s.app, request).await.0, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn an_unreadable_recording_is_noted_in_the_zip_instead_of_ending_it() {
+    let Some(s) = setup(true) else { return };
+    // It claims to be age ciphertext but is not: opening it fails for every viewer.
+    let bad = [b"age-encryption.org/v1\n".as_slice(), b"not a header"].concat();
+    let (status, started) = start(&s.app, "stick-a", "token-of-stick-a", "bad.mkv", &bad).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let id = started["id"].as_str().expect("id").to_owned();
+    let (status, answer) = chunk(&s.app, "stick-a", "token-of-stick-a", &id, 0, &bad).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        complete(&s.app, "stick-a", "token-of-stick-a", &id).await.0,
+        StatusCode::OK
+    );
+    let (_, data) = upload_whole(&s, "good.mkv").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let request = Request::get("/api/v1/orgs/default/sticks/stick-a/recordings/archive")
+        .header("cookie", &viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (code, _, body) = fetch(&s.app, request).await;
+    assert_eq!(code, StatusCode::OK);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("a zip");
+    let names: Vec<String> = zip
+        .file_names()
+        .map(|name| name.expect("a name").into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with("bad.mkv.unreadable.txt")),
+        "{names:?}"
+    );
+    let good = names
+        .iter()
+        .find(|n| n.ends_with("good.mkv"))
+        .expect("good file");
+    let mut inside = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name(good).expect("file"), &mut inside).expect("read");
+    assert_eq!(inside, data);
+}
+
 /// Body that signals when first polled (meaning `check_chunk_sender` and `CHUNKS` slot acquisition
 /// already succeeded) and then waits until `release` fires before failing the stream.
 struct ControlledBody {

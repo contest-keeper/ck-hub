@@ -113,9 +113,36 @@ impl DataKey {
 pub(crate) struct Sessions {
     pub(crate) key_wrapping: Option<Arc<KeyWrapping>>,
     data_keys: Mutex<HashMap<StickId, (WrappedKey, Arc<DataKey>)>>,
+    /// Unwrapped organization recording identities: each unwrap is a Key Vault round trip, and a
+    /// page of screenshots would make one per thumbnail.
+    org_identities: Mutex<HashMap<String, (std::time::Instant, age::x25519::Identity)>>,
 }
 
+const ORG_IDENTITY_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
 impl Sessions {
+    pub(crate) fn organization_identity(
+        &self,
+        store: &dyn crate::store::Store,
+        organization: &str,
+    ) -> Result<age::x25519::Identity, crate::store::StoreError> {
+        if let Some((at, identity)) = self.org_identities.locked().get(organization)
+            && at.elapsed() < ORG_IDENTITY_TTL
+        {
+            return Ok(identity.clone());
+        }
+        let identity = crate::org_data::organization_identity(
+            store,
+            self.key_wrapping.as_deref(),
+            organization,
+        )?;
+        self.org_identities.locked().insert(
+            organization.to_owned(),
+            (std::time::Instant::now(), identity.clone()),
+        );
+        Ok(identity)
+    }
+
     fn create_data_key(&self, stick: &StickId) -> Result<(WrappedKey, Arc<DataKey>), Rejection> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| Rejection::Unavailable)?;
