@@ -125,9 +125,20 @@ fn call(agent: &ureq::Agent, url: &str, bearer: Option<&str>, body: &[u8]) -> (u
 /// used anywhere on the Hub is refused, and the secrets are random, so nobody can sign for them.
 fn enrol(args: &[String]) {
     let hub = option(args, "--hub").unwrap_or_else(|| usage());
+    let hub = hub.trim_end_matches('/');
+    // The session goes over this connection: never in clear text off this PC.
+    if !hub.starts_with("https://")
+        && !hub.starts_with("http://localhost")
+        && !hub.starts_with("http://127.0.0.1")
+    {
+        die("--hub must be an https:// address");
+    }
     let org = option(args, "--org").unwrap_or_else(|| usage());
     let out = option(args, "--out").unwrap_or_else(|| usage());
     let count = number(args, "--sticks", 10);
+    if !(1..=500).contains(&count) {
+        die("--sticks must be from 1 to 500");
+    }
     let mut part = [0_u8; 3];
     getrandom::fill(&mut part).expect("random bytes");
     let prefix = format!(
@@ -170,10 +181,10 @@ fn enrol(args: &[String]) {
             die(&format!("the pairing was refused or ended (HTTP {status})"));
         }
         let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if answer["status"] == "approved"
-            && let Some(token) = answer["token"].as_str()
-        {
-            break token.to_owned();
+        match (answer["status"].as_str(), answer["token"].as_str()) {
+            (Some("waiting"), _) => {}
+            (Some("approved"), Some(token)) => break token.to_owned(),
+            _ => die("the Hub answered the pairing in a way this tool does not know"),
         }
     };
     // The file comes first: the secrets exist only here, so a failed write must not follow a registration.
@@ -188,7 +199,7 @@ fn enrol(args: &[String]) {
     );
     if !(200..300).contains(&status) {
         die(&format!(
-            "registering the sticks failed (HTTP {status}); nothing was added"
+            "registering the sticks failed (HTTP {status}); check the Hub page for sticks named {prefix}-NNNN"
         ));
     }
     println!("registered {count} sticks ({prefix}-NNNN) in {org}; secrets are in {out}");
