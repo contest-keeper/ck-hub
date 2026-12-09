@@ -669,7 +669,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", self_test: "Self-test", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -939,6 +939,13 @@ function commandPanel(stick) {
     shot.disabled = draft.busy || !stick.online;
     if (!stick.online) shot.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(shot);
+  }
+  // Only a stick that lists the capability; an older agent would discard the whole reply.
+  if (stick.last?.capabilities?.includes("self_test")) {
+    const test = act("Run self-test", "self_test", () => { draft.note = ""; void sendCommand(stick, draft, "self_test"); });
+    test.disabled = draft.busy || !stick.online;
+    if (!stick.online) test.setAttribute("aria-describedby", "cmd-off");
+    bar.appendChild(test);
   }
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
@@ -1214,6 +1221,14 @@ function protectionText(p) {
   return { full: "Full", partial: "Partial", none: "None" }[p.level] + " (secure boot " + yes(p.secure_boot) + ", verified system " + yes(p.verity) + ", signed image " + yes(p.signed_uki) + ", " + p.boot_mode + "), fingerprint " + p.fingerprint_sha256.slice(0, 12);
 }
 
+function selfTestText(t) {
+  if (!t) return "Never run";
+  const label = { green: "Green", amber: "Amber", red: "Red" }[t.status];
+  const when = new Date(t.at).toLocaleString();
+  if (t.failing.length) return label + ": " + t.failing.map((f) => f.name + (f.detail ? " (" + f.detail + ")" : "")).join(", ") + " failed, " + when;
+  return label + ": " + t.checks + " check(s) passed, " + (t.this_boot ? when : "from an earlier start-up, " + when);
+}
+
 function facts(stick) {
   const last = stick.last;
   const list = el("dl", "facts");
@@ -1239,6 +1254,7 @@ function facts(stick) {
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   add("Protection (as the stick reports)", protectionText(stick.protection));
+  add("Self-test", selfTestText(stick.self_test));
   const disk = stick.hardware;
   if (disk) {
     add("USB stick", disk.serial_hint ? "serial ends in " + disk.serial_hint : "id " + disk.id);
@@ -3124,6 +3140,7 @@ function drawSticks() {
       note.title = "The stick's own word; a changed system could say anything.";
       name.appendChild(note);
     }
+    if (stick.self_test && stick.self_test.status !== "green") name.appendChild(el("span", "ck-muted", " self-test " + stick.self_test.status));
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");

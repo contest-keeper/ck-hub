@@ -49,6 +49,7 @@ mod registry;
 mod rounds;
 mod routes;
 mod secrets;
+mod self_test;
 mod signing;
 mod signup;
 mod silence;

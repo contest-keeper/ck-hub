@@ -1989,3 +1989,87 @@ async fn the_protection_a_stick_reports_at_boot_is_shown_for_that_boot_only() {
     post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-p5")).await;
     assert!(stick_view(&s.app, &viewer, "stick-a").await["protection"].is_null());
 }
+
+#[tokio::test]
+async fn the_latest_self_test_is_shown_and_the_button_needs_the_capability() {
+    let Some(s) = setup() else { return };
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let test = json!({ "action": { "type": "self_test" } });
+    let on_boot = |name: &str, seq: u64, capabilities: &[&str]| {
+        let mut heartbeat = reporting(seq, capabilities, None);
+        heartbeat.boot_id = name.to_owned();
+        heartbeat
+    };
+
+    // Without the capability the button is not offered and the command is refused.
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-t1", 1, &[])).await;
+    let view = stick_view(&s.app, &viewer, "stick-a").await;
+    assert_eq!(view["last"]["capabilities"], json!([]));
+    assert!(view["self_test"].is_null());
+    assert_eq!(
+        send(&s.app, &admin, "stick-a", &test).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // With it: offered, an admin may send it and a viewer may not.
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-t1", 2, &["self_test"])).await;
+    assert_eq!(
+        stick_view(&s.app, &viewer, "stick-a").await["last"]["capabilities"],
+        json!(["self_test"])
+    );
+    assert_eq!(
+        send(&s.app, &viewer, "stick-a", &test).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&s.app, &admin, "stick-a", &test).await.0,
+        StatusCode::CREATED
+    );
+
+    let report = |ok: bool| {
+        json!({ "trigger": "command", "checks": [
+        { "name": "lang.cpp", "ok": true, "duration_ms": 3 },
+        { "name": "proxy.judge", "ok": ok, "detail": "no answer", "duration_ms": 9 },
+    ] })
+    };
+    let sent = stick_event_in(
+        &s.app,
+        "boot-t1",
+        "stick-a",
+        TOKEN_A,
+        EventKind::SelfTest,
+        report(false),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    let shown = stick_view(&s.app, &viewer, "stick-a").await["self_test"].clone();
+    assert_eq!(shown["status"], "red");
+    assert_eq!(
+        shown["failing"],
+        json!([{ "name": "proxy.judge", "detail": "no answer" }])
+    );
+    assert_eq!(shown["this_boot"], true);
+
+    // A new boot that has not tested yet keeps showing the old failure, marked as old.
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-t2", 1, &["self_test"])).await;
+    let shown = stick_view(&s.app, &viewer, "stick-a").await["self_test"].clone();
+    assert_eq!(
+        (shown["status"].clone(), shown["this_boot"].clone()),
+        (json!("red"), json!(false))
+    );
+    let sent = stick_event_in(
+        &s.app,
+        "boot-t2",
+        "stick-a",
+        TOKEN_A,
+        EventKind::SelfTest,
+        report(true),
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK);
+    assert_eq!(
+        stick_view(&s.app, &viewer, "stick-a").await["self_test"]["status"],
+        "green"
+    );
+}
