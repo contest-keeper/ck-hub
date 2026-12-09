@@ -120,9 +120,15 @@ pub fn network_moved(receipts: &[std::net::IpAddr]) -> bool {
         let Some(first) = family.next() else {
             return false;
         };
-        let mut run = 0;
+        let (mut candidate, mut run) = (first, 0);
         family.any(|ip| {
-            run = if ip == first { 0 } else { run + 1 };
+            if ip == first {
+                run = 0;
+            } else if *ip == *candidate && run > 0 {
+                run += 1;
+            } else {
+                (candidate, run) = (ip, 1);
+            }
             run >= 3
         })
     })
@@ -243,7 +249,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
         };
         found.push(Flag {
             kind: "reboot",
-            text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.first_seen)),
+            text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.began)),
         });
     }
     if reboots.len() > MAX_REBOOT_FLAGS {
@@ -260,7 +266,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
     let outside = input
         .boots
         .iter()
-        .filter(|boot| !inside(window, boot.first_seen))
+        .filter(|boot| !inside(window, boot.began))
         .count();
     if outside > MAX_NORMAL_BOOTS {
         // Guard: repeated reboots or rotated boot IDs reset the per-boot hash chain and sequence budget.
@@ -377,6 +383,7 @@ mod tests {
         assert!(!network_moved(&[home, other, other]));
         assert!(network_moved(&[home, other, other, other]));
         assert!(network_moved(&[home, v6, other, v6, other, v6, other]));
+        assert!(!network_moved(&[home, other, v6, other, ip("10.0.2.0"), other]));
     }
 
     #[test]
