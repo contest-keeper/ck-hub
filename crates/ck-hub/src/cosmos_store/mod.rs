@@ -1298,6 +1298,10 @@ impl Store for CosmosStore {
         self.x_put_contest(organization, contest)
     }
 
+    fn contest(&self, organization: &str, name: &str) -> Result<Option<Contest>, StoreError> {
+        self.x_contest(organization, name)
+    }
+
     fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         self.x_contests(organization)
     }

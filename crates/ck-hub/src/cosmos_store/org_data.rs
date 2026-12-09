@@ -295,14 +295,20 @@ impl CosmosStore {
                 &[],
             )?
             .into_iter()
-            .map(|doc| Contest {
-                name: doc.name,
-                default_profile_id: doc.default_profile_id,
-                rounds: doc.rounds,
-            })
+            .map(contest_from_doc)
             .collect();
         all.sort_by_key(|c| (c.name.to_lowercase(), c.name.clone()));
         Ok(all)
+    }
+
+    pub(super) fn x_contest(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<Option<Contest>, StoreError> {
+        Ok(self
+            .read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map(|(doc, _)| contest_from_doc(doc)))
     }
 
     pub(super) fn x_delete_contest(
@@ -425,6 +431,14 @@ impl CosmosStore {
             found.extend(submit_event(&stored_event(doc)?));
         }
         Ok(found)
+    }
+}
+
+fn contest_from_doc(doc: ContestDoc) -> Contest {
+    Contest {
+        name: doc.name,
+        default_profile_id: doc.default_profile_id,
+        rounds: doc.rounds,
     }
 }
 
