@@ -1238,6 +1238,7 @@ function facts(stick) {
   add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
+  add("Protection (as the stick reports)", protectionText(stick.protection));
   const disk = stick.hardware;
   if (disk) {
     add("USB stick", disk.serial_hint ? "serial ends in " + disk.serial_hint : "id " + disk.id);
@@ -3118,7 +3119,11 @@ function drawSticks() {
     // The whole row opens the details; the button stays for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     name.appendChild(pick);
-    if (stick.protection) name.appendChild(el("span", "ck-muted", " " + { full: "protected", partial: "partly protected", none: "unprotected" }[stick.protection.level]));
+    if (stick.protection) {
+      const note = el("span", "ck-muted", " reports " + { full: "full", partial: "partial", none: "no" }[stick.protection.level] + " protection");
+      note.title = "The stick's own word; a changed system could say anything.";
+      name.appendChild(note);
+    }
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
