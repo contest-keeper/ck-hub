@@ -1229,6 +1229,14 @@ function selfTestText(t) {
   return label + ": " + t.checks + " check(s) passed, " + (t.this_boot ? when : "from an earlier start-up, " + when);
 }
 
+function fallbackText(w) {
+  const at = (t) => new Date(t).toLocaleString();
+  const where = w.ssid ? " on " + w.ssid : "";
+  if (w.state === "open") return "open since " + at(w.opened_at) + where;
+  if (w.state === "closed") return at(w.opened_at) + " to " + at(w.closed_at) + where + " (" + (w.closed_reason === "contest_over" ? "contest over" : "the Hub was back") + ")";
+  return at(w.opened_at) + where + " (the end was not reported)";
+}
+
 function facts(stick) {
   const last = stick.last;
   const list = el("dl", "facts");
@@ -1255,6 +1263,7 @@ function facts(stick) {
   add("Keeper OS version", last ? last.image_version : "—");
   add("Protection (as the stick reports)", protectionText(stick.protection));
   add("Self-test", selfTestText(stick.self_test));
+  if (stick.fallback && stick.fallback.length) add("Network fallback", stick.fallback.map(fallbackText).join("; "));
   const disk = stick.hardware;
   if (disk) {
     add("USB stick", disk.serial_hint ? "serial ends in " + disk.serial_hint : "id " + disk.id);

@@ -24,6 +24,7 @@ mod csrf;
 mod delegation;
 mod download;
 mod enrol;
+mod fallback;
 mod follow;
 mod forge;
 mod health;
