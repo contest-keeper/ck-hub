@@ -410,7 +410,7 @@ fn text(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>
     out
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

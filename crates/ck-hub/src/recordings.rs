@@ -255,6 +255,9 @@ pub struct BlobError;
 
 /// Where the bytes of recordings are kept. Every method blocks, so callers run on a blocking thread.
 pub trait Blobs: Send + Sync {
+    /// Checks whether the configured recording storage can be reached.
+    fn upload_storage_available(&self) -> bool;
+
     /// Stores one block of `blob`. The same block id again replaces the block.
     ///
     /// # Errors
@@ -338,6 +341,27 @@ impl AzureBlobs {
 }
 
 impl Blobs for AzureBlobs {
+    fn upload_storage_available(&self) -> bool {
+        let Ok(link) = self.call_link(".keeper-status-probe", "r") else {
+            return false;
+        };
+        self.agent
+            .head(&link)
+            .config()
+            .timeout_global(Some(StdDuration::from_millis(1500)))
+            .max_redirects(0)
+            .build()
+            .header("x-ms-version", STORAGE_VERSION)
+            .call()
+            .is_ok_and(|response| {
+                let error = response
+                    .headers()
+                    .get("x-ms-error-code")
+                    .and_then(|code| code.to_str().ok());
+                upload_probe_succeeded(response.status().as_u16(), error)
+            })
+    }
+
     fn put_block(&self, blob: &str, block_id: &str, bytes: &[u8]) -> Result<(), BlobError> {
         // The link carries a signature, so it is never logged or put in an error.
         let link = format!(
@@ -465,6 +489,11 @@ impl Blobs for AzureBlobs {
     }
 }
 
+fn upload_probe_succeeded(status: u16, error: Option<&str>) -> bool {
+    // Azure uses 404 for both the harmless missing probe blob and a missing container.
+    (200..300).contains(&status) || status == 404 && error == Some("BlobNotFound")
+}
+
 fn tag_value<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -534,6 +563,10 @@ impl MemoryBlobs {
 }
 
 impl Blobs for MemoryBlobs {
+    fn upload_storage_available(&self) -> bool {
+        true
+    }
+
     fn put_block(&self, blob: &str, block_id: &str, bytes: &[u8]) -> Result<(), BlobError> {
         self.staged
             .locked()
@@ -1363,6 +1396,15 @@ fn archive_name(recording: &Recording) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_probe_blob_is_healthy_but_a_missing_container_is_not() {
+        assert!(upload_probe_succeeded(200, None));
+        assert!(upload_probe_succeeded(404, Some("BlobNotFound")));
+        assert!(!upload_probe_succeeded(404, Some("ContainerNotFound")));
+        assert!(!upload_probe_succeeded(404, None));
+        assert!(!upload_probe_succeeded(403, None));
+    }
 
     #[test]
     fn block_ids_have_one_length_and_differ() {
