@@ -2550,7 +2550,7 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
     assert_eq!(seen["history"][0]["reason"], "other_contest");
     assert_eq!(seen["history"][1]["contest_id"], 77);
     assert_eq!(seen["history"][1]["suspect"], true);
-    assert_eq!(seen["history"][2]["reason"], "weak_match");
+    assert_eq!(seen["history"][2]["suspect"], false);
     assert_eq!(seen["history"][2]["in_contest"], true);
     assert_eq!(seen["history_note"], serde_json::Value::Null);
 }
