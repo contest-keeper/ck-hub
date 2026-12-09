@@ -131,6 +131,23 @@ pub(crate) const EVENTS_PATH: &str = "/api/v1/events";
 /// A heartbeat is a few hundred bytes. Anything much bigger is not one.
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 
+/// Fits 128 devices with three 80-character UTF-8 fields each, leaving 96 KiB of the
+/// Basic-tier Service Bus message quota for broker and request properties.
+pub(crate) const MAX_EVENT_BYTES: usize = 160 * 1024;
+
+/// Reserve the larger envelope for device inventories. Every body still needs its signature.
+pub(crate) fn event_body_fits(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        kind: ck_protocol::EventKind,
+    }
+
+    body.len() <= MAX_BODY_BYTES
+        || (body.len() <= MAX_EVENT_BYTES
+            && serde_json::from_slice::<Kind>(body)
+                .is_ok_and(|event| event.kind == ck_protocol::EventKind::Devices))
+}
+
 /// Every address the Hub answers, in one list.
 #[allow(clippy::too_many_lines)]
 pub fn router(hub: Arc<Hub>) -> Router {
@@ -171,7 +188,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/images", get(list_images))
         .route(ck_protocol::SESSION_PATH, post(reports::stick_session))
         .route(HEARTBEAT_PATH, post(heartbeat))
-        .route(EVENTS_PATH, post(event))
+        .route(
+            EVENTS_PATH,
+            post(event).layer(DefaultBodyLimit::max(MAX_EVENT_BYTES)),
+        )
         .route(
             "/api/v1/orgs/{slug}/sticks",
             get(sticks_of)

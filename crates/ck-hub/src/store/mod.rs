@@ -564,6 +564,13 @@ pub trait Store: Send + Sync {
     /// Every event of the stick, in the order they were received.
     fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
 
+    /// Device reports in receipt order, including reports recovered from the queue.
+    fn device_events(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Vec<StoredEvent>, StoreError>;
+
     /// The stick's login and submission reports.
     fn roster_events(
         &self,

@@ -851,6 +851,23 @@ impl Store for CosmosStore {
         .collect()
     }
 
+    fn device_events(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        self.events_of(
+            organization,
+            stick,
+            " AND c.event.kind = 'devices'",
+            None,
+            false,
+        )?
+        .into_iter()
+        .map(stored_event)
+        .collect()
+    }
+
     fn add_judge_submissions(
         &self,
         organization: &str,

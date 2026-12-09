@@ -42,7 +42,44 @@ pub fn heartbeat_body_with(
         queue: None,
         protection: None,
         clock_offset_ms: None,
+        devices_sha256: None,
     };
     change(&mut heartbeat);
     serde_json::to_vec(&heartbeat).expect("json")
+}
+
+/// A compact P5 event with 128 devices and the widest valid UTF-8 text fields.
+pub fn wide_devices_event(seq: u64) -> serde_json::Value {
+    use serde_json::json;
+
+    let wide = "\u{1f642}".repeat(80);
+    let devices: Vec<_> = (0..128)
+        .map(|index| {
+            json!({
+                "bus": wide,
+                "class": wide,
+                "name": wide,
+                "vendor_product": "ffff:ffff",
+                "serial_sha256": format!("{index:064x}"),
+                "allowed": false,
+                "blocked": false
+            })
+        })
+        .collect();
+    json!({
+        "stick_id": "stick-a",
+        "boot_id": "boot-1",
+        "seq": seq,
+        "sent_at": "2026-11-12T10:00:00Z",
+        "kind": "devices",
+        "payload": { "trigger": "selftest", "policy_in_force": true, "devices": devices },
+        "prev_hash": "0".repeat(64)
+    })
+}
+
+pub fn oversized_login_event() -> Vec<u8> {
+    let mut event = wide_devices_event(2);
+    event["kind"] = serde_json::json!("login");
+    event["payload"] = serde_json::json!({ "username": "x".repeat(64 * 1024) });
+    serde_json::to_vec(&event).expect("event")
 }

@@ -74,6 +74,9 @@ pub(super) async fn event(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if !super::event_body_fits(&body) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let (stick, signature) = auth_headers(&headers);
     let session = super::session_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {

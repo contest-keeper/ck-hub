@@ -60,6 +60,7 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         queue: None,
         protection: None,
         clock_offset_ms: None,
+        devices_sha256: None,
     }
 }
 
