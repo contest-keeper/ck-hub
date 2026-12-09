@@ -28,8 +28,15 @@ impl Hub {
         if let Some(known) = self.open_holes.locked().get(stick) {
             return Ok(*known);
         }
+        self.recount_holes(organization, stick)
+    }
+
+    /// Reads from the store whether `stick` has open holes. The cache stays locked from the read
+    /// to the write, so a hole recorded in between (which sets it afterwards) is never forgotten.
+    fn recount_holes(&self, organization: &str, stick: &StickId) -> Result<bool, StoreError> {
+        let mut known = self.open_holes.locked();
         let any = !self.store.holes(organization, stick, true)?.is_empty();
-        self.open_holes.locked().insert(stick.clone(), any);
+        known.insert(stick.clone(), any);
         Ok(any)
     }
 
@@ -57,12 +64,47 @@ impl Hub {
             state: HoleState::Open,
         };
         // A hole that is not kept is only not repaired: the event that showed it is kept anyway.
-        match self.store.add_hole(organization, &hole) {
-            Ok(_) => {
+        let added = (|| {
+            if !(self.may_have_holes(organization, stick)?
+                && self.widen_hole(organization, &hole)?)
+            {
+                self.store.add_hole(organization, &hole)?;
+            }
+            Ok::<_, StoreError>(())
+        })();
+        match added {
+            Ok(()) => {
                 self.open_holes.locked().insert(stick.clone(), true);
             }
             Err(error) => tracing::error!("a hole in the events was not recorded: {error}"),
         }
+    }
+
+    /// An open hole of the boot already reaches `wider` (it overlaps it or ends just below it):
+    /// it reaches to the new end now, so no second hole covers the same events. `false` when
+    /// there is none.
+    fn widen_hole(&self, organization: &str, wider: &Hole) -> Result<bool, StoreError> {
+        let Some(seen) = self
+            .store
+            .holes(organization, &wider.stick_id, true)?
+            .into_iter()
+            .find(|h| {
+                h.boot_id == wider.boot_id
+                    && h.from_seq <= wider.to_seq
+                    && wider.from_seq <= h.to_seq + 1
+            })
+        else {
+            return Ok(false);
+        };
+        if seen.to_seq < wider.to_seq {
+            let hole = Hole {
+                to_seq: wider.to_seq,
+                ..seen.clone()
+            };
+            // Lost to another writer: the next heartbeat widens it.
+            self.store.replace_hole(organization, &seen, &hole)?;
+        }
+        Ok(true)
     }
 
     /// The open hole of `boot` that `seq` is in.
@@ -95,8 +137,18 @@ impl Hub {
         {
             return Ok(false);
         }
+        // An event the Hub already has stays a repeat, even where an open hole still covers it.
+        if self
+            .store
+            .event_of_boot(organization, stick, boot, event.seq)?
+            .is_some()
+        {
+            return Ok(false);
+        }
         let hash = |e: &Event| ck_crypto::sha256_hex(&e.canonical_bytes());
-        // A forged event cannot be slipped between two real ones: both links must hold.
+        // A forged event cannot be slipped between two real ones: both links must hold. The link
+        // to the next one is checked where the Hub has it (W1 1.4); a resend comes in order, so
+        // the bottom of a wider hole is checked against the event before it only.
         let before = if event.seq == 1 {
             event.prev_hash == FIRST_PREV_HASH
         } else {
@@ -125,9 +177,14 @@ impl Hub {
             let Some(seen) = self.hole_of(organization, stick, boot, seq)? else {
                 return Ok(());
             };
-            let mut hole = seen.clone();
+            // Events that come back earn the rest of the hole asks of its own.
+            let mut hole = Hole {
+                attempts: 0,
+                ..seen.clone()
+            };
             let mut rest = None;
             if hole.from_seq == hole.to_seq {
+                hole.attempts = seen.attempts;
                 hole.state = HoleState::Filled;
             } else if seq == hole.from_seq {
                 hole.from_seq += 1;
@@ -141,15 +198,17 @@ impl Hub {
                 });
                 hole.to_seq = seq - 1;
             }
-            if let Some(rest) = &rest {
-                self.store.add_hole(organization, rest)?;
-            }
             if self.store.replace_hole(organization, &seen, &hole)? {
-                self.forget_if_no_holes(organization, stick)?;
+                if let Some(rest) = &rest {
+                    self.store.add_hole(organization, rest)?;
+                }
+                self.recount_holes(organization, stick)?;
                 return Ok(());
             }
         }
-        Ok(())
+        Err(StoreError(
+            "a hole could not be updated: too many writers at once".to_owned(),
+        ))
     }
 
     /// Settles the open holes a `queue_gap` event covers: the stick cannot send those events.
@@ -169,25 +228,29 @@ impl Hub {
                 continue;
             }
             let mut hole = seen.clone();
-            if gap.from_seq > hole.from_seq && gap.to_seq >= hole.to_seq {
+            // What the gap leaves above it is still asked for, as a hole of its own.
+            let rest = (gap.to_seq < seen.to_seq).then(|| Hole {
+                found_from: gap.to_seq + 1,
+                from_seq: gap.to_seq + 1,
+                ..seen.clone()
+            });
+            if gap.from_seq > seen.from_seq {
                 hole.to_seq = gap.from_seq - 1;
-            } else if gap.from_seq <= hole.from_seq && gap.to_seq < hole.to_seq {
-                hole.from_seq = gap.to_seq + 1;
+            } else if let Some(rest) = &rest {
+                // Nothing is left below the gap: the hole moves up past it.
+                hole.from_seq = rest.from_seq;
             } else {
-                // Covered, or cut in the middle: what is left is not asked for either, and the
-                // gap event itself says which events are gone.
                 hole.state = HoleState::Lost;
             }
+            let rest = rest.filter(|_| gap.from_seq > seen.from_seq);
             // Lost to another writer: the hole is asked for once more, and the stick says again.
-            self.store.replace_hole(organization, &seen, &hole)?;
+            if self.store.replace_hole(organization, &seen, &hole)?
+                && let Some(rest) = &rest
+            {
+                self.store.add_hole(organization, rest)?;
+            }
         }
-        self.forget_if_no_holes(organization, stick)
-    }
-
-    fn forget_if_no_holes(&self, organization: &str, stick: &StickId) -> Result<(), StoreError> {
-        let any = !self.store.holes(organization, stick, true)?.is_empty();
-        self.open_holes.locked().insert(stick.clone(), any);
-        Ok(())
+        self.recount_holes(organization, stick).map(|_| ())
     }
 
     /// At most one `resend` for the reply to a stick that takes it: for its oldest open hole, at
@@ -221,7 +284,7 @@ impl Hub {
             }
             return self.ask(organization, stick, &seen, &kept, now);
         }
-        self.forget_if_no_holes(organization, stick)?;
+        self.recount_holes(organization, stick)?;
         Ok(None)
     }
 
@@ -239,13 +302,17 @@ impl Hub {
         if hole.from_seq > hole.to_seq {
             hole.from_seq = seen.from_seq;
             hole.state = HoleState::Filled;
+        } else if hole.from_seq > seen.from_seq {
+            // Events came back some other way: the rest gets asks of its own.
+            hole.attempts = 0;
         } else if hole.attempts >= MAX_ASKS {
             hole.state = HoleState::GaveUp;
         }
         Ok(hole)
     }
 
-    /// Counts the ask before it is signed, so two heartbeats at once do not both ask.
+    /// Counts the ask before it is signed, so two heartbeats at once do not both ask, and only
+    /// when a command can go out.
     fn ask(
         &self,
         organization: &str,
@@ -259,9 +326,6 @@ impl Hub {
             last_asked: now,
             ..kept.clone()
         };
-        if !self.store.replace_hole(organization, seen, &asked)? {
-            return Ok(None);
-        }
         let Some((_, token, _)) = self.stick_secret(stick)? else {
             return Ok(None);
         };
@@ -285,7 +349,9 @@ impl Hub {
         };
         // The stick would refuse a command that fails its own checks; a boot id it could not
         // have sent never gets here, but the check is the same one the stick makes.
-        if command.check(stick, issued_at.into()).is_err() {
+        if command.check(stick, issued_at.into()).is_err()
+            || !self.store.replace_hole(organization, seen, &asked)?
+        {
             return Ok(None);
         }
         Ok(Some(ck_crypto::sign_command(&token, command)))

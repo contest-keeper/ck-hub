@@ -188,6 +188,30 @@ impl Setup {
         let stick = StickId::parse("stick-a").expect("id");
         self.store.holes(&self.org, &stick, false).expect("holes")
     }
+
+    /// The open holes as `(from, to, attempts)`.
+    fn open_holes(&self) -> Vec<(u64, u64, u32)> {
+        let mut open: Vec<_> = self
+            .holes()
+            .into_iter()
+            .filter(|h| h.state == HoleState::Open)
+            .map(|h| (h.from_seq, h.to_seq, h.attempts))
+            .collect();
+        open.sort_unstable();
+        open
+    }
+
+    /// Makes a `queue_gap` event that says `from` to `to` are gone.
+    fn push_gap(&mut self, from: u64, to: u64) {
+        let last = self.made.last().expect("an event before").clone();
+        self.made.push(Event {
+            seq: last.seq + 1,
+            prev_hash: hash(&last),
+            kind: EventKind::QueueGap,
+            payload: json!({ "from_seq": from, "to_seq": to, "cause": "resend_missing" }),
+            ..last
+        });
+    }
 }
 
 #[tokio::test]
@@ -206,7 +230,7 @@ async fn a_hole_is_asked_for_filled_and_not_asked_again() {
 
     s.send(&[3, 4]).await;
     let [hole] = s.holes().try_into().expect("one hole");
-    assert_eq!((hole.state, hole.attempts), (HoleState::Filled, 1));
+    assert_eq!(hole.state, HoleState::Filled);
     s.later(61);
     assert_eq!(s.resends().await, [], "a filled hole is not asked for");
 }
@@ -250,6 +274,64 @@ async fn a_hole_is_asked_for_three_times_and_then_given_up() {
     s.later(61);
     assert_eq!(s.resends().await, []);
     assert_eq!(s.holes()[0].state, HoleState::GaveUp);
+    assert_eq!(
+        s.send_event(&s.made[1].clone()).await,
+        StatusCode::CONFLICT,
+        "a hole given up takes nothing"
+    );
+}
+
+#[tokio::test]
+async fn an_ask_that_brings_events_back_starts_the_count_again() {
+    let Some(mut s) = setup() else { return };
+    s.make(4);
+    s.send(&[1, 4]).await;
+    for _ in 0..2 {
+        s.later(61);
+        assert_eq!(s.resends().await, [(2, 3)]);
+    }
+    s.send(&[2]).await;
+    s.later(61);
+    assert_eq!(s.resends().await, [(3, 3)]);
+    let open: Vec<_> = s.open_holes();
+    assert_eq!(open, [(3, 3, 1)]);
+}
+
+#[tokio::test]
+async fn one_open_hole_covers_a_missing_span() {
+    let Some(mut s) = setup() else { return };
+    s.make(4);
+    s.send(&[1, 2]).await;
+    s.heartbeat(&["resend"], 0).await;
+    s.make(2);
+    s.heartbeat(&["resend"], 0).await;
+    assert_eq!(
+        s.open_holes(),
+        [(3, 6, 0)],
+        "the head moved on: the hole widens"
+    );
+    s.send(&[3]).await;
+    s.heartbeat(&["resend"], 0).await;
+    assert_eq!(s.open_holes(), [(4, 6, 0)], "no second hole over 4 to 6");
+    s.send(&[5]).await;
+    assert_eq!(s.open_holes(), [(4, 4, 0), (6, 6, 0)], "split around 5");
+}
+
+#[tokio::test]
+async fn a_queue_gap_in_the_middle_keeps_both_ends() {
+    let Some(mut s) = setup() else { return };
+    s.make(5);
+    s.send(&[1, 5]).await;
+    s.push_gap(3, 3);
+    s.send(&[6]).await;
+    assert_eq!(s.open_holes(), [(2, 2, 0), (4, 4, 0)]);
+    s.push_gap(2, 2);
+    s.send(&[7]).await;
+    assert_eq!(
+        s.open_holes(),
+        [(4, 4, 0)],
+        "a gap at the bottom settles that part"
+    );
 }
 
 #[tokio::test]
