@@ -3169,6 +3169,7 @@ function clearHealth() {
 }
 
 async function loadHealth(requested, generation, session) {
+  if (!isAdmin()) { healthIncidents.hidden = true; healthIncidents.replaceChildren(); }
   if (healthRequest && healthRequest.generation === generation && Date.now() - healthRequest.at < 30000) return;
   const request = { generation, at: Date.now() };
   healthRequest = request;

@@ -441,7 +441,12 @@ fn two_organizations() -> Option<Router> {
         memory_kib: 8,
         passes: 1,
     });
-    for email in ["ana@example.org", "bo@example.org", "carla@example.org"] {
+    for email in [
+        "ana@example.org",
+        "bo@example.org",
+        "carla@example.org",
+        "dan@example.org",
+    ] {
         hub.create_user(email, PASSWORD).expect("an account");
     }
     hub.create_organization("default", "Default", "ana@example.org")
@@ -452,6 +457,8 @@ fn two_organizations() -> Option<Router> {
         hub.add_member(slug, "carla@example.org", Role::Admin)
             .expect("carla can administer both");
     }
+    hub.add_member("default", "dan@example.org", Role::Viewer)
+        .expect("dan views the operator organization");
     Some(router(Arc::new(hub)))
 }
 
@@ -1033,6 +1040,20 @@ async fn dashboard_health_requires_membership_and_keeps_sticks_and_judges_in_the
         data["last_hour"].is_object(),
         "the operator admin sees Hub-wide counters"
     );
+    // A Viewer of the operator organization still gets no Hub-wide counters, but keeps the tables.
+    let dan = cookie_for(&app, "dan@example.org").await;
+    let (status, data) = send(&app, "GET", mine, &dan, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    for field in [
+        "version",
+        "uptime_seconds",
+        "queueing",
+        "queue_counts",
+        "last_hour",
+    ] {
+        assert!(data.get(field).is_none(), "{field}: {data}");
+    }
+    assert_eq!(data["sticks"][0]["stick_id"], "health-stick");
     let (status, data) = send(&app, "GET", theirs, &bo, None).await;
     // A customer organization's admin must not see Hub-wide counters of every tenant.
     assert!(
