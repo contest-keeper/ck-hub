@@ -69,7 +69,7 @@ impl Features {
         }
     }
 
-    fn lists(self, name: &str) -> bool {
+    pub(crate) fn lists(self, name: &str) -> bool {
         capability::ALL
             .iter()
             .position(|known| *known == name)
@@ -473,7 +473,15 @@ impl Hub {
             self.store
                 .mark_commands_delivered(organization, &fresh, now)?;
         }
-        Ok(open.into_iter().map(|c| c.signed).collect())
+        let mut signed: Vec<SignedCommand> = open.into_iter().map(|c| c.signed).collect();
+        // Not kept with the others: it is made again from the hole when the stick asks next.
+        if features.lists(capability::RESEND) {
+            match self.resend_for_reply(organization, stick, now) {
+                Ok(resend) => signed.extend(resend),
+                Err(error) => tracing::error!("no resend was asked for: {error}"),
+            }
+        }
+        Ok(signed)
     }
 
     /// Closes the command an ack event names. An ack the Hub cannot place is dropped, never an
