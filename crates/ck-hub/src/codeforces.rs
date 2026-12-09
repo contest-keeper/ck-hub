@@ -228,7 +228,8 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     credentials: Option<(String, String)>,
-    contest_lists: Mutex<HashMap<bool, (Instant, ContestIndex)>>,
+    /// `None` remembers a failed read, so a Codeforces outage is not retried by every page load.
+    contest_lists: Mutex<HashMap<bool, (Instant, Option<ContestIndex>)>>,
 }
 
 impl Client {
@@ -362,22 +363,41 @@ impl Client {
     }
 
     fn contest_info(&self, id: u64, gym: bool) -> Result<Option<ContestInfo>, CodeforcesError> {
-        let mut lists = self.contest_lists.locked();
-        if let Some((at, list)) = lists.get(&gym)
-            && at.elapsed() < Duration::from_mins(10)
-        {
-            return Ok(list.get(&id).copied());
+        let failed = || CodeforcesError::Request("cannot reach Codeforces".to_owned());
+        if let Some((at, list)) = self.contest_lists.locked().get(&gym) {
+            match list {
+                Some(list) if at.elapsed() < Duration::from_mins(10) => {
+                    return Ok(list.get(&id).copied());
+                }
+                None if at.elapsed() < Duration::from_mins(1) => return Err(failed()),
+                _ => {}
+            }
         }
+        // The lock is not held across the request, so one slow call cannot queue the others.
+        let started = Instant::now();
         let params = [("gym", gym.to_string())];
-        let body = self.call_as(
-            "contest.list",
-            &params,
-            self.credentials.as_ref().filter(|_| gym),
-        )?;
-        let list = parse_contest_list(&body)?;
-        let result = list.get(&id).copied();
-        lists.insert(gym, (Instant::now(), list));
-        Ok(result)
+        let list = self
+            .call_as(
+                "contest.list",
+                &params,
+                self.credentials.as_ref().filter(|_| gym),
+            )
+            .and_then(|body| parse_contest_list(&body));
+        let mut lists = self.contest_lists.locked();
+        match list {
+            Ok(list) => {
+                let found = list.get(&id).copied();
+                lists.insert(gym, (Instant::now(), Some(list)));
+                Ok(found)
+            }
+            Err(error) => {
+                // A request that began later may already have stored a good list: keep it.
+                if !matches!(lists.get(&gym), Some((at, Some(_))) if *at > started) {
+                    lists.insert(gym, (Instant::now(), None));
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The body of one API call, signed when there are credentials.
@@ -579,12 +599,31 @@ mod tests {
             RoundWindow::from_seconds(1_800_000_000, 3600)
         );
         *client.contest_lists.locked() = HashMap::from([
-            (false, (Instant::now(), public)),
-            (true, (Instant::now(), gym)),
+            (false, (Instant::now(), Some(public))),
+            (true, (Instant::now(), Some(gym))),
         ]);
         assert_eq!(client.venue_only(7), Some(false));
         assert_eq!(client.venue_only(8), Some(true));
         assert_eq!(client.venue_only(9), None);
+    }
+
+    #[test]
+    fn a_failed_contest_list_is_remembered_for_a_minute() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            // Each connection is dropped unanswered, so the call fails.
+            for _ in listener.incoming().flatten() {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let client = Client::new(&base, None);
+        assert!(client.contest_info(7, false).is_err());
+        // The remembered failure answers without another request.
+        assert!(client.contest_info(7, false).is_err());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
