@@ -34,9 +34,7 @@ pub(super) async fn dependency(
     let trusted = hub.ingress_secret.as_ref().is_some_and(|secret| {
         headers
             .get(crate::status::PROBE_HEADER)
-            .is_some_and(|given| {
-                ck_crypto::sha256_hex(given.as_bytes()) == ck_crypto::sha256_hex(secret.as_bytes())
-            })
+            .is_some_and(|given| crate::source::secret_matches(given.as_bytes(), secret.as_bytes()))
     });
     if !trusted {
         return StatusCode::NOT_FOUND;

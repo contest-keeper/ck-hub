@@ -72,15 +72,19 @@ pub(crate) const INGRESS_SECRET: &str = "x-ck-ingress-secret";
 pub(crate) const CLIENT_ADDRESS: &str = "x-ck-client-ip";
 pub(crate) const PUBLIC_HOST: &str = "x-ck-forwarded-host";
 
+/// Whether a given secret equals the expected one. Compared as hashes, so the time taken says
+/// nothing about the secret.
+pub(crate) fn secret_matches(given: &[u8], expected: &[u8]) -> bool {
+    ck_crypto::sha256_hex(given) == ck_crypto::sha256_hex(expected)
+}
+
 /// When the proxy sent the request, takes the client's address and the public host name from it.
 /// Without that every client would count as one source, and a browser's `Origin` would not match.
 fn behind_proxy(headers: &mut HeaderMap, secret: Option<&str>) -> Option<HeaderValue> {
     let given = headers.remove(INGRESS_SECRET);
     let client = headers.remove(CLIENT_ADDRESS);
     let host = headers.remove(PUBLIC_HOST);
-    // Compared as hashes, so the time taken says nothing about the secret.
-    let hash = |bytes: &[u8]| ck_crypto::sha256_hex(bytes);
-    if hash(given?.as_bytes()) != hash(secret?.as_bytes()) {
+    if !secret_matches(given?.as_bytes(), secret?.as_bytes()) {
         return None;
     }
     if let Some(host) = host {

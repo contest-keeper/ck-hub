@@ -129,6 +129,15 @@ const FONTS: [(&str, &[u8]); 4] = [
 /// Where sticks send events. The stick's agent uses the same address.
 pub(crate) const EVENTS_PATH: &str = "/api/v1/events";
 
+/// The body limit of a report: only the events route may carry a large Devices report.
+pub(crate) fn report_limit(events: bool) -> usize {
+    if events {
+        MAX_EVENT_BYTES
+    } else {
+        MAX_BODY_BYTES
+    }
+}
+
 /// A heartbeat is a few hundred bytes. Anything much bigger is not one.
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 
