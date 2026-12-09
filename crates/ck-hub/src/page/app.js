@@ -1225,7 +1225,7 @@ function selfTestText(t) {
   if (!t) return "Never run";
   const label = { green: "Green", amber: "Amber", red: "Red" }[t.status];
   const when = new Date(t.at).toLocaleString();
-  if (t.failing.length) return label + ": " + t.failing.map((f) => f.name + (f.detail ? " (" + f.detail + ")" : "")).join(", ") + " failed, " + when;
+  if (t.failing.length) return label + ": " + t.failing.map((f) => f.name + (f.detail ? " (" + f.detail + ")" : "")).join(", ") + " failed, " + (t.this_boot ? "" : "in an earlier start-up, ") + when;
   return label + ": " + t.checks + " check(s) passed, " + (t.this_boot ? when : "from an earlier start-up, " + when);
 }
 
@@ -3140,7 +3140,7 @@ function drawSticks() {
       note.title = "The stick's own word; a changed system could say anything.";
       name.appendChild(note);
     }
-    if (stick.self_test && stick.self_test.status !== "green") name.appendChild(el("span", "ck-muted", " self-test " + stick.self_test.status));
+    if (stick.self_test && stick.self_test.status !== "green") name.appendChild(el("span", stick.self_test.status === "red" ? "bad" : "ck-muted", " self-test " + stick.self_test.status + (stick.self_test.this_boot ? "" : " (earlier start-up)")));
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");

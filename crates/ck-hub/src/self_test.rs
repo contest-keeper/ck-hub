@@ -30,19 +30,24 @@ pub struct SelfTestView {
 /// The newest valid report: of the current boot when there is one (highest seq, since resent events
 /// can arrive late), else the latest received of an earlier boot.
 pub fn latest(stored: &[StoredEvent], boot: Option<&str>) -> Option<SelfTestView> {
+    // Only reports that read: an unreadable newer one must not hide an older result.
     let tests = || {
         stored
             .iter()
             .filter(|s| s.event.kind == EventKind::SelfTest)
+            .filter_map(|s| {
+                let report: SelfTestReport =
+                    serde_json::from_value(s.event.payload.clone()).ok()?;
+                Some((s, report))
+            })
     };
     let this_boot = tests()
-        .filter(|s| Some(s.event.boot_id.as_str()) == boot)
-        .max_by_key(|s| s.event.seq);
-    let (newest, this_boot) = match this_boot {
+        .filter(|(s, _)| Some(s.event.boot_id.as_str()) == boot)
+        .max_by_key(|(s, _)| s.event.seq);
+    let ((newest, report), this_boot) = match this_boot {
         Some(found) => (found, true),
-        None => (tests().max_by_key(|s| s.received_at)?, false),
+        None => (tests().max_by_key(|(s, _)| s.received_at)?, false),
     };
-    let report: SelfTestReport = serde_json::from_value(newest.event.payload.clone()).ok()?;
     let failing: Vec<FailedCheck> = report
         .checks
         .iter()
@@ -123,8 +128,13 @@ mod tests {
                 .status,
             "amber"
         );
-        // Not a self-test the protocol knows: nothing is shown.
+        // Not a self-test the protocol knows: nothing is shown, and it hides no older result.
         assert_eq!(latest(&one(json!({ "checks": 3 })), Some("b1")), None);
+        let kept = [
+            event("b1", 1, 0, report(&[false])),
+            event("b1", 2, 5, json!({ "checks": 3 })),
+        ];
+        assert_eq!(latest(&kept, Some("b1")).expect("report").status, "red");
     }
 
     #[test]
