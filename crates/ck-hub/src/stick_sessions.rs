@@ -9,7 +9,9 @@ use ck_protocol::{
     SESSION_SIGNATURE_DOMAIN, SIGNATURE_VERSION_HEADER, SIGNATURE_VERSION_TAGGED, SessionReply,
     SessionRequest, StickId, Token, is_valid_secret_id,
 };
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use time::{Duration, OffsetDateTime};
 
 use crate::CredentialScope;
@@ -75,10 +77,24 @@ impl StickSessions {
     }
 }
 
-struct OnlineBoot {
-    boot: String,
-    nonce: String,
-    key: BootKey,
+struct DataKey {
+    cipher: SecretBox,
+    nonce_key: [u8; 32],
+}
+
+fn session_mac(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
+}
+
+impl DataKey {
+    fn boot_nonce(&self, stick: &StickId, secret_id: &str, boot: &str) -> String {
+        // The wrapped key keeps this nonce pseudorandom to anyone with a copy of the stick.
+        // Deriving it from the committed rotation lets a replacement Hub give the same answer.
+        let message = format!("ck-hub-boot-nonce-v1\n{stick}\n{secret_id}\n{boot}");
+        URL_SAFE_NO_PAD.encode(session_mac(&self.nonce_key, message.as_bytes()))
+    }
 }
 
 #[derive(Default)]
@@ -86,12 +102,11 @@ pub(crate) struct Sessions {
     vault: Option<KeyVault>,
     #[cfg(feature = "cosmos-emulator")]
     emulator_key: Option<SecretBox>,
-    online: Mutex<HashMap<(StickId, String), OnlineBoot>>,
-    data_keys: Mutex<HashMap<StickId, (WrappedKey, Arc<SecretBox>)>>,
+    data_keys: Mutex<HashMap<StickId, (WrappedKey, Arc<DataKey>)>>,
 }
 
 impl Sessions {
-    fn create_data_key(&self, stick: &StickId) -> Result<(WrappedKey, Arc<SecretBox>), Rejection> {
+    fn create_data_key(&self, stick: &StickId) -> Result<(WrappedKey, Arc<DataKey>), Rejection> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| Rejection::Unavailable)?;
         let wrapped = if let Some(vault) = &self.vault {
@@ -117,17 +132,14 @@ impl Sessions {
     fn data_key_from(
         wrapped: WrappedKey,
         bytes: &[u8],
-    ) -> Result<(WrappedKey, Arc<SecretBox>), Rejection> {
-        let key =
+    ) -> Result<(WrappedKey, Arc<DataKey>), Rejection> {
+        let cipher =
             SecretBox::from_base64(&STANDARD.encode(bytes)).map_err(|_| Rejection::Unavailable)?;
-        Ok((wrapped, Arc::new(key)))
+        let nonce_key = session_mac(bytes, b"ck-hub-session-nonce-key-v1");
+        Ok((wrapped, Arc::new(DataKey { cipher, nonce_key })))
     }
 
-    fn data_key(
-        &self,
-        stick: &StickId,
-        envelope: &WrappedKey,
-    ) -> Result<Arc<SecretBox>, Rejection> {
+    fn data_key(&self, stick: &StickId, envelope: &WrappedKey) -> Result<Arc<DataKey>, Rejection> {
         if let Some((saved, key)) = self.data_keys.locked().get(stick)
             && saved == envelope
         {
@@ -156,7 +168,7 @@ impl Sessions {
         stick: &StickId,
         envelope: &WrappedKey,
         value: &str,
-    ) -> Result<Arc<SecretBox>, Rejection> {
+    ) -> Result<Arc<DataKey>, Rejection> {
         let bytes = URL_SAFE_NO_PAD
             .decode(value)
             .map_err(|_| Rejection::Unavailable)?;
@@ -172,12 +184,13 @@ impl Sessions {
         id: &StickId,
         state: &mut StickSessions,
         token: &Token,
-    ) -> Result<Arc<SecretBox>, Rejection> {
+    ) -> Result<Arc<DataKey>, Rejection> {
         if let Some(wrapped) = &state.envelope {
             return self.data_key(id, wrapped);
         }
         let (wrapped, key) = self.create_data_key(id)?;
         let ciphertext = key
+            .cipher
             .seal(&secret_aad(id, ENROL_SECRET_ID), token.expose())
             .ok_or(Rejection::Unavailable)?;
         state.secrets.insert(
@@ -209,45 +222,23 @@ impl Sessions {
             .get(id)
             .ok_or(Rejection::Unauthorized)?;
         let key = self.data_key(&stick.stick_id, envelope)?;
-        key.open(&secret_aad(&stick.stick_id, id), &saved.ciphertext)
+        key.cipher
+            .open(&secret_aad(&stick.stick_id, id), &saved.ciphertext)
             .map(Token::new)
             .ok_or(Rejection::Unavailable)
     }
 
-    fn start_boot(
-        &self,
-        stick: &StickId,
-        secret_id: &str,
-        boot: &str,
-        secret: &Token,
-    ) -> Result<String, Rejection> {
-        let mut online = self.online.locked();
-        let index = (stick.clone(), secret_id.to_owned());
-        if let Some(active) = online.get(&index) {
-            return Ok(active.nonce.clone());
-        }
-        let nonce = ck_crypto::generate_boot_nonce();
-        let key = ck_crypto::boot_key(secret, &nonce, stick, boot).ok_or(Rejection::Unavailable)?;
-        online.insert(
-            index,
-            OnlineBoot {
-                boot: boot.to_owned(),
-                nonce: nonce.clone(),
-                key,
-            },
-        );
-        Ok(nonce)
+    fn data_key_of(&self, stick: &Stick) -> Result<Arc<DataKey>, Rejection> {
+        let envelope = stick
+            .sessions
+            .envelope
+            .as_ref()
+            .ok_or(Rejection::Unavailable)?;
+        self.data_key(&stick.stick_id, envelope)
     }
 
     pub(crate) fn forget_stick(&self, stick: &StickId) {
-        self.online.locked().retain(|(owner, _), _| owner != stick);
         self.data_keys.locked().remove(stick);
-    }
-
-    pub(crate) fn prune_online(&self, stick: &Stick) {
-        self.online.locked().retain(|(owner, id), _| {
-            owner != &stick.stick_id || stick.sessions.secrets.contains_key(id)
-        });
     }
 }
 
@@ -369,9 +360,11 @@ impl Hub {
         {
             if rotation.boot == request.boot_id && now < rotation.time + RECOVERY {
                 let next_secret = self.sessions.secret(&stick, &rotation.next)?;
-                let boot_nonce =
-                    self.sessions
-                        .start_boot(id, &request.secret_id, &request.boot_id, &secret)?;
+                let boot_nonce = self.sessions.data_key_of(&stick)?.boot_nonce(
+                    id,
+                    &request.secret_id,
+                    &request.boot_id,
+                );
                 return Ok(SessionReply {
                     next_secret,
                     next_secret_id: rotation.next.clone(),
@@ -406,6 +399,7 @@ impl Hub {
             next_id.clone(),
             SavedSecret {
                 ciphertext: key
+                    .cipher
                     .seal(&secret_aad(id, &next_id), next_secret.expose())
                     .ok_or(Rejection::Unavailable)?,
                 rotation: None,
@@ -417,9 +411,7 @@ impl Hub {
                 .or_insert_with(|| request.secret_id.clone());
         }
         self.commit_boot_state(&org, &stick, &next)?;
-        let boot_nonce =
-            self.sessions
-                .start_boot(id, &request.secret_id, &request.boot_id, &secret)?;
+        let boot_nonce = key.boot_nonce(id, &request.secret_id, &request.boot_id);
         Ok(SessionReply {
             next_secret,
             next_secret_id: next_id,
@@ -560,19 +552,28 @@ impl Hub {
             |key: &BootKey| ck_crypto::verify_tagged(domain, key.expose(), message.body, signature);
         let bound_to = |boot: &str| state.boots.get(boot).is_some_and(|id| id == secret_id);
         if mode == KEY_ONLINE {
-            let online = self.sessions.online.locked();
-            let active = online
-                .get(&(stick.stick_id.clone(), secret_id.to_owned()))
+            let rotation = state
+                .secrets
+                .get(secret_id)
+                .and_then(|saved| saved.rotation.as_ref())
                 .ok_or(Rejection::Unauthorized)?;
-            // Lookup by unsigned header alone cannot authenticate a different signed boot.
-            if message.boot.is_some_and(|boot| active.boot != boot)
-                || !bound_to(&active.boot)
-                || !verifies(&active.key)
-            {
+            let boot = &rotation.boot;
+            // Only the boot receiving the rotation has an online key, even among bound boots.
+            if message.boot.is_some_and(|reported| reported != boot) || !bound_to(boot) {
+                return Err(Rejection::Unauthorized);
+            }
+            let secret = self.sessions.secret(stick, secret_id)?;
+            let nonce =
+                self.sessions
+                    .data_key_of(stick)?
+                    .boot_nonce(&stick.stick_id, secret_id, boot);
+            let key = ck_crypto::boot_key(&secret, &nonce, &stick.stick_id, boot)
+                .ok_or(Rejection::Unavailable)?;
+            if !verifies(&key) {
                 return Err(Rejection::Unauthorized);
             }
             check_contest(stick.credential_scope.as_ref(), message.body)?;
-            return Ok(active.key.clone());
+            return Ok(key);
         }
         if mode != KEY_OFFLINE {
             return Err(Rejection::Unauthorized);

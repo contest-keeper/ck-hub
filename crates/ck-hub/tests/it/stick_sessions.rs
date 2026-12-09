@@ -25,6 +25,7 @@ struct Fixture {
     now: Arc<Mutex<OffsetDateTime>>,
     app: Router,
     log: tempfile::NamedTempFile,
+    kek: String,
 }
 
 impl Fixture {
@@ -63,7 +64,20 @@ impl Fixture {
             now,
             app,
             log,
+            kek,
         })
+    }
+
+    fn restart(&mut self) {
+        let clock = Arc::clone(&self.now);
+        let hub = Hub::new(
+            Registry::empty(),
+            self.store.clone(),
+            None,
+            Box::new(move || *clock.lock().expect("clock")),
+        )
+        .with_emulator_session_key(SecretBox::from_base64(&self.kek).expect("key"));
+        self.app = router(Arc::new(hub));
     }
 
     async fn post(
@@ -239,6 +253,30 @@ async fn a_lost_reply_returns_the_same_keys_for_five_minutes() {
     let (status, body) = f.session("boot-a", ENROL_SECRET_ID, &f.initial, &[]).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body, b"rotated");
+}
+
+#[tokio::test]
+async fn the_online_boot_and_lost_reply_survive_hub_restart() {
+    let Some(mut f) = Fixture::new() else { return };
+    let first = f.rotate("boot-a", &[]).await;
+    let key = ck_crypto::boot_key(&f.initial, &first.boot_nonce, &f.stick, "boot-a").expect("key");
+    f.restart();
+    assert_eq!(
+        f.keyed_event("boot-a", ENROL_SECRET_ID, KEY_ONLINE, &key)
+            .await,
+        StatusCode::OK
+    );
+    let recovered = f.rotate("boot-a", &[]).await;
+    assert_eq!(recovered.next_secret_id, first.next_secret_id);
+    assert_eq!(recovered.next_secret, first.next_secret);
+    assert!(recovered.boot_nonce.as_bytes() == first.boot_nonce.as_bytes() && recovered.is_valid());
+    let wrong =
+        ck_crypto::boot_key(&f.initial, &first.boot_nonce, &f.stick, "boot-b").expect("key");
+    assert_eq!(
+        f.keyed_event("boot-b", ENROL_SECRET_ID, KEY_ONLINE, &wrong)
+            .await,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
