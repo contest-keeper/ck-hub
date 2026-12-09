@@ -9,7 +9,18 @@ pub(super) async fn authorize_incidents(
 ) -> Response {
     // The ingress writes the public blob only after the Hub's usual session and role checks.
     match require_in(&hub, &headers, slug, Role::Admin).await {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(access) => {
+            // The list is one platform-wide public document, so an admin of a customer organization
+            // must not write it: only an admin of the operator (default) organization may.
+            if tokio::task::spawn_blocking(move || hub.is_operator(&access.organization.id))
+                .await
+                .unwrap_or(false)
+            {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                StatusCode::FORBIDDEN.into_response()
+            }
+        }
         Err(reason) => denied(reason),
     }
 }

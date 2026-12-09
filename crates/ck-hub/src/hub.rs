@@ -563,6 +563,11 @@ impl Hub {
         Ok(self.default_org.get_or_init(|| organization.id).clone())
     }
 
+    /// Whether this is the operator's own organization (fails closed when it cannot be looked up).
+    pub(crate) fn is_operator(&self, organization: &str) -> bool {
+        self.default_org_id().is_ok_and(|id| id == organization)
+    }
+
     /// Checks a heartbeat and, when it is fine, remembers it. Returns its sequence number.
     pub fn accept_heartbeat(
         &self,

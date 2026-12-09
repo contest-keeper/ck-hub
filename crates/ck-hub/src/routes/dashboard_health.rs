@@ -11,13 +11,20 @@ use crate::store::StoreError;
 
 #[derive(Serialize)]
 struct Health {
+    // Platform-wide counters span every tenant, so only the operator's admins get them.
+    #[serde(flatten)]
+    hub_wide: Option<HubWide>,
+    sticks: Vec<StickHealth>,
+    judges: Vec<JudgeHealth>,
+}
+
+#[derive(Serialize)]
+struct HubWide {
     version: &'static str,
     uptime_seconds: u64,
     queueing: bool,
     queue_counts: Option<QueueCounts>,
     last_hour: Hour,
-    sticks: Vec<StickHealth>,
-    judges: Vec<JudgeHealth>,
 }
 
 #[derive(Serialize)]
@@ -40,7 +47,7 @@ struct JudgeHealth {
     lag_seconds: Option<i64>,
 }
 
-fn read(hub: &Hub, organization: &str) -> Result<Health, StoreError> {
+fn read(hub: &Hub, organization: &str, operator: bool) -> Result<Health, StoreError> {
     let now = (hub.clock)();
     let mut sticks = Vec::new();
     for stick in hub.stick_entries(organization)? {
@@ -73,11 +80,13 @@ fn read(hub: &Hub, organization: &str) -> Result<Health, StoreError> {
         }
     }
     Ok(Health {
-        version: crate::VERSION,
-        uptime_seconds: hub.metrics.uptime_seconds(),
-        queueing: hub.queue_probe.is_some(),
-        queue_counts: hub.queue_probe.as_ref().and_then(QueueProbe::counts),
-        last_hour: hub.metrics.last_hour(),
+        hub_wide: operator.then(|| HubWide {
+            version: crate::VERSION,
+            uptime_seconds: hub.metrics.uptime_seconds(),
+            queueing: hub.queue_probe.is_some(),
+            queue_counts: hub.queue_probe.as_ref().and_then(QueueProbe::counts),
+            last_hour: hub.metrics.last_hour(),
+        }),
         sticks,
         judges,
     })
@@ -92,7 +101,13 @@ pub(super) async fn health(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || read(&hub, &access.organization.id)).await {
+    let operator = access.role.allows(Role::Admin);
+    match tokio::task::spawn_blocking(move || {
+        let operator = operator && hub.is_operator(&access.organization.id);
+        read(&hub, &access.organization.id, operator)
+    })
+    .await
+    {
         Ok(Ok(health)) => ([(CACHE_CONTROL, "no-store")], Json(health)).into_response(),
         Ok(Err(error)) => {
             tracing::warn!("the health dashboard could not read organisation data: {error}");
