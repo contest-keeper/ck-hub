@@ -652,10 +652,14 @@ impl Hub {
             return Ok(None);
         };
         let now = (self.clock)();
-        let window = self.contest_round_window(&contest);
-        if self.round_refresh_due(&contest, now) {
-            refresh_window(contest);
-        }
+        let window = crate::contests::profile_window(self.store.as_ref(), organization, &contest)?
+            .or_else(|| {
+                let cached = self.contest_round_window(&contest);
+                if self.round_refresh_due(&contest, now) {
+                    refresh_window(contest);
+                }
+                cached
+            });
         let Some(window) = window else {
             return Ok(None);
         };

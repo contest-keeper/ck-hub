@@ -2652,6 +2652,82 @@ async fn countdown_updates_are_signed_capability_gated_and_limited_per_stick() {
     assert_eq!(retry.hub_time, Some(retry.commands[0].command.issued_at));
 }
 
+#[tokio::test]
+async fn an_organizer_window_overrides_a_rescheduled_gym_on_the_list_and_on_sticks() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization");
+    let window = ck_protocol::ContestWindow {
+        start: "2026-11-13T10:00:00Z".parse().expect("start"),
+        end: "2026-11-13T13:00:00Z".parse().expect("extended end"),
+    };
+    setup
+        .store
+        .put_profile(
+            &organization.id,
+            ck_hub::NewProfile {
+                id: "gym".to_owned(),
+                name: "Gym".to_owned(),
+                settings: serde_json::json!({"contest_window": window}),
+                wallpaper: None,
+            },
+            *setup.now.lock().expect("clock"),
+        )
+        .expect("profile");
+    setup
+        .store
+        .put_contest(
+            &organization.id,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: Some("gym".to_owned()),
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+            },
+        )
+        .expect("contest");
+    let cookie = organizer_cookie(&setup.app).await;
+    let list = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("cookie", cookie.as_str())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str::<serde_json::Value>(&text).expect("json")
+    };
+    assert_eq!(
+        list().await[0]["starts_at"],
+        serde_json::json!(window.start)
+    );
+    assert_eq!(list().await[0]["ends_at"], serde_json::json!(window.end));
+    let mut report: Heartbeat =
+        serde_json::from_slice(&heartbeat_body("stick-a", "boot-1", 1)).expect("fixture");
+    report
+        .capabilities
+        .push(ck_protocol::capability::COUNTDOWN.to_owned());
+    let body = serde_json::to_vec(&report).expect("json");
+    let signature = sign(TOKEN_A, &body);
+    let (status, text) = send(&setup.app, Some("stick-a"), Some(&signature), body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let reply: ck_protocol::HeartbeatReply = serde_json::from_str(&text).expect("wire reply");
+    assert_eq!(reply.commands.len(), 1);
+    assert_eq!(
+        reply.commands[0].command.action,
+        ck_protocol::Action::SetContestWindow {
+            start: window.start,
+            end: window.end,
+        },
+    );
+}
+
 /// A judge that answers about round 2285 only once its gate is opened, or after ten seconds.
 struct Gate {
     open: Mutex<bool>,

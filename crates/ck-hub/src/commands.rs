@@ -298,12 +298,6 @@ impl Hub {
                     .to_owned(),
             ));
         }
-        // A manually queued window could outlive a judge's correction and undo it.
-        if matches!(action, Action::SetContestWindow { .. }) {
-            return Err(CommandError::BadRequest(
-                "The contest window comes from the contest's judge.".to_owned(),
-            ));
-        }
         let id = StickId::parse(stick).map_err(|_| CommandError::NotFound)?;
         let Some((owner, token, scope)) = self.stick_secret(&id)? else {
             return Err(CommandError::NotFound);

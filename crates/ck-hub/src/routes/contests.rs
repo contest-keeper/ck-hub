@@ -4,7 +4,7 @@ use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
     denied, json, require_in, unavailable,
 };
-use crate::contests::ContestError;
+use crate::contests::{ContestError, profile_window};
 use crate::store::{Contest, Round, StoreError};
 
 /// A contest is a name, a profile id and at most one round.
@@ -51,7 +51,8 @@ fn listed(
             let admin_password = writes_sticks
                 .then(|| hub.admin_password(organization, &contest.name))
                 .transpose()?;
-            let window = hub.contest_round_window(&contest);
+            let window = profile_window(hub.store.as_ref(), organization, &contest)?
+                .or_else(|| hub.contest_round_window(&contest));
             Ok(Listed {
                 contest,
                 admin_password,
