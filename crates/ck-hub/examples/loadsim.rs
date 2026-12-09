@@ -1985,7 +1985,7 @@ mod tests {
             "--hub http://localhost@evil.example --registry r.json",
             "--registry r.json",
             "--hub https://h.example",
-            "--hub https://h.example --registry r.json --drive-per-minut 3",
+            "--hub https://h.example --registry r.json --drive-per-mnt 3",
             "--hub https://h.example --registry r.json --drive --seconds 60",
             "--hub https://h.example --registry r.json --minutes 2 --seconds 60",
             "--hub https://h.example --registry r.json --seconds 30 --drive org",
