@@ -28,6 +28,9 @@ pub struct Flag {
 pub struct BootStart {
     pub boot_id: String,
     pub first_seen: OffsetDateTime,
+    /// When the boot began, as far as the Hub can tell: a Boot event delivered late by the offline
+    /// queue says it was sent earlier than the Hub first heard of the boot.
+    began: OffsetDateTime,
     report: Option<BootReport>,
 }
 
@@ -93,6 +96,9 @@ pub fn boot_starts(stored: &[StoredEvent]) -> Vec<BootStart> {
         .map(|(boot_id, (first_seen, report))| BootStart {
             boot_id: boot_id.to_owned(),
             first_seen,
+            began: report.map_or(first_seen, |item| {
+                first_seen.min(item.event.sent_at.as_offset_date_time())
+            }),
             report: report.and_then(|item| serde_json::from_value(item.event.payload.clone()).ok()),
         })
         .collect();
@@ -102,6 +108,30 @@ pub fn boot_starts(stored: &[StoredEvent]) -> Vec<BootStart> {
 
 fn hhmm(at: OffsetDateTime) -> String {
     format!("{:02}:{:02} UTC", at.hour(), at.minute())
+}
+
+/// Whether a masked network other than the family's first one kept reporting. One stray receipt
+/// is not a move: a NAT with several egress addresses or a dual-stack laptop alternates, so a new
+/// network must show up in three receipts in a row, and IPv4 and IPv6 are never compared.
+#[must_use]
+pub fn network_moved(receipts: &[std::net::IpAddr]) -> bool {
+    [true, false].into_iter().any(|v4| {
+        let mut family = receipts.iter().filter(|ip| ip.is_ipv4() == v4);
+        let Some(first) = family.next() else {
+            return false;
+        };
+        let (mut candidate, mut run) = (first, 0);
+        family.any(|ip| {
+            if ip == first {
+                run = 0;
+            } else if *ip == *candidate && run > 0 {
+                run += 1;
+            } else {
+                (candidate, run) = (ip, 1);
+            }
+            run >= 3
+        })
+    })
 }
 
 fn inside(window: Option<(OffsetDateTime, OffsetDateTime)>, at: OffsetDateTime) -> bool {
@@ -116,7 +146,8 @@ pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
     if window.is_some() && input.network_changed {
         found.push(Flag {
             kind: "network_change",
-            text: "The stick sent reports from another network during the contest.".to_owned(),
+            text: "The stick may have sent reports from another network during the contest."
+                .to_owned(),
         });
     }
 
@@ -194,9 +225,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
         .boots
         .iter()
         .enumerate()
-        .filter(|(index, boot)| {
-            (*index > 0 || boot.report.is_some()) && inside(window, boot.first_seen)
-        })
+        .filter(|(index, boot)| (*index > 0 || boot.report.is_some()) && inside(window, boot.began))
         .collect();
     for (index, boot) in reboots.iter().take(MAX_REBOOT_FLAGS) {
         let previous = boot
@@ -220,7 +249,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
         };
         found.push(Flag {
             kind: "reboot",
-            text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.first_seen)),
+            text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.began)),
         });
     }
     if reboots.len() > MAX_REBOOT_FLAGS {
@@ -237,7 +266,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
     let outside = input
         .boots
         .iter()
-        .filter(|boot| !inside(window, boot.first_seen))
+        .filter(|boot| !inside(window, boot.began))
         .count();
     if outside > MAX_NORMAL_BOOTS {
         // Guard: repeated reboots or rotated boot IDs reset the per-boot hash chain and sequence budget.
@@ -272,11 +301,11 @@ pub(crate) fn fingerprint_change(
             },
             |id| reports.get(id).copied(),
         );
-        if inside(Some(window), boot.first_seen)
+        if inside(Some(window), boot.began)
             && previous
                 .is_some_and(|previous| previous.fingerprint_sha256 != report.fingerprint_sha256)
         {
-            return Some(boot.first_seen);
+            return Some(boot.began);
         }
         last = Some(report);
     }
@@ -315,6 +344,7 @@ mod tests {
             .map(|(i, m)| BootStart {
                 boot_id: format!("b{i}"),
                 first_seen: at(*m),
+                began: at(*m),
                 report: None,
             })
             .collect()
@@ -330,6 +360,47 @@ mod tests {
             fallback: &[],
             roster: &[],
         }
+    }
+
+    #[test]
+    fn a_network_change_is_flagged_only_inside_a_window() {
+        let mut input = input(&[]);
+        input.network_changed = true;
+        assert_eq!(kinds(&window_flags(&input)), ["network_change"]);
+        input.window = None;
+        assert!(!kinds(&window_flags(&input)).contains(&"network_change"));
+    }
+
+    #[test]
+    fn a_network_move_needs_three_receipts_in_a_row_within_one_address_family() {
+        let ip = |text: &str| text.parse::<std::net::IpAddr>().expect("ip");
+        let home = ip("10.0.0.0");
+        let other = ip("10.0.1.0");
+        let v6 = ip("2001:db8::");
+        // A stray egress address, or a dual-stack laptop, is not a move.
+        assert!(!network_moved(&[home, other, home, other, home]));
+        assert!(!network_moved(&[home, v6, home, v6, home, v6]));
+        assert!(!network_moved(&[home, other, other]));
+        assert!(network_moved(&[home, other, other, other]));
+        assert!(network_moved(&[home, v6, other, v6, other, v6, other]));
+        assert!(!network_moved(&[
+            home,
+            other,
+            v6,
+            other,
+            ip("10.0.2.0"),
+            other
+        ]));
+    }
+
+    #[test]
+    fn a_boot_event_delivered_after_the_window_still_counts_by_when_it_was_sent() {
+        let mut late = boot_report("b1", 150, Some("b0"), true, 'b');
+        late.received_at = at(500);
+        let stored = [boot_report("b0", 50, None, true, 'a'), late];
+        let boots = boot_starts(&stored);
+        let flags = window_flags(&input(&boots));
+        assert!(kinds(&flags).contains(&"fingerprint_change"), "{flags:?}");
     }
 
     fn kinds(flags: &[Flag]) -> Vec<&'static str> {

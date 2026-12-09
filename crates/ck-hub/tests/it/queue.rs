@@ -389,15 +389,19 @@ fn an_older_queued_heartbeat_still_keeps_its_network_once() {
         .expect("organization")
         .id;
     let stick = StickId::parse("stick-a").expect("id");
-    assert!(
+    let ip = |text: &str| text.parse::<std::net::IpAddr>().expect("ip");
+    assert_eq!(
         store
-            .heartbeat_network_changed(&org, &stick, earlier, later + Duration::SECOND)
-            .expect("both networks")
+            .heartbeat_networks(&org, &stick, earlier, later + Duration::SECOND)
+            .expect("both networks"),
+        [ip("203.0.113.0"), ip("198.51.100.0")],
+        "the older receipt is kept once, and the duplicate is not"
     );
-    assert!(
-        !store
-            .heartbeat_network_changed(&org, &stick, earlier, later)
-            .expect("only one earlier network")
+    assert_eq!(
+        store
+            .heartbeat_networks(&org, &stick, earlier, later)
+            .expect("only one earlier network"),
+        [ip("203.0.113.0")]
     );
     let last = store
         .last_heartbeat(&org, &stick)
@@ -409,10 +413,11 @@ fn an_older_queued_heartbeat_still_keeps_its_network_once() {
         .delete_stick_data_before(&org, &stick, later, 10)
         .expect("retention");
     assert_eq!(removed.get("heartbeat_networks"), Some(&1));
-    assert!(
-        !store
-            .heartbeat_network_changed(&org, &stick, earlier, later + Duration::SECOND)
-            .expect("only the later network remains")
+    assert_eq!(
+        store
+            .heartbeat_networks(&org, &stick, earlier, later + Duration::SECOND)
+            .expect("only the later network remains"),
+        [ip("198.51.100.0")]
     );
 }
 

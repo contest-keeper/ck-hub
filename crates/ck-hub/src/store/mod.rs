@@ -515,14 +515,31 @@ pub trait Store: Send + Sync {
         queued: bool,
     ) -> Result<Option<u64>, StoreError>;
 
-    /// Whether a known network in the half-open window differs from the first known one.
+    /// The masked networks heartbeats came from in the half-open window, oldest first.
+    fn heartbeat_networks(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+    ) -> Result<Vec<std::net::IpAddr>, StoreError>;
+
+    /// Whether the stick kept reporting from another network in the window: see
+    /// [`crate::flags::network_moved`].
     fn heartbeat_network_changed(
         &self,
         organization: &str,
         stick: &StickId,
         start: OffsetDateTime,
         end: OffsetDateTime,
-    ) -> Result<bool, StoreError>;
+    ) -> Result<bool, StoreError> {
+        Ok(crate::flags::network_moved(&self.heartbeat_networks(
+            organization,
+            stick,
+            start,
+            end,
+        )?))
+    }
 
     fn last_heartbeat(
         &self,

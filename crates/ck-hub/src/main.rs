@@ -754,6 +754,9 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     hub = hub.with_vjudge(Arc::new(VjudgeClient::new("https://vjudge.net")));
     if let Some(secret) = args.ingress_secret.filter(|secret| !secret.is_empty()) {
         hub = hub.with_ingress_secret(secret);
+    } else {
+        // Without it every stick looks like it is on the proxy's network, so the network flag never fires.
+        tracing::warn!("no ingress secret is set: the network-change flag needs it");
     }
     let inbox = args
         .queue_url
