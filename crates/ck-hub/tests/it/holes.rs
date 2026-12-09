@@ -289,6 +289,26 @@ async fn a_hole_is_asked_for_three_times_and_then_given_up() {
 }
 
 #[tokio::test]
+async fn events_missing_above_a_given_up_hole_are_a_hole_of_their_own() {
+    let Some(mut s) = setup() else { return };
+    s.make(2);
+    s.send(&[1]).await;
+    s.heartbeat(&["resend"], 0).await;
+    for _ in 0..4 {
+        s.later(121);
+        s.resends().await;
+    }
+    assert_eq!(s.holes()[0].state, HoleState::GaveUp);
+    s.make(2);
+    s.send(&[4]).await;
+    assert_eq!(
+        s.open_holes(),
+        [(3, 3, 0)],
+        "2 stays given up, 3 is asked for"
+    );
+}
+
+#[tokio::test]
 async fn an_ask_that_brings_events_back_starts_the_count_again() {
     let Some(mut s) = setup() else { return };
     s.make(4);

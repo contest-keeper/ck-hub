@@ -65,12 +65,10 @@ impl Hub {
         };
         // A hole that is not kept is only not repaired: the event that showed it is kept anyway.
         let added = (|| {
-            if !(self.may_have_holes(organization, stick)?
-                && self.widen_hole(organization, &hole)?)
-            {
-                self.store.add_hole(organization, &hole)?;
+            if self.may_have_holes(organization, stick)? && self.widen_hole(organization, &hole)? {
+                return Ok(());
             }
-            Ok::<_, StoreError>(())
+            self.add_hole_above_settled(organization, hole)
         })();
         match added {
             Ok(()) => {
@@ -84,27 +82,58 @@ impl Hub {
     /// it reaches to the new end now, so no second hole covers the same events. `false` when
     /// there is none.
     fn widen_hole(&self, organization: &str, wider: &Hole) -> Result<bool, StoreError> {
-        let Some(seen) = self
-            .store
-            .holes(organization, &wider.stick_id, true)?
-            .into_iter()
-            .find(|h| {
-                h.boot_id == wider.boot_id
-                    && h.from_seq <= wider.to_seq
-                    && wider.from_seq <= h.to_seq + 1
-            })
-        else {
-            return Ok(false);
-        };
-        if seen.to_seq < wider.to_seq {
+        for _ in 0..3 {
+            let Some(seen) = self
+                .store
+                .holes(organization, &wider.stick_id, true)?
+                .into_iter()
+                .find(|h| {
+                    h.boot_id == wider.boot_id
+                        && h.from_seq <= wider.to_seq
+                        && wider.from_seq <= h.to_seq + 1
+                })
+            else {
+                return Ok(false);
+            };
+            if seen.to_seq >= wider.to_seq {
+                return Ok(true);
+            }
             let hole = Hole {
                 to_seq: wider.to_seq,
                 ..seen.clone()
             };
-            // Lost to another writer: the next heartbeat widens it.
-            self.store.replace_hole(organization, &seen, &hole)?;
+            // Lost to another writer (an ask or a fill): read it again, or the end stays uncovered.
+            if self.store.replace_hole(organization, &seen, &hole)? {
+                return Ok(true);
+            }
         }
-        Ok(true)
+        Err(StoreError(
+            "a hole could not be widened: too many writers at once".to_owned(),
+        ))
+    }
+
+    /// Adds `hole`. A settled hole recorded from the same start keeps its range, and what lies
+    /// above it is recorded as a hole of its own.
+    fn add_hole_above_settled(&self, organization: &str, mut hole: Hole) -> Result<(), StoreError> {
+        for _ in 0..3 {
+            if self.store.add_hole(organization, &hole)? {
+                return Ok(());
+            }
+            let Some(settled) = self
+                .store
+                .holes(organization, &hole.stick_id, false)?
+                .into_iter()
+                .find(|h| h.boot_id == hole.boot_id && h.found_from == hole.found_from)
+            else {
+                return Ok(());
+            };
+            if settled.to_seq >= hole.to_seq {
+                return Ok(());
+            }
+            hole.found_from = settled.to_seq + 1;
+            hole.from_seq = hole.found_from;
+        }
+        Ok(())
     }
 
     /// The open hole of `boot` that `seq` is in.
@@ -200,7 +229,7 @@ impl Hub {
             }
             if self.store.replace_hole(organization, &seen, &hole)? {
                 if let Some(rest) = &rest {
-                    self.store.add_hole(organization, rest)?;
+                    self.add_hole_above_settled(organization, rest.clone())?;
                 }
                 self.recount_holes(organization, stick)?;
                 return Ok(());
@@ -247,7 +276,7 @@ impl Hub {
             if self.store.replace_hole(organization, &seen, &hole)?
                 && let Some(rest) = &rest
             {
-                self.store.add_hole(organization, rest)?;
+                self.add_hole_above_settled(organization, rest.clone())?;
             }
         }
         self.recount_holes(organization, stick).map(|_| ())

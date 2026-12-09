@@ -1744,7 +1744,10 @@ fn users_of_boot(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
         return Vec::new();
     };
     let mut users: Vec<String> = Vec::new();
-    for item in stored.iter().filter(|s| s.event.boot_id == boot) {
+    // In the order the stick made them: a re-sent or queued event arrives after newer ones.
+    let mut of_boot: Vec<_> = stored.iter().filter(|s| s.event.boot_id == boot).collect();
+    of_boot.sort_by_key(|s| s.event.seq);
+    for item in of_boot {
         if item.event.kind != EventKind::Login {
             continue;
         }
