@@ -1932,3 +1932,60 @@ async fn the_new_event_kinds_are_checked_before_they_are_kept() {
         assert_eq!(sent, StatusCode::OK, "{kind:?} {payload}");
     }
 }
+
+async fn stick_view(app: &Router, cookie: &str, id: &str) -> Value {
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, list) = call(app, request).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array()
+        .expect("sticks")
+        .iter()
+        .find(|stick| stick["stick_id"] == id)
+        .expect("stick")
+        .clone()
+}
+
+#[tokio::test]
+async fn the_protection_a_stick_reports_at_boot_is_shown_for_that_boot_only() {
+    let Some(s) = setup() else { return };
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let sha = "b".repeat(64);
+    let boot = |secure_boot: bool, verity: bool, signed_uki: bool, mode: &str| {
+        json!({
+            "image_version": "1.2.0", "fingerprint_sha256": sha, "clean_shutdown": true,
+            "protection": { "secure_boot": secure_boot, "verity": verity, "signed_uki": signed_uki, "boot_mode": mode },
+        })
+    };
+    let on_boot = |name: &str| {
+        let mut heartbeat = reporting(1, &[], None);
+        heartbeat.boot_id = name.to_owned();
+        heartbeat
+    };
+
+    // Nothing reported yet: no level is made up.
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-p1")).await;
+    assert!(stick_view(&s.app, &viewer, "stick-a").await["protection"].is_null());
+
+    let cases = [
+        ("boot-p1", boot(true, true, true, "uefi"), "full"),
+        ("boot-p2", boot(true, false, true, "uefi"), "partial"),
+        ("boot-p3", boot(false, false, false, "bios"), "none"),
+        // Every flag set, but not booted by UEFI: not full.
+        ("boot-p4", boot(true, true, true, "bios"), "partial"),
+    ];
+    for (name, payload, level) in cases {
+        let sent = stick_event_in(&s.app, name, "stick-a", TOKEN_A, EventKind::Boot, payload).await;
+        assert_eq!(sent, StatusCode::OK, "{name}");
+        post_heartbeat(&s.app, TOKEN_A, &on_boot(name)).await;
+        let view = stick_view(&s.app, &viewer, "stick-a").await;
+        assert_eq!(view["protection"]["level"], level, "{name}");
+        assert_eq!(view["protection"]["fingerprint_sha256"], sha, "{name}");
+    }
+
+    // A new boot that has not sent its Boot event yet shows nothing, not the last boot's level.
+    post_heartbeat(&s.app, TOKEN_A, &on_boot("boot-p5")).await;
+    assert!(stick_view(&s.app, &viewer, "stick-a").await["protection"].is_null());
+}

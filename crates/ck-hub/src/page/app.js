@@ -1207,6 +1207,13 @@ function recordingPanel(stick) {
   return box;
 }
 
+// The stick's own word about its protection; a changed system could say anything, so it is never shown as proof.
+function protectionText(p) {
+  if (!p) return "Not reported for this start-up";
+  const yes = (on) => (on ? "yes" : "no");
+  return { full: "Full", partial: "Partial", none: "None" }[p.level] + " (secure boot " + yes(p.secure_boot) + ", verified system " + yes(p.verity) + ", signed image " + yes(p.signed_uki) + ", " + p.boot_mode + "), fingerprint " + p.fingerprint_sha256.slice(0, 12);
+}
+
 function facts(stick) {
   const last = stick.last;
   const list = el("dl", "facts");
@@ -1231,6 +1238,7 @@ function facts(stick) {
   add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
+  add("Protection (as the stick reports)", protectionText(stick.protection));
   const disk = stick.hardware;
   if (disk) {
     add("USB stick", disk.serial_hint ? "serial ends in " + disk.serial_hint : "id " + disk.id);
@@ -3111,6 +3119,11 @@ function drawSticks() {
     // The whole row opens the details; the button stays for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     name.appendChild(pick);
+    if (stick.protection) {
+      const note = el("span", "ck-muted", " reports " + { full: "full", partial: "partial", none: "no" }[stick.protection.level] + " protection, fingerprint " + stick.protection.fingerprint_sha256.slice(0, 8));
+      note.title = "The stick's own word; a changed system could say anything.";
+      name.appendChild(note);
+    }
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");

@@ -8,6 +8,7 @@ mod accounts;
 mod acs_mail;
 mod activity;
 mod batch;
+mod boot_report;
 mod codeforces;
 mod commands;
 mod contest;
