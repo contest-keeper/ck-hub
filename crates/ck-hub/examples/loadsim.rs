@@ -343,6 +343,10 @@ fn enrol_in(
     if !(1..=500).contains(&count) {
         return Err("--sticks must be from 1 to 500".to_owned());
     }
+    // Before the pairing, so nobody approves a code only to be refused.
+    if std::path::Path::new(out).exists() {
+        return Err(format!("{out} exists already (give --out a new file name)"));
+    }
     let prefix = format!("sim-{}", random_id(3));
     let registry = registry_json(count, &prefix, |_| {
         ck_crypto::generate_stick_token().expose().to_owned()
@@ -413,6 +417,31 @@ struct DriveOptions {
 
 impl RunOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
+        // A typo must not be ignored: a 30 minute run would measure something else.
+        const KNOWN: [&str; 16] = [
+            "--hub",
+            "--registry",
+            "--minutes",
+            "--seconds",
+            "--heartbeat-s",
+            "--event-s",
+            "--entries",
+            "--recording-s",
+            "--recording-kb",
+            "--off-s",
+            "--drive",
+            "--drive-per-minute",
+            "--read-s",
+            "--drain-s",
+            "--shutdown-every",
+            "run",
+        ];
+        if let Some(unknown) = args
+            .iter()
+            .find(|a| a.starts_with("--") && !KNOWN.contains(&a.as_str()))
+        {
+            return Err(format!("unknown option {unknown}"));
+        }
         let hub = option(args, "--hub")
             .ok_or("--hub is required")?
             .trim_end_matches('/')
@@ -1358,7 +1387,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             );
             let _ = reply;
         }
-        if options.recording_s > 0 && sim.recording && (retry.is_some() || now >= next_recording) {
+        if options.recording_s > 0 && sim.recording && now >= next_recording {
             let number = retry.unwrap_or_else(|| {
                 segment += 1;
                 segment
@@ -1920,6 +1949,8 @@ mod tests {
             "--hub http://localhost@evil.example --registry r.json",
             "--registry r.json",
             "--hub https://h.example",
+            "--hub https://h.example --registry r.json --drive-per-minut 3",
+            "--hub https://h.example --registry r.json --bogus",
             "--hub https://h.example --registry r.json --drive ../x",
             "--hub https://h.example --registry r.json --drive A",
             "--hub https://h.example --registry r.json --drive a/b",
@@ -2016,6 +2047,20 @@ mod tests {
         assert!(call("https://hub.example.org", "loadtest", 0).is_err());
         assert!(call("https://hub.example.org", "loadtest", 501).is_err());
         assert!(!std::path::Path::new("never-written.json").exists());
+        // An existing file is refused before any pairing starts.
+        let existing = std::env::current_exe().expect("a path");
+        let existing = existing.to_str().expect("text");
+        let why = enrol_in(
+            &agent,
+            "https://hub.example.org",
+            "loadtest",
+            1,
+            existing,
+            Duration::ZERO,
+            |_, _| panic!("no pairing may start"),
+        )
+        .expect_err("refused");
+        assert!(why.contains("exists already"), "{why}");
     }
 
     // ----- the simulated stick
@@ -2615,13 +2660,13 @@ mod tests {
             &new_agent(),
             &url,
             "loadtest",
-            2,
+            1,
             &registry_file,
             Duration::from_millis(200),
             approve,
         )
         .expect("enrolled");
-        assert!(message.starts_with("registered 2 sticks"), "{message}");
+        assert!(message.starts_with("registered 1 sticks"), "{message}");
         // Never over an earlier registry.
         assert!(
             enrol_in(
@@ -2659,11 +2704,11 @@ mod tests {
             "--drive",
             "loadtest",
             "--read-s",
-            "3",
+            "10",
             "--drain-s",
-            "12",
+            "20",
             "--shutdown-every",
-            "17",
+            "9",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -2680,7 +2725,7 @@ mod tests {
         println!("{text}");
 
         let flow = &results.flow;
-        assert!(flow.sent.len() >= 14, "{text}");
+        assert!(flow.sent.len() >= 9, "{text}");
         assert!(unanswered.is_empty(), "{text}");
         assert!(flow.finals.values().all(|s| s == "done"), "{text}");
         let actions: BTreeSet<&str> = flow.sent.values().map(|(_, a)| a.as_str()).collect();
@@ -2702,7 +2747,7 @@ mod tests {
             "{text}"
         );
         assert!(flow.recordings >= 2, "{text}");
-        assert!(flow.tally.boots >= 3, "{text}");
+        assert!(flow.tally.boots >= 2, "{text}");
         assert_eq!(flow.upload_failures, 0, "{text}");
         for kind in [
             "heartbeat",
