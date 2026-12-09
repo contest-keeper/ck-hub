@@ -395,6 +395,13 @@ fn safe_reason(comment: &str) -> String {
 }
 
 impl ParticipantsRead {
+    pub fn last_success(&self) -> Option<OffsetDateTime> {
+        match self.outcome {
+            ParticipantsOutcome::Known => Some(self.read_at),
+            ParticipantsOutcome::Refused { .. } => self.last_success_at,
+        }
+    }
+
     /// The read as the stores keep it: see [`ParticipantsOutcome::safe`].
     #[must_use]
     pub fn safe(&self) -> Self {
@@ -413,6 +420,12 @@ pub struct ParticipantsRead {
     #[serde(with = "time::serde::rfc3339")]
     pub read_at: OffsetDateTime,
     pub outcome: ParticipantsOutcome,
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_success_at: Option<OffsetDateTime>,
 }
 
 /// Lightweight cursor describing a stick's stored event stream without loading all events.
@@ -1149,6 +1162,12 @@ pub trait Store: Send + Sync {
         stick: &StickId,
         limit: u32,
     ) -> Result<Vec<Recording>, StoreError>;
+
+    fn last_recording_upload(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Option<OffsetDateTime>, StoreError>;
 
     /// Moves an upload past chunk `index`, only if `index` is the next one it expects and it is not
     /// complete. Returns whether it changed anything.

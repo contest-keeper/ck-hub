@@ -22,7 +22,7 @@ use incidents::{Incident, Incidents};
 pub(crate) const INCIDENTS_ROUTE: &str = "/api/v1/orgs/{slug}/status/incidents";
 pub(crate) const PROBES_ROUTE: &str = "/api/v1/status/probes/{component}";
 pub(crate) const PROBE_HEADER: &str = "x-ck-status-probe";
-pub(crate) use incidents::MAX_INCIDENT_BYTES;
+pub(crate) use incidents::{INCIDENTS_REVISION, MAX_INCIDENT_BYTES};
 
 /// Hours shown: a week.
 const SHOWN_HOURS: i64 = 24 * 7;
@@ -378,6 +378,7 @@ struct StatusView {
     components: BTreeMap<Component, ComponentView>,
     days: Vec<Day>,
     incidents: Vec<Incident>,
+    incidents_revision: Option<String>,
 }
 
 impl Status {
@@ -441,10 +442,12 @@ impl Status {
                 )
             })
             .collect();
+        let (incidents, incidents_revision) = self.incidents.snapshot();
         StatusView {
             components,
             days,
-            incidents: self.incidents.shown(),
+            incidents,
+            incidents_revision,
         }
     }
 }
@@ -459,8 +462,18 @@ pub(crate) async fn data(State(ingress): State<Arc<Ingress>>) -> impl IntoRespon
         .map(|(at, state)| serde_json::json!({ "hour": rfc3339(at), "state": state }))
         .collect();
     let view = ingress.status.view(now, up);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    if let Some(revision) = view.incidents_revision
+        && let Ok(revision) = revision.parse()
+    {
+        headers.insert(INCIDENTS_REVISION, revision);
+    }
     (
-        [(CACHE_CONTROL, "no-store")],
+        headers,
         Json(serde_json::json!({
             "hub": if up { "up" } else { "down" },
             "hours": hours,

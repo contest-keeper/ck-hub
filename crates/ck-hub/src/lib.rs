@@ -43,6 +43,7 @@ mod lock;
 mod mail;
 mod matcher;
 mod messages;
+mod metrics;
 mod network;
 mod notes;
 mod org_data;
@@ -71,6 +72,9 @@ mod store;
 mod submissions;
 mod vjudge;
 mod watcher;
+
+/// The released version follows the version file maintained by release-please.
+pub const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 
 pub use accounts::{
     Access, AccessError, Account, CreateUserError, LoginError, MAIL_ALL_WINDOW_SECONDS,
@@ -113,6 +117,7 @@ pub use letters::link_base;
 pub use mail::{ConsoleMailer, Mail, MailError, Mailer, MemoryMailer, token_after};
 pub use matcher::{Verdict, match_submissions};
 pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
+pub use metrics::Metrics;
 pub use notes::OrganizerNote;
 pub use org_data::OrganizationDataKey;
 pub use privacy::PrivacyError;

@@ -1297,6 +1297,19 @@ fn recordings_contract(store: &dyn Store) {
         .expect("kept");
     assert_eq!(done.completed_at, Some(time(30)));
     assert_eq!(done.expires_at, Some(time(100)));
+    assert_eq!(
+        store
+            .last_recording_upload(&one.id, &stick)
+            .expect("last upload"),
+        Some(time(30)),
+        "newer but unfinished recordings do not change the last upload"
+    );
+    assert_eq!(
+        store
+            .last_recording_upload(&two.id, &stick)
+            .expect("last upload"),
+        None
+    );
 
     // Due: a complete one past its expiry, and an unfinished one older than the cutoff.
     let due = |now: i64, cutoff: i64| {
@@ -2259,6 +2272,7 @@ fn participants_read_contract(store: &dyn Store) {
     let refused = ParticipantsRead {
         judge: JudgeKind::Codeforces,
         contest_id: 7,
+        last_success_at: None,
         read_at: time(1),
         outcome: ParticipantsOutcome::refused("contestId: You have no access to this contest"),
     };
@@ -2289,7 +2303,24 @@ fn participants_read_contract(store: &dyn Store) {
         store
             .participants_read(&one, JudgeKind::Codeforces, 7)
             .expect("read"),
-        Some(known)
+        Some(known.clone())
+    );
+    let refused_after_success = ParticipantsRead {
+        read_at: time(4),
+        last_success_at: None,
+        outcome: ParticipantsOutcome::refused("a later refusal"),
+        ..known.clone()
+    };
+    store
+        .put_participants_read(&one, &refused_after_success)
+        .expect("refusal kept");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read")
+            .expect("present")
+            .last_success(),
+        Some(known.read_at)
     );
     assert_eq!(
         store
@@ -2308,6 +2339,7 @@ fn participants_read_contract(store: &dyn Store) {
     let leaky = ParticipantsRead {
         judge: JudgeKind::Codeforces,
         contest_id: 9,
+        last_success_at: None,
         read_at: time(3),
         outcome: ParticipantsOutcome::Refused {
             reason: "failed contest.standings?contestId=9&apiKey=k".to_owned(),

@@ -142,6 +142,8 @@ pub struct StickView {
     pub sites_state: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<crate::readiness::Readiness>,
+    pub venue_network: Option<IpAddr>,
+    pub bound_handle: Option<String>,
     /// The whole allowlist: what was saved, what the stick reports and how the two compare.
     pub firewall: FirewallView,
     /// Events received from this stick since the Hub started.
@@ -387,6 +389,8 @@ pub struct Hub {
     stick_summaries: Mutex<HashMap<(String, StickId), (StickSummaryKey, StickEventSummary)>>,
     /// The bodies refused per stick and hour, until they are written to the store.
     pub(crate) refusals: RefusalBook,
+    pub(crate) metrics: Arc<crate::Metrics>,
+    pub(crate) queue_probe: Option<crate::inbox::QueueProbe>,
     /// When this Hub started: a silence that began before it is a Hub outage.
     pub(crate) started_at: OffsetDateTime,
     /// When reports arrived through the ingress queue, to the minute.
@@ -398,6 +402,18 @@ pub struct Hub {
 }
 
 impl Hub {
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<crate::Metrics>) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    #[must_use]
+    pub fn with_inbox(mut self, inbox: Arc<crate::Inbox>, resource_id: Option<&str>) -> Self {
+        self.queue_probe = Some(crate::inbox::QueueProbe::new(inbox, resource_id));
+        self
+    }
+
     /// Lets the Hub hand out files from a private container through `/download/...` links.
     #[must_use]
     pub fn with_download(mut self, download: Download) -> Self {
@@ -455,6 +471,8 @@ impl Hub {
             site_changes: Mutex::new(()),
             stick_summaries: Mutex::new(HashMap::new()),
             refusals: RefusalBook::default(),
+            metrics: Arc::default(),
+            queue_probe: None,
             started_at,
             queued_marks: Mutex::new(QueuedMarks::new()),
             health: Mutex::new(None),
@@ -1294,6 +1312,7 @@ impl Hub {
         };
         // A copy the database dropped (another process won the race) changes nothing.
         if stored {
+            self.metrics.count(crate::metrics::Metric::Events);
             if let Some(total) = self.event_totals.locked().get_mut(&id) {
                 *total += 1;
             }
@@ -2054,6 +2073,15 @@ impl Hub {
                 allowed_sites,
                 sites_state,
                 readiness: None,
+                venue_network,
+                bound_handle: roster
+                    .iter()
+                    .filter(|binding| {
+                        binding.stick == entry.stick_id && binding.window.start <= now
+                    })
+                    .max_by_key(|binding| binding.window.start)
+                    .and_then(|binding| binding.bound.as_ref())
+                    .map(|bound| bound.handle.clone()),
                 firewall,
                 events: summary.events,
                 last_event_at: summary.last_event_at,

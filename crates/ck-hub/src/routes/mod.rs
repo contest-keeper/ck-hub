@@ -37,6 +37,7 @@ mod accounts;
 mod activity;
 mod commands;
 mod contests;
+mod dashboard_health;
 mod downloads;
 mod enrolment;
 mod notes;
@@ -151,6 +152,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/forge/connect", get(page))
         .route("/code", get(page))
         .route("/sticks", get(page))
+        .route("/room", get(page))
+        .route("/health", get(page))
+        .route("/api/v1/orgs/{slug}/health", get(dashboard_health::health))
         .route("/messages", get(page))
         .route("/actions", get(page))
         .route("/contests", get(page))

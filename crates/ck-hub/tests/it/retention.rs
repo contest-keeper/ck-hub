@@ -214,6 +214,7 @@ impl Setup {
                 &ParticipantsRead {
                     judge: JudgeKind::Codeforces,
                     contest_id: round,
+                    last_success_at: None,
                     read_at: at,
                     outcome: ParticipantsOutcome::Known,
                 },

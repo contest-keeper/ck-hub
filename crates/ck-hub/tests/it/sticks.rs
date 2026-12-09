@@ -973,3 +973,64 @@ async fn a_stick_that_refused_a_settings_file_is_flagged() {
         .count();
     assert_eq!(settings_warnings, 0);
 }
+
+#[tokio::test]
+async fn dashboard_health_requires_membership_and_keeps_sticks_and_judges_in_their_org() {
+    let Some(app) = two_organizations() else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let mine = "/api/v1/orgs/default/health";
+    let theirs = "/api/v1/orgs/other/health";
+    assert_eq!(
+        send(&app, "GET", mine, "", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, "GET", theirs, &ana, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/v1/orgs/default/sticks",
+            &ana,
+            Some(&stick("health-stick", TOKEN))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        heartbeat_status(&app, "health-stick", TOKEN).await,
+        StatusCode::OK
+    );
+    let contest = json!({
+        "default_profile_id": null,
+        "rounds": [{"judge": "codeforces", "round_id": 42}]
+    });
+    let (status, data) = send(
+        &app,
+        "PUT",
+        "/api/v1/orgs/default/contests/Health%20round",
+        &ana,
+        Some(&contest),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{data}");
+    let (status, data) = send(&app, "GET", mine, &ana, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["sticks"][0]["stick_id"], "health-stick");
+    assert!(data["sticks"][0]["last_heartbeat"].is_string());
+    assert!(data["sticks"][0]["last_upload"].is_null());
+    assert_eq!(data["judges"][0]["contest"], "Health round");
+    assert!(data["judges"][0]["last_success"].is_null());
+    assert_eq!(data["queueing"], false);
+    assert!(data["queue_counts"].is_null());
+    let (status, data) = send(&app, "GET", theirs, &bo, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["sticks"], json!([]));
+    assert_eq!(data["judges"], json!([]));
+}

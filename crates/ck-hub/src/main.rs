@@ -14,12 +14,9 @@ use ck_hub::{
     Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
     create_user, register_sticks, router,
 };
-use ck_hub::{Inbox, Ingress, ingress_router, link_base};
+use ck_hub::{Inbox, Ingress, VERSION, ingress_router, link_base};
 use clap::{Args, Parser, Subcommand};
 use time::OffsetDateTime;
-
-/// The released version. release-please raises `version.txt`, not the version in `Cargo.toml`.
-const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 
 #[derive(Parser)]
 #[command(
@@ -104,6 +101,9 @@ struct ServeArgs {
     /// like `https://<namespace>.servicebus.windows.net/<queue>`. Read with the managed identity
     #[arg(long, env = "CK_QUEUE_URL")]
     queue_url: Option<String>,
+    /// Optional Azure resource ID of that queue for the organiser health dashboard.
+    #[arg(long, env = "CK_QUEUE_RESOURCE_ID")]
+    queue_resource_id: Option<String>,
     #[command(flatten)]
     download: DownloadArgs,
     #[command(flatten)]
@@ -698,18 +698,20 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     };
     // Cosmos DB has no schema to migrate and no row security: organizations are kept apart by the
     // partition key, and the store keeps its own small runtime.
-    let store: Arc<dyn Store> = {
+    let (store, metrics): (Arc<dyn Store>, _) = {
         let store = Arc::new(connect_cosmos(settings).await?);
+        let metrics = store.metrics();
         // The store owns a runtime, which panics when it is dropped inside an async task, and
         // the Hub's tasks and threads may hold the last reference at shutdown. This reference
         // is never given back: the process is ending, and the operating system frees it.
         Box::leak(Box::new(Arc::clone(&store)));
-        store
+        (store, metrics)
     };
     let watchers = round_watchers(&store, &args.codeforces);
     start_contest_watchers(&watchers, &store, &args.codeforces, &args.vjudge).await?;
-    let mut hub =
-        Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc)).with_watchers(watchers);
+    let mut hub = Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc))
+        .with_metrics(metrics)
+        .with_watchers(watchers);
     if let Some(account) = &args.download.download_account {
         let (download, recordings) = storage_containers(&args.download, account)?;
         hub = hub
@@ -753,6 +755,15 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     if let Some(secret) = args.ingress_secret.filter(|secret| !secret.is_empty()) {
         hub = hub.with_ingress_secret(secret);
     }
+    let inbox = args
+        .queue_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .map(|queue| configured_inbox(queue, args.download.storage_client_id.clone()))
+        .transpose()?;
+    if let Some(inbox) = &inbox {
+        hub = hub.with_inbox(Arc::clone(inbox), args.queue_resource_id.as_deref());
+    }
     let hub = Arc::new(hub);
     start_recording_purge(&hub);
     start_archive_purge(&hub);
@@ -770,8 +781,10 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         Hub::check_silence,
     );
     start_following(&hub);
-    if let Some(queue) = args.queue_url.as_deref().filter(|url| !url.is_empty()) {
-        start_inbox(&hub, queue, args.download.storage_client_id.clone())?;
+    if let Some(inbox) = inbox {
+        inbox
+            .start(Arc::clone(&hub))
+            .map_err(|error| format!("the queue cannot be read: {error}"))?;
     }
 
     let listener = tokio::net::TcpListener::bind(args.listen)
@@ -841,8 +854,7 @@ async fn run_ingress(args: IngressArgs) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Empties the queue of messages that waited while the Hub could not be reached.
-fn start_inbox(hub: &Arc<Hub>, queue: &str, client_id: Option<String>) -> Result<(), String> {
+fn configured_inbox(queue: &str, client_id: Option<String>) -> Result<Arc<Inbox>, String> {
     // The identity's token goes with every request.
     if !queue.starts_with("https://") {
         return Err("CK_QUEUE_URL must be an https address".to_owned());
@@ -853,9 +865,7 @@ fn start_inbox(hub: &Arc<Hub>, queue: &str, client_id: Option<String>) -> Result
     ) else {
         return Err("CK_QUEUE_URL needs a managed identity (IDENTITY_ENDPOINT)".to_owned());
     };
-    Inbox::new(queue, identity, header, client_id)
-        .start(Arc::clone(hub))
-        .map_err(|error| format!("the queue cannot be read: {error}"))
+    Ok(Arc::new(Inbox::new(queue, identity, header, client_id)))
 }
 
 /// Asks the judges about the people sticks saw submit, one at a time, because Codeforces allows
