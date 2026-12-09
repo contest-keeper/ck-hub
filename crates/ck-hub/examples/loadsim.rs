@@ -32,6 +32,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -121,17 +122,67 @@ fn call(agent: &ureq::Agent, url: &str, bearer: Option<&str>, body: &[u8]) -> (u
     }
 }
 
+/// The session and the stick secrets cross this connection: they never go in clear text off this PC.
+/// Plain http is allowed only for a loopback host named in full, so `localhost.example.com` and a
+/// user-info form like `http://localhost@evil.example` are refused.
+fn hub_allowed(hub: &str) -> bool {
+    let (secure, rest) = match (hub.strip_prefix("https://"), hub.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return false,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains(['@', '\\']) {
+        return false;
+    }
+    if secure {
+        return true;
+    }
+    matches!(
+        host_of(authority),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    )
+}
+
+/// The host of an authority without its port; `None` when what follows the host is not a port.
+fn host_of(authority: &str) -> Option<&str> {
+    let (host, tail) = if authority.starts_with('[') {
+        let end = authority.find(']')? + 1;
+        authority.split_at(end)
+    } else {
+        authority.split_at(authority.find(':').unwrap_or(authority.len()))
+    };
+    let port_ok = tail.is_empty()
+        || tail
+            .strip_prefix(':')
+            .is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
+    port_ok.then_some(host)
+}
+
+/// What one answer of the pairing poll means.
+#[derive(Debug, PartialEq)]
+enum Pairing {
+    Waiting,
+    Approved(String),
+    Unknown,
+}
+
+fn pairing_answer(text: &str) -> Pairing {
+    let answer: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    match (answer["status"].as_str(), answer["token"].as_str()) {
+        (Some("waiting"), _) => Pairing::Waiting,
+        (Some("approved"), Some(token)) if !token.is_empty() => Pairing::Approved(token.to_owned()),
+        _ => Pairing::Unknown,
+    }
+}
+
 /// Registers fresh simulated sticks in a deployed Hub. Stick ids carry a random part, because an id
 /// used anywhere on the Hub is refused, and the secrets are random, so nobody can sign for them.
 fn enrol(args: &[String]) {
     let hub = option(args, "--hub").unwrap_or_else(|| usage());
     let hub = hub.trim_end_matches('/');
-    // The session goes over this connection: never in clear text off this PC.
-    if !hub.starts_with("https://")
-        && !hub.starts_with("http://localhost")
-        && !hub.starts_with("http://127.0.0.1")
-    {
-        die("--hub must be an https:// address");
+    if !hub_allowed(hub) {
+        die("--hub must be an https:// address (http:// only for localhost, 127.0.0.1 or [::1])");
     }
     let org = option(args, "--org").unwrap_or_else(|| usage());
     let out = option(args, "--out").unwrap_or_else(|| usage());
@@ -180,15 +231,22 @@ fn enrol(args: &[String]) {
         if status != 200 {
             die(&format!("the pairing was refused or ended (HTTP {status})"));
         }
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        match (answer["status"].as_str(), answer["token"].as_str()) {
-            (Some("waiting"), _) => {}
-            (Some("approved"), Some(token)) => break token.to_owned(),
-            _ => die("the Hub answered the pairing in a way this tool does not know"),
+        match pairing_answer(&text) {
+            Pairing::Waiting => {}
+            Pairing::Approved(token) => break token,
+            Pairing::Unknown => {
+                die("the Hub answered the pairing in a way this tool does not know")
+            }
         }
     };
     // The file comes first: the secrets exist only here, so a failed write must not follow a registration.
-    fs::write(&out, serde_json::to_vec_pretty(&registry).expect("json"))
+    // Never replace an earlier registry: its sticks stay on the Hub, and this file holds their only secrets.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&out)
+        .unwrap_or_else(|error| die(&format!("{out}: {error} (give --out a new file name)")));
+    file.write_all(&serde_json::to_vec_pretty(&registry).expect("json"))
         .unwrap_or_else(|error| die(&format!("write {out}: {error}")));
     let body = serde_json::to_vec(&registry).expect("json");
     let (status, _) = call(
@@ -222,6 +280,62 @@ mod tests {
         assert!(ids.iter().all(|id| StickId::parse(id).is_ok()));
         assert_eq!(sticks[2]["token"], "secret-3");
         assert_eq!(sticks[0]["stick_id"], "sim-abc123-0001");
+    }
+
+    #[test]
+    fn the_hub_address_must_be_https_or_exactly_loopback() {
+        for good in [
+            "https://hub.dev.contestkeeper.com",
+            "https://hub.example.org:8443/x",
+            "http://localhost",
+            "http://localhost:8088",
+            "http://127.0.0.1:8088",
+            "http://[::1]:8088",
+        ] {
+            assert!(hub_allowed(good), "{good}");
+        }
+        for bad in [
+            "",
+            "http://",
+            "https://",
+            "ftp://hub.example.org",
+            "hub.example.org",
+            "http://hub.example.org",
+            "http://localhost.example.com",
+            "http://localhost.example.com:8088",
+            "http://127.0.0.1.example.com",
+            "http://localhost@evil.example",
+            "http://evil.example@localhost",
+            "https://user@hub.example.org",
+            "http://localhost\\@evil.example",
+            "http://[::1].example.com",
+            "HTTP://localhost",
+        ] {
+            assert!(!hub_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_answer_is_understood_or_refused() {
+        assert_eq!(pairing_answer(r#"{"status":"waiting"}"#), Pairing::Waiting);
+        assert_eq!(
+            pairing_answer(r#"{"status":"approved","token":"abc"}"#),
+            Pairing::Approved("abc".to_owned())
+        );
+        for hostile in [
+            "",
+            "not json",
+            "[]",
+            "null",
+            r#"{}"#,
+            r#"{"status":"approved"}"#,
+            r#"{"status":"approved","token":""}"#,
+            r#"{"status":"approved","token":7}"#,
+            r#"{"status":"denied"}"#,
+            r#"{"status":["waiting"]}"#,
+        ] {
+            assert_eq!(pairing_answer(hostile), Pairing::Unknown, "{hostile}");
+        }
     }
 
     #[test]
