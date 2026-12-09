@@ -386,6 +386,40 @@ async fn a_report_is_queued_only_when_the_hub_cannot_take_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_devices_reports_can_exceed_the_original_report_limit() {
+    let seen = Shared::default();
+    let queue = queue(Arc::clone(&seen)).await;
+    let down = proxy("http://127.0.0.1:9", &queue).await;
+    let send_report = |path, body: Vec<u8>| {
+        let request = Request::post(path)
+            .header("x-ck-stick", "stick-a")
+            .header("x-ck-signature", "ab12")
+            .body(Body::from(body))
+            .expect("request");
+        send(&down, request)
+    };
+
+    let wide = serde_json::to_vec(&crate::bodies::wide_devices_event(2)).expect("event");
+    assert!(wide.len() > 64 * 1024);
+    assert_eq!(
+        send_report("/api/v1/events", wide.clone()).await.0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(&seen.lock().expect("queue").queue[0].1[..], wide);
+    for (path, body) in [
+        ("/api/v1/heartbeat", vec![b' '; 64 * 1024 + 1]),
+        ("/api/v1/events", crate::bodies::oversized_login_event()),
+        ("/api/v1/events", vec![b' '; 160 * 1024 + 1]),
+    ] {
+        assert_eq!(
+            send_report(path, body).await.0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+    assert_eq!(seen.lock().expect("queue").queue.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn everything_else_passes_through_as_it_is() {
     let seen = Shared::default();
     let queue = queue(Arc::clone(&seen)).await;

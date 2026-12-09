@@ -29,6 +29,7 @@ macro_rules! store_methods {
         fn heartbeat_seq_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<u64>, StoreError>;
         fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>) -> Result<bool, StoreError>;
         fn last_event_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<StoredEvent>, StoreError>;
+        fn device_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn roster_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn bound_handle(&self, organization: &str, stick: &StickId, contest: &str, round: Round, first: Option<&BoundHandle>) -> Result<Option<BoundHandle>, StoreError>;
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;

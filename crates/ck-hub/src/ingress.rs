@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::inbox::Inbox;
 use crate::judge::JudgeKind;
-use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, streamed};
+use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, MAX_EVENT_BYTES, event_body_fits, streamed};
 use crate::source::{CLIENT_ADDRESS, INGRESS_SECRET, PUBLIC_HOST, source_of};
 use crate::status::{
     Component, Condition, INCIDENTS_ROUTE, MAX_INCIDENT_BYTES, Outcome, PROBE_HEADER, Status,
@@ -503,10 +503,16 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
         }
     }
 
-    // A report is small; anything else says its size, or is counted as the largest.
+    // Reports share one memory budget. Unknown lengths reserve their full route limit.
+    let events = parts.method == Method::POST && path == EVENTS_PATH;
     let (budget, limit, room_wait, body_wait) = if path == HEARTBEAT_PATH || path == EVENTS_PATH {
         let wait = REPORT_BODY_WAIT;
-        (&ingress.report_bodies, MAX_BODY_BYTES, wait, wait)
+        let limit = if events {
+            MAX_EVENT_BYTES
+        } else {
+            MAX_BODY_BYTES
+        };
+        (&ingress.report_bodies, limit, wait, wait)
     } else if incident_edit {
         (&ingress.bodies, MAX_INCIDENT_BYTES, ROOM_WAIT, BODY_WAIT)
     } else {
@@ -528,6 +534,10 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
+    // Never queue a large report the Hub cannot accept while the Hub is down.
+    if events && !event_body_fits(&body) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let worker = Arc::clone(&ingress);
     let method = parts.method;
     tokio::task::spawn_blocking(move || {

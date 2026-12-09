@@ -101,6 +101,7 @@ fn heartbeat(seq: u64) -> Vec<u8> {
         queue: None,
         protection: None,
         clock_offset_ms: None,
+        devices_sha256: None,
     })
     .expect("json")
 }
@@ -284,26 +285,35 @@ fn serve(
 }
 
 #[test]
-fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
+fn a_wide_devices_report_is_kept_before_removal_from_the_queue() {
     let Some((_dir, hub, store)) = hub() else {
         return;
     };
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let body = event(1);
+    let event = crate::bodies::wide_devices_event(1);
+    let body = serde_json::to_vec(&event).expect("event");
     // The queue returns a text property as a JSON string, with its slashes escaped.
     let received = format!(
         "201 Created\r\nLocation: {base}/hub/messages/1/lock\r\nck-path: \"\\/api\\/v1\\/events\"\r\n\
          ck-received-at: \"{SENT}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n",
         signature(&body)
     );
+    let legacy_body = crate::bodies::oversized_login_event();
+    let legacy = format!(
+        "201 Created\r\nLocation: {base}/hub/messages/2/lock\r\nck-path: \"/api/v1/events\"\r\n\
+         ck-received-at: \"{SENT}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n",
+        signature(&legacy_body)
+    );
     let elsewhere =
-        "201 Created\r\nLocation: http://example.invalid/hub/messages/2/lock\r\n".to_owned();
+        "201 Created\r\nLocation: http://example.invalid/hub/messages/3/lock\r\n".to_owned();
     let server = serve(
         listener,
         vec![
             ("200 OK\r\n".to_owned(), br#"{"access_token":"t"}"#.to_vec()),
             (received, body),
+            ("200 OK\r\n".to_owned(), Vec::new()),
+            (legacy, legacy_body),
             ("200 OK\r\n".to_owned(), Vec::new()),
             (elsewhere, Vec::new()),
             ("204 No Content\r\n".to_owned(), Vec::new()),
@@ -317,6 +327,7 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
     );
 
     assert_eq!(inbox.take_one(&hub), Ok(true));
+    assert_eq!(inbox.take_one(&hub), Ok(true), "drop the oversized login");
     assert!(inbox.take_one(&hub).is_err(), "a lock address elsewhere");
     assert_eq!(inbox.take_one(&hub), Ok(false));
 
@@ -328,7 +339,11 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
         .expect("organization")
         .id;
     let stick = StickId::parse("stick-a").expect("id");
-    assert_eq!(store.events(&org, &stick).expect("events").len(), 1);
+    let kept = store.device_events(&org, &stick).expect("events");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].event.payload, event["payload"]);
+    assert_eq!(kept[0].received_at, at(SENT));
+    assert_eq!(store.events(&org, &stick).expect("all events").len(), 1);
 }
 
 #[test]

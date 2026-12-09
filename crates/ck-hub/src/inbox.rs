@@ -21,7 +21,7 @@ use ureq::http::HeaderMap;
 
 use crate::delegation::identity_token;
 use crate::hub::{Hub, Rejection};
-use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES};
+use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, MAX_EVENT_BYTES, event_body_fits};
 
 /// The properties the proxy adds to a message, next to the stick's own two headers.
 const PATH_PROPERTY: &str = "ck-path";
@@ -182,16 +182,23 @@ impl Inbox {
             // The token goes with the removal, so only to the queue it came from.
             .filter(|address| address.starts_with(&format!("{}/messages/", self.queue)))
             .ok_or("the queue named no usable lock address")?;
+        let events = property(&headers, PATH_PROPERTY).as_deref() == Some(EVENTS_PATH);
+        let limit = if events {
+            MAX_EVENT_BYTES
+        } else {
+            MAX_BODY_BYTES
+        };
         let body = response
             .body_mut()
             .with_config()
-            // The proxy takes no body larger than the live routes do.
-            .limit(MAX_BODY_BYTES as u64)
+            .limit(limit as u64)
             .read_to_vec();
         match body {
-            Ok(body) => self.hold(&lock, FIRST_RETRY, || deliver(hub, &headers, &body))?,
+            Ok(body) if !events || event_body_fits(&body) => {
+                self.hold(&lock, FIRST_RETRY, || deliver(hub, &headers, &body))?;
+            }
             // It can never be accepted, and left in place it would block the ones behind it.
-            Err(ureq::Error::BodyExceedsLimit(_)) => {
+            Ok(_) | Err(ureq::Error::BodyExceedsLimit(_)) => {
                 tracing::warn!("a queued message is too large and is dropped");
             }
             Err(_) => return Err("a queued message cannot be read".to_owned()),

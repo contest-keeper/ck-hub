@@ -168,6 +168,7 @@ fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
         queue: None,
         protection: None,
         clock_offset_ms: None,
+        devices_sha256: None,
     };
     serde_json::to_vec(&heartbeat).expect("json")
 }
@@ -726,6 +727,101 @@ async fn send_event(
 
 fn next_hash(boot: &str, seq: u64, prev_hash: &str, user: &str) -> String {
     ck_crypto::sha256_hex(&event_bytes(boot, seq, prev_hash, user))
+}
+
+#[tokio::test]
+async fn a_wide_devices_report_is_kept_over_http() {
+    let Some(setup) = setup() else { return };
+    let first = send_event(&setup.app, "boot-1", 1, FIRST_PREV_HASH, "ana").await;
+    assert_eq!(first.0, StatusCode::OK);
+    let mut event = crate::bodies::wide_devices_event(2);
+    event["prev_hash"] = serde_json::json!(next_hash("boot-1", 1, FIRST_PREV_HASH, "ana"));
+    let body = serde_json::to_vec(&event).expect("event");
+    let status = send_signed_report(&setup.app, "/api/v1/events", TOKEN_A, body).await;
+    assert_eq!(status, StatusCode::OK);
+    let org = setup
+        .store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let id = StickId::parse("stick-a").expect("id");
+    let kept = setup.store.device_events(&org, &id).expect("events");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].event.payload, event["payload"]);
+    assert_eq!(kept[0].integrity, None);
+}
+
+async fn send_signed_report(app: &Router, path: &str, token: &str, body: Vec<u8>) -> StatusCode {
+    let request = Request::post(path)
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(token, &body))
+        .body(Body::from(body))
+        .expect("request");
+    call(app, request).await.0
+}
+
+#[tokio::test]
+async fn malformed_and_unsigned_devices_reports_are_refused() {
+    let Some(setup) = setup() else { return };
+    let mut event = crate::bodies::wide_devices_event(1);
+    let device = event["payload"]["devices"][0].clone();
+    let report = event["payload"].clone();
+    for (field, invalid) in [
+        ("devices", serde_json::json!(vec![device; 129])),
+        ("trigger", serde_json::json!("unknown")),
+        ("policy_in_force", serde_json::json!("true")),
+    ] {
+        event["payload"] = report.clone();
+        event["payload"][field] = invalid;
+        let body = serde_json::to_vec(&event).expect("event");
+        let status = send_signed_report(&setup.app, "/api/v1/events", TOKEN_A, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
+    }
+
+    event["payload"] = report;
+    for (field, invalid) in [
+        ("bus", "x".repeat(81)),
+        ("class", "x\n".to_owned()),
+        ("name", "x\u{202e}".to_owned()),
+        ("vendor_product", "xxxx:yyyy".to_owned()),
+        ("serial_sha256", "raw serial".to_owned()),
+        ("serial", "injected raw serial".to_owned()),
+    ] {
+        let mut bad = event.clone();
+        bad["payload"]["devices"][0][field] = serde_json::json!(invalid);
+        let body = serde_json::to_vec(&bad).expect("event");
+        let status = send_signed_report(&setup.app, "/api/v1/events", TOKEN_A, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
+    }
+
+    let body = serde_json::to_vec(&event).expect("event");
+    assert_eq!(
+        send_signed_report(&setup.app, "/api/v1/events", TOKEN_B, body).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let body = crate::bodies::heartbeat_body(1, "2026-11-12T10:00:00Z");
+    let mut beat: serde_json::Value = serde_json::from_slice(&body).expect("heartbeat");
+    beat["devices_sha256"] = serde_json::json!("an invalid hash");
+    let body = serde_json::to_vec(&beat).expect("heartbeat");
+    assert_eq!(
+        send_signed_report(&setup.app, "/api/v1/heartbeat", TOKEN_A, body).await,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn the_direct_report_limits_keep_heartbeats_and_other_events_at_64_kib() {
+    let Some(setup) = setup() else { return };
+    for (path, body) in [
+        ("/api/v1/heartbeat", vec![b' '; 64 * 1024 + 1]),
+        ("/api/v1/events", crate::bodies::oversized_login_event()),
+        ("/api/v1/events", vec![b' '; 160 * 1024 + 1]),
+    ] {
+        assert_eq!(
+            send_signed_report(&setup.app, path, TOKEN_A, body).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
 }
 
 #[tokio::test]

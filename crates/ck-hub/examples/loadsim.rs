@@ -216,6 +216,7 @@ fn stick(
                 queue: None,
                 protection: None,
                 clock_offset_ms: None,
+                devices_sha256: None,
             })
             .expect("json");
             send(

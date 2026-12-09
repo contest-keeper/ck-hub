@@ -813,8 +813,7 @@ impl Hub {
         if heartbeat.stick_id != id {
             return Err(Rejection::BadRequest("the heartbeat is for another stick"));
         }
-        // The capabilities and the window hash are kept with the heartbeat and trusted: a long or
-        // garbled list, or a hash that is not one, must not be.
+        // Capabilities and digests drive Hub decisions, so keep only well-formed reports.
         if !heartbeat.reports_within_limits() {
             return Err(Rejection::BadRequest("the heartbeat reports are not valid"));
         }
@@ -2419,6 +2418,12 @@ fn payload_is_valid(event: &Event) -> bool {
         EventKind::Evidence => {
             serde_json::from_value::<ck_protocol::EvidenceRef>(payload).is_ok_and(|e| e.is_valid())
         }
+        EventKind::Devices => serde_json::from_value::<ck_protocol::DeviceReport>(payload)
+            .is_ok_and(|report| {
+                // Refuse unknown fields to keep raw serials and other untyped data out of storage.
+                report.is_valid()
+                    && serde_json::to_value(report).is_ok_and(|typed| typed == event.payload)
+            }),
         _ => true,
     }
 }
@@ -3061,6 +3066,7 @@ mod tests {
                     queue: None,
                     protection: None,
                     clock_offset_ms: None,
+                    devices_sha256: None,
                 },
                 at,
             )
