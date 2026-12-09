@@ -931,6 +931,11 @@ fn start_archive_purge(hub: &Arc<Hub>) {
                     Ok(removed) => tracing::info!("deleted {removed} archived sticks"),
                     Err(error) => tracing::error!("{error}"),
                 }
+                match hub.run_retention() {
+                    Ok(0) => {}
+                    Ok(removed) => tracing::info!("retention deleted {removed} documents"),
+                    Err(error) => tracing::error!("{error}"),
+                }
                 std::thread::sleep(Duration::from_secs(3600));
             }
         });

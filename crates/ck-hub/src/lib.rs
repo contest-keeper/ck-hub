@@ -48,6 +48,7 @@ mod recordings;
 mod refusals;
 mod register;
 mod registry;
+mod retention;
 mod rounds;
 mod routes;
 mod secrets;
@@ -114,6 +115,7 @@ pub use recordings::{
 };
 pub use register::{NewStick, RegisterError, Registered, register_sticks};
 pub use registry::{Registry, RegistryError};
+pub use retention::{Counts, DeletionRecord, RetentionError, RetentionSettings};
 pub use rounds::{ClientFactory, Watchers};
 pub use routes::router;
 pub use secrets::SecretBox;

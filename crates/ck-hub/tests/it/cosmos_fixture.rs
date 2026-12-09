@@ -124,6 +124,13 @@ macro_rules! store_methods {
         fn replace_hole(&self, organization: &str, seen: &Hole, hole: &Hole) -> Result<bool, StoreError>;
         fn holes(&self, organization: &str, stick: &StickId, open_only: bool) -> Result<Vec<Hole>, StoreError>;
         fn event_of_boot(&self, organization: &str, stick: &StickId, boot: &str, seq: u64) -> Result<Option<StoredEvent>, StoreError>;
+        fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError>;
+        fn put_retention(&self, organization: &str, settings: &RetentionSettings) -> Result<(), StoreError>;
+        fn delete_stick_data_before(&self, organization: &str, stick: &StickId, before: OffsetDateTime, limit: usize) -> Result<Counts, StoreError>;
+        fn judge_rounds(&self, organization: &str) -> Result<Vec<(JudgeKind, u64)>, StoreError>;
+        fn delete_judge_data_before(&self, organization: &str, judge: JudgeKind, contest_id: u64, before: OffsetDateTime, limit: usize) -> Result<Counts, StoreError>;
+        fn add_deletion_record(&self, organization: &str, record: &DeletionRecord) -> Result<(), StoreError>;
+        fn deletion_records(&self, organization: &str, limit: u32) -> Result<Vec<DeletionRecord>, StoreError>;
         }
     };
 }
