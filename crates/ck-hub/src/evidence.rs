@@ -1,0 +1,357 @@
+//! How much a stick's report can establish about a judge submission.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Serialize;
+
+use crate::flags::BootStart;
+use crate::judge::{JudgeKind, SubmitEvent};
+
+pub(crate) type Evidence = HashMap<String, StickEvidence>;
+
+#[derive(Debug, Default)]
+pub(crate) struct StickEvidence {
+    pub(crate) boots: Vec<BootStart>,
+    pub(crate) cloned: bool,
+    pub(crate) rounds: HashMap<(JudgeKind, u64), Continuity>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Continuity {
+    pub(crate) fingerprint_changed: bool,
+    pub(crate) network_changed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeakReason {
+    Unprotected,
+    Cloned,
+    FingerprintChange,
+    NetworkChange,
+    UnexplainedReboot,
+    NotOnlineKeyed,
+    TimeMatch,
+    UnknownContestWindow,
+}
+
+impl WeakReason {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Unprotected => "The event's boot did not report full protection.",
+            Self::Cloned => "The Hub detected a copy of the stick credential.",
+            Self::FingerprintChange => "The stick's fingerprint changed during the contest.",
+            Self::NetworkChange => "The stick reported from another network during the contest.",
+            Self::UnexplainedReboot => {
+                "The stick rebooted without a clean shutdown in the preceding two minutes."
+            }
+            Self::NotOnlineKeyed => "The Hub did not verify this event with an online boot key.",
+            Self::TimeMatch => "The match is based on handle, problem and time.",
+            Self::UnknownContestWindow => {
+                "The Hub could not check continuity for the contest window."
+            }
+        }
+    }
+}
+
+/// Any reason leaves the match suspect. Missing history cannot establish strong evidence.
+pub(crate) fn weight(evidence: &Evidence, event: &SubmitEvent, by_id: bool) -> Vec<WeakReason> {
+    let stick = evidence.get(&event.key.0);
+    let boots = stick.map_or(&[][..], |stick| stick.boots.as_slice());
+    let mut reasons = Vec::new();
+    if !boots
+        .iter()
+        .any(|boot| boot.boot_id == event.key.1 && boot.is_protected())
+    {
+        reasons.push(WeakReason::Unprotected);
+    }
+    if event.cloned || stick.is_some_and(|stick| stick.cloned) {
+        reasons.push(WeakReason::Cloned);
+    }
+    if let Some(continuity) =
+        stick.and_then(|stick| stick.rounds.get(&(event.judge, event.contest_id)))
+    {
+        if continuity.fingerprint_changed {
+            reasons.push(WeakReason::FingerprintChange);
+        }
+        match continuity.network_changed {
+            Some(true) => reasons.push(WeakReason::NetworkChange),
+            Some(false) => {}
+            None => reasons.push(WeakReason::UnknownContestWindow),
+        }
+    } else {
+        reasons.push(WeakReason::UnknownContestWindow);
+    }
+    if crate::flags::unexplained_reboot(boots, event.at) {
+        reasons.push(WeakReason::UnexplainedReboot);
+    }
+    if !event.online_keyed {
+        reasons.push(WeakReason::NotOnlineKeyed);
+    }
+    if !by_id {
+        reasons.push(WeakReason::TimeMatch);
+    }
+    reasons
+}
+
+impl crate::Hub {
+    pub(crate) fn submission_evidence(
+        &self,
+        organization: &str,
+        stick: &crate::Stick,
+        stored: &[crate::StoredEvent],
+        contests: &[crate::store::Contest],
+        rounds: impl IntoIterator<Item = (JudgeKind, u64)>,
+    ) -> StickEvidence {
+        let mut evidence = StickEvidence {
+            boots: crate::flags::boot_starts(stored),
+            cloned: stick.sessions.cloned_at.is_some(),
+            rounds: HashMap::new(),
+        };
+        let assigned = contests
+            .iter()
+            .find(|contest| contest.name == stick.contest);
+        let credential_window = stick
+            .credential_scope
+            .as_ref()
+            .map(|scope| (scope.valid_from, scope.valid_until));
+        let profile_window = if let Some(contest) = assigned.filter(|_| credential_window.is_none())
+        {
+            match crate::contests::profile_window(&*self.store, organization, contest) {
+                Ok(window) => window,
+                Err(error) => {
+                    tracing::warn!(%error, "the evidence contest window could not be read");
+                    return evidence;
+                }
+            }
+        } else {
+            None
+        };
+        for (judge, round_id) in rounds.into_iter().collect::<HashSet<_>>() {
+            let configured = profile_window.filter(|_| {
+                assigned.is_some_and(|contest| {
+                    contest
+                        .rounds
+                        .contains(&crate::store::Round { judge, round_id })
+                })
+            });
+            let window = credential_window.or_else(|| {
+                configured
+                    .or_else(|| self.known_round_of(judge, round_id))
+                    .map(|w| (w.start, w.end))
+            });
+            if let Some((start, end)) = window {
+                let network_changed = self
+                    .store
+                    .heartbeat_network_changed(organization, &stick.stick_id, start, end)
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, "the evidence network history could not be read");
+                    })
+                    .ok();
+                evidence.rounds.insert(
+                    (judge, round_id),
+                    Continuity {
+                        fingerprint_changed: crate::flags::fingerprint_change(
+                            &evidence.boots,
+                            (start, end),
+                        )
+                        .is_some(),
+                        network_changed,
+                    },
+                );
+            }
+        }
+        evidence
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ck_protocol::{Event, EventKind, FIRST_PREV_HASH, StickId};
+    use serde_json::{Value, json};
+    use time::{Duration, OffsetDateTime};
+
+    use super::*;
+    use crate::judge::{JudgeSubmission, submit_event};
+    use crate::matcher::{Verdict, match_with_evidence};
+    use crate::store::StoredEvent;
+    use crate::submissions::WINDOW;
+
+    fn at(seconds: i64) -> OffsetDateTime {
+        time::macros::datetime!(2026-12-09 10:00 UTC) + Duration::seconds(seconds)
+    }
+
+    fn stored(boot: &str, seq: u64, seconds: i64, kind: EventKind, payload: Value) -> StoredEvent {
+        StoredEvent {
+            received_at: at(seconds),
+            integrity: None,
+            online_keyed: true,
+            event: Event {
+                stick_id: StickId::parse("test-stick").expect("stick ID"),
+                boot_id: boot.into(),
+                seq,
+                sent_at: at(seconds).into(),
+                prev_hash: FIRST_PREV_HASH.into(),
+                kind,
+                payload,
+            },
+        }
+    }
+
+    fn boot(
+        id: &str,
+        seconds: i64,
+        prior: Option<&str>,
+        fingerprint: char,
+        clean: bool,
+    ) -> StoredEvent {
+        stored(
+            id,
+            1,
+            seconds,
+            EventKind::Boot,
+            json!({
+                "image_version": "1",
+                "fingerprint_sha256": fingerprint.to_string().repeat(64),
+                "previous_boot_id": prior,
+                "clean_shutdown": clean,
+                "protection": { "secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi" }
+            }),
+        )
+    }
+
+    #[test]
+    fn every_weak_reason_reaches_the_matcher_contest_and_stick() {
+        use WeakReason::{
+            Cloned, FingerprintChange, NetworkChange, NotOnlineKeyed, TimeMatch, UnexplainedReboot,
+            UnknownContestWindow, Unprotected,
+        };
+
+        let judge = JudgeSubmission {
+            submission_id: Some(12),
+            contest_id: 7,
+            handles: vec!["ana".into()],
+            problem_index: "A".into(),
+            submitted_at: at(0),
+        };
+        let round = (JudgeKind::Codeforces, judge.contest_id);
+        for expected in [
+            None,
+            Some(Unprotected),
+            Some(Cloned),
+            Some(FingerprintChange),
+            Some(NetworkChange),
+            Some(UnexplainedReboot),
+            Some(NotOnlineKeyed),
+            Some(TimeMatch),
+            Some(UnknownContestWindow),
+        ] {
+            let recent_reboot = expected == Some(UnexplainedReboot);
+            let mut current = boot(
+                "b2",
+                if recent_reboot { -120 } else { -121 },
+                Some("b1"),
+                if expected == Some(FingerprintChange) {
+                    'b'
+                } else {
+                    'a'
+                },
+                !recent_reboot,
+            );
+            if expected == Some(Unprotected) {
+                current.event.payload["protection"]["secure_boot"] = json!(false);
+            }
+            let mut submit = stored(
+                "b2",
+                2,
+                0,
+                EventKind::Submission,
+                json!({
+                    "platform": "codeforces", "username": "ana", "contest_id": 7,
+                    "problem": "A", "submission_id": if expected == Some(TimeMatch) { None } else { Some(12) },
+                }),
+            );
+            submit.online_keyed = expected != Some(NotOnlineKeyed);
+            let all = [boot("b1", -1_000, None, 'a', false), current, submit];
+            let boots = crate::flags::boot_starts(&all);
+            let rounds = HashMap::from([(
+                round,
+                Continuity {
+                    fingerprint_changed: crate::flags::fingerprint_change(
+                        &boots,
+                        (at(-900), at(90)),
+                    )
+                    .is_some(),
+                    network_changed: (expected != Some(UnknownContestWindow))
+                        .then_some(expected == Some(NetworkChange)),
+                },
+            )]);
+            let evidence = Evidence::from([(
+                "test-stick".into(),
+                StickEvidence {
+                    boots,
+                    rounds,
+                    cloned: expected == Some(Cloned),
+                },
+            )]);
+            let rows = [judge.clone()];
+            let events = [submit_event(&all[2]).expect("submission")];
+            let verdict = &match_with_evidence(&rows, &events, WINDOW, &evidence)[0];
+            assert_eq!(verdict.key(), Some(&events[0].key), "{expected:?}");
+            let weak = expected.as_slice();
+            assert_eq!(verdict.weak_reasons(), weak);
+            assert_eq!(matches!(verdict, Verdict::Matched(_)), weak.is_empty());
+            let contest = crate::contest::view(7, &rows, &events, &HashSet::new(), None, &evidence);
+            let submissions = crate::submissions::view_of(
+                round.0,
+                &all,
+                Some(&|_, _| Ok(rows.to_vec())),
+                at(90),
+                &evidence,
+            );
+            assert_eq!(contest.submissions[0].weak_reasons, weak, "{expected:?}");
+            assert_eq!(submissions.judge[0].weak_reasons, weak, "{expected:?}");
+            assert_eq!(contest.suspect, weak.len());
+            assert_eq!(submissions.suspect, weak.len());
+            assert_eq!(contest.matched, usize::from(weak.is_empty()));
+        }
+    }
+
+    #[test]
+    fn a_clean_reboot_or_a_move_before_the_window_keeps_an_id_match_strong() {
+        let all = [
+            boot("b1", -1_000, None, 'a', false),
+            boot("b2", -110, Some("b1"), 'b', true),
+            stored(
+                "b2",
+                2,
+                0,
+                EventKind::Submission,
+                json!({
+                    "platform": "codeforces", "username": "ana", "contest_id": 7,
+                    "problem": "A", "submission_id": 12,
+                }),
+            ),
+        ];
+        let boots = crate::flags::boot_starts(&all);
+        let fingerprint_changed =
+            crate::flags::fingerprint_change(&boots, (at(-100), at(90))).is_some();
+        let rounds = HashMap::from([(
+            (JudgeKind::Codeforces, 7),
+            Continuity {
+                fingerprint_changed,
+                network_changed: Some(false),
+            },
+        )]);
+        let evidence = Evidence::from([(
+            "test-stick".into(),
+            StickEvidence {
+                boots,
+                rounds,
+                cloned: false,
+            },
+        )]);
+        let event = submit_event(&all[2]).expect("submission");
+        assert_eq!(weight(&evidence, &event, true), Vec::<WeakReason>::new());
+    }
+}

@@ -25,6 +25,7 @@ mod delegation;
 mod device_inventory;
 mod download;
 mod enrol;
+mod evidence;
 mod fallback;
 mod flags;
 mod follow;
@@ -103,6 +104,7 @@ pub use enrol::{
     MAX_FAILED_PER_MINUTE, MAX_LIFETIME_MINUTES, MAX_MINTS_PER_MINUTE, MIN_LIFETIME_MINUTES,
     MintedCode, NewEnrolmentCode, Redemption,
 };
+pub use evidence::WeakReason;
 pub use follow::FollowError;
 pub use forge::{FORGE_CODE_LIFETIME_SECONDS, ForgeError};
 pub use hub::{

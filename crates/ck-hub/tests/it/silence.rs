@@ -461,7 +461,8 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
                         payload: serde_json::json!({"platform": "vjudge", "username": handle}),
                     },
                     now,
-                    None
+                    None,
+                    false
                 )
                 .expect("event")
         );
@@ -498,6 +499,10 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "shares seeded contest data across three scopes"
+)]
 fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
     let now = at(START) + Duration::minutes(30);
     let Some(setup) = setup_at(now) else {
@@ -555,6 +560,7 @@ fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
             },
             now,
             None,
+            false,
         )
         .expect("submission");
     setup
@@ -586,7 +592,10 @@ fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
         autumn.round.expect("autumn window").start,
         at(START) + Duration::minutes(15)
     );
-    assert_eq!(spring.matched, 1);
+    assert_eq!(spring.matched, 0);
+    assert_eq!(spring.submissions.len(), 1);
+    assert_eq!(spring.submissions[0].stick_id.as_deref(), Some("stick-a"));
+    assert!(spring.submissions[0].suspect);
     assert_eq!(autumn.matched, 0);
     assert_eq!(autumn.submissions_not_from_a_stick.len(), 1);
     assert_eq!(autumn.submissions_not_from_a_stick[0].roster_flag, None);
@@ -596,7 +605,13 @@ fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
         .hub
         .contest_submissions(&setup.org, judge, 7)
         .expect("legacy round");
-    assert_eq!(unqualified.matched, 1);
+    assert_eq!(unqualified.matched, 0);
+    assert_eq!(unqualified.submissions.len(), 1);
+    assert_eq!(
+        unqualified.submissions[0].stick_id.as_deref(),
+        Some("stick-a")
+    );
+    assert!(unqualified.submissions[0].suspect);
     assert_eq!(unqualified.round, None);
     assert_eq!(unqualified.roster_flags, Vec::new());
     assert_eq!(unqualified.submissions_not_from_a_stick, Vec::new());

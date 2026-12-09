@@ -251,6 +251,7 @@ pub(crate) struct Verified {
     pub(crate) scope: Option<CredentialScope>,
     pub(crate) key: Option<BootKey>,
     pub(crate) weak: Option<&'static str>,
+    pub(crate) online_keyed: bool,
 }
 
 impl Hub {
@@ -538,6 +539,7 @@ impl Hub {
             scope: stick.credential_scope,
             key,
             weak,
+            online_keyed: message.session.key.as_deref() == Some(KEY_ONLINE),
         })
     }
 
@@ -646,6 +648,10 @@ pub(crate) fn event_integrity(weak: Option<&str>, chain: Option<&str>) -> Option
         (Some(value), None) | (None, Some(value)) => Some(value.to_owned()),
         (None, None) => None,
     }
+}
+
+pub(crate) fn cloned_event(integrity: Option<&str>) -> bool {
+    integrity.and_then(|value| value.split(';').next()) == Some(CLONED)
 }
 
 pub(crate) fn weak_event(integrity: Option<&str>) -> bool {

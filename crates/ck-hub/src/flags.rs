@@ -31,6 +31,31 @@ pub struct BootStart {
     report: Option<BootReport>,
 }
 
+impl BootStart {
+    pub(crate) fn is_protected(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|report| crate::boot_report::protection_level(report.protection) == "full")
+    }
+}
+
+/// A first start is normal. Once a stick has booted, only a reported clean shutdown explains a reboot.
+pub(crate) fn unexplained_reboot(boots: &[BootStart], event_at: OffsetDateTime) -> bool {
+    boots.iter().enumerate().any(|(index, boot)| {
+        let since = event_at - boot.first_seen;
+        (time::Duration::ZERO..=time::Duration::minutes(2)).contains(&since)
+            && (index > 0
+                || boot
+                    .report
+                    .as_ref()
+                    .is_some_and(|report| report.previous_boot_id.is_some()))
+            && !boot
+                .report
+                .as_ref()
+                .is_some_and(|report| report.clean_shutdown)
+    })
+}
+
 pub struct Input<'a> {
     /// The stick's contest window; without one only the flags that do not need it are made.
     pub window: Option<(OffsetDateTime, OffsetDateTime)>,
@@ -95,7 +120,7 @@ pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
         });
     }
 
-    if let Some(at) = fingerprint_change(input) {
+    if let Some(at) = window.and_then(|window| fingerprint_change(input.boots, window)) {
         found.push(Flag {
             kind: "fingerprint_change",
             text: format!(
@@ -227,15 +252,16 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
     found
 }
 
-fn fingerprint_change(input: &Input<'_>) -> Option<OffsetDateTime> {
-    let window = input.window?;
-    let reports: HashMap<_, _> = input
-        .boots
+pub(crate) fn fingerprint_change(
+    boots: &[BootStart],
+    window: (OffsetDateTime, OffsetDateTime),
+) -> Option<OffsetDateTime> {
+    let reports: HashMap<_, _> = boots
         .iter()
         .filter_map(|boot| Some((boot.boot_id.as_str(), boot.report.as_ref()?)))
         .collect();
     let mut last = None;
-    for boot in input.boots {
+    for boot in boots {
         let Some(report) = &boot.report else { continue };
         // The reported link wins when a previous boot's events come in late.
         let previous = report.previous_boot_id.as_deref().map_or_else(
@@ -333,6 +359,7 @@ mod tests {
         StoredEvent {
             received_at: at(minute),
             integrity: None,
+            online_keyed: false,
             event: ck_protocol::Event {
                 stick_id: ck_protocol::StickId::parse("03c9f556").expect("id"),
                 boot_id: boot.to_owned(),
@@ -483,6 +510,7 @@ mod tests {
         let event = |boot: &str, seq: u64, minute: i64| StoredEvent {
             received_at: at(minute),
             integrity: None,
+            online_keyed: false,
             event: Event {
                 stick_id: StickId::parse("03c9f556").expect("id"),
                 boot_id: boot.to_owned(),

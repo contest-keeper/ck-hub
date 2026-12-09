@@ -362,6 +362,8 @@ struct EventDoc {
     received_us: i64,
     ord: String,
     integrity: Option<String>,
+    #[serde(default)]
+    online_keyed: bool,
     event: serde_json::Value,
 }
 
@@ -451,6 +453,7 @@ fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {
         received_at: from_micros(doc.received_us)?,
         event: serde_json::from_value(doc.event).map_err(failed)?,
         integrity: doc.integrity,
+        online_keyed: doc.online_keyed,
     })
 }
 
@@ -736,6 +739,7 @@ impl Store for CosmosStore {
         event: Event,
         received_at: OffsetDateTime,
         integrity: Option<String>,
+        online_keyed: bool,
     ) -> Result<bool, StoreError> {
         let id = event_id(&event.stick_id, &event.boot_id, event.seq);
         let at = micros(received_at);
@@ -748,6 +752,7 @@ impl Store for CosmosStore {
             seq: event.seq,
             received_us: at,
             integrity,
+            online_keyed,
             event: serde_json::to_value(&event).map_err(failed)?,
         };
         let created = self.runtime.block_on(self.container.create_item(

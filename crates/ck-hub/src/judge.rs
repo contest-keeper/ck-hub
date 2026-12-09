@@ -155,6 +155,8 @@ pub struct SubmitEvent {
     pub submission_id: Option<u64>,
     /// `false` when the stick saw the site refuse the form, so this submit explains no judge one.
     pub accepted: bool,
+    pub(crate) online_keyed: bool,
+    pub(crate) cloned: bool,
 }
 
 /// Reads a submit event of a judge the Hub follows. Anything else, or a payload that lacks a field, is `None`:
@@ -162,10 +164,7 @@ pub struct SubmitEvent {
 #[must_use]
 pub fn submit_event(stored: &StoredEvent) -> Option<SubmitEvent> {
     let event = &stored.event;
-    // Weak submissions are kept for the organiser but do not clear a judge submission.
-    if event.kind != EventKind::Submission
-        || crate::stick_sessions::weak_event(stored.integrity.as_deref())
-    {
+    if event.kind != EventKind::Submission {
         return None;
     }
     let payload = &event.payload;
@@ -207,6 +206,8 @@ pub fn submit_event(stored: &StoredEvent) -> Option<SubmitEvent> {
             .get("submission_id")
             .and_then(serde_json::Value::as_u64),
         accepted: payload.get("accepted").and_then(serde_json::Value::as_bool) != Some(false),
+        online_keyed: stored.online_keyed,
+        cloned: crate::stick_sessions::cloned_event(stored.integrity.as_deref()),
     })
 }
 
@@ -221,6 +222,7 @@ mod tests {
         StoredEvent {
             received_at: OffsetDateTime::from_unix_timestamp(1_800_000_100).expect("time"),
             integrity: None,
+            online_keyed: false,
             event: Event {
                 stick_id: StickId::parse("03c9f556").expect("id"),
                 boot_id: "boot-1".to_owned(),

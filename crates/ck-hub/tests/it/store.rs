@@ -156,7 +156,7 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
     // Events: kept whole, in the order received, for each stick on its own.
     assert!(store.events(&org, &a_id).expect("read").is_empty());
     store
-        .append_event(&org, event(&a, 1, "ana"), time(10), None)
+        .append_event(&org, event(&a, 1, "ana"), time(10), None, false)
         .expect("write");
     store
         .append_event(
@@ -164,10 +164,11 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
             event(&a, 2, "bob"),
             time(11),
             Some("a note".to_owned()),
+            false,
         )
         .expect("write");
     store
-        .append_event(&org, event(&b, 1, "cris"), time(12), None)
+        .append_event(&org, event(&b, 1, "cris"), time(12), None, false)
         .expect("write");
     let events = store.events(&org, &a_id).expect("read");
     assert_eq!(events.len(), 2);
@@ -549,7 +550,7 @@ fn hostile_boot_and_lookup_ids_contract(store: &dyn Store, id: &str) {
         boot.clone_into(&mut stored.boot_id);
         assert!(
             store
-                .append_event(&org.id, stored, time(6), None)
+                .append_event(&org.id, stored, time(6), None, false)
                 .unwrap_or_else(|error| panic!("{boot}: {error:?}")),
             "{boot}"
         );
@@ -809,7 +810,7 @@ fn heartbeats_and_events_are_kept_apart(store: &dyn Store, one: &str, two: &str,
         .record_heartbeat(one, heartbeat(stick, "boot-1", 1), time(1))
         .expect("write");
     store
-        .append_event(one, event(stick, 1, "ana"), time(2), None)
+        .append_event(one, event(stick, 1, "ana"), time(2), None, false)
         .expect("write");
 
     assert!(
@@ -937,20 +938,26 @@ fn judge_contract(store: &dyn Store) {
     };
     let (a, b) = (format!("{id}-ja"), format!("{id}-jb"));
     store
-        .append_event(&org, submit(&a, 1, "codeforces"), time(20), None)
+        .append_event(&org, submit(&a, 1, "codeforces"), time(20), None, false)
         .expect("write");
     store
-        .append_event(&org, event(&a, 2, "login"), time(21), None)
+        .append_event(&org, event(&a, 2, "login"), time(21), None, false)
         .expect("write");
     store
-        .append_event(&org, submit(&b, 1, "kilonova"), time(22), None)
+        .append_event(&org, submit(&b, 1, "kilonova"), time(22), None, false)
         .expect("write");
     store
-        .append_event(&org, submit(&b, 2, "codeforces"), time(23), None)
+        .append_event(&org, submit(&b, 2, "codeforces"), time(23), None, false)
         .expect("write");
     let elsewhere = format!("{id}-jc");
     store
-        .append_event(&other, submit(&elsewhere, 1, "codeforces"), time(24), None)
+        .append_event(
+            &other,
+            submit(&elsewhere, 1, "codeforces"),
+            time(24),
+            None,
+            false,
+        )
         .expect("write");
 
     let seen = store.submission_events(&org).expect("read");
@@ -2439,7 +2446,7 @@ fn event_of_boot_contract(store: &dyn Store) {
     let stick_id = StickId::parse(&stick).expect("id");
     let kept = event(&stick, 3, "alice");
     store
-        .append_event(&org, kept.clone(), time(5), None)
+        .append_event(&org, kept.clone(), time(5), None, false)
         .expect("write");
     let found = store
         .event_of_boot(&org, &stick_id, "boot-1", 3)
@@ -2663,13 +2670,13 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
         .expect("write");
     store
-        .append_event(&org, event(&a, 1, "ana"), time(2), None)
+        .append_event(&org, event(&a, 1, "ana"), time(2), None, false)
         .expect("write");
     store
         .record_heartbeat(&org, heartbeat(&b, "boot-1", 1), time(1))
         .expect("write");
     store
-        .append_event(&org, event(&b, 1, "bob"), time(2), None)
+        .append_event(&org, event(&b, 1, "bob"), time(2), None, false)
         .expect("write");
     let token = Token::new("a-secret-token-of-the-stick");
     if with_commands {
@@ -2929,12 +2936,12 @@ fn repeat_event_contract_in(store: &dyn Store, org: &str) {
     first.boot_id = unique();
     assert!(
         store
-            .append_event(org, first.clone(), time(0), None)
+            .append_event(org, first.clone(), time(0), None, false)
             .expect("first")
     );
     assert!(
         !store
-            .append_event(org, first, time(1), None)
+            .append_event(org, first, time(1), None, false)
             .expect("repeat")
     );
     assert_eq!(store.events(org, &stick).expect("read").len(), 1);
@@ -2965,7 +2972,7 @@ fn event_count_contract(store: &dyn Store) {
         sent.boot_id.clone_from(boot);
         assert!(
             store
-                .append_event(organization, sent, time(0), None)
+                .append_event(organization, sent, time(0), None, false)
                 .expect("append")
         );
     }
@@ -2977,7 +2984,7 @@ fn late_arrival_contract_in(store: &dyn Store, org: &str) {
     let stick = StickId::parse(&id).expect("id");
     for (seq, received) in [(2, 20), (1, 10)] {
         store
-            .append_event(org, event(&id, seq, "ana"), time(received), None)
+            .append_event(org, event(&id, seq, "ana"), time(received), None, false)
             .expect("kept");
     }
     let order: Vec<u64> = store

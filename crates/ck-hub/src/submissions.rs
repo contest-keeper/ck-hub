@@ -12,10 +12,11 @@ use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
 use crate::codeforces::{CodeforcesError, STATUS_PAGE};
+use crate::evidence::{Evidence, WeakReason};
 use crate::judge::{
     EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event, without_ranking_repeats,
 };
-use crate::matcher::{Verdict, match_submissions};
+use crate::matcher::match_with_evidence;
 use crate::store::{BoundHandle, Round, StoredEvent};
 
 /// How far apart the stick's report and the judge's clock may be for the same submit.
@@ -105,6 +106,8 @@ pub struct JudgeRow {
     #[serde(with = "time::serde::rfc3339")]
     pub submitted_at: OffsetDateTime,
     pub from_stick: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub weak_reasons: Vec<WeakReason>,
     /// Seconds between the stick's clock and the judge's, when a stick reported it.
     pub time_gap_s: Option<i64>,
     /// A stick reported it, but its time is further from the judge's than [`WINDOW`].
@@ -123,6 +126,8 @@ pub enum Reason {
     NotReported,
     /// A stick reported it, but its time is not the judge's.
     TimeOff,
+    /// A stick reported it with weak evidence.
+    WeakMatch,
     /// Made with an account used on a stick, but in a contest that is not the stick's.
     OtherContest,
 }
@@ -134,8 +139,9 @@ impl Reason {
         from_stick: bool,
         time_off: bool,
         gap_s: Option<i64>,
+        weak: &[WeakReason],
     ) -> (Option<Self>, Option<String>) {
-        match (from_stick, time_off) {
+        let (reason, mut detail) = match (from_stick, time_off) {
             (false, _) => (
                 Some(Self::NotReported),
                 Some(
@@ -150,8 +156,17 @@ impl Reason {
                     gap_s.unwrap_or(0).abs()
                 )),
             ),
+            (true, false) if !weak.is_empty() => (Some(Self::WeakMatch), None),
             (true, false) => (None, None),
+        };
+        for why in weak {
+            let text = detail.get_or_insert_with(String::new);
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(why.text());
         }
+        (reason, detail)
     }
 }
 
@@ -496,7 +511,7 @@ fn ask_judge(
 /// person in a contest from the judge; `None` when no judge is set up.
 #[cfg(test)]
 fn view(stored: &[StoredEvent], ask: Option<&Ask>, now: OffsetDateTime) -> SubmissionsView {
-    view_of(JudgeKind::Codeforces, stored, ask, now)
+    view_of(JudgeKind::Codeforces, stored, ask, now, &Evidence::new())
 }
 
 /// The events of a stick that say something about `kind`.
@@ -541,13 +556,14 @@ pub(crate) fn pairs_of(kind: JudgeKind, all: &[StoredEvent]) -> Vec<(String, u64
 
 /// [`view`] for one judge. Contest numbers repeat between judges, so only the events of this judge
 /// are read.
-pub fn view_of(
+pub(crate) fn view_of(
     kind: JudgeKind,
     all: &[StoredEvent],
     ask: Option<&Ask>,
     now: OffsetDateTime,
+    evidence: &Evidence,
 ) -> SubmissionsView {
-    view_with_grace(kind, all, ask, now).0
+    view_with_grace(kind, all, ask, now, evidence).0
 }
 
 pub(crate) fn view_with_grace(
@@ -555,7 +571,8 @@ pub(crate) fn view_with_grace(
     all: &[StoredEvent],
     ask: Option<&Ask>,
     now: OffsetDateTime,
-) -> (SubmissionsView, Option<OffsetDateTime>) {
+    evidence: &Evidence,
+) -> (SubmissionsView, Option<OffsetDateTime>, usize) {
     let mine = of_judge(kind, all);
     let stored = &mine[..];
     let (handles, contests) = compared(stored);
@@ -570,46 +587,44 @@ pub(crate) fn view_with_grace(
     let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &events);
     dedup_judged(&mut judged);
 
-    let verdicts = match_submissions(&judged, &events, WINDOW);
+    let verdicts = match_with_evidence(&judged, &events, WINDOW, evidence);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
         events.iter().map(|event| (&event.key, event)).collect();
     let mut explained: HashMap<EventKey, Option<u64>> = HashMap::new();
     let mut rows: Vec<JudgeRow> = Vec::new();
     for (submission, verdict) in judged.iter().zip(&verdicts) {
-        if let Verdict::Matched(key) = verdict {
+        if let Some(key) = verdict.key() {
             explained.insert(key.clone(), submission.submission_id);
         }
-        let from_stick = matches!(verdict, Verdict::Matched(_));
-        let gap = match verdict {
-            Verdict::Matched(key) => by_key
-                .get(key)
-                .map(|event| event.at - submission.submitted_at),
-            Verdict::Unmatched => None,
-        };
+        let matched = verdict.key().and_then(|key| by_key.get(key).copied());
+        let from_stick = matched.is_some();
+        let gap = matched.map(|event| event.at - submission.submitted_at);
+        let weak_reasons = verdict.weak_reasons();
         let time_gap_s = gap.map(Duration::whole_seconds);
         // An id that matches does not excuse a time that does not: both are checked, on the whole
         // duration, as the matcher does, not on the seconds shown.
         let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
-        let (reason, detail) = Reason::of(from_stick, time_off, time_gap_s);
+        let (reason, detail) = Reason::of(from_stick, time_off, time_gap_s, weak_reasons);
         rows.push(JudgeRow {
             submission_id: submission.submission_id,
-            stick_submission_id: match verdict {
-                Verdict::Matched(key) => by_key.get(key).and_then(|event| event.submission_id),
-                Verdict::Unmatched => None,
-            },
+            stick_submission_id: matched.and_then(|event| event.submission_id),
             contest_id: submission.contest_id,
             problem: submission.problem_index.clone(),
             handles: submission.handles.clone(),
             submitted_at: submission.submitted_at,
             from_stick,
+            weak_reasons: weak_reasons.to_vec(),
             time_gap_s,
             time_off,
-            suspect: !from_stick || time_off,
+            suspect: reason.is_some(),
             reason,
             detail,
         });
     }
     let suspect = rows.iter().filter(|r| r.suspect).count();
+    // The cached stick list tracks disagreements with the judge. Evidence weight also depends
+    // on continuity data that can change without a new submission or a fresh judge read.
+    let disagreements = rows.iter().filter(|r| r.time_off || !r.from_stick).count();
     rows.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
     rows.truncate(MAX_ROWS);
 
@@ -645,7 +660,7 @@ pub(crate) fn view_with_grace(
         handles: handles.into_iter().map(|(handle, _)| handle).collect(),
         judge_note: note,
     };
-    (view, next_grace_at)
+    (view, next_grace_at, disagreements + not_on_judge)
 }
 
 /// Earliest instant at which an unexplained covered submission will pass its grace window.
@@ -712,6 +727,7 @@ mod tests {
         StoredEvent {
             received_at: at(seconds),
             integrity: None,
+            online_keyed: false,
             event: Event {
                 stick_id: StickId::parse("03c9f556").expect("id"),
                 boot_id: "boot-1".to_owned(),
@@ -795,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn a_judge_submission_with_no_stick_report_is_a_suspect_and_a_matched_one_is_not() {
+    fn a_missing_report_and_a_weak_match_are_both_suspect() {
         let stored = vec![
             login(0),
             submit(2, 100, "A", true),
@@ -821,7 +837,8 @@ mod tests {
         assert!(seen.judge[0].suspect);
         assert_eq!(seen.judge[1].submission_id, Some(20));
         assert!(seen.judge[1].from_stick);
-        assert_eq!(seen.suspect, 1);
+        assert_eq!(seen.judge[1].reason, Some(Reason::WeakMatch));
+        assert_eq!(seen.suspect, 2);
         assert_eq!(seen.judge_note, None);
 
         // The stick's list: newest first, the refused one has no judge counterpart.
@@ -928,7 +945,7 @@ mod tests {
         assert_eq!((a.submission_id, a.judge_id), (Some(900), None));
         assert!(!seen.submissions[0].on_judge);
         assert_eq!(seen.not_on_judge, 0, "a ranking leaves submissions out");
-        assert_eq!(seen.suspect, 1, "the one at 900 s is on no stick");
+        assert_eq!(seen.suspect, 2, "one missing report and one weak match");
         assert_eq!(seen.judge[1].stick_submission_id, Some(900));
     }
 
@@ -1031,7 +1048,13 @@ mod tests {
                 submitted_at: at(100),
             }])
         };
-        let seen = view_of(JudgeKind::Vjudge, &events, Some(&ask), at(10_000));
+        let seen = view_of(
+            JudgeKind::Vjudge,
+            &events,
+            Some(&ask),
+            at(10_000),
+            &Evidence::new(),
+        );
         assert_eq!(seen.kind, JudgeKind::Vjudge);
         assert_eq!(
             seen.submissions.len(),
@@ -1039,7 +1062,7 @@ mod tests {
             "the Codeforces submit is not VJudge's"
         );
         assert_eq!(seen.submissions[0].judge_id, Some(77));
-        assert_eq!(seen.suspect, 0);
+        assert_eq!(seen.suspect, 1);
         assert!(
             !seen.judge[0].time_off,
             "the judge's own time agrees exactly"

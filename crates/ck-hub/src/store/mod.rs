@@ -443,6 +443,8 @@ pub struct StoredEvent {
     pub received_at: OffsetDateTime,
     pub event: Event,
     pub integrity: Option<String>,
+    /// Recorded only when the Hub verified this body with an online boot key.
+    pub online_keyed: bool,
 }
 
 /// What removing a member did.
@@ -553,6 +555,7 @@ pub trait Store: Send + Sync {
         event: Event,
         received_at: OffsetDateTime,
         integrity: Option<String>,
+        online_keyed: bool,
     ) -> Result<bool, StoreError>;
 
     /// The newest event of `stick` in `boot`, if any.

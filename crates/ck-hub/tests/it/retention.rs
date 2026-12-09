@@ -188,7 +188,7 @@ impl Setup {
             payload: json!({ "username": "ana" }),
         };
         self.store
-            .append_event(org, event, at, None)
+            .append_event(org, event, at, None, false)
             .expect("event");
         let mut counts = RefusalCounts::default();
         counts.add(RefusalReason::Replay, 1);
