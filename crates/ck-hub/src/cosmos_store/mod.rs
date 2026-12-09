@@ -652,12 +652,11 @@ impl Store for CosmosStore {
         start: OffsetDateTime,
         end: OffsetDateTime,
     ) -> Result<bool, StoreError> {
-        // A report differs from the first exactly when the window has two distinct networks.
-        let networks = self.query_docs::<serde_json::Value>(
+        let receipts = self.query_docs::<serde_json::Value>(
             organization,
-            "SELECT DISTINCT TOP 2 c.network FROM c WHERE c.pk = @pk AND c.stick = @stick \
+            "SELECT TOP 5000 c.network, c.received_us FROM c WHERE c.pk = @pk AND c.stick = @stick \
              AND STARTSWITH(c.id, 'hb-net:') AND c.received_us >= @start AND c.received_us < @end \
-             ORDER BY c.network",
+             ORDER BY c.received_us",
             &[
                 ("@pk", organization.into()),
                 ("@stick", stick.as_str().into()),
@@ -665,7 +664,11 @@ impl Store for CosmosStore {
                 ("@end", micros(end).into()),
             ],
         )?;
-        Ok(networks.len() > 1)
+        let networks: Vec<IpAddr> = receipts
+            .iter()
+            .filter_map(|receipt| receipt["network"].as_str()?.parse().ok())
+            .collect();
+        Ok(crate::flags::network_moved(&networks))
     }
 
     fn last_heartbeat(
