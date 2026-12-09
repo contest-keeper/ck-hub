@@ -190,73 +190,12 @@ impl Hub {
         Ok(total)
     }
 
+    /// A failure part-way still writes the record of what already went.
     fn retain(&self, organization: &str) -> Result<usize, StoreError> {
         let now = (self.clock)();
         let settings = self.store.retention(organization)?;
-        let cutoff = now - Duration::days(i64::from(settings.days));
-        let contests = self.store.contests(organization)?;
-        // Slow when a judge is, which is fine on this thread: it fills the ends the check below needs.
-        self.warm_rounds(&contests);
         let mut counts = Counts::new();
-        let floor = self.stick_floor(&settings, &contests, cutoff);
-        for stick in self.stick_entries(organization)? {
-            let left = RUN_LIMIT.saturating_sub(sum(&counts));
-            let Some(before) = self
-                .keep_back(&settings, &contests, cutoff, &stick.contest)
-                .zip(floor)
-                .map(|(before, floor)| before.min(floor))
-                .filter(|_| left > 0)
-            else {
-                continue;
-            };
-            add(
-                &mut counts,
-                &self.store.delete_stick_data_before(
-                    organization,
-                    &stick.stick_id,
-                    before,
-                    left,
-                )?,
-            );
-            let recordings = self.delete_old_recordings(
-                organization,
-                &stick.stick_id,
-                before,
-                RUN_LIMIT.saturating_sub(sum(&counts)),
-            );
-            if recordings > 0 {
-                *counts.entry("recordings".to_owned()).or_insert(0) += recordings;
-            }
-        }
-        for (judge, round_id) in self.store.judge_rounds(organization)? {
-            let left = RUN_LIMIT.saturating_sub(sum(&counts));
-            // Every Hub contest that lists this round must allow the deletion: one hold or unknown
-            // end keeps it. A round no contest lists is aged alone.
-            let before = contests
-                .iter()
-                .filter(|contest| {
-                    contest
-                        .rounds
-                        .iter()
-                        .any(|round| round.judge == judge && round.round_id == round_id)
-                })
-                .try_fold(cutoff, |_, contest| {
-                    self.keep_back(&settings, &contests, cutoff, &contest.name)
-                });
-            let Some(before) = before.filter(|_| left > 0) else {
-                continue;
-            };
-            add(
-                &mut counts,
-                &self.store.delete_judge_data_before(
-                    organization,
-                    judge,
-                    round_id,
-                    before,
-                    left,
-                )?,
-            );
-        }
+        let swept = self.sweep(organization, &settings, now, &mut counts);
         let deleted = sum(&counts);
         if deleted > 0 {
             self.store.add_deletion_record(
@@ -268,7 +207,86 @@ impl Hub {
                 },
             )?;
         }
+        swept?;
         Ok(deleted)
+    }
+
+    fn sweep(
+        &self,
+        organization: &str,
+        settings: &RetentionSettings,
+        now: OffsetDateTime,
+        counts: &mut Counts,
+    ) -> Result<(), StoreError> {
+        let cutoff = now - Duration::days(i64::from(settings.days));
+        let contests = self.store.contests(organization)?;
+        // Slow when a judge is, which is fine on this thread: it fills the ends the check below needs.
+        self.warm_rounds(&contests);
+        let floor = self.stick_floor(settings, &contests, cutoff);
+        if floor.is_none() {
+            tracing::warn!(
+                "retention keeps the stick data of an organization: a kept contest has no known start"
+            );
+        }
+        for stick in self.stick_entries(organization)? {
+            let left = RUN_LIMIT.saturating_sub(sum(counts));
+            let Some(before) = self
+                .keep_back(settings, &contests, cutoff, &stick.contest)
+                .zip(floor)
+                .map(|(before, floor)| before.min(floor))
+                .filter(|_| left > 0)
+            else {
+                continue;
+            };
+            add(
+                counts,
+                &self.store.delete_stick_data_before(
+                    organization,
+                    &stick.stick_id,
+                    before,
+                    left,
+                )?,
+            );
+            let recordings = self.delete_old_recordings(
+                organization,
+                &stick.stick_id,
+                before,
+                RUN_LIMIT.saturating_sub(sum(counts)),
+            );
+            if recordings > 0 {
+                *counts.entry("recordings".to_owned()).or_insert(0) += recordings;
+            }
+        }
+        for (judge, round_id) in self.store.judge_rounds(organization)? {
+            let left = RUN_LIMIT.saturating_sub(sum(counts));
+            // Every Hub contest that lists this round must allow the deletion: one hold or unknown
+            // end keeps it. A round no contest lists is aged alone.
+            let before = contests
+                .iter()
+                .filter(|contest| {
+                    contest
+                        .rounds
+                        .iter()
+                        .any(|round| round.judge == judge && round.round_id == round_id)
+                })
+                .try_fold(cutoff, |_, contest| {
+                    self.keep_back(settings, &contests, cutoff, &contest.name)
+                });
+            let Some(before) = before.filter(|_| left > 0) else {
+                continue;
+            };
+            add(
+                counts,
+                &self.store.delete_judge_data_before(
+                    organization,
+                    judge,
+                    round_id,
+                    before,
+                    left,
+                )?,
+            );
+        }
+        Ok(())
     }
 
     /// Removes the stick's recordings made before `before`, the file first and then the row.

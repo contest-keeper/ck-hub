@@ -93,9 +93,18 @@ impl CosmosStore {
             ("@before", micros(before).into()),
         ];
         params.extend(extra.iter().cloned());
+        // Oldest first, so a capped run leaves the newest and no gap in the middle. `test` ends in
+        // `c.<time field> < @before`.
+        let time_field = test
+            .strip_suffix(" < @before")
+            .and_then(|t| t.rsplit("c.").next())
+            .ok_or_else(|| StoreError("a retention test names its time field".to_owned()))?;
         let found = self.query_docs::<IdOnly>(
             organization,
-            &format!("SELECT TOP {limit} c.id FROM c WHERE c.pk = @pk AND {test}"),
+            &format!(
+                "SELECT TOP {limit} c.id FROM c WHERE c.pk = @pk AND {test} \
+                 ORDER BY c.{time_field}"
+            ),
             &params,
         )?;
         let mut deleted = 0;
