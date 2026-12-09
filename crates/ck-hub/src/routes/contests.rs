@@ -167,12 +167,27 @@ pub(super) async fn remove_contest(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Format {
+    Html,
+    Json,
+    Csv,
+}
+
+pub(super) async fn jury_csv(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    jury_response(hub, slug, contest, headers, Format::Csv).await
+}
+
 async fn jury_response(
     hub: Arc<Hub>,
     slug: String,
     contest: String,
     headers: HeaderMap,
-    html: bool,
+    format: Format,
 ) -> Response {
     let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
         Ok(access) => access,
@@ -183,10 +198,11 @@ async fn jury_response(
     match tokio::task::spawn_blocking(move || hub.jury_report(&org.id, &contest)).await {
         Ok(Ok(Some(report))) => {
             let cache = [("cache-control", "private, no-store")];
-            if html {
-                (cache, super::Html(crate::report::html(&report, &slug))).into_response()
-            } else {
-                (
+            match format {
+                Format::Html => {
+                    (cache, super::Html(crate::report::html(&report, &slug))).into_response()
+                }
+                Format::Json => (
                     cache,
                     [(
                         "content-disposition",
@@ -194,7 +210,19 @@ async fn jury_response(
                     )],
                     Json(report),
                 )
-                    .into_response()
+                    .into_response(),
+                Format::Csv => (
+                    cache,
+                    [
+                        ("content-type", "text/csv; charset=utf-8"),
+                        (
+                            "content-disposition",
+                            "attachment; filename=\"jury-report.csv\"",
+                        ),
+                    ],
+                    crate::report::csv(&report),
+                )
+                    .into_response(),
             }
         }
         Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The contest was not found.").into_response(),
@@ -211,7 +239,7 @@ pub(super) async fn jury_html(
     Path((slug, contest)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    jury_response(hub, slug, contest, headers, true).await
+    jury_response(hub, slug, contest, headers, Format::Html).await
 }
 
 pub(super) async fn jury_json(
@@ -219,5 +247,5 @@ pub(super) async fn jury_json(
     Path((slug, contest)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    jury_response(hub, slug, contest, headers, false).await
+    jury_response(hub, slug, contest, headers, Format::Json).await
 }

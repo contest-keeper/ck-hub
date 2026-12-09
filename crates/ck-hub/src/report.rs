@@ -234,6 +234,111 @@ fn range(window: RoundWindow) -> String {
 
 /// The printable report uses the same values as JSON. Every value written as markup is either
 /// generated here (times, numbers) or escaped text.
+/// One cell of the CSV report: quoted, and a leading formula character is defused with an
+/// apostrophe because handles, problem names and flag texts come from judges and sticks.
+fn csv_cell(value: &str) -> String {
+    let guarded = value.starts_with(['\t', '\r', '\n'])
+        || value.trim_start().starts_with([
+            '=', '+', '-', '@', '%', '|', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+        ]);
+    format!(
+        "\"{}{}\"",
+        if guarded { "'" } else { "" },
+        value.replace('"', "\"\"")
+    )
+}
+
+/// The report as rows: one per submission and one per stick flag, offline span, fallback window
+/// and firewall alert, so the sticks' evidence is in the CSV as it is in the HTML and JSON.
+pub(crate) fn csv(report: &ContestReport) -> String {
+    let mut out = String::new();
+    let mut row = |cells: [&str; 13]| {
+        out.push_str(&cells.map(csv_cell).join(","));
+        out.push_str("\r\n");
+    };
+    row([
+        "Row",
+        "Contest",
+        "Judge",
+        "Round",
+        "Contestant",
+        "Stick",
+        "Time",
+        "Problem",
+        "Submission",
+        "Matched by",
+        "Flagged",
+        "Detail",
+        "Evidence weight",
+    ]);
+    let at = |time: OffsetDateTime| time.format(&Rfc3339).unwrap_or_default();
+    for person in &report.contestants {
+        let who = person.handle.as_deref().unwrap_or("");
+        for sub in &person.submissions {
+            let matched = sub.row.matched_by.map_or("", |by| match by {
+                MatchedBy::Id => "id",
+                MatchedBy::Time => "time",
+            });
+            row([
+                "submission",
+                &report.contest,
+                sub.round.judge.label(),
+                &sub.round.round_id.to_string(),
+                who,
+                sub.row.stick_id.as_deref().unwrap_or(""),
+                &at(sub.row.submitted_at),
+                &sub.row.problem,
+                &sub.row
+                    .submission_id
+                    .or(sub.row.stick_submission_id)
+                    .map_or_else(String::new, |id| id.to_string()),
+                matched,
+                if sub.row.suspect { "yes" } else { "no" },
+                sub.row.detail.as_deref().unwrap_or(""),
+                match sub.row.matched_by {
+                    None => "",
+                    Some(_) if sub.row.weak_reasons.is_empty() => "strong",
+                    Some(_) => "weak",
+                },
+            ]);
+        }
+        for stick in &person.sticks {
+            let mut evidence = |kind: &str, time: String, detail: &str| {
+                row([
+                    kind,
+                    &report.contest,
+                    "",
+                    "",
+                    who,
+                    &stick.stick_id,
+                    &time,
+                    "",
+                    "",
+                    "",
+                    "",
+                    detail,
+                    "",
+                ]);
+            };
+            for flag in &stick.flags {
+                evidence("flag", String::new(), &flag.text);
+            }
+            for span in &stick.offline {
+                let to = span.to.map_or_else(|| "still offline".to_owned(), at);
+                let note = if span.hub_outage { " (Hub outage)" } else { "" };
+                evidence("offline", at(span.from), &format!("until {to}{note}"));
+            }
+            for window in &stick.fallback {
+                evidence("fallback", at(window.opened_at), window.state);
+            }
+            for alert in &stick.firewall_alerts {
+                evidence("firewall", at(alert.at), &alert.what);
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
     let mut out = String::from(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jury report</title><link rel="stylesheet" href="/assets/jury-report.css"><main>"#,
@@ -675,6 +780,34 @@ mod tests {
         assert_eq!(report.contestants.len(), 3);
         assert_eq!(report.contestants[0].handle.as_deref(), Some("Alice"));
         assert_eq!(report.contestants[0].sticks.len(), 2);
+    }
+
+    #[test]
+    fn the_csv_has_stick_evidence_rows_and_defuses_formulas() {
+        let mut stick = ReportStick::fixture("stick-a", Some("=cmd|x"));
+        stick.flags.push(Flag {
+            kind: "queue_full",
+            text: "The \"queue\" is full.".to_owned(),
+        });
+        stick.offline.push(OfflineView {
+            from: datetime!(2026-11-12 10:00 UTC),
+            to: None,
+            hub_outage: false,
+        });
+        let report = ContestReport::assemble(
+            "Spring".into(),
+            None,
+            Vec::new(),
+            vec![stick],
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        let csv = csv(&report);
+        let lines: Vec<_> = csv.lines().collect();
+        assert!(lines[0].starts_with("\"Row\",\"Contest\""));
+        assert_eq!(lines.len(), 3, "{csv}");
+        assert!(lines[1].starts_with("\"flag\",\"Spring\",\"\",\"\",\"'=cmd|x\",\"stick-a\""));
+        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\""));
+        assert!(lines[2].contains("\"offline\"") && lines[2].contains("still offline"));
     }
 
     #[test]
