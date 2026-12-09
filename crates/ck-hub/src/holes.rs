@@ -273,7 +273,13 @@ impl Hub {
             return Ok(None);
         }
         for seen in holes {
-            if now - seen.last_asked < ASK_EVERY {
+            // After the last ask, the answer may come for as long as the command lives.
+            let wait = if seen.attempts >= MAX_ASKS {
+                RESEND_LIFETIME
+            } else {
+                ASK_EVERY
+            };
+            if now - seen.last_asked < wait {
                 continue;
             }
             // Events that arrived some other way since are not asked for.
@@ -349,9 +355,16 @@ impl Hub {
         };
         // The stick would refuse a command that fails its own checks; a boot id it could not
         // have sent never gets here, but the check is the same one the stick makes.
-        if command.check(stick, issued_at.into()).is_err()
-            || !self.store.replace_hole(organization, seen, &asked)?
-        {
+        if command.check(stick, issued_at.into()).is_err() {
+            // Never askable: given up, so the holes after it are asked for.
+            let lost = Hole {
+                state: HoleState::GaveUp,
+                ..kept.clone()
+            };
+            self.store.replace_hole(organization, seen, &lost)?;
+            return Ok(None);
+        }
+        if !self.store.replace_hole(organization, seen, &asked)? {
             return Ok(None);
         }
         Ok(Some(ck_crypto::sign_command(&token, command)))

@@ -650,11 +650,14 @@ impl Hub {
             && all_sent
             && queued_at.is_none()
         {
-            let last = self
-                .store
-                .last_event_of_boot(&organization, &id, &boot)?
-                .map_or(0, |last| last.event.seq);
-            self.note_hole(&organization, &id, &boot, (last + 1, head), received_at);
+            // The heartbeat is kept already: a failed read only skips the hole check.
+            match self.store.last_event_of_boot(&organization, &id, &boot) {
+                Ok(last) => {
+                    let last = last.map_or(0, |last| last.event.seq);
+                    self.note_hole(&organization, &id, &boot, (last + 1, head), received_at);
+                }
+                Err(error) => tracing::error!("the holes in the events were not checked: {error}"),
+            }
         }
         Ok(Checked {
             seq,

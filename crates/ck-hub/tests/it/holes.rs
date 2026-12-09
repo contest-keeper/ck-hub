@@ -273,6 +273,13 @@ async fn a_hole_is_asked_for_three_times_and_then_given_up() {
     }
     s.later(61);
     assert_eq!(s.resends().await, []);
+    assert_eq!(
+        s.holes()[0].state,
+        HoleState::Open,
+        "the last ask may still be answered"
+    );
+    s.later(61);
+    assert_eq!(s.resends().await, []);
     assert_eq!(s.holes()[0].state, HoleState::GaveUp);
     assert_eq!(
         s.send_event(&s.made[1].clone()).await,
