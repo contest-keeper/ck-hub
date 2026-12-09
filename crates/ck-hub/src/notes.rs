@@ -41,6 +41,7 @@ impl Hub {
         text: &str,
         send: bool,
     ) -> Result<OrganizerNote, CommandError> {
+        let text = text.trim();
         if !ck_protocol::command::is_valid_message_text(text) {
             return Err(CommandError::BadRequest(
                 "A note is 1 to 500 characters of plain text.".to_owned(),
@@ -56,10 +57,10 @@ impl Hub {
                     .id,
             )
         } else {
-            match self.stick_secret(&id)? {
-                Some((owner, ..)) if owner == organization => None,
-                _ => return Err(CommandError::NotFound),
+            if !self.is_stick_of(organization, &id)? {
+                return Err(CommandError::NotFound);
             }
+            None
         };
         let note = OrganizerNote {
             id: new_command_id(),
@@ -68,7 +69,13 @@ impl Hub {
             text: text.to_owned(),
             command_id,
         };
-        self.store.add_organizer_note(organization, &id, &note)?;
+        if let Err(error) = self.store.add_organizer_note(organization, &id, &note) {
+            // A command already queued cannot be taken back; a retry would send the note twice.
+            if note.command_id.is_none() {
+                return Err(error.into());
+            }
+            tracing::error!("a note that was sent to its stick was not kept: {error}");
+        }
         // The kind only, as with a message: the text does not belong in the activity log.
         let name = self.stick_name(organization, stick);
         self.note(
@@ -92,12 +99,20 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
-        match self.stick_secret(&id)? {
-            Some((owner, ..)) if owner == organization => {}
-            _ => return Ok(None),
+        if !self.is_stick_of(organization, &id)? {
+            return Ok(None);
         }
         self.store
             .organizer_notes_of(organization, &id, LIST_LIMIT)
             .map(Some)
+    }
+
+    /// Whether the stick is one of the organization, archived or not yet booted too: unlike
+    /// `stick_secret`, which only answers for a stick that can authenticate.
+    fn is_stick_of(&self, organization: &str, id: &StickId) -> Result<bool, StoreError> {
+        Ok(self
+            .stick_entries(organization)?
+            .iter()
+            .any(|stick| stick.stick_id == *id && stick.deleted_at.is_none()))
     }
 }

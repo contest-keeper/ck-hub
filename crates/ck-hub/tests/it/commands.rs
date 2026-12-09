@@ -2249,7 +2249,7 @@ async fn a_note_goes_to_the_stick_only_with_the_capability_and_is_listed_for_adm
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    *s.now.lock().expect("clock") += time::Duration::seconds(1);
+    *s.now.lock().expect("clock") += Duration::seconds(1);
     post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["evidence"], None)).await;
     let (status, sent) = note_call(
         &s.app,

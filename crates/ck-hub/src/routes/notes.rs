@@ -20,7 +20,11 @@ pub(super) async fn notes_of(
         Ok(Ok(Some(list))) => {
             ([("cache-control", "private, no-store")], Json(list)).into_response()
         }
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The stick was not found." })),
+        )
+            .into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()

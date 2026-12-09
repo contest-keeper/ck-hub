@@ -1036,11 +1036,12 @@ async function fetchNotes(stick) {
 async function addNote(stick, draft) {
   draft.busy = true;
   render();
-  const result = await call("POST", notesPath(stick), { text: draft.text.trim(), send_to_stick: draft.send && !!stick.last?.capabilities?.includes("evidence") });
+  const sending = draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
+  const result = await call("POST", notesPath(stick), { text: draft.text.trim(), send_to_stick: sending });
   draft.busy = false;
   if (result.ok) {
     draft.text = "";
-    draft.note = draft.send ? "The note has been saved and sent to the stick." : "The note has been saved.";
+    draft.note = sending ? "The note has been saved and sent to the stick." : "The note has been saved.";
     draft.bad = false;
     noteLists.delete(stick.stick_id);
     commandLists.delete(stick.stick_id);
