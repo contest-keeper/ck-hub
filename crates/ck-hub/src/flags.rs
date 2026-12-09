@@ -70,7 +70,7 @@ fn hhmm(at: OffsetDateTime) -> String {
 }
 
 fn inside(window: Option<(OffsetDateTime, OffsetDateTime)>, at: OffsetDateTime) -> bool {
-    window.is_some_and(|(start, end)| start <= at && at <= end)
+    window.is_some_and(|(start, end)| start <= at && at < end)
 }
 
 #[must_use]

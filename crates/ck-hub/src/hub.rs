@@ -1655,8 +1655,8 @@ impl Hub {
     /// The flags of the stick's contest window (W1 1.7). Not part of the cached summary: the window
     /// and the queue change without a new event.
     ///
-    /// shortcut: reads the stick's holes from the store on every list, for sticks that have a
-    /// window only; keep the answer in the summary's cache when that is slow.
+    /// shortcut: reads the stick's holes from the store on every list; keep the answer in the
+    /// summary's cache when that is slow.
     fn window_flags_of(
         &self,
         organization: &str,
@@ -1673,18 +1673,21 @@ impl Hub {
         let window = windows
             .iter()
             .find(|(start, end)| *start <= now && now < *end)
-            .or_else(|| windows.iter().max_by_key(|(_, end)| *end))
+            .or_else(|| {
+                windows
+                    .iter()
+                    .filter(|(start, _)| *start <= now)
+                    .max_by_key(|(_, end)| *end)
+            })
             .copied();
-        let holes = if window.is_some() {
-            self.store
-                .holes(organization, &stick.stick_id, false)
-                .unwrap_or_else(|error| {
-                    tracing::warn!("the holes of a stick could not be read: {error}");
-                    Vec::new()
-                })
-        } else {
-            Vec::new()
-        };
+        // Always: a hole the stick gave up on is flagged with or without a window.
+        let holes = self
+            .store
+            .holes(organization, &stick.stick_id, false)
+            .unwrap_or_else(|error| {
+                tracing::warn!("the holes of a stick could not be read: {error}");
+                Vec::new()
+            });
         flags::window_flags(&flags::Input {
             window,
             boots: &summary.boots,
