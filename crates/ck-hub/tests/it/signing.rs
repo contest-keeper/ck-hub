@@ -203,9 +203,14 @@ async fn signing_refuses_another_organizations_data_recipient() {
     assert_eq!(own_status, StatusCode::OK);
     assert_eq!(other_status, StatusCode::OK);
     for (recipient, expected) in [(foreign, StatusCode::BAD_REQUEST), (own, StatusCode::OK)] {
-        let mut config: Value =
+        let mut config: EnrolmentConfig =
             serde_json::from_slice(&enrolment_config("aabb1234")).expect("config");
-        config["settings"]["data_recipient"] = recipient["data_recipient"].clone();
+        config.settings.data_recipient = Some(
+            recipient["data_recipient"]
+                .as_str()
+                .expect("public recipient")
+                .to_owned(),
+        );
         let bytes = serde_json::to_vec(&config).expect("settings bytes");
         let (status, body) = sign(&s.app, Some(&owner), "default", &bytes).await;
         assert_eq!(status, expected, "{body}");
