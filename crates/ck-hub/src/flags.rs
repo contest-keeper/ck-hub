@@ -383,7 +383,14 @@ mod tests {
         assert!(!network_moved(&[home, other, other]));
         assert!(network_moved(&[home, other, other, other]));
         assert!(network_moved(&[home, v6, other, v6, other, v6, other]));
-        assert!(!network_moved(&[home, other, v6, other, ip("10.0.2.0"), other]));
+        assert!(!network_moved(&[
+            home,
+            other,
+            v6,
+            other,
+            ip("10.0.2.0"),
+            other
+        ]));
     }
 
     #[test]
