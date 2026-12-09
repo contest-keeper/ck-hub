@@ -327,7 +327,7 @@ mod tests {
             "not json",
             "[]",
             "null",
-            r#"{}"#,
+            "{}",
             r#"{"status":"approved"}"#,
             r#"{"status":"approved","token":""}"#,
             r#"{"status":"approved","token":7}"#,
