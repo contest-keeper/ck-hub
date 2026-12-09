@@ -51,6 +51,15 @@ struct Rotation {
     /// The machine fingerprint that asked for this rotation, to recognise a retry after a lost reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
+    /// Additional boots that received a nonce by recovering this rotation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recovered_boots: Vec<String>,
+}
+
+impl Rotation {
+    fn issued_online_nonce(&self, boot: &str) -> bool {
+        boot == self.boot || self.recovered_boots.iter().any(|id| id == boot)
+    }
 }
 
 impl StickSessions {
@@ -356,6 +365,15 @@ impl Hub {
             if rotation.boot == request.boot_id && now < rotation.time + RECOVERY || lost_reply {
                 if lost_reply && rotation.boot != request.boot_id {
                     let mut next = state.clone();
+                    let issued = &mut next
+                        .secrets
+                        .get_mut(&request.secret_id)
+                        .and_then(|saved| saved.rotation.as_mut())
+                        .ok_or(Rejection::Unavailable)?
+                        .recovered_boots;
+                    if !issued.contains(&request.boot_id) {
+                        issued.push(request.boot_id.clone());
+                    }
                     for boot in std::iter::once(&request.boot_id).chain(&request.offline_boots) {
                         next.boots
                             .entry(boot.clone())
@@ -399,6 +417,7 @@ impl Hub {
             next: next_id.clone(),
             time: now,
             fingerprint: Some(request.fingerprint_sha256.clone()),
+            recovered_boots: Vec::new(),
         });
         next.secrets.insert(
             next_id.clone(),
@@ -564,23 +583,32 @@ impl Hub {
                 .get(secret_id)
                 .and_then(|saved| saved.rotation.as_ref())
                 .ok_or(Rejection::Unauthorized)?;
-            let boot = &rotation.boot;
-            // Only the boot receiving the rotation has an online key, even among bound boots.
-            if message.boot.is_some_and(|reported| reported != boot) || !bound_to(boot) {
-                return Err(Rejection::Unauthorized);
-            }
+            let candidates = match message.boot {
+                Some(boot) if rotation.issued_online_nonce(boot) => [Some(boot), None],
+                Some(_) => return Err(Rejection::Unauthorized),
+                // Uploads do not declare a boot. Try the original and the latest recovery only
+                // to bound the number of keys tried for each request.
+                None => [
+                    Some(rotation.boot.as_str()),
+                    rotation.recovered_boots.last().map(String::as_str),
+                ],
+            };
             let secret = self.sessions.secret(stick, secret_id)?;
-            let nonce =
-                self.sessions
-                    .data_key_of(stick)?
-                    .boot_nonce(&stick.stick_id, secret_id, boot);
-            let key = ck_crypto::boot_key(&secret, &nonce, &stick.stick_id, boot)
-                .ok_or(Rejection::Unavailable)?;
-            if !verifies(&key) {
-                return Err(Rejection::Unauthorized);
+            let data_key = self.sessions.data_key_of(stick)?;
+            for boot in candidates
+                .into_iter()
+                .flatten()
+                .filter(|boot| bound_to(boot))
+            {
+                let nonce = data_key.boot_nonce(&stick.stick_id, secret_id, boot);
+                let key = ck_crypto::boot_key(&secret, &nonce, &stick.stick_id, boot)
+                    .ok_or(Rejection::Unavailable)?;
+                if verifies(&key) {
+                    check_contest(stick.credential_scope.as_ref(), message.body)?;
+                    return Ok(key);
+                }
             }
-            check_contest(stick.credential_scope.as_ref(), message.body)?;
-            return Ok(key);
+            return Err(Rejection::Unauthorized);
         }
         if mode != KEY_OFFLINE {
             return Err(Rejection::Unauthorized);
@@ -666,5 +694,182 @@ pub(crate) fn chain_integrity(integrity: Option<&str>) -> Option<&str> {
         integrity.and_then(|value| value.split_once(';').map(|(_, chain)| chain))
     } else {
         integrity
+    }
+}
+
+#[cfg(all(test, feature = "cosmos-emulator"))]
+mod tests {
+    use ck_protocol::{
+        EVENT_SIGNATURE_DOMAIN, Event, EventKind, FIRST_PREV_HASH, HEARTBEAT_SIGNATURE_DOMAIN,
+        Protection, UPLOAD_START_SIGNATURE_DOMAIN,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::cosmos_fixture::TestCosmos;
+    use crate::source::Source;
+    use crate::{Registry, Store};
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shares a rotation across live, queued and upload checks"
+    )]
+    fn issued_online_keys_work_after_recovery_without_using_offline_only_keys() {
+        let Some(store) = TestCosmos::new() else {
+            return;
+        };
+        let store = Arc::new(store);
+        let org = store
+            .ensure_organization("default", "Default")
+            .expect("org")
+            .id;
+        let stick_id = StickId::parse("test-stick").expect("stick ID");
+        let initial = ck_crypto::generate_stick_token();
+        let stick: Stick = serde_json::from_value(json!({
+            "stick_id": stick_id, "token": initial,
+        }))
+        .expect("stick");
+        assert!(store.add_stick(&org, stick).expect("register"));
+
+        let now = time::macros::datetime!(2026-12-09 12:00 UTC);
+        let mut wrapping = [0; 32];
+        getrandom::fill(&mut wrapping).expect("generate wrapping key");
+        let hub = Hub::new(Registry::empty(), store, None, Box::new(move || now))
+            .with_emulator_session_key(
+                SecretBox::from_base64(&STANDARD.encode(wrapping)).expect("wrapping key"),
+            );
+        let header = Some(stick_id.as_str());
+        let session = SessionHeaders {
+            secret: Some(ENROL_SECRET_ID.into()),
+            key: Some(KEY_ONLINE.into()),
+            version: Some(SIGNATURE_VERSION_TAGGED.into()),
+        };
+        let rotate = |boot: &str, offline_boots: Vec<String>| {
+            let request = SessionRequest {
+                stick_id: stick_id.clone(),
+                boot_id: boot.into(),
+                secret_id: ENROL_SECRET_ID.into(),
+                fingerprint_sha256: "ab".repeat(32),
+                protection: Protection::default(),
+                sent_at: now.into(),
+                offline_boots,
+            };
+            let body = serde_json::to_vec(&request).expect("session request");
+            let signature = ck_crypto::sign_tagged(
+                SESSION_SIGNATURE_DOMAIN,
+                initial.expose().as_bytes(),
+                &body,
+            );
+            let reply = hub
+                .rotate_session(header, Some(&signature), &body, &Source("test".into()))
+                .expect("session reply");
+            ck_crypto::boot_key(&initial, &reply.boot_nonce, &stick_id, boot).expect("online key")
+        };
+        let original_key = rotate("first", vec!["offline".into()]);
+        let previous_key = rotate("recovered-a", Vec::new());
+        let current_key = rotate("recovered-b", Vec::new());
+        let heartbeat = |boot: &str,
+                         seq,
+                         key: &BootKey,
+                         session: &SessionHeaders,
+                         domain: &[u8]| {
+            let body = serde_json::to_vec(&json!({
+                "stick_id": stick_id, "boot_id": boot, "seq": seq, "sent_at": ck_protocol::Timestamp::from(now),
+                "uptime_s": 45, "hostname": "test", "image_version": "test",
+                "config_sha256": "0".repeat(64), "team": "Test", "site": "Lab",
+                "recording": {"mode": "low", "state": "recording"}, "screen_unlock": false,
+                "capabilities": [ck_protocol::capability::SESSION],
+            }))
+            .expect("heartbeat");
+            let signature = ck_crypto::sign_tagged(domain, key.expose(), &body);
+            hub.accept_heartbeat_with(header, Some(&signature), &body, session, None, |_| {})
+                .map(|(seq, _)| seq)
+        };
+        let v1 = SessionHeaders {
+            version: None,
+            ..session.clone()
+        };
+        assert_eq!(heartbeat("recovered-b", 1, &current_key, &v1, b""), Ok(1));
+        assert_eq!(
+            heartbeat(
+                "recovered-b",
+                2,
+                &current_key,
+                &session,
+                HEARTBEAT_SIGNATURE_DOMAIN
+            ),
+            Ok(2),
+        );
+
+        for (boot, key) in [("first", &original_key), ("recovered-a", &previous_key)] {
+            let body = serde_json::to_vec(&Event {
+                stick_id: stick_id.clone(),
+                boot_id: boot.into(),
+                seq: 1,
+                prev_hash: FIRST_PREV_HASH.into(),
+                sent_at: now.into(),
+                kind: EventKind::Login,
+                payload: json!({"platform": "codeforces", "username": "ana"}),
+            })
+            .expect("queued event");
+            let signature = ck_crypto::sign_tagged(EVENT_SIGNATURE_DOMAIN, key.expose(), &body);
+            assert_eq!(
+                hub.replay_event_with(header, Some(&signature), &body, now, &session),
+                Ok(1)
+            );
+        }
+
+        let (_, saved) = hub
+            .store
+            .stick(&stick_id)
+            .expect("read stick")
+            .expect("stick");
+        assert_eq!(
+            saved.sessions.boots.get("offline").map(String::as_str),
+            Some(ENROL_SECRET_ID)
+        );
+        let rotation = saved.sessions.secrets[ENROL_SECRET_ID]
+            .rotation
+            .as_ref()
+            .expect("rotation");
+        assert!(!rotation.issued_online_nonce("offline"));
+        let offline_key = ck_crypto::offline_boot_key(&initial, &stick_id, "offline");
+        assert_eq!(
+            heartbeat(
+                "offline",
+                1,
+                &offline_key,
+                &session,
+                HEARTBEAT_SIGNATURE_DOMAIN
+            ),
+            Err(Rejection::Unauthorized)
+        );
+
+        // Upload requests do not identify their boot. Keep both the original and the current boot
+        // working, including resuming an upload through the current key.
+        let body = b"{}";
+        for (key, accepted) in [
+            (&original_key, true),
+            (&previous_key, false),
+            (&current_key, true),
+        ] {
+            let signature =
+                ck_crypto::sign_tagged(UPLOAD_START_SIGNATURE_DOMAIN, key.expose(), body);
+            let result = hub.authenticate_message(
+                SignedMessage {
+                    stick: header,
+                    signature: Some(&signature),
+                    body,
+                    session: &session,
+                    domain: UPLOAD_START_SIGNATURE_DOMAIN,
+                    boot: None,
+                    announces_session: false,
+                },
+                now,
+                Duration::ZERO,
+            );
+            assert_eq!(result.is_ok(), accepted);
+        }
     }
 }
