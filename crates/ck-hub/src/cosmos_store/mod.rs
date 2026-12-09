@@ -645,13 +645,13 @@ impl Store for CosmosStore {
         ))
     }
 
-    fn heartbeat_network_changed(
+    fn heartbeat_networks(
         &self,
         organization: &str,
         stick: &StickId,
         start: OffsetDateTime,
         end: OffsetDateTime,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Vec<IpAddr>, StoreError> {
         let receipts = self.query_docs::<serde_json::Value>(
             organization,
             "SELECT TOP 5000 c.network, c.received_us FROM c WHERE c.pk = @pk AND c.stick = @stick \
@@ -664,11 +664,10 @@ impl Store for CosmosStore {
                 ("@end", micros(end).into()),
             ],
         )?;
-        let networks: Vec<IpAddr> = receipts
+        Ok(receipts
             .iter()
             .filter_map(|receipt| receipt["network"].as_str()?.parse().ok())
-            .collect();
-        Ok(crate::flags::network_moved(&networks))
+            .collect())
     }
 
     fn last_heartbeat(
