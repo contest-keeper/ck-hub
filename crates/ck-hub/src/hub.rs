@@ -710,6 +710,14 @@ impl Hub {
         };
         // Do not repeatedly send a judge window outside the protocol's limits.
         if command.check(id, now.into()).is_err() {
+            // Organizers see this window listed as valid, so say once an hour why no countdown goes out.
+            if self
+                .rate_limiter("contest-window-refused", 1, 3600)
+                .check(id.as_str(), now, ())
+                .is_ok()
+            {
+                tracing::warn!(stick = %id, "the contest window is outside the protocol limits, so no countdown is sent");
+            }
             return Ok(None);
         }
         // Sending is atomic per stick even when live heartbeats overlap.
@@ -1907,10 +1915,16 @@ impl Hub {
         {
             return *round;
         }
-        let round = judge.round_of(contest_id).ok().flatten();
-        if let Ok(mut cache) = self.rounds.lock() {
-            cache.insert(key, (now, round));
-        }
+        let asked = judge.round_of(contest_id);
+        let Ok(mut cache) = self.rounds.lock() else {
+            return asked.ok().flatten();
+        };
+        // One failed read must not hide a window the judge already gave: keep it and ask again later.
+        let round = match asked {
+            Ok(round) => round,
+            Err(_) => cache.get(&key).and_then(|(_, round)| *round),
+        };
+        cache.insert(key, (now, round));
         round
     }
 
@@ -2973,6 +2987,42 @@ mod tests {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(Vec::new())
         }
+    }
+
+    struct FlakyRounds(std::sync::atomic::AtomicBool);
+
+    impl Judge for FlakyRounds {
+        fn submissions_of(
+            &self,
+            _contest_id: u64,
+            _handle: &str,
+        ) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+            Ok(Vec::new())
+        }
+
+        fn round_of(&self, _contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+            if self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(CodeforcesError::Request("down".to_owned()));
+            }
+            Ok(RoundWindow::from_seconds(1_800_000_000, 3600))
+        }
+    }
+
+    #[test]
+    fn a_failed_judge_read_keeps_the_window_the_judge_already_gave() {
+        use std::sync::atomic::Ordering;
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, _store, now, _org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let flaky = Arc::new(FlakyRounds(std::sync::atomic::AtomicBool::new(false)));
+        let hub = hub.with_judge(flaky.clone());
+        let known = hub.round_of(JudgeKind::Codeforces, 7);
+        assert!(known.is_some());
+        flaky.0.store(true, Ordering::Relaxed);
+        *now.locked() = t0 + Duration::minutes(11);
+        assert_eq!(hub.round_of(JudgeKind::Codeforces, 7), known);
+        assert_eq!(hub.known_round_of(JudgeKind::Codeforces, 7), known);
     }
 
     fn append_test_event(
