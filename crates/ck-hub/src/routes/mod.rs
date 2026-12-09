@@ -133,7 +133,7 @@ pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// Fits 128 devices with three 80-character UTF-8 fields each, leaving 96 KiB of the
 /// Basic-tier Service Bus message quota for broker and request properties.
-pub(crate) const MAX_EVENT_BYTES: usize = 160 * 1024;
+pub(crate) const MAX_EVENT_BYTES: usize = ck_protocol::MAX_DEVICES_EVENT_BYTES;
 
 /// Reserve the larger envelope for device inventories. Every body still needs its signature.
 pub(crate) fn event_body_fits(body: &[u8]) -> bool {
