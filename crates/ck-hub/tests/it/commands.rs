@@ -2201,6 +2201,12 @@ async fn organizer_notes_are_kept_for_admins_and_bad_text_is_refused() {
             note("bell\u{7}", false),
             StatusCode::BAD_REQUEST,
         ),
+        (
+            &admin,
+            "stick-a",
+            note("   ", false),
+            StatusCode::BAD_REQUEST,
+        ),
         (&admin, "stick-zz", note("x", false), StatusCode::NOT_FOUND),
     ] {
         assert_eq!(
