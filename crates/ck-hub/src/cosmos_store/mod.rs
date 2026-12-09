@@ -273,7 +273,7 @@ impl CosmosStore {
                     .headers()
                     .etag()
                     .cloned()
-                    .ok_or_else(|| failed("Cosmos DB sent no ETag"))?;
+                    .ok_or_else(|| self.failed_operation("Cosmos DB sent no ETag"))?;
                 Ok(Some((
                     response
                         .into_model()
@@ -768,7 +768,7 @@ impl Store for CosmosStore {
             Ok(_) => Ok(true),
             // The same stick, boot and sequence is kept once; the first copy stays.
             Err(error) if error.status().is_conflict() => Ok(false),
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(self.failed_operation(error)),
         }
     }
 

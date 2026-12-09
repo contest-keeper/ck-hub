@@ -7,6 +7,7 @@
 
 use crate::lock::Locked;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -302,6 +303,8 @@ pub(crate) struct QueueProbe {
     inbox: Arc<Inbox>,
     url: Option<String>,
     checked: Mutex<Option<(Instant, Option<QueueCounts>)>>,
+    /// Set while one viewer asks Azure, so the others read the last value instead of waiting.
+    checking: AtomicBool,
 }
 
 impl QueueProbe {
@@ -310,20 +313,27 @@ impl QueueProbe {
             inbox,
             url: resource_id.and_then(queue_management_url),
             checked: Mutex::default(),
+            checking: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn counts(&self) -> Option<QueueCounts> {
         let url = self.url.as_deref()?;
         // Share one successful or failed check across health viewers.
-        let mut checked = self.checked.locked();
-        if let Some((at, counts)) = *checked
+        let last = *self.checked.locked();
+        if let Some((at, counts)) = last
             && at.elapsed() < QUEUE_CHECK_EVERY
         {
             return counts;
         }
+        // The Azure calls take seconds when Azure is slow: only one viewer makes them, and the lock
+        // is not held meanwhile.
+        if self.checking.swap(true, Ordering::AcqRel) {
+            return last.and_then(|(_, counts)| counts);
+        }
         let counts = self.read_counts(url);
-        *checked = Some((Instant::now(), counts));
+        *self.checked.locked() = Some((Instant::now(), counts));
+        self.checking.store(false, Ordering::Release);
         counts
     }
 
