@@ -1207,6 +1207,13 @@ function recordingPanel(stick) {
   return box;
 }
 
+// The stick's own word about its protection; a changed system could say anything, so it is never shown as proof.
+function protectionText(p) {
+  if (!p) return "Not reported for this start-up";
+  const yes = (on) => (on ? "yes" : "no");
+  return { full: "Full", partial: "Partial", none: "None" }[p.level] + " (secure boot " + yes(p.secure_boot) + ", verified system " + yes(p.verity) + ", signed image " + yes(p.signed_uki) + ", " + p.boot_mode + "), fingerprint " + p.fingerprint_sha256.slice(0, 12);
+}
+
 function facts(stick) {
   const last = stick.last;
   const list = el("dl", "facts");
@@ -3111,6 +3118,7 @@ function drawSticks() {
     // The whole row opens the details; the button stays for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     name.appendChild(pick);
+    if (stick.protection) name.appendChild(el("span", "ck-muted", " " + { full: "protected", partial: "partly protected", none: "unprotected" }[stick.protection.level]));
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");

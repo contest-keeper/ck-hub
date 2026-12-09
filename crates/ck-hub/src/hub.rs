@@ -18,6 +18,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::account_watch;
 use crate::accounts::{Accounts, PasswordCost};
+use crate::boot_report;
 use crate::codeforces::{CodeforcesError, Judge};
 use crate::commands::{Features, HISTORY_DAYS};
 use crate::contest::{self, ContestView};
@@ -162,6 +163,9 @@ pub struct StickView {
     pub submission_problems: usize,
     /// The judge accounts used on this stick, per judge, oldest first.
     pub accounts: Vec<account_watch::AccountView>,
+    /// What the stick reported about its protection when this boot began; absent when the Hub has no
+    /// `Boot` event of this boot. The stick's own word, which a changed OS can fake.
+    pub protection: Option<boot_report::BootProtection>,
     /// What the firewall flagged, newest first, with the picture taken then.
     pub network_alerts: Vec<account_watch::AlertView>,
     /// What the stick saw on its Bluetooth radio, newest first; never counted as a refused site.
@@ -275,6 +279,7 @@ struct StickEventSummary {
     last_submission: Option<SubmissionView>,
     submission_problems: usize,
     alert_events: Vec<StoredEvent>,
+    protection: Option<boot_report::BootProtection>,
     accounts: Vec<account_watch::AccountView>,
     account_switched: bool,
     network_flag: Option<String>,
@@ -1588,6 +1593,7 @@ impl Hub {
                 submission_problems: summary.submission_problems,
                 network_alerts,
                 bluetooth_alerts,
+                protection: summary.protection,
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
@@ -1665,6 +1671,7 @@ impl Hub {
                 .filter(|s| s.event.kind == EventKind::NetworkAlert)
                 .cloned()
                 .collect(),
+            protection: boot_report::of_boot(&stored, boot),
             accounts: review.accounts,
             account_switched: review.switched,
             network_flag: review.network_flag,
