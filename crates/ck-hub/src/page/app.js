@@ -3120,7 +3120,7 @@ function drawSticks() {
     row.addEventListener("click", () => selectStick(stick.stick_id));
     name.appendChild(pick);
     if (stick.protection) {
-      const note = el("span", "ck-muted", " reports " + { full: "full", partial: "partial", none: "no" }[stick.protection.level] + " protection");
+      const note = el("span", "ck-muted", " reports " + { full: "full", partial: "partial", none: "no" }[stick.protection.level] + " protection, fingerprint " + stick.protection.fingerprint_sha256.slice(0, 8));
       note.title = "The stick's own word; a changed system could say anything.";
       name.appendChild(note);
     }
