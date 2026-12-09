@@ -41,6 +41,7 @@ mod downloads;
 mod enrolment;
 mod notes;
 mod organizations;
+mod privacy;
 mod profiles;
 mod recordings;
 mod reports;
@@ -71,6 +72,7 @@ use organizations::{
     revoke_invitation, set_member_role, staff_approve_account, staff_create_organization,
     staff_organizations, staff_pending_accounts,
 };
+use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
     remove_profile, save_profile,
@@ -265,6 +267,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(retention_of)
                 .put(save_retention)
                 .layer(DefaultBodyLimit::max(MAX_RETENTION_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/privacy-notice",
+            get(privacy_notice_of)
+                .put(save_privacy_notice)
+                .layer(DefaultBodyLimit::max(MAX_PRIVACY_BODY_BYTES)),
         )
         .route("/api/v1/orgs/{slug}/sticks/{id}/network", get(network_of))
         .route("/api/v1/orgs/{slug}/members", get(members_of))

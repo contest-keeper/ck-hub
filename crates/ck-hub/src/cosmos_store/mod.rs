@@ -13,6 +13,7 @@ mod notes;
 mod offline;
 mod org_data;
 mod participants;
+mod privacy;
 mod recordings;
 mod refusals;
 mod retention;
@@ -1390,6 +1391,14 @@ impl Store for CosmosStore {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError> {
         self.x_delete_recording(organization, id)
+    }
+
+    fn privacy_notice(&self, organization: &str) -> Result<Option<String>, StoreError> {
+        self.x_privacy_notice(organization)
+    }
+
+    fn put_privacy_notice(&self, organization: &str, text: Option<&str>) -> Result<(), StoreError> {
+        self.x_put_privacy_notice(organization, text)
     }
 
     fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError> {
