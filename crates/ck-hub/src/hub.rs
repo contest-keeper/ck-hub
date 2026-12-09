@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ck_protocol::Firewall;
@@ -548,7 +549,13 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
     ) -> Result<(u64, Vec<SignedCommand>), Rejection> {
-        self.accept_heartbeat_with(stick_header, signature, body, &SessionHeaders::default())
+        self.accept_heartbeat_with(
+            stick_header,
+            signature,
+            body,
+            &SessionHeaders::default(),
+            None,
+        )
     }
 
     pub(crate) fn accept_heartbeat_with(
@@ -557,8 +564,9 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
         session: &SessionHeaders,
+        network: Option<IpAddr>,
     ) -> Result<(u64, Vec<SignedCommand>), Rejection> {
-        let result = self.check(stick_header, signature, body, None, session);
+        let result = self.check(stick_header, signature, body, None, session, network);
         let logged = result
             .as_ref()
             .map(|checked| checked.seq)
@@ -622,6 +630,7 @@ impl Hub {
             body,
             received_at,
             &SessionHeaders::default(),
+            None,
         )
     }
 
@@ -632,10 +641,18 @@ impl Hub {
         body: &[u8],
         received_at: OffsetDateTime,
         session: &SessionHeaders,
+        network: Option<IpAddr>,
     ) -> Result<u64, Rejection> {
         self.saw_queued(received_at);
         let result = self
-            .check(stick_header, signature, body, Some(received_at), session)
+            .check(
+                stick_header,
+                signature,
+                body,
+                Some(received_at),
+                session,
+                network,
+            )
             .map(|checked| checked.seq);
         self.record(&result, "accepted", "sequence not newer", stick_header);
         self.count_refusal(stick_header, signature, body, &result, true);
@@ -650,6 +667,7 @@ impl Hub {
         body: &[u8],
         queued_at: Option<OffsetDateTime>,
         session: &SessionHeaders,
+        network: Option<IpAddr>,
     ) -> Result<Checked, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let heartbeat = serde_json::from_slice::<Heartbeat>(body);
@@ -716,10 +734,13 @@ impl Hub {
         let head = heartbeat.event_head.as_ref().map(|head| head.seq);
         // Events still waiting on the stick are on their way, not missing.
         let all_sent = heartbeat.queue.as_ref().is_none_or(|q| q.pending == 0);
-        if let Some(top) = self
-            .store
-            .record_heartbeat(&organization, heartbeat, received_at)?
-        {
+        if let Some(top) = self.store.record_heartbeat_from(
+            &organization,
+            heartbeat,
+            received_at,
+            network,
+            queued_at.is_some(),
+        )? {
             // Not newer, but from the queue it still says the boot was alive then, which is what
             // shows one stick running in two places.
             if queued_at.is_some() {
@@ -1789,8 +1810,17 @@ impl Hub {
                 tracing::warn!("the holes of a stick could not be read: {error}");
                 Vec::new()
             });
+        let network_changed = window.is_some_and(|(start, end)| {
+            self.store
+                .heartbeat_network_changed(organization, &stick.stick_id, start, end)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "the heartbeat network history could not be read");
+                    false
+                })
+        });
         flags::window_flags(&flags::Input {
             window,
+            network_changed,
             boots: &summary.boots,
             holes: &holes,
             queue_full_since,

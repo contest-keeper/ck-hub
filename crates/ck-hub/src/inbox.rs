@@ -2,10 +2,11 @@
 //! proxy in front of the Hub puts them there; the Hub takes them out here, over the queue's REST
 //! interface, signed in with its managed identity.
 //!
-//! The queue is trusted for one thing only: when a message arrived. Only the proxy's identity may
+//! The queue is trusted for when and where a message arrived. Only the proxy's identity may
 //! send to it, and every message still needs the stick's signature.
 
 use crate::lock::Locked;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES};
 /// The properties the proxy adds to a message, next to the stick's own two headers.
 const PATH_PROPERTY: &str = "ck-path";
 const TIME_PROPERTY: &str = "ck-received-at";
+const NETWORK_PROPERTY: &str = "ck-source-network";
 
 /// How long one request for a message waits for one to arrive.
 const WAIT_SECONDS: u64 = 30;
@@ -84,6 +86,7 @@ impl Inbox {
         signature: &str,
         session: &SessionHeaders,
         received_at: OffsetDateTime,
+        network: Option<IpAddr>,
         body: &[u8],
         wait: Duration,
     ) -> Result<(), String> {
@@ -101,6 +104,9 @@ impl Inbox {
             .header(TIME_PROPERTY, &format!("\"{received_at}\""))
             .header(STICK_HEADER, &format!("\"{stick}\""))
             .header(SIGNATURE_HEADER, &format!("\"{signature}\""));
+        if let Some(network) = network {
+            request = request.header(NETWORK_PROPERTY, &format!("\"{network}\""));
+        }
         for (name, value) in [
             (SECRET_ID_HEADER, &session.secret),
             (KEY_HEADER, &session.key),
@@ -289,7 +295,12 @@ fn deliver(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<(), String> {
     let (stick, signature) = (stick.as_deref(), signature.as_deref());
     let session = SessionHeaders::read(|name| property(headers, name));
     let result = match path.as_str() {
-        HEARTBEAT_PATH => hub.replay_heartbeat_with(stick, signature, body, received_at, &session),
+        HEARTBEAT_PATH => {
+            let network = property(headers, NETWORK_PROPERTY)
+                .and_then(|value| value.parse().ok())
+                .map(crate::source::heartbeat_network);
+            hub.replay_heartbeat_with(stick, signature, body, received_at, &session, network)
+        }
         EVENTS_PATH => hub.replay_event_with(stick, signature, body, received_at, &session),
         _ => {
             tracing::warn!(

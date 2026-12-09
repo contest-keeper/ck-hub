@@ -472,7 +472,29 @@ pub trait Store: Send + Sync {
         organization: &str,
         heartbeat: Heartbeat,
         received_at: OffsetDateTime,
+    ) -> Result<Option<u64>, StoreError> {
+        self.record_heartbeat_from(organization, heartbeat, received_at, None, false)
+    }
+
+    /// Records a heartbeat and its trusted, masked network. The queue also preserves the
+    /// first receipt of a sequence that arrived before the current heartbeat.
+    fn record_heartbeat_from(
+        &self,
+        organization: &str,
+        heartbeat: Heartbeat,
+        received_at: OffsetDateTime,
+        network: Option<std::net::IpAddr>,
+        queued: bool,
     ) -> Result<Option<u64>, StoreError>;
+
+    /// Whether a known network in the half-open window differs from the first known one.
+    fn heartbeat_network_changed(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
 
     fn last_heartbeat(
         &self,

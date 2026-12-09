@@ -21,6 +21,7 @@ mod sites;
 mod sticks;
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use azure_data_cosmos::clients::ContainerClient;
@@ -300,6 +301,16 @@ struct LatestDoc {
     heartbeat: serde_json::Value,
 }
 
+/// Only the masked address is retained, independently of the latest heartbeat snapshot.
+#[derive(Serialize)]
+struct HeartbeatNetworkDoc<'a> {
+    id: String,
+    pk: &'a str,
+    stick: &'a StickId,
+    received_us: i64,
+    network: IpAddr,
+}
+
 /// One event. Id `ev:<stick>:<boot>:<seq as 20 digits>`, so a repeat is a 409. `ord` sorts the
 /// events of a stick the way the other stores do: by when they came, then by id.
 #[derive(Serialize, Deserialize)]
@@ -462,23 +473,37 @@ impl Store for CosmosStore {
         ))
     }
 
-    fn record_heartbeat(
+    fn record_heartbeat_from(
         &self,
         organization: &str,
         heartbeat: Heartbeat,
         received_at: OffsetDateTime,
+        network: Option<IpAddr>,
+        queued: bool,
     ) -> Result<Option<u64>, StoreError> {
         let stick = &heartbeat.stick_id;
         let boot_key = boot_id(stick, &heartbeat.boot_id);
         let latest_key = latest_id(stick);
         let at = micros(received_at);
         let json = serde_json::to_value(&heartbeat).map_err(failed)?;
+        let network = network.map(|network| HeartbeatNetworkDoc {
+            id: format!("hb-net:{stick}:{}:{}", heartbeat.boot_id, heartbeat.seq),
+            pk: organization,
+            stick,
+            received_us: at,
+            network,
+        });
         for _ in 0..ATTEMPTS {
             let boot = self.read::<BootDoc>(organization, &boot_key)?;
             let latest = self.read::<LatestDoc>(organization, &latest_key)?;
             if let Some((doc, _)) = &boot
                 && doc.seq >= heartbeat.seq
             {
+                // The queue can bring a different receipt late. A retry of the same sequence
+                // cannot create a second observation or overwrite the one the Hub already kept.
+                if queued && let Some(network) = &network {
+                    self.create_doc(organization, &network.id, network)?;
+                }
                 return Ok(Some(doc.seq));
             }
             // Queued heartbeats do not come in the order of their times.
@@ -539,6 +564,10 @@ impl Store for CosmosStore {
                 None => batch.create_item(&new_latest),
             }
             .map_err(failed)?;
+            if let Some(network) = &network {
+                // Retention can remove the boot counter before sweeping older network receipts.
+                batch = batch.upsert_item(network, None).map_err(failed)?;
+            }
             if self.commit(batch)? {
                 return Ok(None);
             }
@@ -546,6 +575,29 @@ impl Store for CosmosStore {
         Err(failed(
             "the heartbeat could not be recorded: too many writers at once",
         ))
+    }
+
+    fn heartbeat_network_changed(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        // A report differs from the first exactly when the window has two distinct networks.
+        let networks = self.query_docs::<serde_json::Value>(
+            organization,
+            "SELECT DISTINCT TOP 2 c.network FROM c WHERE c.pk = @pk AND c.stick = @stick \
+             AND STARTSWITH(c.id, 'hb-net:') AND c.received_us >= @start AND c.received_us < @end \
+             ORDER BY c.network",
+            &[
+                ("@pk", organization.into()),
+                ("@stick", stick.as_str().into()),
+                ("@start", micros(start).into()),
+                ("@end", micros(end).into()),
+            ],
+        )?;
+        Ok(networks.len() > 1)
     }
 
     fn last_heartbeat(
