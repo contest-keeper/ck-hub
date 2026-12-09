@@ -2124,7 +2124,7 @@ async fn a_fallback_window_is_a_warning_only_while_it_is_open() {
     assert_eq!(view["fallback"][0]["state"], "lost");
     assert!(!warned(&view), "{view}");
 
-    // A close from the later boot ends that window.
+    // A close from a later boot does not end a window it did not open.
     let closed = report("closed", "hub_back", "2026-11-12T10:30:00Z");
     let sent = stick_event_in(
         &s.app,
@@ -2137,7 +2137,6 @@ async fn a_fallback_window_is_a_warning_only_while_it_is_open() {
     .await;
     assert_eq!(sent, StatusCode::OK);
     let view = stick_view(&s.app, &viewer, "stick-a").await;
-    assert_eq!(view["fallback"][0]["state"], "closed");
-    assert_eq!(view["fallback"][0]["closed_reason"], "hub_back");
+    assert_eq!(view["fallback"][0]["state"], "lost");
     assert!(!warned(&view), "{view}");
 }

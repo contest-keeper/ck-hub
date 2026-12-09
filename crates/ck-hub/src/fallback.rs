@@ -1,5 +1,7 @@
 //! The windows in which a stick's network fallback was open, from the `Fallback` events the Hub kept.
 
+use std::collections::{HashMap, HashSet};
+
 use ck_protocol::{EventKind, FallbackReason, FallbackReport, FallbackState};
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -36,43 +38,34 @@ fn at(report: &FallbackReport) -> OffsetDateTime {
 /// then by seq, never by the stick's clock, which can restart at a reboot; so a resent event that
 /// arrives late still pairs, and a repeat of one is ignored. A close with no open before it is ignored.
 pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow> {
-    let mut reports: Vec<(&StoredEvent, FallbackReport)> = Vec::new();
-    for item in stored
+    // Boots in the order the Hub first heard of them (any event, so a late first report of an
+    // early boot still sorts early), computed once.
+    let mut first_heard: HashMap<&str, OffsetDateTime> = HashMap::new();
+    for item in stored {
+        let at = first_heard
+            .entry(item.event.boot_id.as_str())
+            .or_insert(item.received_at);
+        *at = (*at).min(item.received_at);
+    }
+    let mut seen = HashSet::new();
+    let mut keyed: Vec<_> = stored
         .iter()
         .filter(|s| s.event.kind == EventKind::Fallback)
-    {
-        let Ok(report) = serde_json::from_value(item.event.payload.clone()) else {
-            continue;
-        };
-        let repeat = reports.iter().any(|(seen, _)| {
-            (&seen.event.boot_id, seen.event.seq) == (&item.event.boot_id, item.event.seq)
-        });
-        if !repeat {
-            reports.push((item, report));
-        }
-    }
-    let first_seen = |boot: &str| {
-        reports
-            .iter()
-            .filter(|(s, _)| s.event.boot_id == boot)
-            .map(|(s, _)| s.received_at)
-            .min()
-    };
-    let mut order: Vec<_> = reports
-        .iter()
-        .map(|(s, _)| {
-            (
-                first_seen(&s.event.boot_id),
-                s.event.boot_id.clone(),
+        .filter(|s| seen.insert((s.event.boot_id.as_str(), s.event.seq)))
+        .filter_map(|s| {
+            let report: FallbackReport = serde_json::from_value(s.event.payload.clone()).ok()?;
+            let key = (
+                first_heard[s.event.boot_id.as_str()],
+                &s.event.boot_id,
                 s.event.seq,
-            )
+            );
+            Some((key, report, s.event.boot_id.as_str()))
         })
         .collect();
-    let mut keyed: Vec<_> = reports.into_iter().zip(order.drain(..)).collect();
-    keyed.sort_by(|(_, a), (_, b)| a.cmp(b));
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
     let reports = keyed
         .into_iter()
-        .map(|((s, report), _)| (report, s.event.boot_id.as_str()));
+        .map(|(_, report, boot_id)| (report, boot_id));
 
     let mut found: Vec<FallbackWindow> = Vec::new();
     for (report, boot_id) in reports {
@@ -92,7 +85,8 @@ pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow
                 });
             }
             FallbackState::Closed => {
-                if let Some(open) = last_open {
+                // Only the boot that opened it can close it: a close from another boot is an orphan.
+                if let Some(open) = last_open.filter(|w| w.boot_id == boot_id) {
                     open.state = "closed";
                     open.closed_at = Some(at(&report));
                     open.closed_reason = Some(match report.reason {
@@ -233,6 +227,15 @@ mod tests {
         assert_eq!(states("b2"), ["open", "closed", "lost"]);
         // The stick is on a later boot, so the last window cannot still be open.
         assert_eq!(states("b3"), ["lost", "closed", "lost"]);
+        // A close from another boot does not end it; unreadable payloads are skipped.
+        let mut junk = event("b2", 3, "closed", "hub_back", 40);
+        junk.event.payload = json!({ "state": 7 });
+        let cross = [
+            event("b1", 1, "opened", OPEN, 0),
+            event("b2", 1, "closed", "hub_back", 5),
+            junk,
+        ];
+        assert_eq!(windows(&cross, Some("b2"))[0].state, "lost");
         // An orphan close alone makes no window.
         assert_eq!(windows(&kept[3..4], Some("b2")), []);
     }
