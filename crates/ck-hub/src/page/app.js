@@ -110,9 +110,10 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null) {
     }
   };
   addRows(data.submissions.filter((s) => !only || s.suspect), key);
-  if (data.submissions_not_from_a_stick?.length) {
+  const unseen = (data.submissions_not_from_a_stick ?? []).filter((s) => !only || s.suspect);
+  if (unseen.length) {
     box.appendChild(el("h3", "", "Submissions not from a stick"));
-    addRows(data.submissions_not_from_a_stick, key + ":no-stick");
+    addRows(unseen, key + ":no-stick");
   }
   return box;
 }
