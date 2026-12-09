@@ -39,7 +39,7 @@ struct IdOnly {
 /// What a stick keeps that has a time of its own, as the name the deletion record counts it under
 /// and the test that finds it before `@before`. Device configuration (`hw`, `cfg`) is not here: it
 /// says what a stick should look like, is compared with later, and holds nothing about a person.
-const STICK_KINDS: [(&str, &str); 8] = [
+const STICK_KINDS: [(&str, &str); 9] = [
     (
         "events",
         "STARTSWITH(c.id, 'ev:') AND c.received_us < @before",
@@ -57,6 +57,10 @@ const STICK_KINDS: [(&str, &str); 8] = [
     ("offline", "c.kind = 'offline' AND c.to_us < @before"),
     ("refusals", "c.kind = 'refusals' AND c.hour_us < @before"),
     ("commands", "c.kind = 'command' AND c.created_us < @before"),
+    (
+        "roster_bindings",
+        "c.kind = 'roster_binding' AND c.seen_us < @before",
+    ),
 ];
 
 impl CosmosStore {

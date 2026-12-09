@@ -9,12 +9,12 @@ const ROW_STEP = 200;
 const contestRequests = new Map();
 
 // A contest of one organization: the maps above must not mix organizations.
-function contestKey(contest, kind = "codeforces") {
-  return org + ":" + kind + ":" + contest;
+function contestKey(contest, kind, organizerContest = null) {
+  return JSON.stringify([org, kind, contest, organizerContest]);
 }
 
-async function fetchContest(contest, kind = "codeforces") {
-  const key = contestKey(contest, kind);
+async function fetchContest(contest, kind = "codeforces", organizerContest = null) {
+  const key = contestKey(contest, kind, organizerContest);
   const token = (contestRequests.get(key) || 0) + 1;
   contestRequests.set(key, token);
   const before = contestViews.get(key);
@@ -22,7 +22,11 @@ async function fetchContest(contest, kind = "codeforces") {
   let data = before ? before.data : null;
   let failed = false;
   try {
-    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(contest) + "/submissions" + (kind === "vjudge" ? "?judge=vjudge" : ""), { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (kind === "vjudge") params.set("judge", kind);
+    if (organizerContest !== null) params.set("organizer_contest", organizerContest);
+    const query = params.toString();
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(contest) + "/submissions" + (query ? "?" + query : ""), { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP " + response.status);
     data = await response.json();
   } catch (error) {
@@ -34,9 +38,9 @@ async function fetchContest(contest, kind = "codeforces") {
   render();
 }
 
-function contestPanel(contest, kind = "codeforces") {
+function contestPanel(contest, kind = "codeforces", organizerContest = null) {
   const box = el("div", "net");
-  const key = contestKey(contest, kind);
+  const key = contestKey(contest, kind, organizerContest);
   const open = openContests.has(key);
   const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " submissions");
   toggle.type = "button";
@@ -48,13 +52,15 @@ function contestPanel(contest, kind = "codeforces") {
   box.appendChild(toggle);
   if (!open) return box;
   const cached = contestViews.get(key);
-  if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind);
+  if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind, organizerContest);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded. Please try again." : "Loading…"));
     return box;
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
+  if (data.participants_refusal) box.appendChild(el("p", "bad", "Participants unknown. The judge refused the read. " + data.participants_refusal));
+  if (data.roster_note) box.appendChild(el("p", "hint", data.roster_note));
   // Said before any list: a list from an unread judge must not look like "all clear".
   if (data.judge_stale) box.appendChild(el("p", "bad", "Judge not read" + (data.judge_read_at ? " since " + new Date(data.judge_read_at).toLocaleString() : " yet") + ". The list below may be missing submissions."));
   const only = data.suspect > 0 && !showEvery.has(key);
@@ -70,26 +76,42 @@ function contestPanel(contest, kind = "codeforces") {
   });
   label.prepend(check);
   box.appendChild(label);
-  const listed = data.submissions.filter((s) => !only || s.suspect);
-  const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
   const stickName = (id) => {
     const stick = sticks.find((s) => s.stick_id === id);
     return stick ? teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "") : id;
   };
-  box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
-    shown.map((s) => [[
-      new Date(s.submitted_at).toLocaleTimeString(),
-      handleLink(s.handles[0], kind, data.site),
-      s.problem,
-      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-      s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick" + (s.detail ? ". " + s.detail : ""),
-      s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
-    ], s.suspect ? "refused" : "ok"]), "contest:" + key));
-  if (listed.length > shown.length) {
-    box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
-      contestRows.set(key, shown.length + ROW_STEP);
-      render();
-    }));
+  if (data.roster_flags?.length) {
+    const list = el("ul", "warnlist");
+    for (const entry of data.roster_flags) {
+      for (const flag of entry.flags) list.appendChild(el("li", "bad", stickName(entry.stick_id) + " · " + flag.text));
+    }
+    box.appendChild(list);
+  }
+  const addRows = (listed, key) => {
+    const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
+    box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
+      shown.map((s) => [[
+        new Date(s.submitted_at).toLocaleTimeString(),
+        handleLink(s.handles[0], kind, data.site),
+        s.problem,
+        s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
+        s.stick_id ? stickName(s.stick_id)
+          : s.roster_flag ? "Handle never seen on a stick"
+          : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
+          : "No stick report",
+        s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
+      ], s.suspect ? "refused" : "ok"]), "contest:" + key));
+    if (listed.length > shown.length) {
+      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
+        contestRows.set(key, shown.length + ROW_STEP);
+        render();
+      }));
+    }
+  };
+  addRows(data.submissions.filter((s) => !only || s.suspect), key);
+  if (data.submissions_not_from_a_stick?.length) {
+    box.appendChild(el("h3", "", "Submissions not from a stick"));
+    addRows(data.submissions_not_from_a_stick, key + ":no-stick");
   }
   return box;
 }
@@ -2968,15 +2990,15 @@ function contestCard(contest) {
   if (several && isAdmin()) card.appendChild(el("p", "hint", "Choose the one round to keep."));
   let first = null;
   for (const round of contest.rounds) {
-    const key = contestKey(round.round_id, round.judge);
+    const key = contestKey(round.round_id, round.judge, contest.name);
     const cached = contestViews.get(key);
-    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge);
+    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge, contest.name);
     const data = cached && cached.data;
     first = first || data;
     const top = roundLine(round, data);
     if (isAdmin()) {
       top.appendChild(el("span", "grow"));
-      const id = key + ":" + contest.name;
+      const id = key;
       const asked = keepingRound === id;
       const drop = el("button", "btn sm" + (asked ? " danger" : ""), !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
       drop.type = "button";
@@ -3007,7 +3029,8 @@ function contestCard(contest) {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
   card.appendChild(contestSites(contest.name, members));
-  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
+  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge, contest.name));
+  if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
     const judge = el("select", "input");
@@ -3070,8 +3093,8 @@ function drawOverviewContests(live) {
   const rows = contests.map((contest) => {
     const members = live.filter((s) => s.contest === contest.name);
     const round = contest.rounds[0];
-    const cached = round && contestViews.get(contestKey(round.round_id, round.judge));
-    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge);
+    const cached = round && contestViews.get(contestKey(round.round_id, round.judge, contest.name));
+    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge, contest.name);
     const window = cached && cached.data && cached.data.round;
     const row = el("a", "card well row");
     row.href = "/contests";

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::bodies::{heartbeat_body, heartbeat_body_with};
 use crate::cosmos_fixture::TestCosmos;
-use ck_hub::{Hub, OfflineView, Registry, Store};
-use ck_protocol::Token;
+use ck_hub::{Contest, Hub, JudgeSubmission, OfflineView, Registry, Round, Store};
+use ck_protocol::{Event, EventKind, FIRST_PREV_HASH, StickId, Token};
 use tempfile::TempDir;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -327,7 +327,7 @@ impl ck_hub::Judge for RoundJudge {
         &self,
         _contest_id: u64,
         _handle: &str,
-    ) -> Result<Vec<ck_hub::JudgeSubmission>, ck_hub::CodeforcesError> {
+    ) -> Result<Vec<JudgeSubmission>, ck_hub::CodeforcesError> {
         Ok(Vec::new())
     }
 
@@ -388,4 +388,215 @@ fn the_contest_view_says_when_the_judge_was_not_read_for_five_minutes() {
     );
     let refused = view(&setup);
     assert!(refused.judge_stale && refused.judge_read_at.is_none());
+}
+
+#[test]
+fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
+    let Some(setup) = setup_at(at(START)) else {
+        return;
+    };
+    let judge = ck_hub::JudgeKind::Vjudge;
+    let round = Round { judge, round_id: 7 };
+    setup
+        .store
+        .put_contest(
+            &setup.org,
+            &Contest {
+                // The registry has an unrelated old label; its scope still picks this round.
+                name: "New contest name".to_owned(),
+                default_profile_id: None,
+                rounds: vec![round],
+            },
+        )
+        .expect("contest");
+    let now = setup.advance(Duration::minutes(1));
+    setup.beat(&setup.hub, 1);
+    let row = |id, handle: &str| JudgeSubmission {
+        submission_id: Some(id),
+        contest_id: 7,
+        handles: vec![handle.to_owned()],
+        problem_index: "A".to_owned(),
+        submitted_at: now,
+    };
+    setup
+        .store
+        .add_judge_submissions(
+            &setup.org,
+            judge.key(),
+            &[row(1, "phone"), row(2, "Decoy")],
+            now,
+        )
+        .expect("judge rows");
+    let view = || {
+        setup
+            .hub
+            .contest_submissions(&setup.org, judge, 7)
+            .expect("view")
+    };
+    let flags = |view: &ck_hub::ContestView| {
+        view.roster_flags
+            .iter()
+            .flat_map(|s| s.flags.iter())
+            .map(|f| f.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(flags(&view()), ["no_login"]);
+
+    let stick = StickId::parse("stick-a").expect("stick");
+    let login = |seq, seconds, handle| {
+        let when = at(START) + Duration::seconds(seconds);
+        assert!(
+            setup
+                .store
+                .append_event(
+                    &setup.org,
+                    Event {
+                        stick_id: stick.clone(),
+                        boot_id: "boot".to_owned(),
+                        seq,
+                        prev_hash: FIRST_PREV_HASH.to_owned(),
+                        sent_at: when.into(),
+                        kind: EventKind::Login,
+                        payload: serde_json::json!({"platform": "vjudge", "username": handle}),
+                    },
+                    now,
+                    None
+                )
+                .expect("event")
+        );
+    };
+    login(1, 20, "Decoy");
+    assert_eq!(flags(&view()), ["bound_handle_submits_elsewhere"]);
+    login(2, 30, "second");
+    // A buffered report can arrive with an earlier event time after the binding was kept.
+    login(3, 10, "earlier");
+    let view = view();
+    assert_eq!(
+        flags(&view),
+        ["second_handle", "bound_handle_submits_elsewhere"]
+    );
+    assert_eq!(view.submissions_not_from_a_stick.len(), 1);
+    assert_eq!(
+        view.submissions_not_from_a_stick[0].roster_flag,
+        Some("handle_not_on_any_stick")
+    );
+    let binding = setup
+        .store
+        .bound_handle(&setup.org, &stick, "New contest name", round, None)
+        .expect("read")
+        .expect("binding");
+    assert_eq!(binding.handle, "Decoy");
+    assert_eq!(binding.at, at(START) + Duration::seconds(20));
+    assert_eq!(binding.source, EventKind::Login);
+    assert!(
+        setup
+            .warnings(&setup.hub)
+            .iter()
+            .any(|text| text.contains("also used"))
+    );
+}
+
+#[test]
+fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
+    let now = at(START) + Duration::minutes(30);
+    let Some(setup) = setup_at(now) else {
+        return;
+    };
+    let judge = ck_hub::JudgeKind::Vjudge;
+    let round = Round { judge, round_id: 7 };
+    for (name, minutes) in [("Spring", 0), ("Autumn", 15)] {
+        let start = at(START) + Duration::minutes(minutes);
+        let window = ck_protocol::ContestWindow {
+            start: start.into(),
+            end: (start + Duration::hours(2)).into(),
+        };
+        setup
+            .store
+            .put_profile(
+                &setup.org,
+                ck_hub::NewProfile {
+                    id: name.to_owned(),
+                    name: name.to_owned(),
+                    wallpaper: None,
+                    settings: serde_json::json!({"contest_window": window}),
+                },
+                now,
+            )
+            .expect("profile");
+        setup
+            .store
+            .put_contest(
+                &setup.org,
+                &Contest {
+                    name: name.to_owned(),
+                    default_profile_id: Some(name.to_owned()),
+                    rounds: vec![round],
+                },
+            )
+            .expect("contest");
+    }
+    let stick = StickId::parse("stick-a").expect("stick");
+    setup
+        .store
+        .append_event(
+            &setup.org,
+            Event {
+                stick_id: stick,
+                boot_id: "boot".to_owned(),
+                seq: 1,
+                prev_hash: FIRST_PREV_HASH.to_owned(),
+                sent_at: now.into(),
+                kind: EventKind::Submission,
+                payload: serde_json::json!({
+                    "platform": "vjudge", "username": "spring", "contest_id": 7, "submission_id": 1,
+                    "problem": "A"
+                }),
+            },
+            now,
+            None,
+        )
+        .expect("submission");
+    setup
+        .store
+        .add_judge_submissions(
+            &setup.org,
+            judge.key(),
+            &[JudgeSubmission {
+                submission_id: Some(1),
+                contest_id: 7,
+                handles: vec!["spring".to_owned()],
+                problem_index: "A".to_owned(),
+                submitted_at: now,
+            }],
+            now,
+        )
+        .expect("judge row");
+
+    let spring = setup
+        .hub
+        .contest_submissions_for(&setup.org, judge, 7, Some("Spring"))
+        .expect("spring");
+    let autumn = setup
+        .hub
+        .contest_submissions_for(&setup.org, judge, 7, Some("Autumn"))
+        .expect("autumn");
+    assert_eq!(spring.round.expect("spring window").start, at(START));
+    assert_eq!(
+        autumn.round.expect("autumn window").start,
+        at(START) + Duration::minutes(15)
+    );
+    assert_eq!(spring.matched, 1);
+    assert_eq!(autumn.matched, 0);
+    assert_eq!(autumn.submissions_not_from_a_stick.len(), 1);
+    assert_eq!(autumn.submissions_not_from_a_stick[0].roster_flag, None);
+    assert_eq!(autumn.roster_flags, Vec::new());
+
+    let unqualified = setup
+        .hub
+        .contest_submissions(&setup.org, judge, 7)
+        .expect("legacy round");
+    assert_eq!(unqualified.matched, 1);
+    assert_eq!(unqualified.round, None);
+    assert_eq!(unqualified.roster_flags, Vec::new());
+    assert_eq!(unqualified.submissions_not_from_a_stick, Vec::new());
 }

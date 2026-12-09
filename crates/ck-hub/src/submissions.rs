@@ -16,7 +16,7 @@ use crate::judge::{
     EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event, without_ranking_repeats,
 };
 use crate::matcher::{Verdict, match_submissions};
-use crate::store::StoredEvent;
+use crate::store::{BoundHandle, Round, StoredEvent};
 
 /// How far apart the stick's report and the judge's clock may be for the same submit.
 pub(crate) const WINDOW: Duration = Duration::seconds(30);
@@ -219,6 +219,44 @@ pub(crate) fn happened_at(item: &StoredEvent) -> OffsetDateTime {
         .sent_at
         .as_offset_date_time()
         .clamp(item.received_at - MAX_LATE, item.received_at)
+}
+
+/// Accounts actually reported on this judge during this stick's assigned round.
+pub(crate) fn roster_sightings(
+    stored: &[StoredEvent],
+    round: Round,
+    (start, end): (OffsetDateTime, OffsetDateTime),
+) -> Vec<BoundHandle> {
+    let mut seen: Vec<_> = stored
+        .iter()
+        .filter_map(|item| {
+            let at = happened_at(item);
+            let event = &item.event;
+            let source = event.kind;
+            // Another judge or round's event cannot change this contest's roster.
+            if !(start..end).contains(&at)
+                || !matches!(source, EventKind::Login | EventKind::Submission)
+                || crate::stick_sessions::weak_event(item.integrity.as_deref())
+                || JudgeKind::of_payload(&event.payload) != Some(round.judge)
+                || contest_id(&event.payload).is_some_and(|id| id != round.round_id)
+            {
+                return None;
+            }
+            let handle = text(&event.payload, ["handle", "username"]).filter(|h| is_handle(h))?;
+            Some((
+                at,
+                item.received_at,
+                &event.boot_id,
+                event.seq,
+                handle,
+                source,
+            ))
+        })
+        .collect();
+    seen.sort_by(|a, b| (&a.0, &a.1, a.2, a.3).cmp(&(&b.0, &b.1, b.2, b.3)));
+    seen.into_iter()
+        .map(|(at, _, _, _, handle, source)| BoundHandle { handle, at, source })
+        .collect()
 }
 
 /// Who logged in on the stick, with when they first did, and the contests it was used in, the most
@@ -704,6 +742,46 @@ mod tests {
                    "problem": problem, "language": "91", "source_sha256": "abcdef0123456789abcdef",
                    "source_bytes": 120, "accepted": accepted}),
         )
+    }
+
+    #[test]
+    fn roster_sightings_start_with_the_first_in_window_report_for_this_round() {
+        let mut first = submit(2, 20, "A", true);
+        first.event.payload["username"] = json!("Decoy");
+        let later = stored(3, 25, EventKind::Login, json!({"username": "real"}));
+        let repeated = stored(4, 28, EventKind::Login, json!({"username": "DECOY"}));
+        let mut unrelated = submit(5, 12, "A", true);
+        unrelated.event.payload["contest_id"] = json!(777);
+        let wrong_judge = stored(
+            6,
+            14,
+            EventKind::Login,
+            json!({"platform": "vjudge", "username": "different"}),
+        );
+        let events = [
+            later,
+            first,
+            repeated,
+            login(0),
+            unrelated,
+            wrong_judge,
+            login(40),
+        ];
+        let round = Round {
+            judge: JudgeKind::Codeforces,
+            round_id: 2285,
+        };
+        let seen = roster_sightings(&events, round, (at(10), at(40)));
+        assert_eq!(
+            seen.iter()
+                .map(|s| (s.handle.as_str(), s.at, s.source))
+                .collect::<Vec<_>>(),
+            [
+                ("Decoy", at(20), EventKind::Submission),
+                ("real", at(25), EventKind::Login),
+                ("DECOY", at(28), EventKind::Login),
+            ],
+        );
     }
 
     fn judged(id: u64, problem: &str, seconds: i64) -> JudgeSubmission {

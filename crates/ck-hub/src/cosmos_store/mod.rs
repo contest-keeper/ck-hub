@@ -17,6 +17,7 @@ mod privacy;
 mod recordings;
 mod refusals;
 mod retention;
+mod roster;
 mod sites;
 mod sticks;
 
@@ -45,10 +46,10 @@ use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 use crate::store::{
-    BootSpan, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership, NewProfile,
-    NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts,
-    RefusalHour, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
-    StoredEvent, TokenPurpose, User, Wallpaper,
+    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership,
+    NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary,
+    RefusalCounts, RefusalHour, Removal, Role, RoleChange, Round, SeenHeartbeat, Stick,
+    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -784,6 +785,34 @@ impl Store for CosmosStore {
             })
             .transpose()?;
         Ok(EventCursor { len, last })
+    }
+
+    fn roster_events(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        self.events_of(
+            organization,
+            stick,
+            " AND c.event.kind IN ('login', 'submission')",
+            None,
+            false,
+        )?
+        .into_iter()
+        .map(stored_event)
+        .collect()
+    }
+
+    fn bound_handle(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        contest: &str,
+        round: Round,
+        first: Option<&BoundHandle>,
+    ) -> Result<Option<BoundHandle>, StoreError> {
+        self.x_bound_handle(organization, stick, contest, round, first)
     }
 
     fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError> {
