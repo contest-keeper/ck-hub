@@ -1233,7 +1233,7 @@ function fallbackText(w) {
   const at = (t) => new Date(t).toLocaleString();
   const where = w.ssid ? " on " + w.ssid : "";
   if (w.state === "open") return "open since " + at(w.opened_at) + where;
-  if (w.state === "closed") return at(w.opened_at) + " to " + at(w.closed_at) + where + " (" + (w.closed_reason === "contest_over" ? "contest over" : "the Hub was back") + ")";
+  if (w.state === "closed") return at(w.opened_at) + " to " + at(w.closed_at) + where + " (" + ({ contest_over: "contest over", hub_back: "the Hub was back" }[w.closed_reason] || "closed") + ")";
   return at(w.opened_at) + where + " (the end was not reported)";
 }
 

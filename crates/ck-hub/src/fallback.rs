@@ -23,8 +23,6 @@ pub struct FallbackWindow {
     )]
     pub closed_at: Option<OffsetDateTime>,
     pub ssid: Option<String>,
-    /// SHA-256 of the access point's address: tells access points apart without storing it.
-    pub bssid_sha256: Option<String>,
     pub closed_reason: Option<&'static str>,
     #[serde(skip)]
     boot_id: String,
@@ -34,18 +32,41 @@ fn at(report: &FallbackReport) -> OffsetDateTime {
     report.at.as_offset_date_time()
 }
 
-/// The windows, newest first. Reports are paired by the time the stick put in them, not by when
-/// they arrived: a resent event can arrive late. A close with no open before it is ignored.
+/// The windows, newest first. Reports are ordered by boot (the first one the Hub received of it) and
+/// then by seq, never by the stick's clock, which can restart at a reboot; so a resent event that
+/// arrives late still pairs, and a repeat of one is ignored. A close with no open before it is ignored.
 pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow> {
-    let mut reports: Vec<(FallbackReport, &str)> = stored
+    let mut reports: Vec<(&StoredEvent, FallbackReport)> = Vec::new();
+    for item in stored
         .iter()
         .filter(|s| s.event.kind == EventKind::Fallback)
-        .filter_map(|s| {
-            let report: FallbackReport = serde_json::from_value(s.event.payload.clone()).ok()?;
-            Some((report, s.event.boot_id.as_str()))
-        })
+    {
+        let Ok(report) = serde_json::from_value(item.event.payload.clone()) else {
+            continue;
+        };
+        let repeat = reports.iter().any(|(seen, _)| {
+            (&seen.event.boot_id, seen.event.seq) == (&item.event.boot_id, item.event.seq)
+        });
+        if !repeat {
+            reports.push((item, report));
+        }
+    }
+    let first_seen = |boot: &str| {
+        reports
+            .iter()
+            .filter(|(s, _)| s.event.boot_id == boot)
+            .map(|(s, _)| s.received_at)
+            .min()
+    };
+    let mut order: Vec<_> = reports
+        .iter()
+        .map(|(s, _)| (first_seen(&s.event.boot_id), s.event.seq))
         .collect();
-    reports.sort_by_key(|(report, _)| at(report));
+    let mut keyed: Vec<_> = reports.into_iter().zip(order.drain(..)).collect();
+    keyed.sort_by_key(|(_, key)| *key);
+    let reports = keyed
+        .into_iter()
+        .map(|((s, report), _)| (report, s.event.boot_id.as_str()));
 
     let mut found: Vec<FallbackWindow> = Vec::new();
     for (report, boot_id) in reports {
@@ -60,7 +81,6 @@ pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow
                     opened_at: at(&report),
                     closed_at: None,
                     ssid: report.ssid,
-                    bssid_sha256: report.bssid_sha256,
                     closed_reason: None,
                     boot_id: boot_id.to_owned(),
                 });
@@ -71,7 +91,8 @@ pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow
                     open.closed_at = Some(at(&report));
                     open.closed_reason = Some(match report.reason {
                         FallbackReason::ContestOver => "contest_over",
-                        _ => "hub_back",
+                        FallbackReason::HubBack => "hub_back",
+                        _ => "other",
                     });
                 }
             }
@@ -93,8 +114,9 @@ pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow
 pub fn open_warning(windows: &[FallbackWindow]) -> Option<String> {
     let open = windows.first().filter(|w| w.state == "open")?;
     Some(format!(
-        "The network fallback is open since {}{}: the stick could not reach the Hub or the judges.",
-        open.opened_at.time(),
+        "The network fallback is open since {:02}:{:02} UTC{}: the stick could not reach the Hub or the judges.",
+        open.opened_at.hour(),
+        open.opened_at.minute(),
         open.ssid
             .as_deref()
             .map(|s| format!(" on {s}"))
@@ -134,6 +156,8 @@ mod tests {
         let kept = [
             event("b1", 2, "closed", "hub_back", 10),
             event("b1", 1, "opened", OPEN, 0),
+            // A repeat of the open must not turn the window into a lost one.
+            event("b1", 1, "opened", OPEN, 0),
         ];
         let shown = windows(&kept, Some("b1"));
         assert_eq!(shown.len(), 1);
@@ -144,8 +168,23 @@ mod tests {
         assert_eq!(open_warning(&shown), None);
 
         let open = windows(&kept[1..], Some("b1"));
+        assert_eq!(open.len(), 1);
         assert_eq!(open[0].state, "open");
         assert!(open_warning(&open).expect("warning").contains("on Lab"));
+    }
+
+    #[test]
+    fn a_clock_that_restarts_at_a_reboot_does_not_reorder_the_boots() {
+        // The second boot opens at an earlier stick time than the first (no clock yet): still newer.
+        let mut later = event("b2", 1, "opened", OPEN, -50);
+        later.received_at += time::Duration::hours(1);
+        let kept = [event("b1", 1, "opened", OPEN, 0), later];
+        let shown = windows(&kept, Some("b2"));
+        assert_eq!(
+            shown.iter().map(|w| w.state).collect::<Vec<_>>(),
+            ["open", "lost"]
+        );
+        assert!(open_warning(&shown).is_some());
     }
 
     #[test]
