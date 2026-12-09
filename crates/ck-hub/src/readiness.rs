@@ -95,6 +95,9 @@ impl Readiness {
             ),
             None => result.issue(Status::Warning, "Protection not reported for this boot"),
         }
+        for flag in &stick.device_status.flags {
+            result.issue(Status::Warning, &flag.text);
+        }
         let offset = stick.last.as_ref().and_then(|last| last.clock_offset_ms);
         if offset.is_none() {
             result.issue(Status::Warning, "Clock offset not reported");

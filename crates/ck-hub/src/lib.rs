@@ -22,6 +22,7 @@ mod cosmos_store;
 mod credentials;
 mod csrf;
 mod delegation;
+mod device_inventory;
 mod download;
 mod enrol;
 mod fallback;

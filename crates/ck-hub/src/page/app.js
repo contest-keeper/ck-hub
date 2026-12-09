@@ -1448,6 +1448,7 @@ detailDialog.addEventListener("close", () => {
   const draft = commandDrafts.get(selected);
   if (draft) draft.note = "";
   selected = null;
+  deviceDetailsCache = null;
   render();
 });
 document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
@@ -1460,10 +1461,98 @@ function selectStick(id) {
   if (!detailDialog.open) detailDialog.showModal();
 }
 
+let deviceDetailsCache = null;
+
+function deviceState(device) {
+  return (device.allowed ? "Allowed" : "Disallowed") + " · " + (device.blocked ? "Blocked" : "Unblocked");
+}
+
+function deviceName(device) {
+  return device.name || [device.bus, device.class].join(" · ");
+}
+
+function showDevices(stick, status, data) {
+  const box = el("div", "net stack");
+  const protection = { full: "Full", partial: "Partial", none: "Unprotected" }[stick.protection?.level ?? status.protection] || "Not reported";
+  box.appendChild(el("p", "", "Protection reported · " + protection));
+  const states = {
+    awaiting_heartbeat: "Waiting for a heartbeat from the stick.",
+    unavailable: "Device reporting is unavailable on this image.",
+    waiting: "Waiting for an inventory that matches the heartbeat.",
+    missing: "No inventory received for this boot.",
+    unconfirmed: "The current inventory could not be confirmed.",
+    current: "The latest heartbeat confirms this inventory.",
+    stale: "This inventory was confirmed by an earlier heartbeat. The stick has gone quiet.",
+  };
+  if (states[status.state]) box.appendChild(el("p", "muted", states[status.state]));
+  for (const flag of status.flags) box.appendChild(el("p", "bad", flag.text));
+
+  const triggers = { boot: "Boot", change: "Change", selftest: "Self-test" };
+  const last = data?.latest;
+  if (last) {
+    box.appendChild(el("p", "", "Hub received " + new Date(last.received_at).toLocaleString()
+      + " · " + triggers[last.trigger] + " · " + (last.policy_in_force ? "Controls in force" : "Controls reported unapplied")));
+    if (last.devices.length) {
+      box.appendChild(proofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+        last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
+          deviceState(d)], d.blocked === d.allowed ? "refused" : ""]), "devices-inventory"));
+    } else {
+      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
+    }
+  }
+
+  if (data?.history?.length) {
+    box.appendChild(el("h3", "", "Inventory history"));
+    const describe = (d) => deviceName(d) + " (" + deviceState(d) + ")";
+    box.appendChild(proofTable(["Hub receipt time", "Trigger", "Change", "Device"],
+      data.history.flatMap((entry) => entry.changes.map(({ before, after }) => [[
+        new Date(entry.received_at).toLocaleString(), triggers[entry.trigger],
+        before && after ? "Changed" : after ? "Added" : "Removed",
+        before && after ? describe(before) + " → " + describe(after) : describe(after || before),
+      ]])), "devices-history"));
+  }
+  if (last || data?.history?.length) {
+    box.appendChild(el("p", "muted", "The inventory shows devices visible to the booted OS. An unprotected image can omit or misreport devices. Passive hardware and disconnected equipment are outside the OS’s view."));
+  }
+  return box;
+}
+
+function devicesPanel(stick) {
+  const status = stick.device_status || { state: "awaiting_heartbeat", flags: [], reports: 0 };
+  const url = "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/devices";
+  const version = JSON.stringify([navGen, myEmail, url, stick.last?.boot_id, status.reports, status.latest_seq]);
+  const previous = deviceDetailsCache;
+  if (status.reports && (previous?.version !== version || (previous.failed && Date.now() >= previous.retry))) {
+    const request = { version, data: null, failed: false };
+    deviceDetailsCache = request;
+    const generation = navGen;
+    void fetch(url, { cache: "no-store" }).then((response) => {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    }).then((data) => {
+      if (deviceDetailsCache !== request || generation !== navGen) return;
+      request.data = data;
+      render();
+    }).catch(() => {
+      if (deviceDetailsCache !== request || generation !== navGen) return;
+      request.failed = true;
+      request.retry = Date.now() + REFRESH_MS;
+      render();
+    });
+  }
+  const cached = deviceDetailsCache?.version === version ? deviceDetailsCache : null;
+  const panel = showDevices(stick, status, cached?.data);
+  if (status.reports && !cached?.data) {
+    panel.appendChild(el("p", "muted", cached?.failed ? "The inventory could not be loaded. Retrying…" : "Loading inventory…"));
+  }
+  return panel;
+}
+
 const DETAIL_TABS = [
   ["overview", "Overview"],
   ["submissions", "Submissions"],
   ["network", "Network"],
+  ["devices", "Devices"],
   ["recordings", "Recordings"],
   ["commands", "Commands"],
   ["messages", "Messages"],
@@ -1522,6 +1611,8 @@ function detailPanel(stick) {
     panel.appendChild(bluetoothSection(stick));
     panel.appendChild(networkAlerts(stick));
     panel.appendChild(networkPanel(stick));
+  } else if (activeTab === "devices") {
+    panel = devicesPanel(stick);
   } else if (activeTab === "recordings") {
     panel = recordingPanel(stick);
   } else if (activeTab === "commands") {
@@ -3049,10 +3140,15 @@ function drawRoom() {
         el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
         el("span", "", "Self-test · " + selfTestText(stick.self_test)),
         el("span", "", alert ? "1 open alert" : "0 open alerts"));
+      const deviceFlags = stick.device_status?.flags;
+      if (deviceFlags?.length) {
+        tile.appendChild(el("span", "", plural(deviceFlags.length, "device flag", "device flags")));
+        tile.appendChild(el("span", "muted", deviceFlags[0].text));
+      }
       if (alert) {
         const what = alert.hub_outage ? "Hub outage" : "Stick offline during the contest";
         tile.appendChild(el("span", "muted", what + " · " + new Date(alert.from).toLocaleString()));
-      } else if (stick.warnings?.length) {
+      } else if (stick.warnings?.length && stick.warnings[0] !== deviceFlags?.[0]?.text) {
         tile.appendChild(el("span", "muted", stick.warnings[0]));
       }
       tiles.appendChild(tile);

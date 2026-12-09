@@ -249,3 +249,113 @@ fn room_groups_keep_problems_first_and_hide_healthy_and_archived_sticks() {
         ])
     );
 }
+
+#[test]
+fn the_devices_tab_shows_text_inventory_receipts_and_history() {
+    let script = format!(
+        r"
+        const text = n => (n.text ?? '') + (n.children || []).map(text).join('|');
+        const el = (tag, cls, t) => ({{ tag, text: t, children: [],
+          appendChild(c) {{ this.children.push(c); return c; }} }});
+        const proofTable = (head, rows) => el('table', '', head.join('|') + '|' + JSON.stringify(rows));
+        const active = {{}};
+        const evil = '<img src=x onerror=alert(1)>';
+        const device = {{ name: evil, bus: 'usb', class: 'hid', serial_sha256: 'a'.repeat(64), allowed: false, blocked: true }};
+        const data = {{ latest: {{ devices: [device], trigger: 'change', received_at: '2026-11-12T10:00:15Z',
+          policy_in_force: true }}, history: [{{ received_at: '2026-11-12T10:00:19Z', trigger: 'change',
+          changes: [{{ before: device, after: null }}] }}] }};
+        const status = {{ state: 'current', flags: [] }};
+        {}
+        {}
+        {}
+        console.log(JSON.stringify([
+          text(showDevices(active, status, data)), text(showDevices(active, {{ state: 'unavailable', flags: [] }}, null))
+        ]));
+        ",
+        function_source("deviceState"),
+        function_source("deviceName"),
+        function_source("showDevices")
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let shown: Vec<String> = serde_json::from_slice(&output.stdout).expect("text");
+    let hash = "a".repeat(64);
+    for expected in [
+        "<img src=x onerror=alert(1)>",
+        &hash,
+        "Removed",
+        "Blocked",
+        "received",
+        "Protection",
+    ] {
+        assert!(
+            shown[0].contains(expected),
+            "missing {expected} in {}",
+            shown[0]
+        );
+    }
+    assert!(shown[1].contains("unavailable"));
+}
+
+#[test]
+fn the_devices_tab_refreshes_on_a_new_sequence_and_ignores_a_stale_response() {
+    let script = format!(
+        r"
+        const org = 'org', myEmail = 'viewer@example.org', navGen = 1, REFRESH_MS = 5000;
+        let deviceDetailsCache = null;
+        const fetches = [];
+        const fetch = () => new Promise(resolve => fetches.push(resolve));
+        const el = (tag, cls, text) => ({{ text }});
+        const showDevices = (stick, status, data) => ({{ data, appendChild() {{}} }});
+        const render = () => {{}};
+        {}
+        const stick = (seq) => ({{ stick_id: 'a', last: {{ boot_id: 'boot' }},
+          device_status: {{ state: 'current', reports: 1, latest_seq: seq, flags: [] }} }});
+        const answer = (seq) => ({{ ok: true, json: async () => seq }});
+        (async () => {{
+          devicesPanel(stick(1));
+          devicesPanel(stick(1));
+          devicesPanel(stick(2));
+          fetches[1](answer(2));
+          await new Promise(setImmediate);
+          const fresh = devicesPanel(stick(2)).data;
+          fetches[0](answer(1));
+          await new Promise(setImmediate);
+          console.log(JSON.stringify([fetches.length, fresh, devicesPanel(stick(2)).data]));
+        }})();
+        ",
+        function_source("devicesPanel")
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Vec<i32>>(&output.stdout).expect("data"),
+        [2, 2, 2]
+    );
+}
+
+fn run_devices_script(script: &str) -> Option<std::process::Output> {
+    match Command::new("node").args(["-e", script]).output() {
+        Ok(output) => Some(output),
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            None
+        }
+    }
+}

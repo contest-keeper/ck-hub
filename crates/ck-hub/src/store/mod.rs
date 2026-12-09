@@ -215,6 +215,8 @@ pub struct Membership {
 #[derive(Debug, Clone)]
 pub struct SeenHeartbeat {
     pub heartbeat: Heartbeat,
+    /// First Hub receipt of this boot's current device digest claim, including an absent digest.
+    pub devices_since: Option<OffsetDateTime>,
     /// The masked client network observed by the Hub for this heartbeat, when known.
     pub network: Option<std::net::IpAddr>,
     pub received_at: OffsetDateTime,

@@ -318,8 +318,26 @@ struct LatestDoc {
     received_us: i64,
     count: u64,
     heartbeat: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    devices_since_us: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     network: Option<IpAddr>,
+}
+
+/// Keep the clock anchored across repeats so a missing event eventually becomes visible.
+fn device_claim_since(heartbeat: &Heartbeat, latest: Option<&LatestDoc>, at: i64) -> Option<i64> {
+    let capability = ck_protocol::capability::DEVICES;
+    if !heartbeat.capabilities.iter().any(|name| name == capability) {
+        return None;
+    }
+    let previous = latest.filter(|doc| {
+        doc.heartbeat["boot_id"].as_str() == Some(heartbeat.boot_id.as_str())
+            && doc.heartbeat["devices_sha256"].as_str() == heartbeat.devices_sha256.as_deref()
+            && doc.heartbeat["capabilities"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(capability)))
+    });
+    Some(previous.map_or(at, |doc| doc.devices_since_us.unwrap_or(doc.received_us)))
 }
 
 /// Only the masked address is retained, independently of the latest heartbeat snapshot.
@@ -564,6 +582,7 @@ impl Store for CosmosStore {
                     stick: stick.as_str().to_owned(),
                     received_us: doc.received_us,
                     heartbeat: doc.heartbeat.clone(),
+                    devices_since_us: doc.devices_since_us,
                     network: doc.network,
                 },
                 _ => LatestDoc {
@@ -575,6 +594,11 @@ impl Store for CosmosStore {
                         .map_or(at, |(doc, _)| doc.received_us.max(at)),
                     count: latest.as_ref().map_or(0, |(doc, _)| doc.count) + 1,
                     heartbeat: json.clone(),
+                    devices_since_us: device_claim_since(
+                        &heartbeat,
+                        latest.as_ref().map(|(doc, _)| doc),
+                        at,
+                    ),
                     network: network.as_ref().map(|entry| entry.network),
                 },
             };
@@ -653,6 +677,7 @@ impl Store for CosmosStore {
             heartbeat: serde_json::from_value(doc.heartbeat).map_err(failed)?,
             network: doc.network,
             received_at: from_micros(doc.received_us)?,
+            devices_since: doc.devices_since_us.map(from_micros).transpose()?,
             count: doc.count,
         }))
     }
