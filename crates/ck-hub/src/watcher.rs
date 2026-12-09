@@ -310,7 +310,7 @@ fn sleep_unless_stopped(wait: Duration, stop: &AtomicBool) {
 }
 
 /// How long after a contest ends its participants are still read.
-const FOLLOW_AFTER: time::Duration = time::Duration::hours(6);
+pub(crate) const FOLLOW_AFTER: time::Duration = time::Duration::hours(6);
 /// How soon the start of a contest that has not begun is looked at again: it may be moved.
 const BEFORE_START_CHECK: Duration = Duration::from_mins(5);
 /// How soon a window the judge did not give is asked for again, and a known one is checked.

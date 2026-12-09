@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::bodies::heartbeat_body;
+use crate::bodies::{heartbeat_body, heartbeat_body_with};
 use crate::cosmos_fixture::TestCosmos;
 use ck_hub::{Hub, OfflineView, Registry, Store};
 use ck_protocol::Token;
@@ -84,6 +84,10 @@ impl Setup {
         let signature = ck_crypto::sign(&Token::new(TOKEN.to_owned()), &body);
         hub.accept_heartbeat(Some("stick-a"), Some(&signature), &body)
             .expect("accepted");
+    }
+
+    fn warnings(&self, hub: &Hub) -> Vec<String> {
+        hub.sticks(&self.org).expect("sticks")[0].warnings.clone()
     }
 
     fn spans(&self, hub: &Hub) -> Vec<OfflineView> {
@@ -208,4 +212,117 @@ fn reports_that_came_through_the_queue_make_it_a_hub_outage() {
     let spans = setup.spans(hub);
     assert_eq!(spans[0].to, Some(queued_at));
     assert!(spans[0].hub_outage, "{spans:?}");
+}
+
+#[test]
+fn a_stick_in_its_window_is_flagged_for_a_full_queue_a_reboot_and_a_clock_far_off() {
+    let Some(setup) = setup_at(at("2026-11-12T11:00:00Z")) else {
+        return;
+    };
+    let hub = &setup.hub;
+    let send = |seq: u64, change: &dyn Fn(&mut ck_protocol::Heartbeat)| {
+        let body = heartbeat_body_with(seq, START, change);
+        let signature = ck_crypto::sign(&Token::new(TOKEN.to_owned()), &body);
+        hub.accept_heartbeat(Some("stick-a"), Some(&signature), &body)
+            .expect("accepted");
+    };
+    send(1, &|_| {});
+    assert!(setup.warnings(hub).is_empty(), "a healthy stick has none");
+
+    setup.advance(Duration::seconds(10));
+    send(2, &|h| {
+        h.clock_offset_ms = Some(-300_000);
+        h.queue = Some(ck_protocol::QueueState {
+            full_since: Some("2026-11-12T10:59:00Z".parse().expect("time")),
+            ..ck_protocol::QueueState::default()
+        });
+    });
+    let found = setup.warnings(hub);
+    assert!(
+        found
+            .iter()
+            .any(|w| w.contains("report queue is full since 10:59 UTC"))
+    );
+    assert!(
+        found
+            .iter()
+            .any(|w| w.contains("clock is 5 min 0 s behind"))
+    );
+    // An offset of i64::MIN, which only a hostile stick sends, must not panic.
+    send(3, &|h| h.clock_offset_ms = Some(i64::MIN));
+    assert!(setup.warnings(hub).iter().any(|w| w.contains("clock is")));
+    // Just under two minutes is no warning.
+    send(4, &|h| h.clock_offset_ms = Some(119_000));
+    assert!(setup.warnings(hub).iter().all(|w| !w.contains("clock is")));
+}
+
+/// A judge that knows one round: contest 7, from 10:00 to 12:00 on 12 November 2026.
+struct RoundJudge;
+
+impl ck_hub::Judge for RoundJudge {
+    fn submissions_of(
+        &self,
+        _contest_id: u64,
+        _handle: &str,
+    ) -> Result<Vec<ck_hub::JudgeSubmission>, ck_hub::CodeforcesError> {
+        Ok(Vec::new())
+    }
+
+    fn round_of(
+        &self,
+        _contest_id: u64,
+    ) -> Result<Option<ck_hub::RoundWindow>, ck_hub::CodeforcesError> {
+        Ok(ck_hub::RoundWindow::from_seconds(
+            1_794_477_600,
+            2 * 60 * 60,
+        ))
+    }
+}
+
+#[test]
+fn the_contest_view_says_when_the_judge_was_not_read_for_five_minutes() {
+    use ck_hub::{JudgeKind, ParticipantsOutcome, ParticipantsRead};
+    let Some(mut setup) = setup_at(at("2026-11-12T11:00:00Z")) else {
+        return;
+    };
+    setup.hub = hub_on(&setup.dir, &setup.store, &setup.now).with_judge(Arc::new(RoundJudge));
+    let view = |setup: &Setup| {
+        setup
+            .hub
+            .contest_submissions(&setup.org, JudgeKind::Codeforces, 7)
+            .expect("view")
+    };
+    let read = |setup: &Setup, at_: &str, outcome| {
+        setup
+            .store
+            .put_participants_read(
+                &setup.org,
+                &ParticipantsRead {
+                    judge: JudgeKind::Codeforces,
+                    contest_id: 7,
+                    read_at: at(at_),
+                    outcome,
+                },
+            )
+            .expect("written");
+    };
+    // The round runs and nothing was ever read.
+    let first = view(&setup);
+    assert!(first.judge_stale && first.judge_read_at.is_none());
+    // A full read four minutes ago is fresh.
+    read(&setup, "2026-11-12T10:56:00Z", ParticipantsOutcome::Known);
+    let fresh = view(&setup);
+    assert!(!fresh.judge_stale);
+    assert_eq!(fresh.judge_read_at, Some(at("2026-11-12T10:56:00Z")));
+    // Six minutes later it is stale.
+    setup.advance(Duration::minutes(6));
+    assert!(view(&setup).judge_stale);
+    // A refusal is no read.
+    read(
+        &setup,
+        "2026-11-12T11:05:00Z",
+        ParticipantsOutcome::refused("no access"),
+    );
+    let refused = view(&setup);
+    assert!(refused.judge_stale && refused.judge_read_at.is_none());
 }

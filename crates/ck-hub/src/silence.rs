@@ -12,6 +12,7 @@ use ck_protocol::StickId;
 use time::{Duration, OffsetDateTime};
 
 use crate::hub::Hub;
+use crate::judge::{JudgeKind, RoundWindow};
 use crate::lock::Locked;
 use crate::store::{Contest, OfflineSpan, Stick, StoreError};
 
@@ -21,6 +22,27 @@ pub const OFFLINE_AFTER: Duration = Duration::seconds(45);
 const SPANS_SHOWN: Duration = Duration::hours(24);
 /// How long the times of queued reports are remembered: longer than any silence worth an alert.
 const QUEUED_KEPT: Duration = Duration::days(1);
+
+/// The windows `stick` is expected to run in: its credential's, then the rounds of its Hub contest
+/// as `round` knows them. The silence alert and the stick's flags both read them from here, so
+/// they never disagree about what inside the window means.
+pub(crate) fn windows_of(
+    stick: &Stick,
+    contests: &[Contest],
+    round: impl Fn(JudgeKind, u64) -> Option<RoundWindow>,
+) -> Vec<(OffsetDateTime, OffsetDateTime)> {
+    let scope = stick
+        .credential_scope
+        .as_ref()
+        .map(|scope| (scope.valid_from, scope.valid_until));
+    let rounds = contests
+        .iter()
+        .filter(|contest| contest.name == stick.contest)
+        .flat_map(|contest| &contest.rounds)
+        .filter_map(|r| round(r.judge, r.round_id))
+        .map(|window| (window.start, window.end));
+    scope.into_iter().chain(rounds).collect()
+}
 
 impl Hub {
     /// Remembers that a report arrived through the ingress queue as of `received_at`.
@@ -43,19 +65,9 @@ impl Hub {
     /// Whether `stick` is inside its contest window at `now`: its credential's window, or a round
     /// of its Hub contest as the judge reports it.
     fn in_contest_window(&self, stick: &Stick, contests: &[Contest], now: OffsetDateTime) -> bool {
-        if stick
-            .credential_scope
-            .as_ref()
-            .is_some_and(|scope| scope.valid_from <= now && now < scope.valid_until)
-        {
-            return true;
-        }
-        contests
-            .iter()
-            .filter(|contest| contest.name == stick.contest)
-            .flat_map(|contest| &contest.rounds)
-            .filter_map(|round| self.round_of(round.judge, round.round_id))
-            .any(|window| window.start <= now && now < window.end)
+        windows_of(stick, contests, |kind, id| self.round_of(kind, id))
+            .into_iter()
+            .any(|(start, end)| start <= now && now < end)
     }
 
     /// Opens and closes the `offline` alerts of every organization. Runs every 10 s.

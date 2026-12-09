@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use crate::store::StoredEvent;
 
 /// How many windows a stick view lists, newest first.
-const SHOWN: usize = 5;
+pub const SHOWN: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FallbackWindow {
@@ -27,14 +27,14 @@ pub struct FallbackWindow {
     pub ssid: Option<String>,
     pub closed_reason: Option<&'static str>,
     #[serde(skip)]
-    boot_id: String,
+    pub(crate) boot_id: String,
 }
 
 fn at(report: &FallbackReport) -> OffsetDateTime {
     report.at.as_offset_date_time()
 }
 
-/// The windows, newest first. Reports are ordered by boot (the first one the Hub received of it) and
+/// Every window, newest first. Reports are ordered by boot (the first one the Hub received of it) and
 /// then by seq, never by the stick's clock, which can restart at a reboot; so a resent event that
 /// arrives late still pairs, and a repeat of one is ignored. A close with no open before it is ignored.
 pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow> {
@@ -106,7 +106,6 @@ pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow
         }
     }
     found.reverse();
-    found.truncate(SHOWN);
     found
 }
 
