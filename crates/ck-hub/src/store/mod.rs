@@ -1089,6 +1089,12 @@ pub trait Store: Send + Sync {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
 
+    /// The saved privacy notice of an organization (W7 7.4), if it wrote one.
+    fn privacy_notice(&self, organization: &str) -> Result<Option<String>, StoreError>;
+
+    /// Saves the notice, or removes it with `None`.
+    fn put_privacy_notice(&self, organization: &str, text: Option<&str>) -> Result<(), StoreError>;
+
     /// The retention setting of an organization (W7 7.2); the default until one is saved.
     fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError>;
 
