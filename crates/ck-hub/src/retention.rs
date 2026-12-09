@@ -242,7 +242,13 @@ impl Hub {
                 self.store
                     .delete_stick_data_before(organization, &stick.stick_id, before, left);
             self.forget_event_total(&stick.stick_id);
-            add(counts, &removed?);
+            let removed = removed?;
+            if removed.contains_key("stick_secrets")
+                && let Some((_, stored)) = self.store.stick(&stick.stick_id)?
+            {
+                self.sessions.prune_online(&stored);
+            }
+            add(counts, &removed);
             let recordings = self.delete_old_recordings(
                 organization,
                 &stick.stick_id,

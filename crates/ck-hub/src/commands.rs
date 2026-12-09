@@ -353,7 +353,7 @@ impl Hub {
         if waiting >= MAX_OPEN_PER_STICK {
             return Err(CommandError::TooManyOpen);
         }
-        let signed = ck_crypto::sign_command(&token, command);
+        let signed = sign_for_delivery(&token, command);
         let stored = StoredCommand {
             signed,
             sent_by_user_id: sender.id.clone(),
@@ -524,6 +524,19 @@ impl Hub {
     ) -> Result<(), CommandError> {
         self.rate_limiter("command", MAX_PER_MINUTE, 60)
             .check(user, now, CommandError::RateLimited)
+    }
+}
+
+/// Session commands are signed with the receiving heartbeat's key at delivery.
+pub(crate) fn sign_for_delivery(token: &ck_protocol::Token, command: Command) -> SignedCommand {
+    if token.expose().is_empty() {
+        SignedCommand {
+            command,
+            signature: String::new(),
+            tagged_signature: None,
+        }
+    } else {
+        ck_crypto::sign_command(token, command)
     }
 }
 

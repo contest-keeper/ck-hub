@@ -20,6 +20,7 @@ use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
 macro_rules! store_methods {
     ($callback:ident) => {
         $callback! {
+        fn commit_stick_sessions(&self, organization: &str, stick: &Stick, next: &StickSessions) -> Result<bool, StoreError>;
         fn saw_boot(&self, organization: &str, stick: &StickId, boot: &str, at: OffsetDateTime) -> Result<(), StoreError>;
         fn record_heartbeat(&self, organization: &str, heartbeat: Heartbeat, received_at: OffsetDateTime) -> Result<Option<u64>, StoreError>;
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;

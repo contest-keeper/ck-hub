@@ -141,6 +141,13 @@ impl CosmosStore {
                 left = left.saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX));
             }
         }
+        let secrets = self.x_prune_stick_sessions(organization, stick, before, left)?;
+        if secrets > 0 {
+            counts.insert(
+                "stick_secrets".to_owned(),
+                u64::try_from(secrets).unwrap_or(u64::MAX),
+            );
+        }
         Ok(counts)
     }
 

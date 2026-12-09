@@ -256,10 +256,15 @@ impl Ingress {
         if !self.may_queue(address) {
             return (StatusCode::TOO_MANY_REQUESTS, "too many messages").into_response();
         }
-        match self
-            .queue
-            .put(path, stick, signature, received_at, body, QUEUE_WAIT)
-        {
+        match self.queue.put(
+            path,
+            stick,
+            signature,
+            &crate::routes::session_headers(headers),
+            received_at,
+            body,
+            QUEUE_WAIT,
+        ) {
             // The stick drops its copy at this answer, so it is given only once the queue has it.
             Ok(()) => {
                 self.status.count(received_at, Outcome::Queued);

@@ -27,6 +27,8 @@ mod signing;
 mod signup;
 mod silence;
 mod startup;
+#[cfg(feature = "cosmos-emulator")]
+mod stick_sessions;
 mod sticks;
 #[cfg(feature = "cosmos-emulator")]
 mod store;

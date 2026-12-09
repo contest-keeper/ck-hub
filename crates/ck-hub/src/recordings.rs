@@ -222,6 +222,9 @@ pub enum RecordingError {
     BadRequest(&'static str),
     #[error("unknown stick or bad signature")]
     Unauthorized,
+    /// The upload was signed by a retired copy of the stick's credential.
+    #[error("rotated")]
+    Rotated,
     /// Out of order or incomplete; the stick resumes at `next_chunk`.
     #[error("{message}")]
     Conflict {
@@ -609,6 +612,13 @@ fn signed_text(call: &str, parts: &[&str]) -> String {
     text
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct UploadAuth<'a> {
+    pub(crate) stick: Option<&'a str>,
+    pub(crate) signature: Option<&'a str>,
+    pub(crate) session: &'a crate::stick_sessions::SessionHeaders,
+}
+
 /// Holds one in-flight chunk upload slot for a stick until the request finishes or is dropped.
 pub struct ChunkSlot {
     hub: Arc<Hub>,
@@ -647,13 +657,29 @@ impl Hub {
     /// The stick that signed `signed`, and its organization.
     fn stick_for_upload(
         &self,
-        stick_header: Option<&str>,
-        signature: Option<&str>,
+        auth: &UploadAuth<'_>,
         signed: &[u8],
+        domain: &[u8],
     ) -> Result<(String, StickId), RecordingError> {
-        self.authenticate(stick_header, signature, signed, Duration::hours(24))
-            .map(|(organization, stick, _)| (organization, stick))
-            .map_err(|_| RecordingError::Unauthorized)
+        self.authenticate_message(
+            crate::stick_sessions::SignedMessage {
+                stick: auth.stick,
+                signature: auth.signature,
+                body: signed,
+                session: auth.session,
+                domain,
+                boot: None,
+                announces_session: false,
+            },
+            (self.clock)(),
+            Duration::hours(24),
+        )
+        .map(|proof| (proof.organization, proof.id))
+        .map_err(|error| match error {
+            crate::hub::Rejection::Unavailable => RecordingError::Unavailable,
+            crate::hub::Rejection::Conflict(_) => RecordingError::Rotated,
+            _ => RecordingError::Unauthorized,
+        })
     }
 
     /// A chunk counts against the stick's own minute, not the one heartbeats and events share.
@@ -689,8 +715,24 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
     ) -> Result<UploadStatus, RecordingError> {
+        self.start_upload_with(
+            UploadAuth {
+                stick: stick_header,
+                signature,
+                session: &crate::stick_sessions::SessionHeaders::default(),
+            },
+            body,
+        )
+    }
+
+    pub(crate) fn start_upload_with(
+        &self,
+        auth: UploadAuth<'_>,
+        body: &[u8],
+    ) -> Result<UploadStatus, RecordingError> {
         self.blobs()?;
-        let (organization, stick) = self.stick_for_upload(stick_header, signature, body)?;
+        let (organization, stick) =
+            self.stick_for_upload(&auth, body, ck_protocol::UPLOAD_START_SIGNATURE_DOMAIN)?;
         self.chunk_rate_limit(&stick)?;
         let request: StartRequest = serde_json::from_slice(body)
             .map_err(|_| RecordingError::BadRequest("the request cannot be read"))?;
@@ -774,10 +816,24 @@ impl Hub {
         signature: Option<&str>,
         id: &str,
     ) -> Result<UploadStatus, RecordingError> {
+        self.upload_status_with(
+            UploadAuth {
+                stick: stick_header,
+                signature,
+                session: &crate::stick_sessions::SessionHeaders::default(),
+            },
+            id,
+        )
+    }
+
+    pub(crate) fn upload_status_with(
+        &self,
+        auth: UploadAuth<'_>,
+        id: &str,
+    ) -> Result<UploadStatus, RecordingError> {
         self.blobs()?;
         let text = signed_text("status", &[id]);
-        let (organization, stick) =
-            self.stick_for_upload(stick_header, signature, text.as_bytes())?;
+        let (organization, stick) = self.stick_for_upload(&auth, text.as_bytes(), b"")?;
         self.chunk_rate_limit(&stick)?;
         let recording = self.own_recording(&organization, &stick, id)?;
         Ok(UploadStatus::of(&recording))
@@ -796,10 +852,28 @@ impl Hub {
         index: u32,
         chunk_sha256: &str,
     ) -> Result<ChunkSlot, RecordingError> {
+        self.check_chunk_sender_with(
+            UploadAuth {
+                stick: stick_header,
+                signature,
+                session: &crate::stick_sessions::SessionHeaders::default(),
+            },
+            id,
+            index,
+            chunk_sha256,
+        )
+    }
+
+    pub(crate) fn check_chunk_sender_with(
+        self: &Arc<Self>,
+        auth: UploadAuth<'_>,
+        id: &str,
+        index: u32,
+        chunk_sha256: &str,
+    ) -> Result<ChunkSlot, RecordingError> {
         self.blobs()?;
         let text = signed_text("chunk", &[id, &index.to_string(), chunk_sha256]);
-        let (organization, stick) =
-            self.stick_for_upload(stick_header, signature, text.as_bytes())?;
+        let (organization, stick) = self.stick_for_upload(&auth, text.as_bytes(), b"")?;
         self.chunk_rate_limit(&stick)?;
         let recording = self.own_recording(&organization, &stick, id)?;
         // Completed uploads accept no further chunks; rejecting here keeps replays out of CHUNKS.
@@ -843,8 +917,11 @@ impl Hub {
         bytes: &[u8],
     ) -> Result<UploadStatus, RecordingError> {
         self.store_chunk(
-            stick_header,
-            signature,
+            UploadAuth {
+                stick: stick_header,
+                signature,
+                session: &crate::stick_sessions::SessionHeaders::default(),
+            },
             id,
             index,
             chunk_sha256,
@@ -855,30 +932,20 @@ impl Hub {
 
     pub(crate) fn put_checked_chunk(
         &self,
-        stick_header: Option<&str>,
-        signature: Option<&str>,
+        auth: UploadAuth<'_>,
         id: &str,
         index: u32,
         chunk_sha256: &str,
         bytes: &[u8],
     ) -> Result<UploadStatus, RecordingError> {
         // The route already counted this request in check_chunk_sender; do not double-charge it.
-        self.store_chunk(
-            stick_header,
-            signature,
-            id,
-            index,
-            chunk_sha256,
-            bytes,
-            false,
-        )
+        self.store_chunk(auth, id, index, chunk_sha256, bytes, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn store_chunk(
         &self,
-        stick_header: Option<&str>,
-        signature: Option<&str>,
+        auth: UploadAuth<'_>,
         id: &str,
         index: u32,
         chunk_sha256: &str,
@@ -888,8 +955,7 @@ impl Hub {
         let (blobs, _) = self.blobs()?;
         let index_text = index.to_string();
         let text = signed_text("chunk", &[id, &index_text, chunk_sha256]);
-        let (organization, stick) =
-            self.stick_for_upload(stick_header, signature, text.as_bytes())?;
+        let (organization, stick) = self.stick_for_upload(&auth, text.as_bytes(), b"")?;
         if charge_limit {
             self.chunk_rate_limit(&stick)?;
         }
@@ -945,10 +1011,24 @@ impl Hub {
         signature: Option<&str>,
         id: &str,
     ) -> Result<UploadStatus, RecordingError> {
+        self.complete_upload_with(
+            UploadAuth {
+                stick: stick_header,
+                signature,
+                session: &crate::stick_sessions::SessionHeaders::default(),
+            },
+            id,
+        )
+    }
+
+    pub(crate) fn complete_upload_with(
+        &self,
+        auth: UploadAuth<'_>,
+        id: &str,
+    ) -> Result<UploadStatus, RecordingError> {
         let (blobs, days) = self.blobs()?;
         let text = signed_text("complete", &[id]);
-        let (organization, stick) =
-            self.stick_for_upload(stick_header, signature, text.as_bytes())?;
+        let (organization, stick) = self.stick_for_upload(&auth, text.as_bytes(), b"")?;
         self.chunk_rate_limit(&stick)?;
         let recording = self.own_recording(&organization, &stick, id)?;
         if recording.is_complete() {

@@ -156,6 +156,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(download_source_offer),
         )
         .route("/api/v1/images", get(list_images))
+        .route(ck_protocol::SESSION_PATH, post(reports::stick_session))
         .route(HEARTBEAT_PATH, post(heartbeat))
         .route(EVENTS_PATH, post(event))
         .route(
@@ -474,6 +475,14 @@ fn unavailable() -> Response {
 }
 
 /// The stick id and the signature, as owned text so they can move to the blocking thread.
+pub(crate) fn session_headers(headers: &HeaderMap) -> crate::stick_sessions::SessionHeaders {
+    crate::stick_sessions::SessionHeaders::read(|name| {
+        headers
+            .get(name)
+            .map(|value| value.to_str().unwrap_or_default().to_owned())
+    })
+}
+
 fn auth_headers(headers: &HeaderMap) -> (Option<String>, Option<String>) {
     let get = |name: &str| {
         headers

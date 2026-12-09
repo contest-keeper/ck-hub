@@ -162,7 +162,10 @@ pub struct SubmitEvent {
 #[must_use]
 pub fn submit_event(stored: &StoredEvent) -> Option<SubmitEvent> {
     let event = &stored.event;
-    if event.kind != EventKind::Submission {
+    // Weak submissions are kept for the organiser but do not clear a judge submission.
+    if event.kind != EventKind::Submission
+        || crate::stick_sessions::weak_event(stored.integrity.as_deref())
+    {
         return None;
     }
     let payload = &event.payload;

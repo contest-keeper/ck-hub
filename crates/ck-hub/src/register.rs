@@ -122,6 +122,7 @@ pub fn register_sticks(
             Some(known)
         } else {
             let stick = Stick {
+                sessions: crate::StickSessions::default(),
                 stick_id: new.stick_id.clone(),
                 token: token.clone(),
                 credential_scope: new.credential_scope.clone(),

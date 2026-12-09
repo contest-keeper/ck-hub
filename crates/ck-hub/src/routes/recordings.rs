@@ -11,6 +11,8 @@ use axum::http::header::{
     CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
 };
 use serde::Deserialize;
+
+use crate::recordings::UploadAuth;
 use tokio_stream::Stream;
 
 use super::{
@@ -35,8 +37,16 @@ pub(super) async fn start_upload(
     body: Bytes,
 ) -> Response {
     let (stick, signature) = auth_headers(&headers);
+    let session = super::session_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {
-        hub.start_upload(stick.as_deref(), signature.as_deref(), &body)
+        hub.start_upload_with(
+            UploadAuth {
+                stick: stick.as_deref(),
+                signature: signature.as_deref(),
+                session: &session,
+            },
+            &body,
+        )
     })
     .await;
     upload_answer(result)
@@ -48,8 +58,16 @@ pub(super) async fn upload_status(
     headers: HeaderMap,
 ) -> Response {
     let (stick, signature) = auth_headers(&headers);
+    let session = super::session_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {
-        hub.upload_status(stick.as_deref(), signature.as_deref(), &id)
+        hub.upload_status_with(
+            UploadAuth {
+                stick: stick.as_deref(),
+                signature: signature.as_deref(),
+                session: &session,
+            },
+            &id,
+        )
     })
     .await;
     upload_answer(result)
@@ -64,6 +82,7 @@ pub(super) async fn put_chunk(
 ) -> Response {
     let (parts, body) = request.into_parts();
     let (stick, signature) = auth_headers(&parts.headers);
+    let session = super::session_headers(&parts.headers);
     let sha = parts
         .headers
         .get(CHUNK_SHA_HEADER)
@@ -76,9 +95,18 @@ pub(super) async fn put_chunk(
     };
     let known = {
         let (hub, stick, signature) = (Arc::clone(&hub), stick.clone(), signature.clone());
-        let (id, sha) = (id.clone(), sha.clone());
+        let (id, sha, session) = (id.clone(), sha.clone(), session.clone());
         tokio::task::spawn_blocking(move || {
-            hub.check_chunk_sender(stick.as_deref(), signature.as_deref(), &id, index, &sha)
+            hub.check_chunk_sender_with(
+                UploadAuth {
+                    stick: stick.as_deref(),
+                    signature: signature.as_deref(),
+                    session: &session,
+                },
+                &id,
+                index,
+                &sha,
+            )
         })
         .await
     };
@@ -103,8 +131,11 @@ pub(super) async fn put_chunk(
         // cannot be aborted, so the stick's slot must stay taken while it runs.
         let _in_flight = in_flight;
         hub.put_checked_chunk(
-            stick.as_deref(),
-            signature.as_deref(),
+            UploadAuth {
+                stick: stick.as_deref(),
+                signature: signature.as_deref(),
+                session: &session,
+            },
             &id,
             index,
             &sha,
@@ -121,8 +152,16 @@ pub(super) async fn complete_upload(
     headers: HeaderMap,
 ) -> Response {
     let (stick, signature) = auth_headers(&headers);
+    let session = super::session_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {
-        hub.complete_upload(stick.as_deref(), signature.as_deref(), &id)
+        hub.complete_upload_with(
+            UploadAuth {
+                stick: stick.as_deref(),
+                signature: signature.as_deref(),
+                session: &session,
+            },
+            &id,
+        )
     })
     .await;
     upload_answer(result)
@@ -140,6 +179,7 @@ pub(super) fn upload_answer(
         Ok(Err(RecordingError::Unauthorized)) => {
             (StatusCode::UNAUTHORIZED, "unknown stick or bad signature").into_response()
         }
+        Ok(Err(RecordingError::Rotated)) => (StatusCode::CONFLICT, "rotated").into_response(),
         Ok(Err(RecordingError::Conflict {
             message,
             next_chunk,

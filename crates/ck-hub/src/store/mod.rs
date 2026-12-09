@@ -103,6 +103,8 @@ pub struct StickHardware {
 pub struct Stick {
     pub stick_id: StickId,
     pub token: Token,
+    #[serde(skip)]
+    pub sessions: crate::StickSessions,
     #[serde(default)]
     pub credential_scope: Option<crate::CredentialScope>,
     #[serde(skip)]
@@ -124,6 +126,12 @@ pub struct Stick {
     pub contest: String,
     #[serde(default)]
     pub machine_number: Option<u32>,
+}
+
+impl Stick {
+    pub(crate) fn activated(&self) -> bool {
+        self.sessions.encrypted() || !self.token.expose().is_empty()
+    }
 }
 
 /// An account. The password is only ever kept as an Argon2 hash. `email` is what the person logs
@@ -440,6 +448,13 @@ pub enum RoleChange {
 
 /// Every method fails with [`StoreError`] when the data cannot be read or written.
 pub trait Store: Send + Sync {
+    fn commit_stick_sessions(
+        &self,
+        organization: &str,
+        stick: &Stick,
+        next: &crate::StickSessions,
+    ) -> Result<bool, StoreError>;
+
     /// Widens when a boot was heard from, for a heartbeat that came late through the queue and is
     /// older than one already recorded.
     fn saw_boot(

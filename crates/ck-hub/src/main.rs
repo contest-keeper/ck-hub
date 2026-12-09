@@ -94,6 +94,9 @@ struct ServeArgs {
     /// Base64 of 32 bytes: encrypts the Wi-Fi passwords kept in profiles. Without it none is kept.
     #[arg(long, env = "CK_SECRET_KEY", hide_env_values = true)]
     secret_key: Option<String>,
+    /// Versionless Azure Key Vault URL for the org-data-kek key that wraps stick session secrets.
+    #[arg(long, env = "CK_ORG_DATA_KEK_URL")]
+    org_data_kek_url: Option<String>,
     /// A file to add one line to for every heartbeat, accepted or not. No secrets go in it
     #[arg(long)]
     log: Option<PathBuf>,
@@ -656,6 +659,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         );
     }
     let reply_to = reply_to(&args.mail_reply_to)?;
+    let org_data_kek_client_id = args.database.cosmos_client_id.clone();
     // A missing database is reported before any file is opened.
     let settings = args.database.settings()?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
@@ -710,6 +714,9 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     hub = hub.with_support(reply_to);
     if let Some(key) = settings_signing_key(args.config_signing_key.as_deref())? {
         hub = hub.with_config_signing_key(key);
+    }
+    if let Some(url) = args.org_data_kek_url {
+        hub = hub.with_org_data_kek(&url, org_data_kek_client_id)?;
     }
     let secret_key = args
         .secret_key

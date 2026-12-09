@@ -51,6 +51,8 @@ struct StickDoc {
     org: String,
     stick: String,
     token: String,
+    #[serde(default)]
+    sessions: crate::StickSessions,
     scope: Option<ScopeDoc>,
     retired_us: Option<i64>,
     archived_us: Option<i64>,
@@ -74,6 +76,7 @@ fn stick_doc(org: &str, stick: &Stick, retired: Option<OffsetDateTime>) -> Stick
         org: org.to_owned(),
         stick: stick.stick_id.as_str().to_owned(),
         token: stick.token.expose().to_owned(),
+        sessions: stick.sessions.clone(),
         scope: stick.credential_scope.as_ref().map(scope_doc),
         retired_us: retired.map(micros),
         archived_us: None,
@@ -91,6 +94,7 @@ fn stick_from(doc: StickDoc) -> Result<Stick, StoreError> {
     Ok(Stick {
         stick_id: StickId::parse(&doc.stick).map_err(failed)?,
         token: Token::new(doc.token),
+        sessions: doc.sessions,
         credential_scope: doc.scope.map(scope_from).transpose()?,
         retired_at: at(doc.retired_us)?,
         archived_at: at(doc.archived_us)?,
@@ -106,6 +110,7 @@ fn stick_from(doc: StickDoc) -> Result<Stick, StoreError> {
 /// What a deleted (or never written) stick keeps: only its id and when it ended.
 fn tombstone(doc: &mut StickDoc, now: OffsetDateTime) {
     doc.token.clear();
+    doc.sessions = crate::StickSessions::default();
     doc.scope = None;
     doc.retired_us.get_or_insert(micros(now));
     doc.archived_us = None;
@@ -189,6 +194,61 @@ fn if_match(etag: azure_core::http::Etag) -> Option<BatchReplaceOptions> {
 }
 
 impl CosmosStore {
+    pub(super) fn x_commit_stick_sessions(
+        &self,
+        organization: &str,
+        stick: &Stick,
+        next: &crate::StickSessions,
+    ) -> Result<bool, StoreError> {
+        let id = stick_key(&stick.stick_id);
+        let prepare = |doc: &mut StickDoc| {
+            doc.sessions = next.clone();
+            // The first session or offline binding seals the plaintext in one write.
+            if next.encrypted() {
+                doc.token.clear();
+            }
+        };
+        if let Some((mut doc, etag)) = self.read::<StickDoc>(GLOBAL, &id)? {
+            if doc.org != organization
+                || doc.sessions != stick.sessions
+                || doc.retired_us.is_some()
+                || doc.archived_us.is_some()
+                || doc.deleted_us.is_some()
+            {
+                return Ok(false);
+            }
+            prepare(&mut doc);
+            return self.replace_doc(GLOBAL, &id, &doc, etag);
+        }
+        let mut doc = stick_doc(organization, stick, None);
+        prepare(&mut doc);
+        self.create_doc(GLOBAL, &id, &doc)
+    }
+
+    pub(super) fn x_prune_stick_sessions(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        before: OffsetDateTime,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        let id = stick_key(stick);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<StickDoc>(GLOBAL, &id)? else {
+                return Ok(0);
+            };
+            if doc.org != organization {
+                return Ok(0);
+            }
+            let removed = doc.sessions.prune(before, limit);
+            if removed == 0 || self.replace_doc(GLOBAL, &id, &doc, etag)? {
+                return Ok(removed);
+            }
+        }
+        Err(failed(
+            "the stick secret history changed while it was being pruned",
+        ))
+    }
     pub(super) fn x_add_stick(
         &self,
         organization: &str,
@@ -222,7 +282,7 @@ impl CosmosStore {
             if doc.org != organization || doc.deleted_us.is_some() {
                 return (false, false);
             }
-            if doc.token.is_empty() {
+            if doc.token.is_empty() && !doc.sessions.encrypted() {
                 tombstone(doc, now);
                 return (true, true);
             }
@@ -499,6 +559,7 @@ impl CosmosStore {
         };
         // The not yet activated stick and its code appear together, or not at all.
         let stick = Stick {
+            sessions: crate::StickSessions::default(),
             stick_id: stick_id.clone(),
             token: Token::new(String::new()),
             credential_scope: code.credential_scope.clone(),
@@ -627,6 +688,7 @@ impl CosmosStore {
                 };
                 if kept.org != code.org
                     || !kept.token.is_empty()
+                    || kept.sessions.encrypted()
                     || kept.retired_us.is_some()
                     || kept.archived_us.is_some()
                     || kept.deleted_us.is_some()
@@ -637,6 +699,7 @@ impl CosmosStore {
                 batch.and_then(|b| b.replace_item(stick_key(stick), &kept, if_match(stick_etag)))
             } else {
                 let made = Stick {
+                    sessions: crate::StickSessions::default(),
                     stick_id: stick.clone(),
                     token: token.clone(),
                     credential_scope: code.scope.clone().map(scope_from).transpose()?,
