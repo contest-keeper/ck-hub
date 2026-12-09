@@ -2347,7 +2347,7 @@ function drawActions() {
 }
 
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawRoom(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -2991,6 +2991,266 @@ function juryReportLinks(name) {
   return row;
 }
 
+function roomGroups(sticks, onlyProblems) {
+  const contests = new Map();
+  const rows = sticks.filter((stick) => !isInactive(stick)).map((stick) => {
+    const alert = openOffline(stick);
+    const status = stick.paused ? "Paused" : stick.online ? "Online" : "Offline";
+    const rank = alert || stick.warnings?.length || stick.self_test?.status === "red" || stick.last?.recorder === "low disk" ? 0
+      : status === "Offline" ? 1
+      : (stick.readiness && stick.readiness.status !== "ready") || ["none", "partial"].includes(stick.protection?.level)
+        || stick.self_test?.status === "amber" ? 2 : 3;
+    return { stick, status, alert, rank };
+  });
+  rows.sort((a, b) => a.rank - b.rank || teamName(a.stick).localeCompare(teamName(b.stick), undefined, { numeric: true }));
+  for (const row of rows) {
+    if (onlyProblems && row.rank === 3) continue;
+    const { stick } = row;
+    const contest = stick.readiness?.contest || stick.contest || "Unassigned";
+    const network = stick.readiness?.network || stick.venue_network || "Network not reported";
+    if (!contests.has(contest)) contests.set(contest, new Map());
+    const networks = contests.get(contest);
+    if (!networks.has(network)) networks.set(network, []);
+    networks.get(network).push(row);
+  }
+  return [...contests].flatMap(([contest, networks]) =>
+    [...networks].map(([network, members]) => ({ contest, network, members })));
+}
+
+function drawRoom() {
+  if (currentPage() !== "room") return;
+  const board = document.getElementById("room-board");
+  const groups = roomGroups(sticks, document.getElementById("room-problems").checked);
+  document.getElementById("room-updated").textContent = listedAt ? "Last updated " + listedAt.toLocaleTimeString() : "";
+  board.replaceChildren();
+  if (!groups.length) {
+    board.appendChild(el("p", "muted", !sticksLoaded ? "Loading sticks…" : "No sticks match this view."));
+    return;
+  }
+  let contest;
+  for (const group of groups) {
+    if (contest !== group.contest) {
+      contest = group.contest;
+      board.appendChild(el("h2", "ck-h2", contest));
+    }
+    board.appendChild(el("h3", "ck-h3", group.network));
+    const tiles = el("ul", "room-tiles");
+    for (const row of group.members) {
+      const { stick, status, alert } = row;
+      const tile = el("li", "ck-panel room-tile" + (row.rank < 3 ? " room-problem" : ""));
+      const state = { Online: "on", Offline: "off", Paused: "warn" }[status];
+      const name = el("strong", "", stick.bound_handle || teamName(stick));
+      const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
+      const badges = el("div", "row");
+      badges.append(el("span", "pill " + state, status), recorderPill(stick));
+      tile.append(name);
+      if (place) tile.appendChild(el("span", "muted", place));
+      tile.append(badges,
+        el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
+        el("span", "", "Self-test · " + selfTestText(stick.self_test)),
+        el("span", "", alert ? "1 open alert" : "0 open alerts"));
+      if (alert) {
+        const what = alert.hub_outage ? "Hub outage" : "Stick offline during the contest";
+        tile.appendChild(el("span", "muted", what + " · " + new Date(alert.from).toLocaleString()));
+      } else if (stick.warnings?.length) {
+        tile.appendChild(el("span", "muted", stick.warnings[0]));
+      }
+      tiles.appendChild(tile);
+    }
+    board.appendChild(tiles);
+  }
+}
+
+const healthData = document.getElementById("health-data");
+const healthIncidents = document.getElementById("health-incidents");
+let healthRequest = null;
+
+function clearHealth() {
+  healthRequest = null;
+  healthData.replaceChildren(el("p", "muted", "Loading health…"));
+  healthIncidents.replaceChildren();
+  healthIncidents.hidden = true;
+}
+
+async function loadHealth(requested, generation, session) {
+  healthIncidents.hidden = !isAdmin();
+  if (!isAdmin()) healthIncidents.replaceChildren();
+  if (isAdmin() && !healthIncidents.childElementCount) {
+    healthIncidents.appendChild(incidentsPanel(requested, session));
+  }
+  if (healthRequest && healthRequest.generation === generation && Date.now() - healthRequest.at < 30000) return;
+  const request = { generation, at: Date.now() };
+  healthRequest = request;
+  try {
+    const response = await call("GET", "/api/v1/orgs/" + encodeURIComponent(requested) + "/health");
+    if (healthRequest !== request || generation !== navGen || session !== sessionEnds || requested !== org) return;
+    if (!response.ok) throw new Error("Health unavailable");
+    drawHealth(response.data);
+  } catch (error) {
+    if (healthRequest === request && generation === navGen && session === sessionEnds && requested === org) {
+      healthData.replaceChildren(el("p", "bad", "The health data could not be loaded. This page will retry."));
+    }
+  }
+}
+
+function drawHealth(health) {
+  const logged = (at) => at ? new Date(at).toLocaleString() : "None recorded";
+  const table = (heading, columns, rows, empty) => {
+    const section = el("section", "ck-panel stack health-panel");
+    section.append(el("h2", "ck-h2", heading),
+      rows.length ? plainProofTable(columns, rows.map((row) => [row])) : el("p", "muted", empty));
+    return section;
+  };
+  const platforms = el("section", "ck-panel stack health-panel");
+  platforms.appendChild(el("h2", "ck-h2", "Hub and ingress"));
+  const facts = el("dl", "facts");
+  const { queue_counts: queue, last_hour: hour } = health;
+  for (const [label, value] of [
+    ["Hub version", health.version], ["Uptime", span(health.uptime_seconds)],
+    ["Ingress queueing", health.queueing ? "Enabled" : "Disabled"],
+    ["Queue depth", String(queue?.depth ?? "Unavailable")],
+    ["Dead letters", String(queue?.dead_letter ?? "Unavailable")],
+    ["Refused bodies in the past hour", String(hour.refused_bodies)],
+    ["Events in the past hour", String(hour.events)],
+    ["Completed uploads in the past hour", String(hour.uploads)],
+    ["Store errors in the past hour", String(hour.store_errors)],
+    ["Recording blob errors in the past hour", String(hour.blob_errors)],
+  ]) {
+    const pair = el("div");
+    pair.append(el("dt", "", label), el("dd", "", value));
+    facts.appendChild(pair);
+  }
+  platforms.append(facts, el("p", "muted", "Hub-wide counts since start-up, up to the past hour."));
+  healthData.replaceChildren(
+    platforms,
+    table("Judge reads", ["Contest", "Judge", "Round", "Last successful read", "Lag"],
+      health.judges.map((judge) => [judge.contest, judge.judge, String(judge.round_id), logged(judge.last_success),
+        judge.lag_seconds === null ? "Unavailable" : span(judge.lag_seconds)]), "No judge rounds are linked to this organization’s contests."),
+    table("Sticks", ["Stick", "Last heartbeat", "Last completed upload"],
+      health.sticks.map((stick) => [stick.team ? stick.team + " · " + stick.stick_id : stick.stick_id,
+        logged(stick.last_heartbeat), logged(stick.last_upload)]), "No sticks in this organization."),
+  );
+}
+
+function incidentsPanel(requested, session) {
+  const panel = el("details", "ck-panel stack health-panel");
+  panel.appendChild(el("summary", "ck-h2", "Public incidents"));
+  const form = el("form", "stack");
+  const status = el("p", "muted");
+  status.setAttribute("role", "status");
+  const open = el("ul", "ck-list");
+  const title = el("input");
+  title.required = true;
+  title.maxLength = 100;
+  const text = el("input");
+  text.required = true;
+  text.maxLength = 500;
+  const fields = el("fieldset");
+  fields.appendChild(el("legend", "", "Affected components"));
+  const checks = [];
+  for (const [key, name] of [
+    ["hub", "Hub"], ["stick_reports", "Stick reports"], ["recording_uploads", "Recording uploads"],
+    ["judge_reads", "Judge reads"], ["downloads", "Image and Forge downloads"], ["website", "Website"],
+  ]) {
+    const label = el("label", "check");
+    const check = el("input");
+    check.type = "checkbox";
+    check.value = key;
+    checks.push(check);
+    label.append(check, document.createTextNode(" " + name));
+    fields.appendChild(label);
+  }
+
+  const titleLabel = el("label", "stack", "Title");
+  titleLabel.appendChild(title);
+  const textLabel = el("label", "stack", "Public update");
+  textLabel.appendChild(text);
+  const submit = el("button", "btn pri", "Publish incident");
+  submit.type = "submit";
+  form.append(titleLabel, textLabel, fields, submit);
+  panel.append(el("p", "muted", "Publish service updates on the public status page. Keep organization and contestant details out."), open, form, status);
+
+  const stillHere = () => panel.isConnected && org === requested && session === sessionEnds && isAdmin();
+  let pending = false;
+  async function incidents() {
+    const response = await call("GET", "/status.json");
+    if (!response.ok || !Array.isArray(response.data?.incidents)) throw new Error("Public incidents could not be read.");
+    const revision = response.headers.get("X-CK-Incidents-Revision");
+    if (!revision) throw new Error("Public incidents are unavailable.");
+    return { latest: response.data.incidents, revision };
+  }
+
+  function show(incidents) {
+    open.replaceChildren();
+    for (const incident of incidents.filter((entry) => !entry.end)) {
+      const row = el("li", "row");
+      row.append(el("span", "", incident.title + " · " + new Date(incident.start).toLocaleString()),
+        act("Mark resolved", "incident:" + incident.start, () => {
+          void update((latest) => {
+            const match = latest.find((entry) => entry.title === incident.title && entry.start === incident.start && !entry.end);
+            if (!match) throw new Error("This incident has already changed. Reopen this panel to refresh.");
+            match.end = new Date().toISOString();
+          });
+        }));
+      open.appendChild(row);
+    }
+    if (!open.childElementCount) open.appendChild(el("li", "muted", "No open incidents."));
+  }
+
+  async function update(change) {
+    if (pending || !stillHere()) return;
+    pending = true;
+    submit.disabled = true;
+    status.textContent = "Publishing…";
+    try {
+      const { latest, revision } = await incidents();
+      if (!stillHere()) return;
+      change(latest);
+      const response = await call("PUT", "/api/v1/orgs/" + encodeURIComponent(requested) + "/status/incidents", latest,
+        { "X-CK-Incidents-Revision": revision });
+      if (response.status === 412) throw new Error("Another administrator changed the incidents. Reopen this panel and try again.");
+      if (!response.ok) throw new Error("The incident update could not be published.");
+      if (stillHere()) {
+        show(latest);
+        status.textContent = "Published to the public status page.";
+      }
+      return true;
+    } catch (error) {
+      status.textContent = error.message || "The incident update could not be published.";
+      return false;
+    } finally {
+      submit.disabled = false;
+      pending = false;
+    }
+  }
+
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || pending) return;
+    try {
+      const { latest } = await incidents();
+      if (stillHere() && !pending) show(latest);
+    } catch (error) {
+      status.textContent = "Public incidents are unavailable.";
+    }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const incident = {
+      title: title.value.trim(),
+      text: text.value.trim(),
+      start: new Date().toISOString(),
+      end: null,
+      components: checks.filter((check) => check.checked).map((check) => check.value),
+    };
+    if (!incident.title || !incident.text || !incident.components.length) {
+      status.textContent = "Enter a title and update, and select at least one affected component.";
+      return;
+    }
+    if (await update((latest) => latest.push(incident))) form.reset();
+  });
+  return panel;
+}
+
 function readinessBoard(name) {
   const box = el("div", "stack");
   box.appendChild(el("h4", "", "Readiness board"));
@@ -3375,6 +3635,8 @@ function currentPage() {
   if (location.pathname === "/download/image") return "downloads";
   if (location.pathname === "/people") return "people";
   if (location.pathname === "/sticks") return "sticks";
+  if (location.pathname === "/room") return "room";
+  if (location.pathname === "/health") return "health";
   if (location.pathname === "/messages") return "messages";
   if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
@@ -3383,7 +3645,7 @@ function currentPage() {
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "messages", "actions", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "room", "health", "messages", "actions", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -3394,7 +3656,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed shows its own name capitalised.
@@ -3602,12 +3864,15 @@ function show(next) {
   frame.classList.toggle("ck-frame--centered", !inApp);
   document.getElementById("login-center").hidden = next !== "login";
   document.getElementById("forge-center").hidden = next !== "forge";
-  for (const name of ["overview", "sticks", "messages", "actions", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
+  if (next !== "room" && document.fullscreenElement?.id === "view-room") {
+    void document.exitFullscreen().catch(() => {});
+  }
+  for (const name of DATA_PAGES) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["room", "nav-room"], ["health", "nav-health"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -3634,16 +3899,16 @@ let confirmingRole = null;
 const changingRole = new Set();
 let peopleData = null;
 
-async function call(method, path, body) {
+async function call(method, path, body, headers = {}) {
   const response = await fetch(path, {
     method,
     cache: "no-store",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: body ? { "Content-Type": "application/json", ...headers } : headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   let data = null;
   try { data = await response.json(); } catch (error) { /* no body, or not JSON */ }
-  return { ok: response.ok, status: response.status, data };
+  return { ok: response.ok, status: response.status, data, headers: response.headers };
 }
 
 function notice(text, good) {
@@ -3971,6 +4236,7 @@ async function refresh() {
       document.getElementById("media-box").replaceChildren();
       document.getElementById("detail").replaceChildren();
       resetBatch();
+      clearHealth();
       drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
@@ -4035,9 +4301,13 @@ async function refresh() {
     select.value = org || "";
     // The account too: another tab may have signed someone else in before this one saw a 401.
     if (org !== activityOrg || account.email !== myEmail) {
+      sticks = [];
+      sticksLoaded = false;
+      listedAt = null;
       activity = [];
       activityOrg = org;
       confirmingClear = false;
+      clearHealth();
       // Also where the picker was not used: an invitation, or an organization that is gone.
       resetBatch();
     }
@@ -4052,6 +4322,7 @@ async function refresh() {
     document.getElementById("nav-profiles").hidden = !isAdmin();
     // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
     if (!sticksLoaded) drawSticks();
+    drawRoom();
     show(page);
     // Not waited for: the page does not depend on the log. It never rejects.
     void loadActivity().then(drawTools);
@@ -4076,6 +4347,7 @@ async function refresh() {
       sticks = [];
       sticksLoaded = true; // no organization, so there is nothing to wait for
       if (DATA_PAGES.has(page)) render();
+      if (page === "health") healthData.replaceChildren();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
       problem.textContent = "You are not yet a member of any organization. Please ask an owner to add you.";
@@ -4087,6 +4359,12 @@ async function refresh() {
       if (myGen !== navGen) return;
       refreshFailed = false;
       problem.hidden = true;
+      return;
+    }
+    if (page === "health") {
+      refreshFailed = false;
+      problem.hidden = true;
+      await loadHealth(org, myGen, session);
       return;
     }
     const requested = org;
@@ -4106,7 +4384,7 @@ async function refresh() {
     drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
-    if (page === "sticks" || page === "overview") render();
+    if (page === "sticks" || page === "overview" || page === "room") render();
     // Whatever changed the organization, its contests are loaded again.
     if (contestsOrg !== org) contestsLoaded = false;
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
@@ -4133,6 +4411,7 @@ async function refresh() {
     const what = /^HTTP \d+$/.test(error.message) ? "The Hub returned an error (" + error.message + ")." : "The Hub could not be reached.";
     const list = listedAt ? "The list below was received at " + listedAt.toLocaleTimeString() + "." : "No list has been received yet.";
     showProblem(problem, what + " " + (DATA_PAGES.has(page) ? list : "This page will retry automatically."));
+    if (page === "room") document.getElementById("room-updated").textContent = what + " " + list;
     if (page === "sticks" && !listedAt) document.getElementById("empty").hidden = true;
   }
 }
@@ -4154,12 +4433,13 @@ document.getElementById("org").addEventListener("change", (event) => {
   confirmingRole = null;
   peopleData = null;
   listedAt = null;
+  clearHealth();
   sticks = [];
   sticksLoaded = false;
   // Another organization's open alerts are not news either.
   alertsKnown = null;
   // Show the cleared list now, not the old rows until the Hub answers.
-  if (currentPage() === "sticks" || currentPage() === "overview") render();
+  if (["sticks", "overview", "room"].includes(currentPage())) render();
   navGen += 1;
   void refresh();
 });
@@ -4353,7 +4633,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/room", "/health", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -4374,6 +4654,25 @@ document.getElementById("search").addEventListener("input", (event) => {
   query = event.target.value.trim().toLowerCase();
   render();
 });
+
+const roomView = document.getElementById("view-room");
+const roomFullscreen = document.getElementById("room-fullscreen");
+const roomScreenMessage = document.getElementById("room-screen-message");
+roomFullscreen.hidden = !document.fullscreenEnabled;
+roomFullscreen.addEventListener("click", async () => {
+  roomScreenMessage.hidden = true;
+  try {
+    if (document.fullscreenElement === roomView) await document.exitFullscreen();
+    else await roomView.requestFullscreen();
+  } catch (error) {
+    roomScreenMessage.textContent = "The browser could not change full-screen mode.";
+    roomScreenMessage.hidden = false;
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  roomFullscreen.textContent = document.fullscreenElement === roomView ? "Exit full screen" : "Full screen";
+});
+document.getElementById("room-problems").addEventListener("change", drawRoom);
 
 function setFilter(value) {
   filter = value;

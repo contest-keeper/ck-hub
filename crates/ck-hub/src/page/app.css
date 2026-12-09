@@ -778,3 +778,12 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
   #actions .ck-table td[data-label]::before { content: attr(data-label) ": "; opacity: .8; }
 }
 .tablebox { display: flex; flex-direction: column; gap: 6px; }
+
+#view-room:fullscreen { overflow: auto; padding: 1.5rem; background: var(--bg); color: var(--text); }
+.room-tiles { list-style: none; padding: 0; margin: 0; display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.room-tile { display: grid; align-content: start; gap: .4rem; padding: 1rem; overflow-wrap: anywhere; }
+.room-problem { border-inline-start: .25rem solid var(--bad); }
+
+.health-panel { padding: 1rem; }
+.health-panel fieldset { display: flex; flex-wrap: wrap; gap: .75rem; }
+.health-panel[open] > summary { margin-block-end: 1rem; }

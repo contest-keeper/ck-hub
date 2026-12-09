@@ -230,7 +230,11 @@ impl Ingress {
         }
         self.status
             .incidents
-            .replace(&self.queue, body)
+            .replace(
+                &self.queue,
+                body,
+                headers.get(crate::status::INCIDENTS_REVISION),
+            )
             .into_response()
     }
 

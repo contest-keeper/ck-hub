@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::{Component, Inbox, read, write};
 use crate::lock::Locked;
 
+pub(crate) const INCIDENTS_REVISION: &str = "x-ck-incidents-revision";
+
 pub(crate) const MAX_INCIDENT_BYTES: usize = 48 * 1024;
 const MAX_INCIDENTS: usize = 32;
 
@@ -40,6 +42,12 @@ fn public_text(text: &str, max_bytes: usize) -> bool {
     !text.trim().is_empty() && text.len() <= max_bytes && !text.chars().any(char::is_control)
 }
 
+fn revision(incidents: &[Incident]) -> Option<String> {
+    serde_json::to_vec(incidents)
+        .ok()
+        .map(|bytes| ck_crypto::sha256_hex(&bytes))
+}
+
 pub(crate) struct Incidents {
     url: Option<String>,
     kept: Mutex<Option<Vec<Incident>>>,
@@ -57,8 +65,12 @@ impl Incidents {
         }
     }
 
-    pub(super) fn shown(&self) -> Vec<Incident> {
-        self.kept.locked().clone().unwrap_or_default()
+    pub(super) fn snapshot(&self) -> (Vec<Incident>, Option<String>) {
+        self.kept
+            .locked()
+            .as_ref()
+            .map(|kept| (kept.clone(), revision(kept)))
+            .unwrap_or_default()
     }
 
     pub(crate) fn load(&self, identity: &Inbox) {
@@ -81,7 +93,12 @@ impl Incidents {
         }
     }
 
-    pub(crate) fn replace(&self, identity: &Inbox, body: &[u8]) -> StatusCode {
+    pub(crate) fn replace(
+        &self,
+        identity: &Inbox,
+        body: &[u8],
+        expected_revision: Option<&axum::http::HeaderValue>,
+    ) -> StatusCode {
         let Some(url) = &self.url else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
@@ -93,6 +110,18 @@ impl Incidents {
             return StatusCode::BAD_REQUEST;
         }
         let _writing = self.writing.locked();
+        let kept = self.kept.locked();
+        let Some(latest) = kept.as_ref() else {
+            // An empty public response may mean the incident document is still unreadable.
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        // Do not overwrite another administrator's edit while a whole-list update was in flight.
+        if expected_revision.is_some_and(|expected| {
+            revision(latest).is_none_or(|revision| expected.as_bytes() != revision.as_bytes())
+        }) {
+            return StatusCode::PRECONDITION_FAILED;
+        }
+        drop(kept);
         if let Err(error) = write(url, identity, body) {
             tracing::error!("the public incidents could not be kept: {error}");
             return StatusCode::SERVICE_UNAVAILABLE;
@@ -100,5 +129,30 @@ impl Incidents {
         incidents.sort_by_key(|incident| std::cmp::Reverse(incident.start));
         *self.kept.locked() = Some(incidents);
         StatusCode::NO_CONTENT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderValue, StatusCode};
+
+    use super::Incidents;
+    use crate::{Inbox, lock::Locked};
+
+    #[test]
+    fn incident_replacement_refuses_unloaded_and_changed_documents_before_writing() {
+        let identity = Inbox::new("unused", String::new(), String::new(), None);
+        let incidents = Incidents::new(Some("https://storage.example/status.json"));
+        let old = HeaderValue::from_static("stale");
+        assert_eq!(
+            incidents.replace(&identity, b"[]", Some(&old)),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        *incidents.kept.locked() = Some(Vec::new());
+        assert!(incidents.snapshot().1.is_some());
+        assert_eq!(
+            incidents.replace(&identity, b"[]", Some(&old)),
+            StatusCode::PRECONDITION_FAILED
+        );
     }
 }

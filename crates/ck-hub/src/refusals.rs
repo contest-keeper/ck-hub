@@ -117,6 +117,7 @@ impl Hub {
                 return;
             }
         };
+        self.metrics.count(crate::metrics::Metric::RefusedBodies);
         let now = (self.clock)();
         let mut sticks = self.refusals.sticks.locked();
         let stick = sticks.entry((organization, id)).or_default();

@@ -3,9 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::CosmosStore;
+use super::{ATTEMPTS, CosmosStore, failed};
 use crate::judge::JudgeKind;
-use crate::store::{ParticipantsRead, StoreError};
+use crate::store::{ParticipantsOutcome, ParticipantsRead, StoreError};
 
 #[derive(Serialize, Deserialize)]
 struct ParticipantsDoc {
@@ -26,13 +26,35 @@ impl CosmosStore {
         read: &ParticipantsRead,
     ) -> Result<(), StoreError> {
         let id = doc_id(read.judge, read.contest_id);
-        let doc = ParticipantsDoc {
-            id: id.clone(),
-            pk: organization.to_owned(),
-            kind: "participants".to_owned(),
-            read: read.safe(),
-        };
-        self.upsert_doc(organization, &id, &doc)
+        let read = read.safe();
+        for _ in 0..ATTEMPTS {
+            let wrote =
+                if let Some((mut doc, etag)) = self.read::<ParticipantsDoc>(organization, &id)? {
+                    let last_success = doc.read.last_success().max(read.last_success());
+                    if read.read_at >= doc.read.read_at {
+                        doc.read = read.clone();
+                    }
+                    // A failed read must keep the last successful read, even when two polls complete out of order.
+                    if matches!(doc.read.outcome, ParticipantsOutcome::Refused { .. }) {
+                        doc.read.last_success_at = last_success;
+                    }
+                    self.replace_doc(organization, &id, &doc, etag)?
+                } else {
+                    let doc = ParticipantsDoc {
+                        id: id.clone(),
+                        pk: organization.to_owned(),
+                        kind: "participants".to_owned(),
+                        read: read.clone(),
+                    };
+                    self.create_doc(organization, &id, &doc)?
+                };
+            if wrote {
+                return Ok(());
+            }
+        }
+        Err(failed(
+            "the judge read could not be kept: too many writers at once",
+        ))
     }
 
     pub(super) fn x_participants_read(

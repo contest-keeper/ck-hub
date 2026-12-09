@@ -363,6 +363,7 @@ fn the_contest_view_says_when_the_judge_was_not_read_for_five_minutes() {
                 &ParticipantsRead {
                     judge: JudgeKind::Codeforces,
                     contest_id: 7,
+                    last_success_at: None,
                     read_at: at(at_),
                     outcome,
                 },

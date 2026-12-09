@@ -241,6 +241,12 @@ pub enum RecordingError {
     Unavailable,
 }
 
+impl From<BlobError> for RecordingError {
+    fn from(_: BlobError) -> Self {
+        Self::Unavailable
+    }
+}
+
 impl From<StoreError> for RecordingError {
     fn from(error: StoreError) -> Self {
         tracing::error!("{error}");
@@ -682,6 +688,10 @@ impl Hub {
         self
     }
 
+    fn record_blob_error(&self, _: &BlobError) {
+        self.metrics.count(crate::metrics::Metric::BlobErrors);
+    }
+
     fn blobs(&self) -> Result<(&Arc<dyn Blobs>, i64), RecordingError> {
         self.recordings
             .as_ref()
@@ -1034,7 +1044,7 @@ impl Hub {
         }
         blobs
             .put_block(&recording.blob(&organization), &block_id(index), bytes)
-            .map_err(|_| RecordingError::Unavailable)?;
+            .inspect_err(|error| self.record_blob_error(error))?;
         self.store.advance_recording(&organization, id, index)?;
         let after = self.own_recording(&organization, &stick, id)?;
         Ok(UploadStatus::of(&after))
@@ -1087,13 +1097,13 @@ impl Hub {
         let blob = recording.blob(&organization);
         let staged = blobs
             .staged_blocks(&blob)
-            .map_err(|_| RecordingError::Unavailable)?;
+            .inspect_err(|error| self.record_blob_error(error))?;
         // A retry after the commit worked but the record did not: nothing is staged any more, and
         // the blob already holds the declared size, so only the record is left to finish.
         let committed = staged.is_empty()
             && blobs
                 .committed_size(&blob)
-                .map_err(|_| RecordingError::Unavailable)?
+                .inspect_err(|error| self.record_blob_error(error))?
                 == Some(recording.size);
         if !committed {
             // Verify every staged chunk 0..total exists in blob storage and sums to the declared size.
@@ -1118,11 +1128,15 @@ impl Hub {
             }
             blobs
                 .commit(&blob, &ids, recording.kind.content_type())
-                .map_err(|_| RecordingError::Unavailable)?;
+                .inspect_err(|error| self.record_blob_error(error))?;
         }
         let now = (self.clock)();
-        self.store
-            .complete_recording(&organization, id, now, now + Duration::days(days))?;
+        if self
+            .store
+            .complete_recording(&organization, id, now, now + Duration::days(days))?
+        {
+            self.metrics.count(crate::metrics::Metric::Uploads);
+        }
         let after = self.own_recording(&organization, &stick, id)?;
         Ok(UploadStatus::of(&after))
     }
@@ -1181,6 +1195,7 @@ impl Hub {
     ) -> Result<Option<Box<dyn Read + Send>>, StoreError> {
         let reader = blobs
             .open(&recording.blob(organization))
+            .inspect_err(|error| self.record_blob_error(error))
             .map_err(|_| StoreError("the recording cannot be read from storage".to_owned()))?;
         let reader = read_media(reader, || {
             organization_identity(
@@ -1282,7 +1297,8 @@ impl Hub {
                 now - Duration::days(ABANDONED_DAYS),
             )?;
             for recording in due {
-                if blobs.delete(&recording.blob(&organization.id)).is_err() {
+                if let Err(error) = blobs.delete(&recording.blob(&organization.id)) {
+                    self.record_blob_error(&error);
                     tracing::warn!("a recording could not be removed from storage; will retry");
                     continue;
                 }

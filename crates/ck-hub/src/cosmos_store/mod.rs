@@ -79,6 +79,7 @@ const HEALTH_ID: &str = "health";
 pub struct CosmosStore {
     runtime: tokio::runtime::Runtime,
     container: ContainerClient,
+    metrics: Arc<crate::Metrics>,
     judge_revisions: std::sync::Mutex<std::collections::HashMap<String, u64>>,
     /// Numbers the commands this store queues, to keep those queued at the same instant in order.
     command_seq: std::sync::atomic::AtomicU64,
@@ -148,6 +149,7 @@ impl CosmosStore {
         Ok(Self {
             runtime,
             container,
+            metrics: Arc::default(),
             judge_revisions: std::sync::Mutex::default(),
             command_seq: std::sync::atomic::AtomicU64::new(0),
         })
@@ -232,11 +234,22 @@ impl CosmosStore {
         })
     }
 
+    pub fn metrics(&self) -> Arc<crate::Metrics> {
+        Arc::clone(&self.metrics)
+    }
+
+    fn failed_operation(&self, error: impl std::fmt::Display) -> StoreError {
+        self.metrics.count(crate::metrics::Metric::StoreErrors);
+        failed(error)
+    }
+
     fn run<T>(
         &self,
         work: impl Future<Output = azure_data_cosmos::Result<T>>,
     ) -> Result<T, StoreError> {
-        self.runtime.block_on(work).map_err(failed)
+        self.runtime
+            .block_on(work)
+            .map_err(|error| self.failed_operation(error))
     }
 
     /// The document and its `ETag`, or `None` when there is none.
@@ -261,10 +274,15 @@ impl CosmosStore {
                     .etag()
                     .cloned()
                     .ok_or_else(|| failed("Cosmos DB sent no ETag"))?;
-                Ok(Some((response.into_model().map_err(failed)?, etag)))
+                Ok(Some((
+                    response
+                        .into_model()
+                        .map_err(|error| self.failed_operation(error))?,
+                    etag,
+                )))
             }
             Err(error) if error.status().is_not_found() => Ok(None),
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(self.failed_operation(error)),
         }
     }
 
@@ -1492,6 +1510,14 @@ impl Store for CosmosStore {
         limit: u32,
     ) -> Result<Vec<Recording>, StoreError> {
         self.x_recordings_of(organization, stick, limit)
+    }
+
+    fn last_recording_upload(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Option<OffsetDateTime>, StoreError> {
+        self.x_last_recording_upload(organization, stick)
     }
 
     fn advance_recording(

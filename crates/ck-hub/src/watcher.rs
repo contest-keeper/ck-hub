@@ -460,6 +460,7 @@ fn follow_step(
         let read = ParticipantsRead {
             judge: job.judge,
             contest_id: job.contest_id,
+            last_success_at: None,
             read_at: now,
             outcome,
         };
@@ -942,6 +943,7 @@ mod tests {
                 &ParticipantsRead {
                     judge: JudgeKind::Codeforces,
                     contest_id: 7,
+                    last_success_at: None,
                     read_at: at(0),
                     outcome: ParticipantsOutcome::Known,
                 },

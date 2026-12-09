@@ -150,6 +150,26 @@ impl CosmosStore {
         .collect()
     }
 
+    pub(super) fn x_last_recording_upload(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Option<OffsetDateTime>, StoreError> {
+        self.query_docs::<i64>(
+            organization,
+            "SELECT TOP 1 VALUE c.completed_us FROM c WHERE c.pk = @pk AND c.kind = 'recording' \
+             AND c.stick = @stick AND IS_NUMBER(c.completed_us) ORDER BY c.completed_us DESC",
+            &[
+                ("@pk", organization.into()),
+                ("@stick", stick.as_str().into()),
+            ],
+        )?
+        .into_iter()
+        .next()
+        .map(from_micros)
+        .transpose()
+    }
+
     pub(super) fn x_advance_recording(
         &self,
         organization: &str,

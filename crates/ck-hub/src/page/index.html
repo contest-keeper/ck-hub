@@ -71,6 +71,7 @@
         <a class="ck-rail-link" href="/" id="nav-overview"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg><span class="ck-rail-label">Overview</span></a>
         <div class="ck-rail-group">Operations</div>
         <a class="ck-rail-link" href="/sticks" id="nav-sticks"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg><span class="ck-rail-label">Sticks</span><span class="ck-pill ck-rail-count" id="nav-count" hidden></span></a>
+        <a class="ck-rail-link" href="/room" id="nav-room"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg><span class="ck-rail-label">Room board</span></a>
         <a class="ck-rail-link" href="/messages" id="nav-messages"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg><span class="ck-rail-label">Messages</span><span class="ck-pill ck-rail-count" id="nav-msg-count" hidden></span></a>
         <a class="ck-rail-link" href="/actions" id="nav-actions"><svg class="ck-ico" aria-hidden="true"><use href="#i-zap"/></svg><span class="ck-rail-label">Actions</span></a>
         <a class="ck-rail-link" href="/contests" id="nav-contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="ck-rail-label">Contests</span></a>
@@ -78,6 +79,7 @@
       </div>
       <div class="hub-section">
         <div class="ck-rail-group">Organization</div>
+        <a class="ck-rail-link" href="/health" id="nav-health"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg><span class="ck-rail-label">Health</span></a>
         <a class="ck-rail-link" href="/people" id="nav-people"><svg class="ck-ico" aria-hidden="true"><use href="#i-users"/></svg><span class="ck-rail-label">People</span></a>
       </div>
       <div class="hub-section">
@@ -190,6 +192,19 @@
       <div class="hub-pager"><span class="ck-muted" id="pager-count"></span><span class="hub-end"><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-prev" type="button" aria-label="Previous page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><span class="ck-muted" id="page-of">Page 1 of 1</span><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-next" type="button" aria-label="Next page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg></button></span></div>
     </section>
     <p class="ck-sr" id="cmd-status" role="status"></p>
+  </section>
+  <section id="view-room" class="ck-stack" hidden>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="room-problems"> Only problems</label>
+      <button class="btn" type="button" id="room-fullscreen">Full screen</button>
+    </div>
+    <p class="muted" id="room-updated"></p>
+    <p id="room-screen-message" role="status" hidden></p>
+    <div class="ck-stack" id="room-board"></div>
+  </section>
+  <section id="view-health" class="ck-stack" hidden>
+    <div class="ck-stack" id="health-data"></div>
+    <div id="health-incidents" hidden></div>
   </section>
   <section id="view-messages" class="ck-stack" hidden><div id="messages" class="msg-layout"></div><p class="ck-sr" id="msg-status" role="status"></p></section>
   <section id="view-actions" class="ck-stack" hidden><div id="actions" class="ck-stack"></div><p class="ck-sr" id="batch-status" role="status"></p></section>

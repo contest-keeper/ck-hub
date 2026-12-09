@@ -134,7 +134,7 @@ impl Inbox {
     ///
     /// # Errors
     /// When the thread cannot be started.
-    pub fn start(self, hub: Arc<Hub>) -> std::io::Result<()> {
+    pub fn start(self: Arc<Self>, hub: Arc<Hub>) -> std::io::Result<()> {
         std::thread::Builder::new()
             .name("inbox".into())
             .spawn(move || {
@@ -273,6 +273,130 @@ impl Inbox {
     }
 }
 
+const MANAGEMENT: &str = "https://management.azure.com/";
+const QUEUE_CHECK_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct QueueCounts {
+    #[serde(rename(deserialize = "activeMessageCount"))]
+    depth: u64,
+    #[serde(rename(deserialize = "deadLetterMessageCount"))]
+    dead_letter: u64,
+}
+
+pub(crate) struct QueueProbe {
+    inbox: Arc<Inbox>,
+    url: Option<String>,
+    checked: Mutex<Option<(Instant, Option<QueueCounts>)>>,
+}
+
+impl QueueProbe {
+    pub(crate) fn new(inbox: Arc<Inbox>, resource_id: Option<&str>) -> Self {
+        Self {
+            inbox,
+            url: resource_id.and_then(queue_management_url),
+            checked: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn counts(&self) -> Option<QueueCounts> {
+        let url = self.url.as_deref()?;
+        // Share one successful or failed check across health viewers.
+        let mut checked = self.checked.locked();
+        if let Some((at, counts)) = *checked
+            && at.elapsed() < QUEUE_CHECK_EVERY
+        {
+            return counts;
+        }
+        let counts = self.read_counts(url);
+        *checked = Some((Instant::now(), counts));
+        counts
+    }
+
+    fn read_counts(&self, url: &str) -> Option<QueueCounts> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(2)))
+            // A redirect would carry the identity header or token to another host.
+            .max_redirects(0)
+            .build()
+            .into();
+        let token = identity_token(
+            &agent,
+            &self.inbox.identity,
+            &self.inbox.identity_header,
+            self.inbox.client_id.as_deref(),
+            MANAGEMENT,
+        )
+        .ok()?;
+        let mut response = agent
+            .get(url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024)
+            .read_to_string()
+            .ok()?;
+        parse_queue_counts(&body)
+    }
+}
+
+fn queue_management_url(resource_id: &str) -> Option<String> {
+    let resource_id = resource_id.strip_prefix('/')?;
+    let parts: Vec<_> = resource_id.split('/').collect();
+    let [
+        "subscriptions",
+        subscription,
+        "resourceGroups",
+        group,
+        "providers",
+        "Microsoft.ServiceBus",
+        "namespaces",
+        namespace,
+        "queues",
+        queue,
+    ] = parts.as_slice()
+    else {
+        return None;
+    };
+    // Only a resource path is accepted, so the ARM token stays on its intended endpoint.
+    [subscription, group, namespace, queue]
+        .into_iter()
+        .all(|part| {
+            !part.is_empty()
+                && !matches!(*part, "." | "..")
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        })
+        .then(|| format!("{MANAGEMENT}{resource_id}?api-version=2024-01-01"))
+}
+
+fn parse_queue_counts(body: &str) -> Option<QueueCounts> {
+    #[derive(serde::Deserialize)]
+    struct Queue {
+        properties: Properties,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Properties {
+        #[serde(rename = "countDetails")]
+        count_details: QueueCounts,
+    }
+
+    Some(
+        serde_json::from_str::<Queue>(body)
+            .ok()?
+            .properties
+            .count_details,
+    )
+}
+
 /// A header of the answer. The queue returns a text property as a JSON string, in which a `/` comes
 /// back as `\/`; anything that is not one is taken as it is.
 fn property(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -365,6 +489,50 @@ mod tests {
         let seen = server.join().expect("server");
         for renewal in &seen[1..] {
             assert!(renewal.starts_with("POST /messages/1/lock "), "{renewal}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::{QueueCounts, parse_queue_counts, queue_management_url};
+
+    #[test]
+    fn queue_depth_uses_the_active_count_and_keeps_missing_values_unavailable() {
+        assert_eq!(
+            parse_queue_counts(
+                r#"{"properties":{"messageCount":9,"countDetails":{"activeMessageCount":2,"deadLetterMessageCount":7}}}"#
+            ),
+            Some(QueueCounts {
+                depth: 2,
+                dead_letter: 7
+            })
+        );
+        assert_eq!(
+            parse_queue_counts(r#"{"properties":{"countDetails":{"activeMessageCount":0}}}"#),
+            None
+        );
+        assert_eq!(
+            parse_queue_counts(r#"{"properties":{"messageCount":0}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn queue_resource_ids_only_form_urls_on_the_management_endpoint() {
+        let id = "/subscriptions/sub/resourceGroups/group/providers/Microsoft.ServiceBus/namespaces/ns/queues/inbox";
+        assert_eq!(
+            queue_management_url(id),
+            Some(format!(
+                "https://management.azure.com{id}?api-version=2024-01-01"
+            ))
+        );
+        for invalid in [
+            format!("{id}?other=1"),
+            format!("{id}/.."),
+            "//elsewhere.example/q".to_owned(),
+        ] {
+            assert!(queue_management_url(&invalid).is_none());
         }
     }
 }
