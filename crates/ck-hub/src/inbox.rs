@@ -411,6 +411,13 @@ fn property(headers: &HeaderMap, name: &str) -> Option<String> {
     Some(serde_json::from_str(value).unwrap_or_else(|_| value.to_owned()))
 }
 
+fn queued_session_headers(headers: &HeaderMap) -> SessionHeaders {
+    SessionHeaders::read(|name| {
+        // Keep malformed metadata present so verification does not read it as legacy.
+        property(headers, name).or_else(|| headers.contains_key(name).then(String::new))
+    })
+}
+
 /// Gives one message to the Hub. `Ok` means it is finished with: kept, already there, or never
 /// going to be accepted. `Err` means it must stay in the queue.
 fn deliver(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<(), String> {
@@ -424,7 +431,7 @@ fn deliver(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<(), String> {
         return Ok(());
     };
     let (stick, signature) = (stick.as_deref(), signature.as_deref());
-    let session = SessionHeaders::read(|name| property(headers, name));
+    let session = queued_session_headers(headers);
     let result = match path.as_str() {
         HEARTBEAT_PATH => {
             let network = property(headers, NETWORK_PROPERTY)
@@ -454,6 +461,32 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn the_queue_preserves_legacy_and_tagged_signature_versions() {
+        let domain = ck_protocol::EVENT_SIGNATURE_DOMAIN;
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            queued_session_headers(&headers).domain(domain),
+            Ok(b"".as_slice())
+        );
+        headers.insert(
+            ureq::http::HeaderName::from_static("x-ck-signature-version"),
+            ureq::http::HeaderValue::from_static("\"2\""),
+        );
+        assert_eq!(queued_session_headers(&headers).domain(domain), Ok(domain));
+    }
+
+    #[test]
+    fn a_malformed_queued_signature_version_cannot_fall_back_to_legacy() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            ureq::http::HeaderName::from_static("x-ck-signature-version"),
+            ureq::http::HeaderValue::from_bytes(&[0x80]).expect("header bytes"),
+        );
+        let session = queued_session_headers(&headers);
+        assert!(session.domain(ck_protocol::EVENT_SIGNATURE_DOMAIN).is_err());
+    }
 
     #[test]
     fn a_message_the_hub_cannot_keep_stays_locked_until_it_can() {
