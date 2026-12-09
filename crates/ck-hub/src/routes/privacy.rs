@@ -9,12 +9,24 @@ use crate::privacy::{DEFAULT_EN, DEFAULT_RO, MAX_CHARS, PrivacyError};
 /// 2 000 characters of at most 4 bytes, or 6 bytes when JSON escapes them, and some slack.
 pub(super) const MAX_PRIVACY_BODY_BYTES: usize = 16 * 1024;
 
-/// `text: null` goes back to the defaults. An empty text is refused, not read as `null`.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    // A `Value`, not `Option<String>`: the field is required, so a request without it cannot clear the notice.
-    text: serde_json::Value,
+fn bad(why: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response()
+}
+
+/// The body is exactly `{"text": string | null}`: `null` goes back to the defaults, an empty text is
+/// refused later, and a missing key or an array such as `[null]` never clears the notice.
+fn text_of(body: &[u8]) -> Result<Option<String>, &'static str> {
+    const WHY: &str = r#"the request is {"text": a string, or null for the defaults}"#;
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(mut fields)) if fields.len() == 1 => {
+            match fields.remove("text") {
+                Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(text)) => Ok(Some(text)),
+                _ => Err(WHY),
+            }
+        }
+        _ => Err(WHY),
+    }
 }
 
 pub(super) async fn privacy_notice_of(
@@ -57,26 +69,9 @@ pub(super) async fn save_privacy_notice(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    let input: Input = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("the request is not a privacy notice: {e}") })),
-            )
-                .into_response();
-        }
-    };
-    let text = match &input.text {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(text) => Some(text.clone()),
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "text is a string, or null for the defaults" })),
-            )
-                .into_response();
-        }
+    let text = match text_of(&body) {
+        Ok(text) => text,
+        Err(why) => return bad(why),
     };
     let result = tokio::task::spawn_blocking(move || {
         hub.set_privacy_notice(&access.organization.id, text.as_deref())?;
@@ -97,9 +92,7 @@ pub(super) async fn save_privacy_notice(
     .await;
     match result {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(PrivacyError::Invalid(why))) => {
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response()
-        }
+        Ok(Err(PrivacyError::Invalid(why))) => bad(&why),
         Ok(Err(PrivacyError::Store(error))) => {
             tracing::error!("{error}");
             unavailable()

@@ -183,6 +183,10 @@ async fn hostile_input_is_refused_and_the_saved_text_stays() {
         json!({}),
         json!({ "text": "x", "extra": 1 }),
         json!({ "text": 5 }),
+        json!([null]),
+        json!([]),
+        json!("x"),
+        json!(null),
     ] {
         assert_eq!(s.put(Some(&owner), body).await, StatusCode::BAD_REQUEST);
     }
