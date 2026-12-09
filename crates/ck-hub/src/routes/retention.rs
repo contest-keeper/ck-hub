@@ -14,7 +14,7 @@ struct Input {
     holds: Vec<String>,
 }
 
-pub(super) const MAX_RETENTION_BODY_BYTES: usize = 32 * 1024;
+pub(super) const MAX_RETENTION_BODY_BYTES: usize = 128 * 1024;
 
 pub(super) async fn retention_of(
     State(hub): State<Arc<Hub>>,

@@ -1462,6 +1462,11 @@ impl Hub {
 
     /// What the judge last said about the contest, however long ago, without asking it. `None` when it was
     /// never asked or did not say.
+    /// Drops the cached event count of a stick, after retention deleted some of its events.
+    pub(crate) fn forget_event_total(&self, stick: &StickId) {
+        self.event_totals.locked().remove(stick);
+    }
+
     pub(crate) fn known_round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
         let cache = self.rounds.lock().ok()?;
         cache.get(&(kind, contest_id)).and_then(|(_, round)| *round)

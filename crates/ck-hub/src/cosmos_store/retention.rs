@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 
 use super::{CosmosStore, from_micros, micros};
 use crate::judge::JudgeKind;
+use crate::lock::Locked;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::store::StoreError;
 
@@ -199,6 +200,8 @@ impl CosmosStore {
         if deleted > 0 {
             counts.insert("judge_submissions".to_owned(), deleted);
         }
+        // The stick summaries are cached by this number: rows gone means they are stale.
+        let revised = deleted > 0;
         // The read keeps its time inside the document, so it is compared here.
         if limit > usize::try_from(deleted).unwrap_or(usize::MAX)
             && let Some(read) = self.x_participants_read(organization, judge, contest_id)?
@@ -209,6 +212,13 @@ impl CosmosStore {
             )?
         {
             counts.insert("participants".to_owned(), 1);
+        }
+        if revised {
+            *self
+                .judge_revisions
+                .locked()
+                .entry(organization.to_owned())
+                .or_insert(0) += 1;
         }
         Ok(counts)
     }

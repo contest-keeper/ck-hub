@@ -238,15 +238,11 @@ impl Hub {
             else {
                 continue;
             };
-            add(
-                counts,
-                &self.store.delete_stick_data_before(
-                    organization,
-                    &stick.stick_id,
-                    before,
-                    left,
-                )?,
-            );
+            let removed =
+                self.store
+                    .delete_stick_data_before(organization, &stick.stick_id, before, left);
+            self.forget_event_total(&stick.stick_id);
+            add(counts, &removed?);
             let recordings = self.delete_old_recordings(
                 organization,
                 &stick.stick_id,
@@ -258,6 +254,8 @@ impl Hub {
             }
         }
         for (judge, round_id) in self.store.judge_rounds(organization)? {
+            let settings = &self.store.retention(organization)?;
+            let cutoff = now - Duration::days(i64::from(settings.days));
             let left = RUN_LIMIT.saturating_sub(sum(counts));
             // Every Hub contest that lists this round must allow the deletion: one hold or unknown
             // end keeps it. A round no contest lists is aged alone.
@@ -307,7 +305,8 @@ impl Hub {
         for recording in found
             .into_iter()
             .filter(|r| r.created_at < before)
-            .take(limit)
+            .take(limit / 2)
+        // a recording is two documents
         {
             if blobs.delete(&recording.blob(organization)).is_err() {
                 tracing::warn!("a recording could not be removed from storage; will retry");
