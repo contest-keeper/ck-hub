@@ -4,7 +4,7 @@ use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
     denied, json, require_in, unavailable,
 };
-use crate::contests::ContestError;
+use crate::contests::{ContestError, profile_window};
 use crate::store::{Contest, Round, StoreError};
 
 /// A contest is a name, a profile id and at most one round.
@@ -23,6 +23,11 @@ struct Listed {
     contest: Contest,
     #[serde(skip_serializing_if = "Option::is_none")]
     admin_password: Option<String>,
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    starts_at: Option<time::OffsetDateTime>,
     /// When its last round ends. The page stops notifying about the contest's sticks after it.
     #[serde(
         with = "time::serde::rfc3339::option",
@@ -46,11 +51,13 @@ fn listed(
             let admin_password = writes_sticks
                 .then(|| hub.admin_password(organization, &contest.name))
                 .transpose()?;
-            let ends_at = hub.contest_ends_at(&contest);
+            let window = profile_window(hub.store.as_ref(), organization, &contest)?
+                .or_else(|| hub.contest_round_window(&contest));
             Ok(Listed {
                 contest,
                 admin_password,
-                ends_at,
+                starts_at: window.map(|window| window.start),
+                ends_at: window.map(|window| window.end),
             })
         })
         .collect::<Result<_, StoreError>>()?;

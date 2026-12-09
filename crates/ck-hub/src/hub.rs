@@ -323,8 +323,10 @@ struct Checked {
     seq: u64,
     organization: String,
     id: StickId,
+    contest: String,
     features: Features,
     sites_sha256: Option<String>,
+    contest_window_sha256: Option<String>,
     firewall: Option<Firewall>,
     key: Option<ck_crypto::BootKey>,
 }
@@ -564,6 +566,7 @@ impl Hub {
             body,
             &SessionHeaders::default(),
             None,
+            |_| {},
         )
     }
 
@@ -574,6 +577,7 @@ impl Hub {
         body: &[u8],
         session: &SessionHeaders,
         network: Option<IpAddr>,
+        refresh_window: impl FnOnce(Contest),
     ) -> Result<(u64, Vec<SignedCommand>), Rejection> {
         let result = self.check(stick_header, signature, body, None, session, network);
         let logged = result
@@ -582,6 +586,7 @@ impl Hub {
             .map_err(Clone::clone);
         self.record(&logged, "accepted", "sequence not newer", stick_header);
         self.count_refusal(stick_header, signature, body, &logged, false);
+        let checked = result?;
         let Checked {
             seq,
             organization,
@@ -590,17 +595,18 @@ impl Hub {
             sites_sha256,
             firewall,
             key,
-        } = result?;
+            ..
+        } = &checked;
         // Before the reply is put together, so a changed list goes out with it.
-        if let Some(reported) = &sites_sha256
-            && let Err(error) = self.sync_allowed_sites(&organization, &id, reported)
+        if let Some(reported) = sites_sha256
+            && let Err(error) = self.sync_allowed_sites(organization, id, reported)
         {
             tracing::error!("the allowed sites were not queued: {error}");
         }
         if let Some(firewall) = firewall
             && let Err(error) = self.sync_firewall(
-                &organization,
-                &id,
+                organization,
+                id,
                 firewall.replaced_sha256.as_deref(),
                 sites_sha256.as_deref(),
             )
@@ -610,14 +616,88 @@ impl Hub {
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
         let mut commands = self
-            .commands_for_reply(&organization, &id, features, sites_sha256.as_deref())
+            .commands_for_reply(organization, id, *features, sites_sha256.as_deref())
             .unwrap_or_default();
-        if let Some(key) = &key {
+        if let Some(key) = key {
             for signed in &mut commands {
                 *signed = ck_crypto::sign_command_with_boot_key(key, signed.command.clone());
             }
         }
-        Ok((seq, commands))
+        if features.lists(ck_protocol::capability::COUNTDOWN) {
+            match self.countdown_for_reply(&checked, refresh_window) {
+                Ok(window) => commands.extend(window),
+                Err(error) => tracing::error!("the contest window was not sent: {error}"),
+            }
+        }
+        Ok((*seq, commands))
+    }
+
+    fn countdown_for_reply(
+        &self,
+        heartbeat: &Checked,
+        refresh_window: impl FnOnce(Contest),
+    ) -> Result<Option<SignedCommand>, StoreError> {
+        let Checked {
+            organization,
+            id,
+            contest,
+            contest_window_sha256,
+            key,
+            ..
+        } = heartbeat;
+        if contest.is_empty() {
+            return Ok(None);
+        }
+        let Some(contest) = self.store.contest(organization, contest)? else {
+            return Ok(None);
+        };
+        let now = (self.clock)();
+        let window = crate::contests::profile_window(self.store.as_ref(), organization, &contest)?
+            .or_else(|| {
+                let cached = self.contest_round_window(&contest);
+                if self.round_refresh_due(&contest, now) {
+                    refresh_window(contest);
+                }
+                cached
+            });
+        let Some(window) = window else {
+            return Ok(None);
+        };
+        let start = window.start.into();
+        let end = window.end.into();
+        if contest_window_sha256.as_ref().is_some_and(|reported| {
+            reported.eq_ignore_ascii_case(&ck_protocol::contest_window_sha256(start, end))
+        }) {
+            return Ok(None);
+        }
+        let issued_at = now.replace_nanosecond(0).unwrap_or(now);
+        let command = ck_protocol::Command {
+            id: crate::commands::new_command_id(),
+            stick_id: id.clone(),
+            issued_at: issued_at.into(),
+            expires_at: (issued_at + Duration::seconds(crate::commands::DEFAULT_LIFETIME_SECONDS))
+                .into(),
+            action: ck_protocol::Action::SetContestWindow { start, end },
+        };
+        // Do not repeatedly send a judge window outside the protocol's limits.
+        if command.check(id, now.into()).is_err() {
+            return Ok(None);
+        }
+        // Sending is atomic per stick even when live heartbeats overlap.
+        if self
+            .rate_limiter("contest-window", 1, 60)
+            .check(id.as_str(), now, ())
+            .is_err()
+        {
+            return Ok(None);
+        }
+        if let Some(key) = key {
+            return Ok(Some(ck_crypto::sign_command_with_boot_key(key, command)));
+        }
+        Ok(self
+            .stick_secret(id)?
+            .filter(|(owner, token, _)| owner == organization && !token.expose().is_empty())
+            .map(|(_, token, _)| crate::commands::sign_for_delivery(&token, command)))
     }
 
     /// Takes in a heartbeat that waited in the queue because the Hub could not be reached. It counts
@@ -684,6 +764,7 @@ impl Hub {
         let Verified {
             organization,
             id,
+            contest,
             key,
             ..
         } = self.authenticate_message(
@@ -738,6 +819,7 @@ impl Hub {
         let seq = heartbeat.seq;
         let features = Features::of(&heartbeat);
         let sites_sha256 = heartbeat.allowed_sites_sha256.clone();
+        let contest_window_sha256 = heartbeat.contest_window_sha256.clone();
         let firewall = heartbeat.firewall.clone().filter(|_| features.firewall);
         let boot = heartbeat.boot_id.clone();
         let head = heartbeat.event_head.as_ref().map(|head| head.seq);
@@ -779,8 +861,10 @@ impl Hub {
             seq,
             organization,
             id,
+            contest,
             features,
             sites_sha256,
+            contest_window_sha256,
             firewall,
             key,
         })
@@ -1700,6 +1784,22 @@ impl Hub {
             cache.insert(key, (now, round));
         }
         round
+    }
+
+    fn round_refresh_due(&self, contest: &Contest, now: OffsetDateTime) -> bool {
+        let rounds = self.rounds.locked();
+        let asking = self.asking_rounds.locked();
+        contest
+            .rounds
+            .iter()
+            .map(|round| (round.judge, round.round_id))
+            .any(|key| {
+                self.judges.contains_key(&key.0)
+                    && !asking.contains(&key)
+                    && rounds
+                        .get(&key)
+                        .is_none_or(|(at, _)| now - *at >= ROUND_FOR)
+            })
     }
 
     /// What the judge last said about the contest, however long ago, without asking it. `None` when it was

@@ -244,6 +244,7 @@ impl SessionHeaders {
 pub(crate) struct Verified {
     pub(crate) organization: String,
     pub(crate) id: StickId,
+    pub(crate) contest: String,
     pub(crate) scope: Option<CredentialScope>,
     pub(crate) key: Option<BootKey>,
     pub(crate) weak: Option<&'static str>,
@@ -506,6 +507,7 @@ impl Hub {
         Ok(Verified {
             organization,
             id,
+            contest: stick.contest,
             scope: stick.credential_scope,
             key,
             weak,
