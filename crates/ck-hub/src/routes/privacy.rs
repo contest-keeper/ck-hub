@@ -13,9 +13,8 @@ pub(super) const MAX_PRIVACY_BODY_BYTES: usize = 16 * 1024;
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    // `deserialize_with` makes the field required: a request without it must not clear the notice.
-    #[serde(deserialize_with = "Option::deserialize")]
-    text: Option<String>,
+    // A `Value`, not `Option<String>`: the field is required, so a request without it cannot clear the notice.
+    text: serde_json::Value,
 }
 
 pub(super) async fn privacy_notice_of(
@@ -68,10 +67,21 @@ pub(super) async fn save_privacy_notice(
                 .into_response();
         }
     };
+    let text = match &input.text {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text.clone()),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "text is a string, or null for the defaults" })),
+            )
+                .into_response();
+        }
+    };
     let result = tokio::task::spawn_blocking(move || {
-        hub.set_privacy_notice(&access.organization.id, input.text.as_deref())?;
+        hub.set_privacy_notice(&access.organization.id, text.as_deref())?;
         // The text is not in the log, only that it changed.
-        let what = if input.text.is_some() {
+        let what = if text.is_some() {
             "changed the privacy notice"
         } else {
             "went back to the default privacy notice"
