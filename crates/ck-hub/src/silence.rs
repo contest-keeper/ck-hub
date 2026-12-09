@@ -26,22 +26,24 @@ const QUEUED_KEPT: Duration = Duration::days(1);
 /// The windows `stick` is expected to run in: its credential's, then the rounds of its Hub contest
 /// as `round` knows them. The silence alert and the stick's flags both read them from here, so
 /// they never disagree about what inside the window means.
-pub(crate) fn windows_of(
+pub(crate) fn windows_of<'a>(
     stick: &Stick,
-    contests: &[Contest],
-    round: impl Fn(JudgeKind, u64) -> Option<RoundWindow>,
-) -> Vec<(OffsetDateTime, OffsetDateTime)> {
+    contests: &'a [Contest],
+    round: impl Fn(JudgeKind, u64) -> Option<RoundWindow> + 'a,
+) -> impl Iterator<Item = (OffsetDateTime, OffsetDateTime)> + 'a {
     let scope = stick
         .credential_scope
         .as_ref()
         .map(|scope| (scope.valid_from, scope.valid_until));
+    let name = stick.contest.clone();
+    // Lazy: a credential window that holds `now` must not wait for a judge to say its rounds.
     let rounds = contests
         .iter()
-        .filter(|contest| contest.name == stick.contest)
+        .filter(move |contest| contest.name == name)
         .flat_map(|contest| &contest.rounds)
-        .filter_map(|r| round(r.judge, r.round_id))
+        .filter_map(move |r| round(r.judge, r.round_id))
         .map(|window| (window.start, window.end));
-    scope.into_iter().chain(rounds).collect()
+    scope.into_iter().chain(rounds)
 }
 
 impl Hub {
@@ -66,7 +68,6 @@ impl Hub {
     /// of its Hub contest as the judge reports it.
     fn in_contest_window(&self, stick: &Stick, contests: &[Contest], now: OffsetDateTime) -> bool {
         windows_of(stick, contests, |kind, id| self.round_of(kind, id))
-            .into_iter()
             .any(|(start, end)| start <= now && now < end)
     }
 
@@ -179,5 +180,44 @@ impl From<OfflineSpan> for OfflineView {
             to: span.to,
             hub_outage: span.hub_outage,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Round;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_credential_window_that_holds_now_does_not_ask_for_the_rounds() {
+        let stick: Stick = serde_json::from_value(serde_json::json!({
+            "stick_id": "stick-a", "token": "t", "team": "A", "site": "Lab", "contest": "Spring",
+            "image": "x.img", "created_at": "2026-11-10T15:22:00",
+            "credential_scope": { "contest_id": "7", "valid_from": "2026-11-12T10:00:00Z",
+                                  "valid_until": "2026-11-12T15:00:00Z" }
+        }))
+        .expect("stick");
+        let contests = [Contest {
+            name: "Spring".to_owned(),
+            default_profile_id: None,
+            rounds: vec![Round {
+                judge: JudgeKind::Codeforces,
+                round_id: 7,
+            }],
+        }];
+        let asked = Cell::new(0);
+        let now = OffsetDateTime::from_unix_timestamp(1_794_481_200).expect("11:00");
+        let inside = windows_of(&stick, &contests, |_, _| {
+            asked.set(asked.get() + 1);
+            None
+        })
+        .any(|(start, end)| start <= now && now < end);
+        assert!(inside);
+        assert_eq!(
+            asked.get(),
+            0,
+            "the judge was asked although the credential window held now"
+        );
     }
 }

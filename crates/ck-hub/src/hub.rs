@@ -1668,7 +1668,8 @@ impl Hub {
     ) -> Vec<flags::Flag> {
         // `known_round_of`, never `round_of`: this runs on every list and must not call the judge.
         let windows =
-            crate::silence::windows_of(stick, contests, |kind, id| self.known_round_of(kind, id));
+            crate::silence::windows_of(stick, contests, |kind, id| self.known_round_of(kind, id))
+                .collect::<Vec<_>>();
         // The one running now, else the latest that ended.
         let window = windows
             .iter()
