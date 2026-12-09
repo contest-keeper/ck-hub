@@ -120,6 +120,10 @@ macro_rules! store_methods {
         fn offline_spans(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<OfflineSpan>, StoreError>;
         fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
         fn delete_offline_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
+        fn add_hole(&self, organization: &str, hole: &Hole) -> Result<bool, StoreError>;
+        fn replace_hole(&self, organization: &str, seen: &Hole, hole: &Hole) -> Result<bool, StoreError>;
+        fn holes(&self, organization: &str, stick: &StickId, open_only: bool) -> Result<Vec<Hole>, StoreError>;
+        fn event_of_boot(&self, organization: &str, stick: &StickId, boot: &str, seq: u64) -> Result<Option<StoredEvent>, StoreError>;
         }
     };
 }

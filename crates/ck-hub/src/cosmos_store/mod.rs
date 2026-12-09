@@ -7,6 +7,7 @@
 mod activity;
 mod commands;
 mod docs;
+mod holes;
 mod identity;
 mod offline;
 mod org_data;
@@ -38,8 +39,8 @@ use crate::lock::Locked;
 use crate::recordings::Recording;
 use crate::sites::SiteScope;
 use crate::store::{
-    BootSpan, Contest, EventCursor, Hardware, Invitation, Member, Membership, NewProfile, NewUser,
-    OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts,
+    BootSpan, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership, NewProfile,
+    NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary, RefusalCounts,
     RefusalHour, Removal, Role, RoleChange, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
     StoredEvent, TokenPurpose, User, Wallpaper,
 };
@@ -986,6 +987,40 @@ impl Store for CosmosStore {
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.x_delete_offline_before(organization, before)
+    }
+
+    fn add_hole(&self, organization: &str, hole: &Hole) -> Result<bool, StoreError> {
+        self.x_add_hole(organization, hole)
+    }
+
+    fn replace_hole(
+        &self,
+        organization: &str,
+        seen: &Hole,
+        hole: &Hole,
+    ) -> Result<bool, StoreError> {
+        self.x_replace_hole(organization, seen, hole)
+    }
+
+    fn holes(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        open_only: bool,
+    ) -> Result<Vec<Hole>, StoreError> {
+        self.x_holes(organization, stick, open_only)
+    }
+
+    fn event_of_boot(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        boot: &str,
+        seq: u64,
+    ) -> Result<Option<StoredEvent>, StoreError> {
+        self.read::<EventDoc>(organization, &event_id(stick, boot, seq))?
+            .map(|(doc, _)| stored_event(doc))
+            .transpose()
     }
 
     fn organizations(&self) -> Result<Vec<Organization>, StoreError> {
