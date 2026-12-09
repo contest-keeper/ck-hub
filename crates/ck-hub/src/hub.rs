@@ -33,6 +33,7 @@ use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
 use crate::refusals::{RefusalBook, refusal_warning};
 use crate::registry::Registry;
+use crate::self_test;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
 use crate::silence::{OfflineView, QueuedMarks};
 use crate::sites::{FirewallView, firewall_view, sites_state};
@@ -166,6 +167,8 @@ pub struct StickView {
     /// What the stick reported about its protection when this boot began; absent when the Hub has no
     /// `Boot` event of this boot. The stick's own word, which a changed OS can fake.
     pub protection: Option<boot_report::BootProtection>,
+    /// The latest self-test the stick reported; absent when it never sent one.
+    pub self_test: Option<self_test::SelfTestView>,
     /// What the firewall flagged, newest first, with the picture taken then.
     pub network_alerts: Vec<account_watch::AlertView>,
     /// What the stick saw on its Bluetooth radio, newest first; never counted as a refused site.
@@ -239,6 +242,8 @@ pub struct LastHeartbeat {
     /// The stick's event queue and free disk; absent when it does not report them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<ck_protocol::QueueState>,
+    /// What the stick says it can do; the page offers a capability button only for one listed.
+    pub capabilities: Vec<String>,
 }
 
 /// Per judge, contest and handle: when the judge was asked and what it said.
@@ -280,6 +285,7 @@ struct StickEventSummary {
     submission_problems: usize,
     alert_events: Vec<StoredEvent>,
     protection: Option<boot_report::BootProtection>,
+    self_test: Option<self_test::SelfTestView>,
     accounts: Vec<account_watch::AccountView>,
     account_switched: bool,
     network_flag: Option<String>,
@@ -1549,6 +1555,7 @@ impl Hub {
                 heartbeats: s.count,
                 connectivity: s.heartbeat.connectivity.clone(),
                 queue: s.heartbeat.queue.clone(),
+                capabilities: s.heartbeat.capabilities.clone(),
             });
             views.push(StickView {
                 stick_id: entry.stick_id.to_string(),
@@ -1594,6 +1601,7 @@ impl Hub {
                 network_alerts,
                 bluetooth_alerts,
                 protection: summary.protection,
+                self_test: summary.self_test,
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
@@ -1672,6 +1680,7 @@ impl Hub {
                 .cloned()
                 .collect(),
             protection: boot_report::of_boot(&stored, boot),
+            self_test: self_test::latest(&stored, boot),
             accounts: review.accounts,
             account_switched: review.switched,
             network_flag: review.network_flag,
