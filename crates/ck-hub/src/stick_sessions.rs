@@ -56,6 +56,12 @@ struct Rotation {
     recovered_boots: Vec<String>,
 }
 
+impl Rotation {
+    fn issued_online_nonce(&self, boot: &str) -> bool {
+        boot == self.boot || self.recovered_boots.iter().any(|id| id == boot)
+    }
+}
+
 impl StickSessions {
     pub(crate) fn encrypted(&self) -> bool {
         self.envelope.is_some()
@@ -578,12 +584,7 @@ impl Hub {
                 .and_then(|saved| saved.rotation.as_ref())
                 .ok_or(Rejection::Unauthorized)?;
             let candidates = match message.boot {
-                Some(boot)
-                    if boot == rotation.boot
-                        || rotation.recovered_boots.iter().any(|id| id == boot) =>
-                {
-                    [Some(boot), None]
-                }
+                Some(boot) if rotation.issued_online_nonce(boot) => [Some(boot), None],
                 Some(_) => return Err(Rejection::Unauthorized),
                 // Uploads do not declare a boot. Try the original and the latest recovery only
                 // to bound the number of keys tried for each request.
@@ -768,19 +769,38 @@ mod tests {
         let original_key = rotate("first", vec!["offline".into()]);
         let previous_key = rotate("recovered-a", Vec::new());
         let current_key = rotate("recovered-b", Vec::new());
-        let heartbeat = |boot: &str, key: &BootKey| {
+        let heartbeat = |boot: &str,
+                         seq,
+                         key: &BootKey,
+                         session: &SessionHeaders,
+                         domain: &[u8]| {
             let body = serde_json::to_vec(&json!({
-                "stick_id": stick_id, "boot_id": boot, "seq": 1, "sent_at": ck_protocol::Timestamp::from(now),
+                "stick_id": stick_id, "boot_id": boot, "seq": seq, "sent_at": ck_protocol::Timestamp::from(now),
                 "uptime_s": 45, "hostname": "test", "image_version": "test",
                 "config_sha256": "0".repeat(64), "team": "Test", "site": "Lab",
                 "recording": {"mode": "low", "state": "recording"}, "screen_unlock": false,
+                "capabilities": [ck_protocol::capability::SESSION],
             }))
             .expect("heartbeat");
-            let signature = ck_crypto::sign_tagged(HEARTBEAT_SIGNATURE_DOMAIN, key.expose(), &body);
-            hub.accept_heartbeat_with(header, Some(&signature), &body, &session, None, |_| {})
+            let signature = ck_crypto::sign_tagged(domain, key.expose(), &body);
+            hub.accept_heartbeat_with(header, Some(&signature), &body, session, None, |_| {})
                 .map(|(seq, _)| seq)
         };
-        assert_eq!(heartbeat("recovered-b", &current_key), Ok(1));
+        let v1 = SessionHeaders {
+            version: None,
+            ..session.clone()
+        };
+        assert_eq!(heartbeat("recovered-b", 1, &current_key, &v1, b""), Ok(1));
+        assert_eq!(
+            heartbeat(
+                "recovered-b",
+                2,
+                &current_key,
+                &session,
+                HEARTBEAT_SIGNATURE_DOMAIN
+            ),
+            Ok(2),
+        );
 
         for (boot, key) in [("first", &original_key), ("recovered-a", &previous_key)] {
             let body = serde_json::to_vec(&Event {
@@ -800,9 +820,29 @@ mod tests {
             );
         }
 
+        let (_, saved) = hub
+            .store
+            .stick(&stick_id)
+            .expect("read stick")
+            .expect("stick");
+        assert_eq!(
+            saved.sessions.boots.get("offline").map(String::as_str),
+            Some(ENROL_SECRET_ID)
+        );
+        let rotation = saved.sessions.secrets[ENROL_SECRET_ID]
+            .rotation
+            .as_ref()
+            .expect("rotation");
+        assert!(!rotation.issued_online_nonce("offline"));
         let offline_key = ck_crypto::offline_boot_key(&initial, &stick_id, "offline");
         assert_eq!(
-            heartbeat("offline", &offline_key),
+            heartbeat(
+                "offline",
+                1,
+                &offline_key,
+                &session,
+                HEARTBEAT_SIGNATURE_DOMAIN
+            ),
             Err(Rejection::Unauthorized)
         );
 
