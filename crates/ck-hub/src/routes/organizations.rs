@@ -3,9 +3,33 @@
 use super::{
     AcceptError, AccessError, Arc, Denied, Deserialize, HeaderMap, Hub, IntoResponse, InviteError,
     Json, MemberError, Membership, Path, Response, Role, StaffError, State, StatusCode, TokenBody,
-    accepted_mail, bad_link, bad_request, denied, denied_for, error_text, json, no_mail, rfc3339,
-    with_session,
+    accepted_mail, bad_link, bad_request, denied, denied_for, error_text, json, no_mail,
+    require_in, rfc3339, unavailable, with_session,
 };
+
+/// The public recipient Forge includes in an organization's signed settings.
+pub(super) async fn data_recipient(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    match tokio::task::spawn_blocking(move || {
+        hub.organization_data_recipient(&access.organization.id)
+    })
+    .await
+    {
+        Ok(Ok(recipient)) => Json(json!({ "data_recipient": recipient })).into_response(),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "the organization recipient could not be read");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
 
 #[derive(Deserialize)]
 pub(super) struct RoleBody {

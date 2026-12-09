@@ -211,7 +211,9 @@ impl Hub {
         name: &str,
         owner_email: &str,
     ) -> Result<Organization, OrganizationError> {
-        create_organization(self.store.as_ref(), slug, name, owner_email)
+        create_organization_using(self.store.as_ref(), slug, name, owner_email, || {
+            self.insert_organization(slug, name)
+        })
     }
 
     pub fn add_member(&self, slug: &str, email: &str, role: Role) -> Result<(), OrganizationError> {
@@ -454,6 +456,18 @@ pub fn create_organization(
     name: &str,
     owner_email: &str,
 ) -> Result<Organization, OrganizationError> {
+    create_organization_using(store, slug, name, owner_email, || {
+        store.create_organization(slug, name)
+    })
+}
+
+fn create_organization_using(
+    store: &dyn Store,
+    slug: &str,
+    name: &str,
+    owner_email: &str,
+    insert: impl FnOnce() -> Result<Option<Organization>, StoreError>,
+) -> Result<Organization, OrganizationError> {
     let store_failed = |error: StoreError| {
         unavailable(&error);
         OrganizationError::Unavailable
@@ -465,8 +479,7 @@ pub fn create_organization(
         .user_by_email(owner_email)
         .map_err(store_failed)?
         .ok_or(OrganizationError::NoSuchUser)?;
-    let organization = store
-        .create_organization(slug, name)
+    let organization = insert()
         .map_err(store_failed)?
         .ok_or(OrganizationError::SlugTaken)?;
     store

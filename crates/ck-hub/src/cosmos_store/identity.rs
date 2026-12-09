@@ -47,6 +47,8 @@ struct OrgDoc {
     org_id: String,
     slug: String,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_key: Option<crate::OrganizationDataKey>,
 }
 
 /// Id `slug:<slug>`: its existence keeps a slug to one organization.
@@ -284,6 +286,7 @@ impl CosmosStore {
         &self,
         slug: &str,
         name: &str,
+        data_key: Option<&crate::OrganizationDataKey>,
     ) -> Result<Option<Organization>, StoreError> {
         let org_id = new_id();
         let org = OrgDoc {
@@ -293,6 +296,7 @@ impl CosmosStore {
             org_id: org_id.clone(),
             slug: slug.to_owned(),
             name: name.to_owned(),
+            data_key: data_key.cloned(),
         };
         let claim = SlugDoc {
             id: format!("slug:{slug}"),
@@ -314,6 +318,26 @@ impl CosmosStore {
         }
     }
 
+    pub(super) fn x_organization_data_key(
+        &self,
+        organization: &str,
+    ) -> Result<Option<crate::OrganizationDataKey>, StoreError> {
+        Ok(self
+            .read::<OrgDoc>(GLOBAL, &format!("org:{organization}"))?
+            .and_then(|(doc, _)| doc.data_key))
+    }
+
+    pub(super) fn x_set_organization_data_key_if_missing(
+        &self,
+        organization: &str,
+        key: &crate::OrganizationDataKey,
+    ) -> Result<crate::OrganizationDataKey, StoreError> {
+        self.update_doc::<OrgDoc, _>(GLOBAL, &format!("org:{organization}"), |doc| {
+            doc.data_key.get_or_insert_with(|| key.clone()).clone()
+        })?
+        .ok_or_else(|| failed("the organization no longer exists"))
+    }
+
     pub(super) fn x_ensure_organization(
         &self,
         slug: &str,
@@ -323,7 +347,7 @@ impl CosmosStore {
             return Ok(found);
         }
         // Another writer may have made it between the two steps.
-        match self.x_create_organization(slug, name)? {
+        match self.x_create_organization(slug, name, None)? {
             Some(made) => Ok(made),
             None => self
                 .x_organization_by_slug(slug)?

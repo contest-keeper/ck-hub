@@ -39,7 +39,7 @@ pub enum SignError {
 }
 
 /// The stick a settings file is for, read from a file of a version the Hub knows.
-fn stick_of(bytes: &[u8]) -> Result<StickId, SignError> {
+fn stick_and_recipient(bytes: &[u8]) -> Result<(StickId, Option<String>), SignError> {
     #[derive(Deserialize)]
     struct Head {
         schema: u32,
@@ -48,10 +48,10 @@ fn stick_of(bytes: &[u8]) -> Result<StickId, SignError> {
     let head: Head = serde_json::from_slice(bytes).map_err(unreadable)?;
     match head.schema {
         ENROLMENT_SCHEMA => serde_json::from_slice::<EnrolmentConfig>(bytes)
-            .map(|config| config.stick_id)
+            .map(|config| (config.stick_id, config.settings.data_recipient))
             .map_err(unreadable),
         SCHEMA => serde_json::from_slice::<StickConfig>(bytes)
-            .map(|config| config.stick_id)
+            .map(|config| (config.stick_id, config.settings.data_recipient))
             .map_err(unreadable),
         other => Err(SignError::BadRequest(format!(
             "Settings of version {other} cannot be signed."
@@ -93,7 +93,7 @@ impl Hub {
                 "The settings file is too large.".to_owned(),
             ));
         }
-        let stick = stick_of(bytes)?;
+        let (stick, recipient) = stick_and_recipient(bytes)?;
         let now = (self.clock)();
         self.rate_limiter("sign", MAX_SIGNATURES_PER_MINUTE, 60)
             .check(&signer.id, now, SignError::RateLimited)?;
@@ -110,6 +110,14 @@ impl Hub {
         };
         if in_registry && organization != self.default_org_id()? {
             return Err(SignError::NotYours);
+        }
+        // A signed settings file must not send the organization's recordings to another key.
+        if let Some(recipient) = recipient
+            && self.organization_data_recipient(organization)?.as_deref() != Some(&recipient)
+        {
+            return Err(SignError::BadRequest(
+                "The data recipient must belong to this organization.".to_owned(),
+            ));
         }
         let signature = key.sign(bytes);
         tracing::info!(

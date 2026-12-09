@@ -68,9 +68,9 @@ use enrolment::{
 };
 use notes::{add_note_in, notes_of};
 use organizations::{
-    accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
-    revoke_invitation, set_member_role, staff_approve_account, staff_create_organization,
-    staff_organizations, staff_pending_accounts,
+    accept_invitation, accept_own_invitation, data_recipient, invitations_of, invite, members_of,
+    remove_member, revoke_invitation, set_member_role, staff_approve_account,
+    staff_create_organization, staff_organizations, staff_pending_accounts,
 };
 use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
@@ -229,6 +229,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(view_screenshot),
         )
         .route("/api/v1/config-signing-key", get(config_signing_key))
+        .route("/api/v1/orgs/{slug}/data-recipient", get(data_recipient))
         .route(
             "/api/v1/orgs/{slug}/config-signatures",
             post(sign_config_in).layer(DefaultBodyLimit::max(MAX_SIGN_REQUEST_BYTES)),

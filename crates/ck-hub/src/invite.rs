@@ -467,8 +467,7 @@ impl Hub {
             StaffError::Unavailable
         };
         let organization = self
-            .store
-            .create_organization(slug, name)
+            .insert_organization(slug, name)
             .map_err(store_failed)?
             .ok_or(StaffError::SlugTaken)?;
         let token = ck_crypto::generate_stick_token();

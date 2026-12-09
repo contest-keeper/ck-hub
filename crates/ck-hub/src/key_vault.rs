@@ -12,6 +12,43 @@ pub(crate) struct WrappedKey {
     pub(crate) value: String,
 }
 
+pub(crate) enum KeyWrapping {
+    Vault(KeyVault),
+    #[cfg(feature = "cosmos-emulator")]
+    Emulator(Box<crate::SecretBox>),
+}
+
+impl KeyWrapping {
+    pub(crate) fn wrap(&self, aad: &str, value: &str) -> Result<WrappedKey, Rejection> {
+        match self {
+            Self::Vault(vault) => {
+                let _ = aad;
+                vault.wrap(value)
+            }
+            #[cfg(feature = "cosmos-emulator")]
+            Self::Emulator(key) => Ok(WrappedKey {
+                kid: "local-emulator".to_owned(),
+                value: key.seal(aad, value).ok_or(Rejection::Unavailable)?,
+            }),
+        }
+    }
+
+    pub(crate) fn unwrap(&self, aad: &str, wrapped: &WrappedKey) -> Result<String, Rejection> {
+        match self {
+            Self::Vault(vault) => {
+                let _ = aad;
+                vault.unwrap(wrapped)
+            }
+            #[cfg(feature = "cosmos-emulator")]
+            Self::Emulator(key) if wrapped.kid == "local-emulator" => {
+                key.open(aad, &wrapped.value).ok_or(Rejection::Unavailable)
+            }
+            #[cfg(feature = "cosmos-emulator")]
+            Self::Emulator(_) => Err(Rejection::Unavailable),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct KeyBundle {
     key: KeyId,
@@ -44,8 +81,7 @@ impl KeyVault {
                 "CK_ORG_DATA_KEK_URL must name the org-data-kek Azure Key Vault key".to_owned(),
             );
         }
-        let missing =
-            |_| "the managed identity endpoint is required to wrap stick secrets".to_owned();
+        let missing = |_| "the managed identity endpoint is required to wrap data keys".to_owned();
         Ok(Self {
             key_url: url.to_owned(),
             identity: std::env::var("IDENTITY_ENDPOINT").map_err(missing)?,
