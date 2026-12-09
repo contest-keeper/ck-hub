@@ -2140,3 +2140,176 @@ async fn a_fallback_window_is_a_warning_only_while_it_is_open() {
     assert_eq!(view["fallback"][0]["state"], "lost");
     assert!(!warned(&view), "{view}");
 }
+
+async fn note_call(
+    app: &Router,
+    cookie: &str,
+    org: &str,
+    stick: &str,
+    body: Option<&Value>,
+) -> (StatusCode, Value) {
+    let path = format!("/api/v1/orgs/{org}/sticks/{stick}/notes");
+    let request = match body {
+        Some(body) => Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
+        None => Request::get(path).body(Body::empty()),
+    }
+    .map(|mut request| {
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().expect("cookie"));
+        request
+    })
+    .expect("request");
+    call(app, request).await
+}
+
+#[tokio::test]
+async fn organizer_notes_are_kept_for_admins_and_bad_text_is_refused() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let note = |text: &str, send: bool| json!({ "text": text, "send_to_stick": send });
+
+    // Kept without being sent: any stick of the organization, even one that never reported.
+    let (status, saved) = note_call(
+        &s.app,
+        &admin,
+        "default",
+        "stick-a",
+        Some(&note("late start", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["author"], "admin@example.org");
+    assert!(saved["command_id"].is_null());
+
+    // Refusals: a viewer, text the protocol refuses, an unknown stick.
+    for (cookie, stick, body, want) in [
+        (&viewer, "stick-a", note("x", false), StatusCode::FORBIDDEN),
+        (&admin, "stick-a", note("", false), StatusCode::BAD_REQUEST),
+        (
+            &admin,
+            "stick-a",
+            note(&"x".repeat(501), false),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &admin,
+            "stick-a",
+            note("bell\u{7}", false),
+            StatusCode::BAD_REQUEST,
+        ),
+        (&admin, "stick-zz", note("x", false), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            note_call(&s.app, cookie, "default", stick, Some(&body))
+                .await
+                .0,
+            want
+        );
+    }
+    assert_eq!(
+        note_call(
+            &s.app,
+            &admin,
+            "default",
+            "stick-a",
+            Some(&note(&"x".repeat(500), false))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn a_note_goes_to_the_stick_only_with_the_capability_and_is_listed_for_admins() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let note = |text: &str, send: bool| json!({ "text": text, "send_to_stick": send });
+    let (status, _) = note_call(
+        &s.app,
+        &admin,
+        "default",
+        "stick-a",
+        Some(&note("late start", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    // Sending needs the capability, and a refusal leaves no note.
+    let (status, _) = note_call(
+        &s.app,
+        &admin,
+        "default",
+        "stick-a",
+        Some(&note("send me", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    *s.now.lock().expect("clock") += time::Duration::seconds(1);
+    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["evidence"], None)).await;
+    let (status, sent) = note_call(
+        &s.app,
+        &admin,
+        "default",
+        "stick-a",
+        Some(&note("send me", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    let queued = history(&s.app, &admin, "stick-a").await;
+    assert_eq!(
+        queued[0]["action"],
+        json!({ "type": "note", "text": "send me" })
+    );
+    assert_eq!(queued[0]["id"], sent["command_id"]);
+
+    // Listed newest first, to admins only; the text is not in the activity log.
+    let (status, list) = note_call(&s.app, &admin, "default", "stick-a", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let texts: Vec<&str> = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|n| n["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0], "send me");
+    assert_eq!(texts[1], "late start");
+    assert_eq!(
+        note_call(&s.app, &viewer, "default", "stick-a", None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        note_call(&s.app, &admin, "default", "stick-b", None)
+            .await
+            .1,
+        json!([])
+    );
+    let (_, log) = activity(&s.app, &admin, "GET").await;
+    assert!(!log.to_string().contains("late start"));
+
+    // Another organization sees nothing of it, and cannot write to the stick.
+    s.hub
+        .create_user("other@example.org", PASSWORD)
+        .expect("user");
+    s.hub
+        .create_organization("other", "Other", "other@example.org")
+        .expect("org");
+    let other = cookie(&s.app, "other@example.org").await;
+    assert_eq!(
+        note_call(&s.app, &other, "other", "stick-a", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        note_call(&s.app, &other, "other", "stick-a", Some(&note("x", false)))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}

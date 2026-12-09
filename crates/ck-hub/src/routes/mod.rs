@@ -39,6 +39,7 @@ mod commands;
 mod contests;
 mod downloads;
 mod enrolment;
+mod notes;
 mod organizations;
 mod profiles;
 mod recordings;
@@ -64,6 +65,7 @@ use enrolment::{
     MAX_SIGN_REQUEST_BYTES, claim_enrolment, config_hash_in, config_signing_key, enrol,
     hardware_write_in, mint_code_in, sign_config_in,
 };
+use notes::{add_note_in, notes_of};
 use organizations::{
     accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
     revoke_invitation, set_member_role, staff_approve_account, staff_create_organization,
@@ -188,6 +190,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/commands",
             get(commands_of).post(send_command_in),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/notes",
+            get(notes_of).post(add_note_in),
         )
         .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
         .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))

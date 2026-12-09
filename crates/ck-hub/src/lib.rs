@@ -43,6 +43,7 @@ mod mail;
 mod matcher;
 mod messages;
 mod network;
+mod notes;
 mod profiles;
 mod recordings;
 mod refusals;
@@ -105,6 +106,7 @@ pub use letters::link_base;
 pub use mail::{ConsoleMailer, Mail, MailError, Mailer, MemoryMailer, token_after};
 pub use matcher::{Verdict, match_submissions};
 pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
+pub use notes::OrganizerNote;
 pub use profiles::{
     MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
 };
