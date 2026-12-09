@@ -167,6 +167,6 @@ mod tests {
         // The stick is on a later boot, so the last window cannot still be open.
         assert_eq!(states("b3"), ["lost", "closed", "lost"]);
         // An orphan close alone makes no window.
-        assert!(windows(&kept[3..4], Some("b2")).is_empty());
+        assert_eq!(windows(&kept[3..4], Some("b2")), []);
     }
 }
