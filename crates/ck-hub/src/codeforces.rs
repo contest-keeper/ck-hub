@@ -374,6 +374,7 @@ impl Client {
             }
         }
         // The lock is not held across the request, so one slow call cannot queue the others.
+        let started = Instant::now();
         let params = [("gym", gym.to_string())];
         let list = self
             .call_as(
@@ -390,7 +391,10 @@ impl Client {
                 Ok(found)
             }
             Err(error) => {
-                lists.insert(gym, (Instant::now(), None));
+                // A request that began later may already have stored a good list: keep it.
+                if !matches!(lists.get(&gym), Some((at, Some(_))) if *at > started) {
+                    lists.insert(gym, (Instant::now(), None));
+                }
                 Err(error)
             }
         }
@@ -605,14 +609,21 @@ mod tests {
 
     #[test]
     fn a_failed_contest_list_is_remembered_for_a_minute() {
-        let client = Client::new("http://127.0.0.1:0", None);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            // Each connection is dropped unanswered, so the call fails.
+            for _ in listener.incoming().flatten() {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let client = Client::new(&base, None);
         assert!(client.contest_info(7, false).is_err());
-        assert!(matches!(
-            client.contest_lists.locked().get(&false),
-            Some((_, None))
-        ));
         // The remembered failure answers without another request.
         assert!(client.contest_info(7, false).is_err());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
