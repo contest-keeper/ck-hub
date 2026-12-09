@@ -228,6 +228,7 @@ fn host_of(authority: &str) -> Option<&str> {
 /// An organisation slug goes into URL paths: lowercase letters, digits and `-` only.
 fn valid_slug(slug: &str) -> bool {
     (1..=64).contains(&slug.len())
+        && !slug.starts_with('-')
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -457,6 +458,9 @@ impl RunOptions {
             );
         }
         let registry = option(args, "--registry").ok_or("--registry is required")?;
+        if option(args, "--seconds").is_some() && option(args, "--minutes").is_some() {
+            return Err("use --minutes or --seconds, not both".to_owned());
+        }
         let duration = if option(args, "--seconds").is_some() {
             Duration::from_secs(number_in(args, "--seconds", 0, 1, 86_400)?)
         } else {
@@ -486,6 +490,14 @@ impl RunOptions {
                 })
             }
         };
+        if drive
+            .as_ref()
+            .is_some_and(|d| d.drain_s >= duration.as_secs())
+        {
+            return Err(
+                "--drain-s must be shorter than the run, or no command is ever sent".to_owned(),
+            );
+        }
         Ok(Self {
             hub,
             registry,
@@ -665,7 +677,12 @@ fn request(
                 .limit(MAX_REPLY)
                 .read_to_vec()
                 .unwrap_or_default();
-            ctx.record(kind, ms, Ok(status));
+            // The Hub already has the event: the stick counts it as sent, so it is not an error.
+            if kind == "event" && status == 409 {
+                ctx.record("event_dup", ms, Ok(200));
+            } else {
+                ctx.record(kind, ms, Ok(status));
+            }
             Reply { status, body }
         }
         Err(error) => {
@@ -1497,7 +1514,7 @@ fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: 
         .unwrap_or(end);
     let read_every = Duration::from_secs(options.read_s);
     let (mut next_send, mut next_read) = (Instant::now(), Instant::now());
-    let (mut round, mut page) = (0_u64, 0_usize);
+    let (mut round, mut page, mut shutdowns) = (0_u64, 0_usize, 0_u64);
     while Instant::now() < end {
         let now = Instant::now();
         if now >= next_send && now < stop_sending {
@@ -1510,8 +1527,15 @@ fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: 
                     .collect()
             };
             if !ready.is_empty() {
-                let stick = ready[usize::try_from(round).unwrap_or(0) % ready.len()];
                 let action = action_for(round, ids.len() as u64, options.shutdown_every);
+                // Shutdowns go round the sticks on a counter of their own, or some sticks never get one.
+                let turn = if matches!(action, Action::Shutdown) {
+                    shutdowns += 1;
+                    shutdowns - 1
+                } else {
+                    round
+                };
+                let stick = ready[usize::try_from(turn).unwrap_or(0) % ready.len()];
                 round += 1;
                 let name = action_name(&action);
                 let body = serde_json::to_vec(&json!({ "action": action })).expect("json");
@@ -1564,7 +1588,13 @@ fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: 
                 );
             }
         }
-        let wake = next_send.min(next_read).min(end);
+        // Past the last send the timer for it is not waited for, or the loop would spin.
+        let wake = if now >= stop_sending {
+            next_read
+        } else {
+            next_send.min(next_read)
+        }
+        .min(end);
         thread::sleep(
             wake.saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(250)),
@@ -1638,7 +1668,12 @@ fn run(args: &[String]) {
         .unwrap_or_else(|why| die(&why))
     });
     let results = run_with(&options, &sticks, session.as_deref()).unwrap_or_else(|why| die(&why));
-    println!("{}", report(&results, options.duration.as_secs_f64()).0);
+    let (text, unanswered) = report(&results, options.duration.as_secs_f64());
+    println!("{text}");
+    if !unanswered.is_empty() {
+        eprintln!("FAIL: {} commands were never answered", unanswered.len());
+        std::process::exit(1);
+    }
 }
 
 /// Runs the sticks (and the organiser, when `session` is given and the options ask for it) and
@@ -1704,9 +1739,10 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[at]
 }
 
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 11] = [
     "heartbeat",
     "event",
+    "event_dup",
     "upload_start",
     "upload_chunk",
     "upload_done",
@@ -1953,6 +1989,10 @@ mod tests {
             "--registry r.json",
             "--hub https://h.example",
             "--hub https://h.example --registry r.json --drive-per-minut 3",
+            "--hub https://h.example --registry r.json --drive --seconds 60",
+            "--hub https://h.example --registry r.json --minutes 2 --seconds 60",
+            "--hub https://h.example --registry r.json --seconds 30 --drive org",
+            "--hub https://h.example --registry r.json --seconds 100 --drive org --drain-s 100",
             "--hub https://h.example --registry r.json --bogus",
             "--hub https://h.example --registry r.json --drive ../x",
             "--hub https://h.example --registry r.json --drive A",
