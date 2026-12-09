@@ -99,7 +99,8 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null) {
           : s.roster_flag ? "Handle never seen on a stick"
           : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
           : "No stick report",
-        s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
+        s.weak_reasons?.length ? "Matched (weak). " + s.detail
+          : s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
       ], s.suspect ? "refused" : "ok"]), "contest:" + key));
     if (listed.length > shown.length) {
       box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
@@ -463,7 +464,8 @@ function proofSection(box, data) {
         contestLink(j.contest_id, data.site),
         j.problem,
         j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
-        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
+        j.weak_reasons?.length ? "Matched (weak). " + j.detail
+          : j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
       ], j.suspect ? "refused" : "ok"]), "seen:" + name));
   }
   // Said even when the list is empty: an empty list alone reads as "submitted nothing".
@@ -3058,7 +3060,7 @@ async function downloadJuryCsv(name) {
       lines.push([report.contest, judgeName(row.judge), row.round_id, person.handle, row.handles.join(", "),
         row.submission_id ?? row.stick_submission_id, row.problem, row.submitted_at, row.stick_id,
         row.matched_by, row.suspect ? "yes" : "no", row.detail,
-        report.unavailable_reason].map(csvCell).join(","));
+        row.matched_by ? (row.weak_reasons?.length ? "weak" : "strong") : null].map(csvCell).join(","));
     }
   }
   saveCsv(lines, "jury-report.csv");

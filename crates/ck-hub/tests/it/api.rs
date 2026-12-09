@@ -968,7 +968,8 @@ async fn replay_fills_device_history_without_replacing_current_inventory() {
             &org,
             older,
             first + Duration::seconds(18),
-            Some("queued".to_owned())
+            Some("queued".to_owned()),
+            false,
         )
         .expect("late old boot")
     );
@@ -977,7 +978,8 @@ async fn replay_fills_device_history_without_replacing_current_inventory() {
             &org,
             earlier_in_boot,
             first + Duration::seconds(19),
-            Some("queued".to_owned())
+            Some("queued".to_owned()),
+            false,
         )
         .expect("same boot, older seq")
     );
@@ -1222,7 +1224,7 @@ async fn submissions_are_compared_with_the_judge_and_the_unreported_one_is_a_sus
     let (status, text) = call(&setup.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(seen["suspect"], 1);
+    assert_eq!(seen["suspect"], 2);
     assert_eq!(seen["submissions"][0]["judge_id"], 800);
     assert_eq!(seen["judge"][0]["submission_id"], 900);
     assert_eq!(seen["judge"][0]["suspect"], true);
@@ -1329,8 +1331,8 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
     let (status, text) = call(&setup.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(seen["matched"], 1);
-    assert_eq!(seen["suspect"], 0, "bob never signed in on a stick");
+    assert_eq!(seen["matched"], 0);
+    assert_eq!(seen["suspect"], 1, "only the weak match is in scope");
     assert_eq!(seen["submissions"].as_array().expect("rows").len(), 1);
     assert_eq!(seen["submissions"][0]["stick_id"], "stick-a");
     assert_eq!(seen["submissions"][0]["matched_by"], "id");
@@ -1343,7 +1345,11 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
     let (_, text) = call(&setup.app, request).await;
     let stick: serde_json::Value = serde_json::from_str(&text).expect("json");
     assert_eq!(stick["judge"][0]["submission_id"], 800);
-    assert_eq!(stick["suspect"], 0);
+    assert_eq!(stick["suspect"], 1);
+    assert_eq!(
+        stick["judge"][0]["weak_reasons"],
+        seen["submissions"][0]["weak_reasons"],
+    );
 
     // A login told after the judge was read brings that person's kept rows into the view.
     let login = serde_json::json!({"platform": "codeforces", "username": "bob"});
@@ -1354,7 +1360,7 @@ async fn the_contest_view_compares_id_time_and_code_and_a_down_judge_does_not_bl
         .expect("request");
     let (_, text) = call(&setup.app, request).await;
     let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(seen["suspect"], 1);
+    assert_eq!(seen["suspect"], 2);
     assert_eq!(seen["submissions"][0]["submission_id"], 900);
     assert_eq!(seen["submissions"][0]["suspect"], true);
 
@@ -1482,8 +1488,8 @@ async fn a_vjudge_submit_is_matched_by_run_id_and_the_judges_own_time_apart_from
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let seen: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(seen["matched"], 1);
-    assert_eq!(seen["suspect"], 0, "\"other\" never signed in on a stick");
+    assert_eq!(seen["matched"], 0);
+    assert_eq!(seen["suspect"], 1, "only the weak match is in scope");
     let mine = seen["submissions"]
         .as_array()
         .expect("rows")
@@ -2182,7 +2188,13 @@ async fn a_stick_over_its_total_event_budget_is_told_to_wait_at_the_start_of_a_b
             payload: serde_json::json!({}),
         };
         store
-            .append_event(&organization.id, event, OffsetDateTime::now_utc(), None)
+            .append_event(
+                &organization.id,
+                event,
+                OffsetDateTime::now_utc(),
+                None,
+                false,
+            )
             .expect("fill");
     }
     let app = router(Arc::new(hub));
@@ -2538,7 +2550,7 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
     assert_eq!(seen["history"][0]["reason"], "other_contest");
     assert_eq!(seen["history"][1]["contest_id"], 77);
     assert_eq!(seen["history"][1]["suspect"], true);
-    assert_eq!(seen["history"][2]["suspect"], false);
+    assert_eq!(seen["history"][2]["reason"], "weak_match");
     assert_eq!(seen["history"][2]["in_contest"], true);
     assert_eq!(seen["history_note"], serde_json::Value::Null);
 }
@@ -3269,6 +3281,10 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "shares seeded contest data across both report formats"
+)]
 async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
     let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
         return;
@@ -3342,19 +3358,34 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
     }
     let cookie = organizer_cookie(&setup.app).await;
     let request = Request::get("/api/v1/orgs/default/contests/Spring/report.json")
-        .header("cookie", cookie)
+        .header("cookie", cookie.clone())
         .body(Body::empty())
         .expect("request");
     let (status, text) = call(&setup.app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let report: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     let people = report["contestants"].as_array().expect("people");
-    let ids = people
+    let rows = people
         .iter()
         .flat_map(|person| person["submissions"].as_array().expect("submissions"))
-        .map(|row| row["submission_id"].as_u64().expect("id"))
         .collect::<Vec<_>>();
-    assert_eq!(ids, [800], "{text}");
+    assert_eq!(rows.len(), 1, "{text}");
+    assert_eq!(rows[0]["submission_id"], 800);
+    assert_eq!(rows[0]["suspect"], true);
+    assert!(
+        rows[0]["weak_reasons"]
+            .as_array()
+            .expect("reasons")
+            .contains(&"not_online_keyed".into())
+    );
+    let request = Request::get("/api/v1/orgs/default/contests/Spring/report")
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (status, html) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Matched (weak)"));
+    assert!(html.contains("did not verify this event with an online boot key"));
     let sticks = people
         .iter()
         .flat_map(|person| person["sticks"].as_array().expect("sticks"))

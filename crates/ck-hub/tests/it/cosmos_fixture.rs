@@ -27,7 +27,7 @@ macro_rules! store_methods {
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;
         fn boot_spans(&self, organization: &str, stick: &StickId, heard_since: OffsetDateTime) -> Result<Vec<BootSpan>, StoreError>;
         fn heartbeat_seq_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<u64>, StoreError>;
-        fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>) -> Result<bool, StoreError>;
+        fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>, online_keyed: bool) -> Result<bool, StoreError>;
         fn last_event_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<StoredEvent>, StoreError>;
         fn device_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn roster_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;

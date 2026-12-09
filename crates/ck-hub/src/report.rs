@@ -156,7 +156,6 @@ impl ContestReport {
             contestants: contestants.into_values().collect(),
             unavailable: &[
                 "Roster CSV names",
-                "Evidence weight",
                 "Approved pauses",
                 "Organiser notes in stick evidence",
             ],
@@ -306,6 +305,7 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
             for sub in &person.submissions {
                 let row = &sub.row;
                 let result = match row.matched_by {
+                    Some(_) if !row.weak_reasons.is_empty() => "Matched (weak)",
                     Some(MatchedBy::Id) => "Matched by ID",
                     Some(MatchedBy::Time) => "Matched by time",
                     None if row.suspect => "No matching stick report (flagged)",

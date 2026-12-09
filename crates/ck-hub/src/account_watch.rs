@@ -12,8 +12,9 @@ use serde_json::Value;
 use std::collections::HashSet;
 use time::OffsetDateTime;
 
+use crate::evidence::Evidence;
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
-use crate::matcher::{Verdict, match_submissions};
+use crate::matcher::match_with_evidence;
 use crate::network;
 use crate::recordings::{Kind, Recording};
 use crate::store::StoredEvent;
@@ -476,12 +477,13 @@ pub const LAST_RUNS: usize = 50;
 /// account showed on the stick before does not matter. `events` are the accepted submits the stick
 /// reported on this judge.
 #[must_use]
-pub fn history(
+pub(crate) fn history(
     account: &AccountView,
     rows: &[JudgeSubmission],
     marked: &[(JudgeKind, u64)],
     events: &[SubmitEvent],
     now: OffsetDateTime,
+    evidence: &Evidence,
 ) -> Vec<HistoryRow> {
     let mut mine: Vec<JudgeSubmission> = rows
         .iter()
@@ -499,19 +501,18 @@ pub fn history(
         .filter(|e| e.handle.eq_ignore_ascii_case(&account.handle))
         .cloned()
         .collect();
-    let verdicts = match_submissions(&mine, &theirs, WINDOW);
+    let verdicts = match_with_evidence(&mine, &theirs, WINDOW, evidence);
     mine.iter()
         .zip(&verdicts)
         .map(|(row, verdict)| {
             let in_contest =
                 (!marked.is_empty()).then(|| marked.contains(&(account.judge, row.contest_id)));
-            let gap = match verdict {
-                Verdict::Matched(key) => theirs
+            let gap = verdict.key().and_then(|key| {
+                theirs
                     .iter()
                     .find(|e| &e.key == key)
-                    .map(|e| e.at - row.submitted_at),
-                Verdict::Unmatched => None,
-            };
+                    .map(|e| e.at - row.submitted_at)
+            });
             let from_stick = gap.is_some();
             let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
             // A submit the stick has not had time to report is not yet a problem.
@@ -525,7 +526,12 @@ pub fn history(
             } else if !from_stick && fresh {
                 (None, None)
             } else {
-                Reason::of(from_stick, time_off, gap.map(time::Duration::whole_seconds))
+                Reason::of(
+                    from_stick,
+                    time_off,
+                    gap.map(time::Duration::whole_seconds),
+                    verdict.weak_reasons(),
+                )
             };
             HistoryRow {
                 judge: account.judge,
@@ -590,6 +596,7 @@ mod tests {
         StoredEvent {
             received_at: at(seconds),
             integrity: None,
+            online_keyed: false,
             event: Event {
                 stick_id: StickId::parse("03c9f556").expect("id"),
                 boot_id: "boot-1".to_owned(),
@@ -765,6 +772,8 @@ mod tests {
             at: at(seconds),
             submission_id: Some(id),
             accepted: true,
+            online_keyed: false,
+            cloned: false,
         };
         let marked = [(JudgeKind::Codeforces, 7)];
         let now = at(100_000);
@@ -777,14 +786,15 @@ mod tests {
             row(6, 7, 90),
         ];
         let events = [event(1, 1, 50), event(2, 6, 200)];
-        let found = history(account, &rows, &marked, &events, now);
+        let found = history(account, &rows, &marked, &events, now, &Evidence::new());
         let by_id = |id| {
             found
                 .iter()
                 .find(|r| r.submission_id == Some(id))
                 .expect("row")
         };
-        assert!(!by_id(1).suspect && by_id(1).in_contest == Some(true));
+        assert_eq!(by_id(1).reason, Some(Reason::WeakMatch));
+        assert_eq!(by_id(1).in_contest, Some(true));
         assert!(by_id(2).suspect && by_id(2).reason == Some(Reason::OtherContest));
         assert!(by_id(3).suspect, "older than the login: still checked");
         assert!(by_id(4).suspect && by_id(4).contest_id.is_none());
@@ -792,11 +802,11 @@ mod tests {
         assert_eq!(by_id(6).reason, Some(Reason::TimeOff));
         assert_eq!(found[0].submission_id, Some(6), "newest first");
         // Without a contest, only the stick's report decides.
-        let open = history(account, &rows, &[], &events, now);
+        let open = history(account, &rows, &[], &events, now, &Evidence::new());
         assert!(open.iter().all(|r| r.in_contest.is_none()));
-        assert_eq!(open.iter().filter(|r| r.suspect).count(), 5);
+        assert_eq!(open.iter().filter(|r| r.suspect).count(), 6);
         // A submit too new for the stick to have reported is not yet a suspect.
-        let early = history(account, &rows, &marked, &events, at(100));
+        let early = history(account, &rows, &marked, &events, at(100), &Evidence::new());
         assert!(
             !early
                 .iter()
@@ -808,7 +818,7 @@ mod tests {
         let many: Vec<_> = (0..75)
             .map(|i| row(100 + i, 7, i64::try_from(i).unwrap()))
             .collect();
-        let kept = history(account, &many, &marked, &[], now);
+        let kept = history(account, &many, &marked, &[], now, &Evidence::new());
         assert_eq!(kept.len(), 50);
         assert_eq!(kept[0].submission_id, Some(174));
     }

@@ -5,14 +5,42 @@
 
 use time::Duration;
 
+use crate::evidence::{Evidence, WeakReason, weight};
 use crate::judge::{EventKey, JudgeSubmission, SubmitEvent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// Came from the stick event with this key.
     Matched(EventKey),
+    /// A stick reported it, but the report alone cannot clear this submission.
+    MatchedWeak(EventKey, Vec<WeakReason>),
     /// No stick reported it. This is what the Hub flags.
     Unmatched,
+}
+
+impl Verdict {
+    pub fn key(&self) -> Option<&EventKey> {
+        match self {
+            Self::Matched(key) | Self::MatchedWeak(key, _) => Some(key),
+            Self::Unmatched => None,
+        }
+    }
+
+    pub fn weak_reasons(&self) -> &[WeakReason] {
+        match self {
+            Self::MatchedWeak(_, reasons) => reasons,
+            _ => &[],
+        }
+    }
+
+    fn from_event(evidence: &Evidence, event: &SubmitEvent, by_id: bool) -> Self {
+        let reasons = weight(evidence, event, by_id);
+        if reasons.is_empty() {
+            Self::Matched(event.key.clone())
+        } else {
+            Self::MatchedWeak(event.key.clone(), reasons)
+        }
+    }
 }
 
 /// One verdict per judge submission, in the order given.
@@ -22,21 +50,38 @@ pub fn match_submissions(
     events: &[SubmitEvent],
     window: Duration,
 ) -> Vec<Verdict> {
+    match_with_evidence(judge, events, window, &Evidence::new())
+}
+
+pub(crate) fn match_with_evidence(
+    judge: &[JudgeSubmission],
+    events: &[SubmitEvent],
+    window: Duration,
+    evidence: &Evidence,
+) -> Vec<Verdict> {
     let mut verdicts = vec![Verdict::Unmatched; judge.len()];
     let mut claimed = vec![false; events.len()];
 
     // By id first, so a precise match is never taken by a looser one.
     for (i, submission) in judge.iter().enumerate() {
+        let mut best = None;
         for (e, event) in events.iter().enumerate() {
             if !claimed[e]
                 && submission.submission_id.is_some()
                 && event.submission_id == submission.submission_id
                 && event.contest_id == submission.contest_id
             {
-                claimed[e] = true;
-                verdicts[i] = Verdict::Matched(event.key.clone());
-                break;
+                let verdict = Verdict::from_event(evidence, event, true);
+                if matches!(verdict, Verdict::Matched(_)) {
+                    best = Some((e, verdict));
+                    break;
+                }
+                best.get_or_insert((e, verdict));
             }
+        }
+        if let Some((e, verdict)) = best {
+            claimed[e] = true;
+            verdicts[i] = verdict;
         }
     }
 
@@ -69,7 +114,7 @@ pub fn match_submissions(
         }
         if let Some((e, _)) = best {
             claimed[e] = true;
-            verdicts[i] = Verdict::Matched(events[e].key.clone());
+            verdicts[i] = Verdict::from_event(evidence, &events[e], false);
         }
     }
     verdicts
@@ -105,98 +150,122 @@ mod tests {
             at: at(seconds),
             submission_id: id,
             accepted: true,
+            online_keyed: false,
+            cloned: false,
         }
     }
 
-    fn key(seq: u64) -> Verdict {
-        Verdict::Matched(("stick".to_owned(), "boot".to_owned(), seq))
+    fn key(seq: u64) -> EventKey {
+        ("stick".to_owned(), "boot".to_owned(), seq)
+    }
+
+    fn matched_keys(
+        judge: &[JudgeSubmission],
+        events: &[SubmitEvent],
+        window: Duration,
+    ) -> Vec<Option<EventKey>> {
+        match_submissions(judge, events, window)
+            .into_iter()
+            .map(|verdict| verdict.key().cloned())
+            .collect()
     }
 
     const WINDOW: Duration = Duration::seconds(10);
 
     #[test]
     fn matches_by_id_even_far_apart_in_time() {
-        let verdicts = match_submissions(
+        let verdicts = matched_keys(
             &[judge(99, "a", "A", 0)],
             &[event(1, "a", "A", 600, Some(99))],
             WINDOW,
         );
-        assert_eq!(verdicts, vec![key(1)]);
+        assert_eq!(verdicts, vec![Some(key(1))]);
+    }
+
+    #[test]
+    fn a_time_only_match_does_not_clear_a_judge_submission() {
+        let verdicts = match_submissions(
+            &[judge(99, "a", "A", 0)],
+            &[event(1, "a", "A", 2, None)],
+            WINDOW,
+        );
+        assert_eq!(verdicts[0].key(), Some(&key(1)));
+        assert!(verdicts[0].weak_reasons().contains(&WeakReason::TimeMatch));
     }
 
     #[test]
     fn falls_back_to_handle_problem_and_window() {
-        let verdicts = match_submissions(
+        let verdicts = matched_keys(
             &[judge(99, "Tourist", "B", 0)],
             &[event(1, "tourist", "B", 4, None)],
             WINDOW,
         );
-        assert_eq!(verdicts, vec![key(1)]);
+        assert_eq!(verdicts, vec![Some(key(1))]);
     }
 
     #[test]
     fn an_event_that_names_another_submission_is_not_matched_by_time() {
         // The judge list may only lack submission 7 for now; 99 was not made on that stick.
-        let verdicts = match_submissions(
+        let verdicts = matched_keys(
             &[judge(99, "a", "A", 0)],
             &[event(1, "a", "A", 2, Some(7))],
             WINDOW,
         );
-        assert_eq!(verdicts, vec![Verdict::Unmatched]);
+        assert_eq!(verdicts, vec![None]);
     }
 
     #[test]
     fn a_row_without_an_id_takes_an_event_that_has_one_by_time() {
         let mut ranked = judge(0, "a", "A", 0);
         ranked.submission_id = None;
-        let verdicts = match_submissions(&[ranked], &[event(1, "a", "A", 2, Some(7))], WINDOW);
-        assert_eq!(verdicts, vec![key(1)]);
+        let verdicts = matched_keys(&[ranked], &[event(1, "a", "A", 2, Some(7))], WINDOW);
+        assert_eq!(verdicts, vec![Some(key(1))]);
     }
 
     #[test]
     fn outside_the_window_or_for_another_problem_is_unmatched() {
-        let verdicts = match_submissions(
+        let verdicts = matched_keys(
             &[judge(1, "a", "A", 0), judge(2, "a", "B", 100)],
             &[event(1, "a", "A", 11, None), event(2, "a", "C", 100, None)],
             WINDOW,
         );
-        assert_eq!(verdicts, vec![Verdict::Unmatched, Verdict::Unmatched]);
+        assert_eq!(verdicts, vec![None, None]);
     }
 
     #[test]
     fn one_event_cannot_explain_two_submissions() {
-        let verdicts = match_submissions(
+        let verdicts = matched_keys(
             &[judge(1, "a", "A", 0), judge(2, "a", "A", 3)],
             &[event(1, "a", "A", 1, None)],
             WINDOW,
         );
-        assert_eq!(verdicts, vec![key(1), Verdict::Unmatched]);
+        assert_eq!(verdicts, vec![Some(key(1)), None]);
     }
 
     #[test]
     fn an_id_match_is_not_taken_by_a_looser_match() {
         // Submission 1 is earlier and would take event 1 by time, but event 1 names submission 2.
-        let verdicts = match_submissions(
+        let verdicts = matched_keys(
             &[judge(1, "a", "A", 0), judge(2, "a", "A", 5)],
             &[event(1, "a", "A", 5, Some(2))],
             WINDOW,
         );
-        assert_eq!(verdicts, vec![Verdict::Unmatched, key(1)]);
+        assert_eq!(verdicts, vec![None, Some(key(1))]);
     }
 
     #[test]
     fn any_member_of_a_team_matches() {
         let mut team = judge(1, "x", "A", 0);
         team.handles.push("y".to_owned());
-        let verdicts = match_submissions(&[team], &[event(1, "Y", "A", 1, None)], WINDOW);
-        assert_eq!(verdicts, vec![key(1)]);
+        let verdicts = matched_keys(&[team], &[event(1, "Y", "A", 1, None)], WINDOW);
+        assert_eq!(verdicts, vec![Some(key(1))]);
     }
 
     #[test]
     fn no_events_means_everything_is_unmatched() {
         assert_eq!(
-            match_submissions(&[judge(1, "a", "A", 0)], &[], WINDOW),
-            vec![Verdict::Unmatched]
+            matched_keys(&[judge(1, "a", "A", 0)], &[], WINDOW),
+            vec![None]
         );
     }
 }

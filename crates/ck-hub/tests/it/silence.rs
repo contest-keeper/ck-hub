@@ -461,7 +461,8 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
                         payload: serde_json::json!({"platform": "vjudge", "username": handle}),
                     },
                     now,
-                    None
+                    None,
+                    false
                 )
                 .expect("event")
         );
@@ -555,6 +556,7 @@ fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
             },
             now,
             None,
+            false,
         )
         .expect("submission");
     setup

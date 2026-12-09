@@ -10,8 +10,9 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
 
+use crate::evidence::{Evidence, WeakReason};
 use crate::judge::{EventKey, JudgeSubmission, RoundWindow, SubmitEvent, without_ranking_repeats};
-use crate::matcher::{Verdict, match_submissions};
+use crate::matcher::match_with_evidence;
 use crate::submissions::{Reason, WINDOW};
 
 /// How long a running contest may go without a read of its judge before the page says so.
@@ -88,6 +89,8 @@ pub struct ContestRow {
     /// The stick that reported it; `None` when none did.
     pub stick_id: Option<String>,
     pub matched_by: Option<MatchedBy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub weak_reasons: Vec<WeakReason>,
     /// Seconds between the stick's clock and the judge's, when a stick reported it.
     pub time_gap_s: Option<i64>,
     /// A stick reported it, but its time is further from the judge's than the window.
@@ -116,18 +119,17 @@ pub(crate) fn view(
     events: &[SubmitEvent],
     people: &HashSet<String>,
     roster: Option<&RosterScope<'_>>,
+    evidence: &Evidence,
 ) -> ContestView {
     let judge = &without_ranking_repeats(judge.to_vec())[..];
-    let verdicts = match_submissions(judge, events, WINDOW);
+    let verdicts = match_with_evidence(judge, events, WINDOW, evidence);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
         events.iter().map(|event| (&event.key, event)).collect();
     let mut rows = Vec::with_capacity(judge.len());
     let mut unseen = Vec::new();
     for (submission, verdict) in judge.iter().zip(&verdicts) {
-        let explained = match verdict {
-            Verdict::Matched(key) => by_key.get(key).copied(),
-            Verdict::Unmatched => None,
-        };
+        let explained = verdict.key().and_then(|key| by_key.get(key).copied());
+        let weak_reasons = verdict.weak_reasons();
         // A matched row stays whatever its names say: a team's row need not name who signed in.
         let within_roster =
             roster.filter(|r| (r.window.start..r.window.end).contains(&submission.submitted_at));
@@ -162,10 +164,10 @@ pub(crate) fn view(
         let suspect = if stranger {
             roster_flag.is_some()
         } else {
-            explained.is_none() || time_off
+            explained.is_none() || time_off || !weak_reasons.is_empty()
         };
         let (reason, detail) = if suspect {
-            Reason::of(explained.is_some(), time_off, time_gap_s)
+            Reason::of(explained.is_some(), time_off, time_gap_s, weak_reasons)
         } else {
             (None, None)
         };
@@ -185,6 +187,7 @@ pub(crate) fn view(
                     MatchedBy::Time
                 }
             }),
+            weak_reasons: weak_reasons.to_vec(),
             time_gap_s,
             time_off,
             suspect,
@@ -215,7 +218,7 @@ pub(crate) fn view(
         }),
         roster_flags: Vec::new(),
         participants_refusal: None,
-        matched: rows.iter().filter(|row| row.stick_id.is_some()).count(),
+        matched: rows.iter().filter(|row| row.stick_id.is_some() && row.weak_reasons.is_empty()).count(),
         suspect: rows.iter().chain(&unseen).filter(|row| row.suspect).count(),
         submissions_not_from_a_stick: unseen,
         submissions: rows,
@@ -250,6 +253,8 @@ mod tests {
             at: at(seconds),
             submission_id: id,
             accepted: true,
+            online_keyed: false,
+            cloned: false,
         }
     }
 
@@ -292,7 +297,7 @@ mod tests {
         let people = ["ana", "bob", "cy", "dan"].map(str::to_owned).into();
         let mut everyone = submissions.to_vec();
         everyone.push(judge(5, "eve", 400));
-        let view = view(1, &everyone, &events, &people, None);
+        let view = view(1, &everyone, &events, &people, None, &Evidence::new());
         assert_eq!(view.submissions.len(), 4, "a stranger's row is not shown");
 
         let row = |id: u64| {
@@ -302,19 +307,19 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(row(1).matched_by, Some(MatchedBy::Id));
-        assert!(!row(1).suspect);
+        assert!(row(1).suspect);
         assert_eq!(row(2).matched_by, Some(MatchedBy::Time));
         assert_eq!(row(2).time_gap_s, Some(3));
-        assert!(!row(2).suspect);
+        assert!(row(2).suspect);
         assert_eq!(row(3).stick_id, None);
         assert!(row(3).suspect);
         assert_eq!(row(3).reason, Some(Reason::NotReported));
-        assert_eq!(row(1).reason, None);
+        assert_eq!(row(1).reason, Some(Reason::WeakMatch));
         assert_eq!(row(4).matched_by, Some(MatchedBy::Id));
         assert!(row(4).time_off && row(4).suspect);
         assert_eq!(row(4).reason, Some(Reason::TimeOff));
-        assert_eq!(view.matched, 3);
-        assert_eq!(view.suspect, 2);
+        assert_eq!(view.matched, 0);
+        assert_eq!(view.suspect, 4);
         assert_eq!(view.submissions[0].submission_id, Some(4), "newest first");
     }
 
@@ -339,7 +344,14 @@ mod tests {
             venue_only: Some(false),
             ambiguous: false,
         };
-        let public = view(1, &submissions, &events, &people, Some(&scope));
+        let public = view(
+            1,
+            &submissions,
+            &events,
+            &people,
+            Some(&scope),
+            &Evidence::new(),
+        );
         let unknown = &public.submissions_not_from_a_stick;
         assert_eq!(
             unknown
@@ -348,8 +360,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(Some(3), Some("handle_not_on_any_stick")), (Some(2), None)]
         );
-        assert_eq!(public.matched, 1);
-        assert_eq!(public.suspect, 1);
+        assert_eq!(public.matched, 0);
+        assert_eq!(public.suspect, 2);
 
         let venue = view(
             1,
@@ -360,8 +372,9 @@ mod tests {
                 venue_only: Some(true),
                 ..scope
             }),
+            &Evidence::new(),
         );
-        assert_eq!(venue.suspect, 2);
+        assert_eq!(venue.suspect, 3);
         assert!(venue.submissions_not_from_a_stick.iter().all(|r| r.suspect));
         let shared = view(
             1,
@@ -373,8 +386,9 @@ mod tests {
                 ambiguous: true,
                 ..scope
             }),
+            &Evidence::new(),
         );
-        assert_eq!(shared.suspect, 0);
+        assert_eq!(shared.suspect, 1);
         assert_eq!(shared.submissions_not_from_a_stick.len(), 2);
     }
 
@@ -382,7 +396,14 @@ mod tests {
     fn a_gap_of_half_a_second_over_the_window_is_off_though_it_shows_as_the_window() {
         let mut seen = event("s1", "ana", 130, Some(1));
         seen.at += Duration::milliseconds(500);
-        let view = view(1, &[judge(1, "ana", 100)], &[seen], &HashSet::new(), None);
+        let view = view(
+            1,
+            &[judge(1, "ana", 100)],
+            &[seen],
+            &HashSet::new(),
+            None,
+            &Evidence::new(),
+        );
         assert_eq!(view.submissions[0].time_gap_s, Some(30));
         assert!(view.submissions[0].time_off);
     }

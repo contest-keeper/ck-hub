@@ -135,6 +135,7 @@ mod tests {
         StoredEvent {
             received_at: at,
             integrity: None,
+            online_keyed: false,
             event: Event {
                 stick_id: StickId::parse("03c9f556").expect("id"),
                 boot_id: boot.to_owned(),

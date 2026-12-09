@@ -26,6 +26,7 @@ use crate::contest::{self, ContestView};
 use crate::credentials::CredentialScope;
 use crate::download::Download;
 use crate::enrol::KEEP_DAYS;
+use crate::evidence::Evidence;
 use crate::fallback;
 use crate::flags;
 use crate::follow::Follows;
@@ -1230,6 +1231,7 @@ impl Hub {
             id,
             scope,
             weak,
+            online_keyed,
             ..
         } = self.authenticate_message(
             SignedMessage {
@@ -1300,11 +1302,15 @@ impl Hub {
             received_at,
             event: event.clone(),
             integrity: integrity.clone(),
+            online_keyed,
         };
-        let stored = match self
-            .store
-            .append_event(&organization, event, received_at, integrity)
-        {
+        let stored = match self.store.append_event(
+            &organization,
+            event,
+            received_at,
+            integrity,
+            online_keyed,
+        ) {
             Ok(stored) => stored,
             Err(error) => {
                 // The write may have gone through before the error: count again from the store.
@@ -1388,15 +1394,45 @@ impl Hub {
         let stored = self.store.events(organization, &id)?;
         let now = (self.clock)();
         let live_calls = std::cell::Cell::new(0usize);
+        let events: Vec<_> = stored
+            .iter()
+            .filter_map(crate::judge::submit_event)
+            .filter(|event| event.accepted)
+            .collect();
+        let contests = self.contests(organization)?;
+        let entry = self
+            .stick_entries(organization)?
+            .into_iter()
+            .find(|entry| entry.stick_id == id);
+        let mut evidence = Evidence::new();
+        if let Some(entry) = &entry {
+            evidence.insert(
+                id.to_string(),
+                self.submission_evidence(
+                    organization,
+                    entry,
+                    &stored,
+                    &contests,
+                    events.iter().map(|event| (event.judge, event.contest_id)),
+                )?,
+            );
+        }
         let mut view = self.submissions_for(
             organization,
             JudgeKind::Codeforces,
             &stored,
             now,
             &live_calls,
+            &evidence,
         );
-        let vjudge =
-            self.submissions_for(organization, JudgeKind::Vjudge, &stored, now, &live_calls);
+        let vjudge = self.submissions_for(
+            organization,
+            JudgeKind::Vjudge,
+            &stored,
+            now,
+            &live_calls,
+            &evidence,
+        );
         let seen = account_watch::accounts(&stored);
         // An account only an `account` event names still needs its history checked, or marked unreadable:
         // leaving it out would read as "this account submitted nothing".
@@ -1404,24 +1440,15 @@ impl Hub {
         view.vjudge =
             (!vjudge.handles.is_empty() || !vjudge.submissions.is_empty() || vjudge_account)
                 .then(|| Box::new(vjudge));
-        let contest = self
-            .stick_entries(organization)?
-            .into_iter()
-            .find(|entry| entry.stick_id == id)
-            .map(|entry| entry.contest)
-            .unwrap_or_default();
-        let marked = marked_of(&self.contests(organization)?, &contest);
+        let contest = entry.as_ref().map_or("", |entry| entry.contest.as_str());
+        let marked = marked_of(&contests, contest);
         view.activity = account_watch::activity(&stored, &marked);
-        let contests = self.contests(organization)?;
         let target = HistoryOf {
             organization,
             accounts: &seen,
             marked: &marked,
-            events: stored
-                .iter()
-                .filter_map(crate::judge::submit_event)
-                .filter(|event| event.accepted)
-                .collect(),
+            events,
+            evidence: &evidence,
             now,
         };
         let rounds = |kind| rounds_of(&contests, kind);
@@ -1543,6 +1570,7 @@ impl Hub {
                 target.marked,
                 &events,
                 target.now,
+                target.evidence,
             ));
         }
         found.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
@@ -1578,6 +1606,7 @@ impl Hub {
         stored: &[StoredEvent],
         now: OffsetDateTime,
         live_calls: &std::cell::Cell<usize>,
+        evidence: &Evidence,
     ) -> SubmissionsView {
         let ask = |contest: u64, handle: &str| {
             let judge = self
@@ -1625,7 +1654,7 @@ impl Hub {
         } else {
             None
         };
-        submissions::view_of(kind, stored, ask, now)
+        submissions::view_of(kind, stored, ask, now, evidence)
     }
 
     /// The kept submissions of a judge round with the stick that reported each and the available
@@ -1760,10 +1789,28 @@ impl Hub {
         // shortcut: reads the older events too for rows outside the roster window. Keep handles
         // apart when an organization's events no longer fit that.
         let mut people = HashSet::new();
-        if report_sticks.is_none() {
-            for stick in &sticks {
-                let stored = self.store.events(organization, &stick.stick_id)?;
+        let mut evidence = Evidence::new();
+        let reporting: HashSet<_> = events.iter().map(|event| event.key.0.as_str()).collect();
+        for stick in &sticks {
+            let reported = reporting.contains(stick.stick_id.as_str());
+            if report_sticks.is_some() && !reported {
+                continue;
+            }
+            let stored = self.store.events(organization, &stick.stick_id)?;
+            if report_sticks.is_none() {
                 people.extend(submissions::people_of(kind, &stored));
+            }
+            if reported {
+                evidence.insert(
+                    stick.stick_id.to_string(),
+                    self.submission_evidence(
+                        organization,
+                        stick,
+                        &stored,
+                        &contests,
+                        [(kind, contest_id)],
+                    )?,
+                );
             }
         }
         let current_handles = current
@@ -1799,7 +1846,14 @@ impl Hub {
                         .and_then(|judge| judge.venue_only(contest_id))
                 },
             });
-        let mut view = contest::view(contest_id, &judged, &events, &people, roster_scope.as_ref());
+        let mut view = contest::view(
+            contest_id,
+            &judged,
+            &events,
+            &people,
+            roster_scope.as_ref(),
+            &evidence,
+        );
         view.site = kind.site();
         view.round = window;
         view.roster_flags = if report_sticks.is_some() {
@@ -2621,13 +2675,14 @@ impl<'a> KeptJudge<'a> {
         let mut next_grace_at: Option<OffsetDateTime> = None;
         let read_failed = std::cell::Cell::new(false);
         for kind in &self.live {
-            let (seen, grace) = submissions::view_with_grace(
+            let (_, grace, disagreements) = submissions::view_with_grace(
                 *kind,
                 stored,
                 Some(&|contest, _| self.rows(*kind, contest, &read_failed)),
                 now,
+                &Evidence::new(),
             );
-            problems += seen.suspect + seen.not_on_judge;
+            problems += disagreements;
             if let Some(deadline) = grace {
                 next_grace_at = Some(next_grace_at.map_or(deadline, |d| d.min(deadline)));
             }
@@ -2643,6 +2698,7 @@ struct HistoryOf<'a> {
     marked: &'a [(JudgeKind, u64)],
     /// What the stick reported as submitted, on every judge.
     events: Vec<SubmitEvent>,
+    evidence: &'a Evidence,
     now: OffsetDateTime,
 }
 
@@ -2944,6 +3000,7 @@ mod tests {
                 },
                 now,
                 None,
+                false,
             )
             .expect("append");
     }

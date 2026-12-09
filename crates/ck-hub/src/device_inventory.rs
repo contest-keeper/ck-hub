@@ -405,6 +405,7 @@ mod tests {
             event,
             received_at,
             integrity: None,
+            online_keyed: false,
         }
     }
 

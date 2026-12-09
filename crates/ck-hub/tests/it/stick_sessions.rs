@@ -229,6 +229,12 @@ async fn rotation_changes_the_secret_and_binds_the_starting_key() {
             .await,
         StatusCode::OK
     );
+    let event = f
+        .store
+        .last_event_of_boot(&f.org, &f.stick, "boot-a")
+        .expect("read event")
+        .expect("event");
+    assert!(event.online_keyed);
     let (status, _) = f
         .session("boot-b", &reply.next_secret_id, &reply.next_secret, &[])
         .await;
@@ -374,12 +380,14 @@ async fn a_listed_offline_boot_verifies_as_weak_after_rotation() {
         .expect("read")
         .expect("kept");
     assert_eq!(stored.integrity.as_deref(), Some("offline-keyed"));
+    assert!(!stored.online_keyed);
     assert_eq!(
         f.store
             .submission_events(&f.org)
             .expect("submissions")
             .len(),
-        0
+        1,
+        "an offline submission remains visible as weak evidence",
     );
     assert!(!f.cloned());
 }
