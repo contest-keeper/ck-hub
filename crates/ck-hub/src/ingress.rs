@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use ck_protocol::{HEARTBEAT_PATH, SIGNATURE_HEADER, STICK_HEADER, StickId};
 use time::OffsetDateTime;
 use tokio::sync::Semaphore;
@@ -23,7 +23,9 @@ use tokio::time::timeout;
 use crate::inbox::Inbox;
 use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, streamed};
 use crate::source::{CLIENT_ADDRESS, INGRESS_SECRET, PUBLIC_HOST, source_of};
-use crate::status::{Outcome, Status};
+use crate::status::{
+    Component, Condition, INCIDENTS_ROUTE, MAX_INCIDENT_BYTES, Outcome, PROBE_HEADER, Status,
+};
 
 /// A stick gives up after 5 seconds, so the Hub and then the queue must answer inside that.
 const HUB_WAIT_FOR_REPORT: Duration = Duration::from_secs(3);
@@ -32,8 +34,8 @@ const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 /// of a recording, which the Hub also has to store, may take minutes.
 const HUB_WAIT: Duration = Duration::from_secs(30);
 const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
-/// The status page waits longer than a stick, so a Hub that is only waking up is not called down.
-const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
+/// Older agents wait five seconds for public status.
+const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(2);
 /// The largest body the Hub takes is a profile with its wallpaper, under 8 MiB.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 /// The most the Hub answers to a stick's report: the commands waiting for it.
@@ -103,11 +105,14 @@ impl Ingress {
             status: Status::new(status_url),
         });
         ingress.status.load(&ingress.queue);
+        ingress.status.incidents.load(&ingress.queue);
         let saver = Arc::clone(&ingress);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(60));
+                saver.observe_components();
                 saver.save_status();
+                saver.status.incidents.load(&saver.queue);
             }
         });
         ingress
@@ -127,6 +132,97 @@ impl Ingress {
             .build()
             .call()
             .is_ok_and(|answer| answer.status().is_success())
+    }
+
+    fn observe_components(&self) {
+        let now = OffsetDateTime::now_utc();
+        let probe = |url: &str, private: bool| {
+            let mut request = self
+                .agent
+                .get(url)
+                .config()
+                .timeout_global(Some(HUB_WAIT_FOR_STATUS))
+                .build();
+            if private {
+                request = request.header(PROBE_HEADER, &self.secret);
+            }
+            request.call().map(|response| response.status()).ok()
+        };
+        let dependency =
+            |name| match probe(&format!("{}/api/v1/status/probes/{name}", self.hub), true) {
+                Some(StatusCode::OK) => Condition::Ok,
+                Some(StatusCode::NO_CONTENT) => Condition::Idle,
+                _ => Condition::Outage,
+            };
+        let judge_reads = match (
+            probe(
+                "https://codeforces.com/api/contest.status?contestId=2000&from=1&count=1",
+                false,
+            ),
+            probe(
+                "https://vjudge.net/status/data?draw=1&start=0&length=1&contestId=0",
+                false,
+            ),
+        ) {
+            (Some(StatusCode::OK), Some(StatusCode::OK)) => Condition::Ok,
+            (Some(StatusCode::OK), _) | (_, Some(StatusCode::OK)) => Condition::Delayed,
+            _ => Condition::Outage,
+        };
+        for (component, condition) in [
+            (
+                Component::Hub,
+                if self.hub_answers() {
+                    Condition::Ok
+                } else {
+                    Condition::Outage
+                },
+            ),
+            (
+                Component::StickReports,
+                if probe(&format!("{}/healthz", self.hub), false) == Some(StatusCode::OK) {
+                    Condition::Ok
+                } else {
+                    Condition::Delayed
+                },
+            ),
+            (Component::RecordingUploads, dependency("recordings")),
+            (Component::JudgeReads, judge_reads),
+            (Component::Downloads, dependency("downloads")),
+            (
+                Component::Website,
+                if probe("https://contestkeeper.com/", false) == Some(StatusCode::OK) {
+                    Condition::Ok
+                } else {
+                    Condition::Outage
+                },
+            ),
+        ] {
+            self.status.observe(now, component, condition);
+        }
+    }
+
+    fn edit_incidents(&self, target: &str, headers: &HeaderMap, body: &[u8]) -> Response {
+        let is_json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            });
+        if !is_json {
+            return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+        }
+        match self.send_on(&Method::PUT, target, headers, &[], HUB_WAIT, true) {
+            Ok(answer) if answer.status() == StatusCode::NO_CONTENT => {}
+            Ok(answer) => return answer,
+            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        }
+        self.status
+            .incidents
+            .replace(&self.queue, body)
+            .into_response()
     }
 
     fn may_queue(&self, address: &str) -> bool {
@@ -222,6 +318,17 @@ impl Ingress {
         };
         let received_at = OffsetDateTime::now_utc();
         let answer = self.send_on(method, target, headers, body, wait, report);
+        if matches!(*method, Method::PUT | Method::POST)
+            && (path == "/api/v1/recordings" || path.starts_with("/api/v1/recordings/"))
+            && let Some(condition) = match &answer {
+                Ok(response) if response.status().is_success() => Some(Condition::Ok),
+                Ok(response) if !response.status().is_server_error() => None,
+                _ => Some(Condition::Outage),
+            }
+        {
+            self.status
+                .observe(received_at, Component::RecordingUploads, condition);
+        }
         let down = answer
             .as_ref()
             .map_or(true, |answer| !hub_answered(answer.status()));
@@ -337,6 +444,10 @@ fn strip(headers: &mut HeaderMap) {
 }
 
 async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Response {
+    let incident_edit = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|path| path.as_str() == INCIDENTS_ROUTE);
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -352,6 +463,7 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
     let host = headers.remove(header::HOST);
     strip(&mut headers);
     headers.remove(header::CONTENT_LENGTH);
+    headers.remove(PROBE_HEADER);
     // What the proxy says about the client replaces whatever the client said.
     headers.remove(PUBLIC_HOST);
     if let Some(host) = host {
@@ -371,6 +483,8 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
     let (budget, limit, room_wait, body_wait) = if path == HEARTBEAT_PATH || path == EVENTS_PATH {
         let wait = REPORT_BODY_WAIT;
         (&ingress.report_bodies, MAX_BODY_BYTES, wait, wait)
+    } else if incident_edit {
+        (&ingress.bodies, MAX_INCIDENT_BYTES, ROOM_WAIT, BODY_WAIT)
     } else {
         (&ingress.bodies, MAX_REQUEST_BYTES, ROOM_WAIT, BODY_WAIT)
     };
@@ -393,7 +507,11 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
     let worker = Arc::clone(&ingress);
     let method = parts.method;
     tokio::task::spawn_blocking(move || {
-        worker.pass(&method, &path, &target, &headers, &body, &address)
+        if incident_edit {
+            worker.edit_incidents(&target, &headers, &body)
+        } else {
+            worker.pass(&method, &path, &target, &headers, &body, &address)
+        }
     })
     .await
     .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
@@ -404,6 +522,7 @@ pub fn ingress_router(ingress: Arc<Ingress>) -> Router {
     Router::new()
         .route("/status", get(crate::status::page))
         .route("/status.json", get(crate::status::data))
+        .route(INCIDENTS_ROUTE, put(forward))
         .fallback(forward)
         .with_state(ingress)
 }

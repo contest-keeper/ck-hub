@@ -47,6 +47,7 @@ mod recordings;
 mod reports;
 mod retention;
 mod sites;
+mod status;
 mod sticks;
 
 use accounts::{
@@ -133,6 +134,11 @@ pub fn router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route("/", get(page))
         .route("/healthz", get(healthz))
+        .route(crate::status::PROBES_ROUTE, get(status::dependency))
+        .route(
+            crate::status::INCIDENTS_ROUTE,
+            axum::routing::put(status::authorize_incidents),
+        )
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))

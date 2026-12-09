@@ -213,11 +213,14 @@ async fn heartbeat(app: &Router, boot: &str, seq: u64) -> (StatusCode, String) {
 
 /// Logs in as the organizer and returns the cookie to send back.
 async fn organizer_cookie(app: &Router) -> String {
+    user_cookie(app, "organizer@example.org").await
+}
+
+async fn user_cookie(app: &Router, email: &str) -> String {
     let request = Request::post("/api/v1/login")
         .header("content-type", "application/json")
         .body(Body::from(
-            serde_json::json!({ "email": "organizer@example.org", "password": ORGANIZER_PASSWORD })
-                .to_string(),
+            serde_json::json!({ "email": email, "password": ORGANIZER_PASSWORD }).to_string(),
         ))
         .expect("request");
     let response = app.clone().oneshot(request).await.expect("response");
@@ -227,6 +230,40 @@ async fn organizer_cookie(app: &Router) -> String {
         .expect("text")
         .to_owned();
     set.split(';').next().expect("cookie").to_owned()
+}
+
+#[tokio::test]
+async fn incident_edits_require_an_admin_session_from_the_same_origin() {
+    let Some(setup) = setup() else { return };
+    let viewer = organizer_cookie(&setup.app).await;
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    let edit = |cookie: &str, origin| {
+        Request::put("/api/v1/orgs/default/status/incidents")
+            .header("host", "hub.example.org")
+            .header("origin", origin)
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::empty())
+            .expect("request")
+    };
+    assert_eq!(
+        call(&setup.app, edit(&viewer, "https://hub.example.org"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+    );
+    assert_eq!(
+        call(&setup.app, edit(&owner, "https://other.example.org"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+    );
+    assert_eq!(
+        call(&setup.app, edit(&owner, "https://hub.example.org"))
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+    );
 }
 
 async fn list(app: &Router) -> serde_json::Value {

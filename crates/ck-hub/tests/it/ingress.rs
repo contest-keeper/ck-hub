@@ -127,6 +127,10 @@ async fn queue(seen: Shared) -> String {
 }
 
 async fn proxy(hub: &str, queue: &str) -> Router {
+    proxy_with_status(hub, queue, None).await
+}
+
+async fn proxy_with_status(hub: &str, queue: &str, status: Option<String>) -> Router {
     let inbox = Inbox::new(
         &format!("{queue}/hub"),
         format!("{queue}/token"),
@@ -135,7 +139,7 @@ async fn proxy(hub: &str, queue: &str) -> Router {
     );
     let hub = hub.to_owned();
     let ingress = tokio::task::spawn_blocking(move || {
-        Ingress::start(&hub, inbox, "shared-secret".to_owned(), None)
+        Ingress::start(&hub, inbox, "shared-secret".to_owned(), status)
     })
     .await
     .expect("start");
@@ -155,6 +159,148 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, B
     let (parts, body) = answer.into_parts();
     let body = body.collect().await.expect("body").to_bytes();
     (parts.status, parts.headers, body)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_status_keeps_the_legacy_shape_when_the_hub_is_down() {
+    let queue = queue(Shared::default()).await;
+    let app = proxy("http://127.0.0.1:9", &queue).await;
+    let request = Request::get("/status.json")
+        .body(Body::empty())
+        .expect("request");
+    let (status, headers, body) = send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    let answer: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let hours = answer["hours"].as_array().expect("legacy hours");
+    assert_eq!(hours.len(), 168);
+    let oldest_was_queued = hours[166]["state"] == "delayed";
+    // Fixture of the previous JSON response with the request's current UTC hour.
+    let legacy = serde_json::json!({
+        "hub": "down",
+        "hours": [
+            {"hour": hours[166]["hour"], "state": if oldest_was_queued { "delayed" } else { "idle" }},
+            {"hour": hours[167]["hour"], "state": if oldest_was_queued { "idle" } else { "delayed" }}
+        ],
+    });
+    assert_eq!(
+        serde_json::json!({"hub": answer["hub"], "hours": &hours[166..]}),
+        legacy
+    );
+    assert_eq!(
+        answer["components"].as_object().expect("components").len(),
+        6
+    );
+    assert_eq!(answer["days"].as_array().expect("days").len(), 90);
+    assert_eq!(answer["incidents"], serde_json::json!([]));
+    assert!(body.len() < 1024 * 1024);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_authorized_incidents_are_persisted_and_public_html_escapes_their_text() {
+    let hub = serve(Router::new().fallback(|headers: HeaderMap| async move {
+        if headers
+            .get("cookie")
+            .is_some_and(|cookie| cookie == "session=admin")
+        {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::FORBIDDEN
+        }
+    }))
+    .await;
+    let kept = Arc::new(Mutex::new(None::<Bytes>));
+    let blob = serve(Router::new().fallback({
+        let kept = Arc::clone(&kept);
+        move |method: Method, uri: Uri, body: Bytes| {
+            let kept = Arc::clone(&kept);
+            async move {
+                match (method, uri.path()) {
+                    (Method::GET, "/token") => r#"{"access_token":"t"}"#.into_response(),
+                    (Method::GET, "/incidents.json") => {
+                        kept.lock().expect("blob").clone().map_or_else(
+                            || StatusCode::NOT_FOUND.into_response(),
+                            IntoResponse::into_response,
+                        )
+                    }
+                    (Method::PUT, "/incidents.json") => {
+                        *kept.lock().expect("blob") = Some(body);
+                        StatusCode::CREATED.into_response()
+                    }
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        }
+    }))
+    .await;
+    let proxy = proxy_with_status(&hub, &blob, Some(format!("{blob}/hours.json"))).await;
+    let edit = |cookie, body: String| {
+        Request::put("/api/v1/orgs/default/status/incidents")
+            .header("content-type", "application/json")
+            .header("cookie", cookie)
+            .body(Body::from(body))
+            .expect("request")
+    };
+    let mut incidents = serde_json::json!([{
+        "title": "<script>Outage</script>",
+        "start": "2026-12-01T10:00:00Z",
+        "end": null,
+        "text": "Short description.",
+        "components": ["downloads"],
+    }]);
+    assert_eq!(
+        send(&proxy, edit("session=viewer", incidents.to_string()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    incidents[0]["organization"] = "private".into();
+    assert_eq!(
+        send(&proxy, edit("session=admin", incidents.to_string()))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(kept.lock().expect("blob").is_none());
+    incidents[0]
+        .as_object_mut()
+        .expect("incident")
+        .remove("organization");
+    assert_eq!(
+        send(&proxy, edit("session=admin", incidents.to_string()))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(kept.lock().expect("blob").is_some());
+
+    // Load the public incident blob at a new ingress while the Hub is unavailable.
+    let restarted = proxy_with_status(
+        "http://127.0.0.1:9",
+        &blob,
+        Some(format!("{blob}/hours.json")),
+    )
+    .await;
+    let (status, headers, body) = send(
+        &restarted,
+        Request::get("/status")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .expect("CSP")
+            .contains("default-src 'none'")
+    );
+    let html = std::str::from_utf8(&body).expect("html");
+    assert!(html.contains("&lt;script&gt;Outage&lt;/script&gt;"));
+    assert!(!html.contains("<script>"));
+    assert!(html.contains("Major outage"));
+    assert_eq!(html.matches("<li class=").count(), 6 * 90);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -204,7 +350,7 @@ async fn a_report_is_queued_only_when_the_hub_cannot_take_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&body).contains("Keeper Hub is unavailable"));
+    assert!(String::from_utf8_lossy(&body).contains("Major outage"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

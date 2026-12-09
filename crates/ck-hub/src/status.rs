@@ -1,8 +1,6 @@
-//! The status page the proxy serves: whether the Hub answers now, and what happened to the sticks'
-//! reports in each of the last hours. It is public, so it says states and times, never how many.
-//!
-//! The history comes from real traffic and from looking at the page: an hour in which nothing was
-//! sent says so. Nothing probes on a timer, so the proxy and the Hub can sleep when idle.
+//! Public service status from the ingress. It publishes only service states, times and incidents.
+
+mod incidents;
 
 use crate::lock::Locked;
 use std::collections::BTreeMap;
@@ -19,6 +17,12 @@ use time::OffsetDateTime;
 
 use crate::inbox::Inbox;
 use crate::ingress::Ingress;
+use incidents::{Incident, Incidents};
+
+pub(crate) const INCIDENTS_ROUTE: &str = "/api/v1/orgs/{slug}/status/incidents";
+pub(crate) const PROBES_ROUTE: &str = "/api/v1/status/probes/{component}";
+pub(crate) const PROBE_HEADER: &str = "x-ck-status-probe";
+pub(crate) use incidents::MAX_INCIDENT_BYTES;
 
 /// Hours shown: a week.
 const SHOWN_HOURS: i64 = 24 * 7;
@@ -27,6 +31,70 @@ const KEPT_HOURS: i64 = 24 * 90;
 /// How long the answer about the Hub is reused, so the page cannot be used to flood it.
 const PROBE_REUSED: Duration = Duration::from_secs(30);
 const BLOB_VERSION: &str = "2023-11-03";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Component {
+    Hub,
+    StickReports,
+    RecordingUploads,
+    JudgeReads,
+    Downloads,
+    Website,
+}
+
+impl Component {
+    const ALL: [Self; 6] = [
+        Self::Hub,
+        Self::StickReports,
+        Self::RecordingUploads,
+        Self::JudgeReads,
+        Self::Downloads,
+        Self::Website,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hub => "Hub",
+            Self::StickReports => "Stick reports",
+            Self::RecordingUploads => "Recording uploads",
+            Self::JudgeReads => "Judge reads",
+            Self::Downloads => "Image and Forge downloads",
+            Self::Website => "Website",
+        }
+    }
+}
+
+/// Ordered by severity so a day can show the worst hour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Condition {
+    #[default]
+    Idle,
+    Ok,
+    Delayed,
+    Outage,
+}
+
+impl Condition {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Ok => "ok",
+            Self::Delayed => "delayed",
+            Self::Outage => "outage",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "No data",
+            Self::Ok => "Operational",
+            Self::Delayed => "Degraded",
+            Self::Outage => "Outage",
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome {
@@ -39,33 +107,44 @@ pub(crate) enum Outcome {
 }
 
 /// Which outcomes an hour has seen.
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Hour {
     delivered: bool,
     queued: bool,
     refused: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    components: BTreeMap<Component, Condition>,
 }
 
 impl Hour {
-    fn state(self) -> &'static str {
+    fn state(&self) -> Condition {
         match (self.refused, self.queued, self.delivered) {
-            (true, ..) => "outage",
-            (_, true, _) => "delayed",
-            (_, _, true) => "ok",
-            _ => "idle",
+            (true, ..) => Condition::Outage,
+            (_, true, _) => Condition::Delayed,
+            (_, _, true) => Condition::Ok,
+            _ => Condition::Idle,
         }
+    }
+
+    fn record(&mut self, component: Component, condition: Condition) -> bool {
+        let kept = self.components.entry(component).or_default();
+        let changed = condition > *kept;
+        *kept = (*kept).max(condition);
+        changed
     }
 }
 
 pub(crate) struct Status {
     /// Hours since 1970, and whether anything changed since the last save.
     hours: Mutex<(BTreeMap<i64, Hour>, bool)>,
+    latest: Mutex<BTreeMap<Component, Condition>>,
     /// The blob the history is kept in.
     url: Option<String>,
     /// An async lock: viewers waiting for one answer hold no thread, which reports need.
     probe: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// A history that could not be read is not overwritten.
     unread: Mutex<bool>,
+    pub(crate) incidents: Incidents,
 }
 
 fn hour_of(at: OffsetDateTime) -> i64 {
@@ -76,6 +155,8 @@ impl Status {
     pub(crate) fn new(url: Option<String>) -> Self {
         Self {
             hours: Mutex::new((BTreeMap::new(), false)),
+            latest: Mutex::default(),
+            incidents: Incidents::new(url.as_deref()),
             url,
             probe: tokio::sync::Mutex::new(None),
             unread: Mutex::new(false),
@@ -83,6 +164,19 @@ impl Status {
     }
 
     pub(crate) fn count(&self, at: OffsetDateTime, outcome: Outcome) {
+        self.observe(
+            at,
+            Component::StickReports,
+            match outcome {
+                Outcome::Delivered => Condition::Ok,
+                Outcome::Queued => Condition::Delayed,
+                Outcome::Refused => Condition::Outage,
+            },
+        );
+        self.count_legacy(at, outcome);
+    }
+
+    fn count_legacy(&self, at: OffsetDateTime, outcome: Outcome) {
         let (hours, changed) = &mut *self.hours.locked();
         let hour = hours.entry(hour_of(at)).or_default();
         let seen = match outcome {
@@ -98,19 +192,34 @@ impl Status {
         hours.retain(|hour, _| *hour > oldest);
     }
 
+    pub(crate) fn observe(&self, at: OffsetDateTime, component: Component, condition: Condition) {
+        self.latest.locked().insert(component, condition);
+        let (hours, changed) = &mut *self.hours.locked();
+        let at = hour_of(at);
+        if condition != Condition::Idle {
+            *changed |= hours.entry(at).or_default().record(component, condition);
+        }
+        let old_len = hours.len();
+        hours.retain(|hour, _| *hour > at - KEPT_HOURS);
+        *changed |= old_len != hours.len();
+    }
+
     /// Adds the kept history to what was counted so far. Returns false when it cannot be read.
     pub(crate) fn load(&self, identity: &Inbox) -> bool {
         let Some(url) = &self.url else { return true };
-        let kept = read(url, identity);
+        let kept = read::<BTreeMap<i64, Hour>>(url, identity);
         let mut unread = self.unread.locked();
         match kept {
             Ok(kept) => {
                 let (hours, _) = &mut *self.hours.locked();
-                for (at, old) in kept {
+                for (at, old) in kept.unwrap_or_default() {
                     let hour = hours.entry(at).or_default();
                     hour.delivered |= old.delivered;
                     hour.queued |= old.queued;
                     hour.refused |= old.refused;
+                    for (component, condition) in old.components {
+                        hour.record(component, condition);
+                    }
                 }
                 *unread = false;
             }
@@ -147,7 +256,10 @@ impl Status {
         (last - SHOWN_HOURS + 1..=last)
             .map(|at| {
                 let start = OffsetDateTime::from_unix_timestamp(at * 3600).unwrap_or(now);
-                (start, hours.get(&at).copied().unwrap_or_default().state())
+                (
+                    start,
+                    hours.get(&at).map_or(Condition::Idle, Hour::state).class(),
+                )
             })
             .collect()
     }
@@ -162,7 +274,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn read(url: &str, identity: &Inbox) -> Result<BTreeMap<i64, Hour>, String> {
+fn read<T: serde::de::DeserializeOwned>(url: &str, identity: &Inbox) -> Result<Option<T>, String> {
     let token = identity.storage_token()?;
     let mut answer = agent()
         .get(url)
@@ -174,12 +286,16 @@ fn read(url: &str, identity: &Inbox) -> Result<BTreeMap<i64, Hour>, String> {
         200 => {
             let body = answer
                 .body_mut()
+                .with_config()
+                .limit(1024 * 1024)
                 .read_to_vec()
                 .map_err(|_| "the kept history cannot be fetched".to_owned())?;
-            serde_json::from_slice(&body).map_err(|_| "the kept history is not readable".to_owned())
+            serde_json::from_slice(&body)
+                .map(Some)
+                .map_err(|_| "the stored status is not readable".to_owned())
         }
         // Nothing was kept yet.
-        404 => Ok(BTreeMap::new()),
+        404 => Ok(None),
         status => Err(format!("the storage answered {status}")),
     }
 }
@@ -220,10 +336,14 @@ async fn ask_hub(ingress: Arc<Ingress>) -> bool {
         .await
         .unwrap_or(false);
     *probe = Some((Instant::now(), up));
+    let now = OffsetDateTime::now_utc();
+    ingress.status.observe(
+        now,
+        Component::Hub,
+        if up { Condition::Ok } else { Condition::Outage },
+    );
     if !up {
-        ingress
-            .status
-            .count(OffsetDateTime::now_utc(), Outcome::Queued);
+        ingress.status.count_legacy(now, Outcome::Queued);
     }
     up
 }
@@ -233,23 +353,118 @@ fn rfc3339(at: OffsetDateTime) -> String {
         .expect("a time formats")
 }
 
+#[derive(Serialize)]
+struct Day {
+    date: String,
+    states: BTreeMap<Component, Condition>,
+}
+
+#[derive(Serialize)]
+struct ComponentView {
+    state: Condition,
+    uptime_percent: Option<f64>,
+}
+
+struct StatusView {
+    components: BTreeMap<Component, ComponentView>,
+    days: Vec<Day>,
+    incidents: Vec<Incident>,
+}
+
+impl Status {
+    fn view(&self, now: OffsetDateTime, up: bool) -> StatusView {
+        let latest = self.latest.locked();
+        let (hours, _) = &*self.hours.locked();
+        let today = now.date();
+        let mut totals: BTreeMap<_, (u32, u32)> = BTreeMap::new();
+        let days = (0..90)
+            .rev()
+            .map(|ago| {
+                let date = today - time::Duration::days(ago);
+                let first = hour_of(date.midnight().assume_utc());
+                let states = Component::ALL
+                    .into_iter()
+                    .map(|component| {
+                        let mut worst = Condition::Idle;
+                        for (_, hour) in hours.range(first..first + 24) {
+                            let state =
+                                hour.components.get(&component).copied().unwrap_or_else(|| {
+                                    if component == Component::StickReports {
+                                        // Old history already records the reports' outcomes.
+                                        hour.state()
+                                    } else {
+                                        Condition::Idle
+                                    }
+                                });
+                            if state != Condition::Idle {
+                                let (observed, up) = totals.entry(component).or_default();
+                                *observed += 1;
+                                *up += u32::from(state == Condition::Ok);
+                                worst = worst.max(state);
+                            }
+                        }
+                        (component, worst)
+                    })
+                    .collect();
+                Day {
+                    date: date.to_string(),
+                    states,
+                }
+            })
+            .collect();
+        let components = Component::ALL
+            .into_iter()
+            .map(|component| {
+                let state = if component == Component::Hub {
+                    if up { Condition::Ok } else { Condition::Outage }
+                } else {
+                    latest.get(&component).copied().unwrap_or_default()
+                };
+                let uptime_percent = totals
+                    .get(&component)
+                    .map(|&(observed, up)| 100.0 * f64::from(up) / f64::from(observed));
+                (
+                    component,
+                    ComponentView {
+                        state,
+                        uptime_percent,
+                    },
+                )
+            })
+            .collect();
+        StatusView {
+            components,
+            days,
+            incidents: self.incidents.shown(),
+        }
+    }
+}
+
 pub(crate) async fn data(State(ingress): State<Arc<Ingress>>) -> impl IntoResponse {
     let up = hub_up(Arc::clone(&ingress)).await;
+    let now = OffsetDateTime::now_utc();
     let hours: Vec<_> = ingress
         .status
-        .shown(OffsetDateTime::now_utc())
+        .shown(now)
         .into_iter()
         .map(|(at, state)| serde_json::json!({ "hour": rfc3339(at), "state": state }))
         .collect();
+    let view = ingress.status.view(now, up);
     (
         [(CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "hub": if up { "up" } else { "down" }, "hours": hours })),
+        Json(serde_json::json!({
+            "hub": if up { "up" } else { "down" },
+            "hours": hours,
+            "components": view.components,
+            "days": view.days,
+            "incidents": view.incidents,
+        })),
     )
 }
 
 pub(crate) async fn page(State(ingress): State<Arc<Ingress>>) -> impl IntoResponse {
     let up = hub_up(Arc::clone(&ingress)).await;
-    let hours = ingress.status.shown(OffsetDateTime::now_utc());
+    let view = ingress.status.view(OffsetDateTime::now_utc(), up);
     (
         [
             (CACHE_CONTROL, "no-store"),
@@ -261,73 +476,96 @@ pub(crate) async fn page(State(ingress): State<Arc<Ingress>>) -> impl IntoRespon
             (axum::http::header::X_FRAME_OPTIONS, "DENY"),
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        Html(render(up, &hours)),
+        Html(render(&view)),
     )
 }
 
-/// The page. Everything in it is made here: no text from a request goes in.
-fn render(up: bool, hours: &[(OffsetDateTime, &'static str)]) -> String {
-    // The question asked just now can succeed while reports still fail, so the last two hours count too.
-    let troubled = hours
+/// Text entered in an incident is public and escaped before being written as HTML.
+fn render(view: &StatusView) -> String {
+    use crate::letters::escape;
+
+    let hub = view.components[&Component::Hub].state;
+    let now = ck_protocol::Timestamp::from(OffsetDateTime::now_utc());
+    let active = view
+        .incidents
         .iter()
-        .rev()
-        .take(2)
-        .any(|(_, state)| matches!(*state, "delayed" | "outage"));
-    let (class, headline) = if up && troubled {
-        (
-            "delayed",
-            "Keeper Hub is responding now, but experienced problems during the last two hours",
-        )
-    } else if up {
-        ("ok", "Keeper Hub is operating normally")
+        .any(|incident| incident.start <= now && incident.end.is_none_or(|end| end > now));
+    let (class, headline) = if hub == Condition::Outage {
+        ("outage", "Major outage")
+    } else if active
+        || view
+            .components
+            .values()
+            .any(|component| component.state >= Condition::Delayed)
+    {
+        ("delayed", "Partial outage")
     } else {
-        (
-            "outage",
-            "Keeper Hub is unavailable. Reports from sticks are being queued.",
-        )
+        ("ok", "All systems operational")
     };
-    let mut days = String::new();
-    for day in hours.chunk_by(|a, b| a.0.date() == b.0.date()) {
-        let date = day[0].0.date();
-        write!(days, "<h2>{date}</h2><ol>").expect("writing to a string");
-        for (at, state) in day {
-            let hour = at.hour();
-            let words = match *state {
-                "ok" => "working",
-                "delayed" => "Hub unavailable or slow",
-                "outage" => "reports refused",
-                _ => "nothing sent",
-            };
+    let mut rows = String::new();
+    for (&component, status) in &view.components {
+        let uptime = status.uptime_percent.map_or_else(
+            || "No uptime data".to_owned(),
+            |value| format!("{value:.2}% uptime"),
+        );
+        let name = component.label();
+        let state = status.state.label();
+        write!(
+            rows,
+            "<section class=\"component\"><h3>{name}</h3><span class=\"condition\">{state}</span>\
+             <ol title=\"90 days of {name} status\">"
+        )
+        .expect("writing to a string");
+        for day in &view.days {
+            let date = &day.date;
+            let state = day.states[&component];
+            let class = state.class();
+            let label = state.label();
             write!(
-                days,
-                "<li class=\"{state}\" style=\"grid-column:{}\" title=\"{hour:02}:00 UTC, {words}\">\
-                 <span>{hour:02}:00 {words}</span></li>",
-                hour + 1
+                rows,
+                "<li class=\"{class}\" title=\"{date} UTC, {label}\">\
+                         <span>{date} UTC, {label}</span></li>"
             )
             .expect("writing to a string");
         }
-        days.push_str("</ol>");
+        write!(rows, "</ol><p>{uptime}</p></section>").expect("writing to a string");
     }
+    let mut incidents = String::new();
+    for incident in &view.incidents {
+        let title = escape(&incident.title);
+        let text = escape(&incident.text);
+        let start = escape(&incident.start.to_string());
+        let end = incident.end.map_or_else(
+            || "Ongoing".to_owned(),
+            |end| format!("<time>{}</time>", escape(&end.to_string())),
+        );
+        let components = incident
+            .components
+            .iter()
+            .map(|component| component.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(incidents,
+            "<article><h3>{title}</h3><p><time>{start}</time> to {end}</p><p>{components}</p><p>{text}</p></article>"
+        ).expect("writing to a string");
+    }
+    let incidents = if incidents.is_empty() {
+        "<p>No incidents reported.</p>"
+    } else {
+        &incidents
+    };
+    let style = include_str!("status.css");
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta http-equiv=\"refresh\" content=\"60\"><title>Keeper status</title><style>{STYLE}</style>\
-         </head><body><main><h1 class=\"{class}\">{headline}</h1>\
-         <p>Each bar is one hour (UTC).</p>\
-         <p class=\"key\"><b class=\"ok\"></b>working <b class=\"delayed\"></b>Hub down or \
-         slow <b class=\"outage\"></b>reports refused <b class=\"idle\"></b>nothing sent</p>\
-         {days}</main></body></html>"
+         <meta http-equiv=\"refresh\" content=\"60\"><title>Contest Keeper status</title><style>{style}</style>\
+         </head><body><main><p class=\"brand\">Contest Keeper status</p><h1 class=\"{class}\">{headline}</h1>\
+         <h2>90-day history</h2>{rows}\
+         <p class=\"key\"><b class=\"ok\"></b>Operational <b class=\"delayed\"></b>Degraded \
+         <b class=\"outage\"></b>Outage <b class=\"idle\"></b>No data</p>\
+         <h2>Incidents</h2>{incidents}</main></body></html>"
     )
 }
-
-const STYLE: &str = ":root{color-scheme:light dark}\
-body{font:16px system-ui,sans-serif;margin:0;padding:16px}main{max-width:720px;margin:auto}\
-h1{font-size:1.2rem;color:#fff;padding:16px;border-radius:8px}h2{font-size:.85rem;margin:16px 0 4px}\
-ol{display:grid;grid-template-columns:repeat(24,1fr);gap:2px;list-style:none;margin:0;padding:0}\
-li{height:32px;border-radius:2px}li span{position:absolute;clip-path:inset(50%);white-space:nowrap}\
-.key b{display:inline-block;width:12px;height:12px;margin:0 4px 0 12px}\
-.ok{background:#1a7f37}.delayed{background:#9a6700}.outage{background:#b42318}.idle{background:#8c959f66}";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,9 +586,23 @@ mod tests {
             .map(|(_, state)| state)
             .collect();
         assert_eq!(latest, ["ok", "idle", "delayed"]);
-        assert!(render(false, &status.shown(now)).contains("class=\"delayed\""));
-        assert!(render(true, &status.shown(now)).contains("Keeper Hub is operating normally"));
+        let view = status.view(now, true);
+        assert_eq!(view.days.len(), 90);
+        assert_eq!(
+            view.days[89].states[&Component::StickReports],
+            Condition::Delayed
+        );
+        assert_eq!(
+            view.components[&Component::StickReports].uptime_percent,
+            Some(50.0)
+        );
+        assert!(render(&status.view(now, false)).contains("Major outage"));
+        assert!(render(&view).contains("All systems operational"));
         status.count(now, Outcome::Refused);
-        assert!(render(true, &status.shown(now)).contains("experienced problems"));
+        assert_eq!(
+            status.shown(now).last().map(|(_, state)| *state),
+            Some("outage")
+        );
+        assert!(render(&status.view(now, true)).contains("Partial outage"));
     }
 }
