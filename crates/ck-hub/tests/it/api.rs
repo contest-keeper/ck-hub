@@ -735,7 +735,7 @@ async fn a_wide_devices_report_is_kept_over_http() {
     let first = send_event(&setup.app, "boot-1", 1, FIRST_PREV_HASH, "ana").await;
     assert_eq!(first.0, StatusCode::OK);
     let mut event = crate::bodies::wide_devices_event(2);
-    event["prev_hash"] = serde_json::json!(first.1);
+    event["prev_hash"] = serde_json::json!(next_hash("boot-1", 1, FIRST_PREV_HASH, "ana"));
     let body = serde_json::to_vec(&event).expect("event");
     let status = send_signed_report(&setup.app, "/api/v1/events", TOKEN_A, body).await;
     assert_eq!(status, StatusCode::OK);
