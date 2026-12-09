@@ -3171,11 +3171,7 @@ function clearHealth() {
 }
 
 async function loadHealth(requested, generation, session) {
-  healthIncidents.hidden = !isAdmin();
-  if (!isAdmin()) healthIncidents.replaceChildren();
-  if (isAdmin() && !healthIncidents.childElementCount) {
-    healthIncidents.appendChild(incidentsPanel(requested, session));
-  }
+  if (!isAdmin()) { healthIncidents.hidden = true; healthIncidents.replaceChildren(); }
   if (healthRequest && healthRequest.generation === generation && Date.now() - healthRequest.at < 30000) return;
   const request = { generation, at: Date.now() };
   healthRequest = request;
@@ -3183,7 +3179,7 @@ async function loadHealth(requested, generation, session) {
     const response = await call("GET", "/api/v1/orgs/" + encodeURIComponent(requested) + "/health");
     if (healthRequest !== request || generation !== navGen || session !== sessionEnds || requested !== org) return;
     if (!response.ok) throw new Error("Health unavailable");
-    drawHealth(response.data);
+    drawHealth(response.data, requested, session);
   } catch (error) {
     if (healthRequest === request && generation === navGen && session === sessionEnds && requested === org) {
       healthData.replaceChildren(el("p", "bad", "The health data could not be loaded. This page will retry."));
@@ -3191,7 +3187,12 @@ async function loadHealth(requested, generation, session) {
   }
 }
 
-function drawHealth(health) {
+function drawHealth(health, requested, session) {
+  // Only the operator's admins receive the Hub-wide block, and only they may edit public incidents.
+  const operator = health.version !== undefined;
+  healthIncidents.hidden = !operator;
+  if (!operator) healthIncidents.replaceChildren();
+  else if (!healthIncidents.childElementCount) healthIncidents.appendChild(incidentsPanel(requested, session));
   const logged = (at) => at ? new Date(at).toLocaleString() : "None recorded";
   const table = (heading, columns, rows, empty) => {
     const section = el("section", "ck-panel stack health-panel");
@@ -3200,27 +3201,29 @@ function drawHealth(health) {
     return section;
   };
   const platforms = el("section", "ck-panel stack health-panel");
-  platforms.appendChild(el("h2", "ck-h2", "Hub and ingress"));
-  const facts = el("dl", "facts");
-  const { queue_counts: queue, last_hour: hour } = health;
-  for (const [label, value] of [
-    ["Hub version", health.version], ["Uptime", span(health.uptime_seconds)],
-    ["Ingress queueing", health.queueing ? "Enabled" : "Disabled"],
-    ["Queue depth", String(queue?.depth ?? "Unavailable")],
-    ["Dead letters", String(queue?.dead_letter ?? "Unavailable")],
-    ["Refused bodies in the past hour", String(hour.refused_bodies)],
-    ["Events in the past hour", String(hour.events)],
-    ["Completed uploads in the past hour", String(hour.uploads)],
-    ["Store errors in the past hour", String(hour.store_errors)],
-    ["Recording blob errors in the past hour", String(hour.blob_errors)],
-  ]) {
-    const pair = el("div");
-    pair.append(el("dt", "", label), el("dd", "", value));
-    facts.appendChild(pair);
+  if (operator) {
+    platforms.appendChild(el("h2", "ck-h2", "Hub and ingress"));
+    const facts = el("dl", "facts");
+    const { queue_counts: queue, last_hour: hour } = health;
+    for (const [label, value] of [
+      ["Hub version", health.version], ["Uptime", span(health.uptime_seconds)],
+      ["Ingress queueing", health.queueing ? "Enabled" : "Disabled"],
+      ["Queue depth", String(queue?.depth ?? "Unavailable")],
+      ["Dead letters", String(queue?.dead_letter ?? "Unavailable")],
+      ["Refused bodies in the past hour", String(hour.refused_bodies)],
+      ["Events in the past hour", String(hour.events)],
+      ["Completed uploads in the past hour", String(hour.uploads)],
+      ["Store errors in the past hour", String(hour.store_errors)],
+      ["Recording blob errors in the past hour", String(hour.blob_errors)],
+    ]) {
+      const pair = el("div");
+      pair.append(el("dt", "", label), el("dd", "", value));
+      facts.appendChild(pair);
+    }
+    platforms.append(facts, el("p", "muted", "Hub-wide counts since start-up, up to the past hour."));
   }
-  platforms.append(facts, el("p", "muted", "Hub-wide counts since start-up, up to the past hour."));
   healthData.replaceChildren(
-    platforms,
+    ...(operator ? [platforms] : []),
     table("Judge reads", ["Contest", "Judge", "Round", "Last successful read", "Lag"],
       health.judges.map((judge) => [judge.contest, judge.judge, String(judge.round_id), logged(judge.last_success),
         judge.lag_seconds === null ? "Unavailable" : span(judge.lag_seconds)]), "No judge rounds are linked to this organization’s contests."),

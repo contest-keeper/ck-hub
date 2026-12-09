@@ -441,7 +441,12 @@ fn two_organizations() -> Option<Router> {
         memory_kib: 8,
         passes: 1,
     });
-    for email in ["ana@example.org", "bo@example.org", "carla@example.org"] {
+    for email in [
+        "ana@example.org",
+        "bo@example.org",
+        "carla@example.org",
+        "dan@example.org",
+    ] {
         hub.create_user(email, PASSWORD).expect("an account");
     }
     hub.create_organization("default", "Default", "ana@example.org")
@@ -452,6 +457,8 @@ fn two_organizations() -> Option<Router> {
         hub.add_member(slug, "carla@example.org", Role::Admin)
             .expect("carla can administer both");
     }
+    hub.add_member("default", "dan@example.org", Role::Viewer)
+        .expect("dan views the operator organization");
     Some(router(Arc::new(hub)))
 }
 
@@ -1029,8 +1036,58 @@ async fn dashboard_health_requires_membership_and_keeps_sticks_and_judges_in_the
     assert!(data["judges"][0]["last_success"].is_null());
     assert_eq!(data["queueing"], false);
     assert!(data["queue_counts"].is_null());
+    assert!(
+        data["last_hour"].is_object(),
+        "the operator admin sees Hub-wide counters"
+    );
+    // A Viewer of the operator organization still gets no Hub-wide counters, but keeps the tables.
+    let dan = cookie_for(&app, "dan@example.org").await;
+    let (status, data) = send(&app, "GET", mine, &dan, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    for field in [
+        "version",
+        "uptime_seconds",
+        "queueing",
+        "queue_counts",
+        "last_hour",
+    ] {
+        assert!(data.get(field).is_none(), "{field}: {data}");
+    }
+    assert_eq!(data["sticks"][0]["stick_id"], "health-stick");
     let (status, data) = send(&app, "GET", theirs, &bo, None).await;
+    // A customer organization's admin must not see Hub-wide counters of every tenant.
+    assert!(
+        data.get("last_hour").is_none() && data.get("version").is_none(),
+        "{data}"
+    );
     assert_eq!(status, StatusCode::OK, "{data}");
     assert_eq!(data["sticks"], json!([]));
     assert_eq!(data["judges"], json!([]));
+}
+
+#[tokio::test]
+async fn public_incidents_are_editable_only_by_an_operator_admin() {
+    let Some(app) = two_organizations() else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let edit = |slug: &str, cookie: &str| {
+        Request::put(format!("/api/v1/orgs/{slug}/status/incidents"))
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::empty())
+            .expect("request")
+    };
+    // `other` is a customer: its owner may not write the platform-wide list.
+    assert_eq!(
+        call(&app, edit("other", &bo)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, edit("default", &ana)).await.0,
+        StatusCode::NO_CONTENT
+    );
 }
