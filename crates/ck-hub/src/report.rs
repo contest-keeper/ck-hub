@@ -525,14 +525,12 @@ impl Hub {
             .collect::<Vec<_>>();
         let mut flags = if let Some(w) = window {
             let seen = self.store.last_heartbeat(organization, id)?;
+            let network_changed =
+                self.store
+                    .heartbeat_network_changed(organization, id, w.start, w.end);
             let mut found = flags::window_flags(&flags::Input {
                 window: Some((w.start, w.end)),
-                network_changed: self.store.heartbeat_network_changed(
-                    organization,
-                    id,
-                    w.start,
-                    w.end,
-                )?,
+                network_changed: network_changed.as_ref().is_ok_and(|changed| *changed),
                 roster,
                 boots: &flags::boot_starts(&stored),
                 holes: &self.store.holes(organization, id, false)?,
@@ -543,6 +541,14 @@ impl Hub {
                     .filter(|&at| within(window, at)),
                 fallback: &fallback,
             });
+            if let Err(error) = network_changed {
+                tracing::warn!(%error, "the jury report network history could not be read");
+                found.push(Flag {
+                    kind: "network_history_unavailable",
+                    text: "The Hub could not check the stick's network history during the contest."
+                        .to_owned(),
+                });
+            }
             found.extend(crate::device_inventory::jury_flags(
                 &stored,
                 seen.as_ref(),

@@ -19,7 +19,7 @@ pub(crate) struct StickEvidence {
 #[derive(Debug)]
 pub(crate) struct Continuity {
     pub(crate) fingerprint_changed: bool,
-    pub(crate) network_changed: bool,
+    pub(crate) network_changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -74,8 +74,10 @@ pub(crate) fn weight(evidence: &Evidence, event: &SubmitEvent, by_id: bool) -> V
         if continuity.fingerprint_changed {
             reasons.push(WeakReason::FingerprintChange);
         }
-        if continuity.network_changed {
-            reasons.push(WeakReason::NetworkChange);
+        match continuity.network_changed {
+            Some(true) => reasons.push(WeakReason::NetworkChange),
+            Some(false) => {}
+            None => reasons.push(WeakReason::UnknownContestWindow),
         }
     } else {
         reasons.push(WeakReason::UnknownContestWindow);
@@ -100,9 +102,12 @@ impl crate::Hub {
         stored: &[crate::StoredEvent],
         contests: &[crate::store::Contest],
         rounds: impl IntoIterator<Item = (JudgeKind, u64)>,
-    ) -> Result<StickEvidence, crate::StoreError> {
-        let boots = crate::flags::boot_starts(stored);
-        let mut continuity = HashMap::new();
+    ) -> StickEvidence {
+        let mut evidence = StickEvidence {
+            boots: crate::flags::boot_starts(stored),
+            cloned: stick.sessions.cloned_at.is_some(),
+            rounds: HashMap::new(),
+        };
         let assigned = contests
             .iter()
             .find(|contest| contest.name == stick.contest);
@@ -112,7 +117,13 @@ impl crate::Hub {
             .map(|scope| (scope.valid_from, scope.valid_until));
         let profile_window = if let Some(contest) = assigned.filter(|_| credential_window.is_none())
         {
-            crate::contests::profile_window(&*self.store, organization, contest)?
+            match crate::contests::profile_window(&*self.store, organization, contest) {
+                Ok(window) => window,
+                Err(error) => {
+                    tracing::warn!(%error, "the evidence contest window could not be read");
+                    return evidence;
+                }
+            }
         } else {
             None
         };
@@ -130,26 +141,27 @@ impl crate::Hub {
                     .map(|w| (w.start, w.end))
             });
             if let Some((start, end)) = window {
-                continuity.insert(
+                let network_changed = self
+                    .store
+                    .heartbeat_network_changed(organization, &stick.stick_id, start, end)
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, "the evidence network history could not be read");
+                    })
+                    .ok();
+                evidence.rounds.insert(
                     (judge, round_id),
                     Continuity {
-                        fingerprint_changed: crate::flags::fingerprint_change(&boots, (start, end))
-                            .is_some(),
-                        network_changed: self.store.heartbeat_network_changed(
-                            organization,
-                            &stick.stick_id,
-                            start,
-                            end,
-                        )?,
+                        fingerprint_changed: crate::flags::fingerprint_change(
+                            &evidence.boots,
+                            (start, end),
+                        )
+                        .is_some(),
+                        network_changed,
                     },
                 );
             }
         }
-        Ok(StickEvidence {
-            boots,
-            cloned: stick.sessions.cloned_at.is_some(),
-            rounds: continuity,
-        })
+        evidence
     }
 }
 
@@ -262,20 +274,18 @@ mod tests {
             submit.online_keyed = expected != Some(NotOnlineKeyed);
             let all = [boot("b1", -1_000, None, 'a', false), current, submit];
             let boots = crate::flags::boot_starts(&all);
-            let mut rounds = HashMap::new();
-            if expected != Some(UnknownContestWindow) {
-                rounds.insert(
-                    round,
-                    Continuity {
-                        fingerprint_changed: crate::flags::fingerprint_change(
-                            &boots,
-                            (at(-900), at(90)),
-                        )
-                        .is_some(),
-                        network_changed: expected == Some(NetworkChange),
-                    },
-                );
-            }
+            let rounds = HashMap::from([(
+                round,
+                Continuity {
+                    fingerprint_changed: crate::flags::fingerprint_change(
+                        &boots,
+                        (at(-900), at(90)),
+                    )
+                    .is_some(),
+                    network_changed: (expected != Some(UnknownContestWindow))
+                        .then_some(expected == Some(NetworkChange)),
+                },
+            )]);
             let evidence = Evidence::from([(
                 "test-stick".into(),
                 StickEvidence {
@@ -330,7 +340,7 @@ mod tests {
             (JudgeKind::Codeforces, 7),
             Continuity {
                 fingerprint_changed,
-                network_changed: false,
+                network_changed: Some(false),
             },
         )]);
         let evidence = Evidence::from([(

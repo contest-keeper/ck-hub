@@ -1419,7 +1419,7 @@ impl Hub {
                     &stored,
                     &contests,
                     events.iter().map(|event| (event.judge, event.contest_id)),
-                )?,
+                ),
             );
         }
         let mut view = self.submissions_for(
@@ -1814,7 +1814,7 @@ impl Hub {
                         &stored,
                         &contests,
                         [(kind, contest_id)],
-                    )?,
+                    ),
                 );
             }
         }
