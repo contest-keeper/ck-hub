@@ -60,10 +60,16 @@ pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow
     };
     let mut order: Vec<_> = reports
         .iter()
-        .map(|(s, _)| (first_seen(&s.event.boot_id), s.event.seq))
+        .map(|(s, _)| {
+            (
+                first_seen(&s.event.boot_id),
+                s.event.boot_id.clone(),
+                s.event.seq,
+            )
+        })
         .collect();
     let mut keyed: Vec<_> = reports.into_iter().zip(order.drain(..)).collect();
-    keyed.sort_by_key(|(_, key)| *key);
+    keyed.sort_by(|(_, a), (_, b)| a.cmp(b));
     let reports = keyed
         .into_iter()
         .map(|((s, report), _)| (report, s.event.boot_id.as_str()));
@@ -185,6 +191,28 @@ mod tests {
             ["open", "lost"]
         );
         assert!(open_warning(&shown).is_some());
+    }
+
+    #[test]
+    fn two_boots_first_heard_at_the_same_moment_do_not_interleave() {
+        // A queue flushed after an outage delivers both boots at once.
+        let kept = [
+            event("b1", 1, "opened", OPEN, 0),
+            event("b2", 1, "opened", OPEN, 20),
+            event("b1", 2, "closed", "hub_back", 10),
+            event("b2", 2, "closed", "contest_over", 30),
+        ];
+        let shown = windows(&kept, Some("b2"));
+        assert_eq!(
+            shown
+                .iter()
+                .map(|w| (w.state, w.closed_reason))
+                .collect::<Vec<_>>(),
+            [
+                ("closed", Some("contest_over")),
+                ("closed", Some("hub_back"))
+            ]
+        );
     }
 
     #[test]
