@@ -332,6 +332,76 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
 }
 
 #[test]
+fn an_older_queued_heartbeat_still_keeps_its_network_once() {
+    let Some((_dir, hub, store)) = hub() else {
+        return;
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let mut answers = vec![("200 OK\r\n".to_owned(), br#"{"access_token":"t"}"#.to_vec())];
+    let earlier = at(SENT);
+    let later = earlier + Duration::seconds(10);
+    for (seq, received, network) in [
+        (2, later, "198.51.100.0"),
+        (1, earlier, "203.0.113.0"),
+        (1, earlier, "192.0.2.0"),
+    ] {
+        let body = heartbeat(seq);
+        let received = received.format(&Rfc3339).expect("time");
+        let head = format!(
+            "201 Created\r\nLocation: {base}/hub/messages/{seq}/lock\r\nck-path: \"/api/v1/heartbeat\"\r\n\
+             ck-received-at: \"{received}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n\
+             ck-source-network: \"{network}\"\r\n",
+            signature(&body)
+        );
+        answers.push((head, body));
+        answers.push(("200 OK\r\n".to_owned(), Vec::new()));
+    }
+    let server = serve(listener, answers);
+    let inbox = Inbox::new(
+        &format!("{base}/hub"),
+        format!("{base}/token"),
+        "header".to_owned(),
+        None,
+    );
+    for _ in 0..3 {
+        assert_eq!(inbox.take_one(&hub), Ok(true));
+    }
+    server.join().expect("server");
+
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let stick = StickId::parse("stick-a").expect("id");
+    assert!(
+        store
+            .heartbeat_network_changed(&org, &stick, earlier, later + Duration::SECOND)
+            .expect("both networks")
+    );
+    assert!(
+        !store
+            .heartbeat_network_changed(&org, &stick, earlier, later)
+            .expect("only one earlier network")
+    );
+    let last = store
+        .last_heartbeat(&org, &stick)
+        .expect("last")
+        .expect("heartbeat");
+    assert_eq!(last.heartbeat.seq, 2);
+    assert_eq!(last.count, 1);
+    let removed = store
+        .delete_stick_data_before(&org, &stick, later, 10)
+        .expect("retention");
+    assert_eq!(removed.get("heartbeat_networks"), Some(&1));
+    assert!(
+        !store
+            .heartbeat_network_changed(&org, &stick, earlier, later + Duration::SECOND)
+            .expect("only the later network remains")
+    );
+}
+
+#[test]
 fn the_last_message_time_is_the_latest_one_received_not_the_last_stored() {
     let Some((_dir, hub, store)) = hub_at("2026-11-13T15:00:00Z") else {
         return;

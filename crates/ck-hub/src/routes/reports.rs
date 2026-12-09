@@ -1,5 +1,9 @@
 //! What a stick sends: heartbeats and events, signed with its own secret.
 
+use std::net::IpAddr;
+
+use axum::extract::Extension;
+
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Rejection, Response, State, StatusCode,
     auth_headers, json, unavailable,
@@ -7,7 +11,7 @@ use super::{
 
 pub(super) async fn stick_session(
     State(hub): State<Arc<Hub>>,
-    axum::extract::Extension(source): axum::extract::Extension<crate::source::Source>,
+    Extension(source): Extension<crate::source::Source>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -26,6 +30,7 @@ pub(super) async fn stick_session(
 
 pub(super) async fn heartbeat(
     State(hub): State<Arc<Hub>>,
+    Extension(network): Extension<Option<IpAddr>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -34,7 +39,13 @@ pub(super) async fn heartbeat(
     // The store may talk to a database, which blocks. That belongs on a thread of its own, never
     // on the threads that serve requests.
     let result = tokio::task::spawn_blocking(move || {
-        hub.accept_heartbeat_with(stick.as_deref(), signature.as_deref(), &body, &session)
+        hub.accept_heartbeat_with(
+            stick.as_deref(),
+            signature.as_deref(),
+            &body,
+            &session,
+            network,
+        )
     })
     .await;
     // The commands waiting for the stick ride in the answer; with none the answer is as before.

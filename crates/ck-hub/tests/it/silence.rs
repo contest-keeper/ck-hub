@@ -256,6 +256,69 @@ fn a_stick_in_its_window_is_flagged_for_a_full_queue_a_reboot_and_a_clock_far_of
     assert!(setup.warnings(hub).iter().all(|w| !w.contains("clock is")));
 }
 
+#[tokio::test]
+async fn only_a_trusted_heartbeat_on_a_different_network_raises_a_warning() {
+    use axum::{
+        body::Body,
+        extract::ConnectInfo,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    let Some(setup) = setup_at(at("2026-11-12T11:00:00Z")) else {
+        return;
+    };
+    let ingress_secret = ck_crypto::generate_stick_token();
+    let hub = Arc::new(
+        hub_on(&setup.dir, &setup.store, &setup.now)
+            .with_ingress_secret(ingress_secret.expose().to_owned()),
+    );
+    let app = ck_hub::router(Arc::clone(&hub));
+    let peer = "192.0.2.1:12345"
+        .parse::<std::net::SocketAddr>()
+        .expect("peer");
+    for (seq, (address, trusted, flags)) in [
+        ("198.51.100.10", true, 0),
+        ("198.51.100.77", true, 0),
+        ("192.0.2.1", true, 0),
+        ("203.0.113.1", false, 0),
+        ("invalid", true, 0),
+        ("203.0.113.12", true, 1),
+        ("198.51.100.42", true, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        setup.advance(Duration::seconds(10));
+        let body = heartbeat(seq as u64 + 1);
+        let signature = ck_crypto::sign(&Token::new(TOKEN.to_owned()), &body);
+        let mut request = Request::post("/api/v1/heartbeat")
+            .header("x-ck-stick", "stick-a")
+            .header("x-ck-signature", signature)
+            .header("x-ck-client-ip", address)
+            .header("x-forwarded-for", "203.0.113.9")
+            .extension(ConnectInfo(peer));
+        if trusted {
+            request = request.header("x-ck-ingress-secret", ingress_secret.expose());
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body)).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let warnings = setup.warnings(&hub);
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("another network"))
+                .count(),
+            flags
+        );
+        assert!(warnings.iter().all(|warning| !warning.contains(address)));
+    }
+}
+
 /// A judge that knows one round: contest 7, from 10:00 to 12:00 on 12 November 2026.
 struct RoundJudge;
 

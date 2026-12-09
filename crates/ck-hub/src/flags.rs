@@ -1,9 +1,10 @@
 //! What an organizer should look at on a stick inside its contest window (W1 1.7): every reboot,
-//! events that were never recovered, a full queue, and each network fallback. The stick page shows
+//! continuity changes, lost events, a full queue, and network fallback. The stick page shows
 //! them as warnings; the jury report (W8a) reads the same list.
 
 use std::collections::HashMap;
 
+use ck_protocol::{BootReport, EventKind};
 use serde::Serialize;
 use time::OffsetDateTime;
 
@@ -18,7 +19,6 @@ const MAX_REBOOT_FLAGS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Flag {
-    /// `reboot`, `boot_churn`, `lost_events`, `queue_full` or `fallback`.
     pub kind: &'static str,
     pub text: String,
 }
@@ -28,11 +28,13 @@ pub struct Flag {
 pub struct BootStart {
     pub boot_id: String,
     pub first_seen: OffsetDateTime,
+    report: Option<BootReport>,
 }
 
 pub struct Input<'a> {
     /// The stick's contest window; without one only the flags that do not need it are made.
     pub window: Option<(OffsetDateTime, OffsetDateTime)>,
+    pub network_changed: bool,
     /// Oldest first.
     pub boots: &'a [BootStart],
     pub holes: &'a [Hole],
@@ -44,21 +46,28 @@ pub struct Input<'a> {
 /// The boots in `stored`, oldest first, each with when the Hub first heard of it.
 ///
 /// shortcut: boots come from events, so a boot that sent a heartbeat and no event is not counted;
-/// the first event of every boot becomes `Boot` with W2 2.2.
+/// recent sticks send a `Boot` event first.
 #[must_use]
 pub fn boot_starts(stored: &[StoredEvent]) -> Vec<BootStart> {
-    let mut first: HashMap<&str, OffsetDateTime> = HashMap::new();
+    let mut first: HashMap<&str, (OffsetDateTime, Option<&StoredEvent>)> = HashMap::new();
     for item in stored {
-        let at = first
+        let (at, report) = first
             .entry(item.event.boot_id.as_str())
-            .or_insert(item.received_at);
+            .or_insert((item.received_at, None));
         *at = (*at).min(item.received_at);
+        // Resends can arrive out of order. An extra Boot event cannot replace the original.
+        if item.event.kind == EventKind::Boot
+            && report.is_none_or(|first| item.event.seq < first.event.seq)
+        {
+            *report = Some(item);
+        }
     }
     let mut boots: Vec<BootStart> = first
         .into_iter()
-        .map(|(boot_id, first_seen)| BootStart {
+        .map(|(boot_id, (first_seen, report))| BootStart {
             boot_id: boot_id.to_owned(),
             first_seen,
+            report: report.and_then(|item| serde_json::from_value(item.event.payload.clone()).ok()),
         })
         .collect();
     boots.sort_by(|a, b| (a.first_seen, &a.boot_id).cmp(&(b.first_seen, &b.boot_id)));
@@ -75,44 +84,22 @@ fn inside(window: Option<(OffsetDateTime, OffsetDateTime)>, at: OffsetDateTime) 
 
 #[must_use]
 pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
-    let mut found = Vec::new();
+    let mut found = boot_flags(input);
     let window = input.window;
 
-    // The first boot ever heard of is not a reboot, even when it began inside the window.
-    let reboots: Vec<&BootStart> = input
-        .boots
-        .iter()
-        .skip(1)
-        .filter(|boot| inside(window, boot.first_seen))
-        .collect();
-    for boot in reboots.iter().take(MAX_REBOOT_FLAGS) {
+    if window.is_some() && input.network_changed {
         found.push(Flag {
-            kind: "reboot",
-            text: format!("The stick rebooted at {}.", hhmm(boot.first_seen)),
-        });
-    }
-    if reboots.len() > MAX_REBOOT_FLAGS {
-        found.push(Flag {
-            kind: "reboot",
-            text: format!(
-                "{} more reboots inside the contest window.",
-                reboots.len() - MAX_REBOOT_FLAGS
-            ),
+            kind: "network_change",
+            text: "The stick sent reports from another network during the contest.".to_owned(),
         });
     }
 
-    // Reboots inside the window are flagged one by one above; only the rest counts as churn.
-    let outside = input
-        .boots
-        .iter()
-        .filter(|boot| !inside(window, boot.first_seen))
-        .count();
-    if outside > MAX_NORMAL_BOOTS {
-        // Guard: repeated reboots or rotated boot IDs reset the per-boot hash chain and sequence budget.
+    if let Some(at) = fingerprint_change(input) {
         found.push(Flag {
-            kind: "boot_churn",
+            kind: "fingerprint_change",
             text: format!(
-                "Anomalous boot churn: {outside} distinct boot IDs seen from this stick."
+                "The stick's fingerprint changed at {}: it may have moved to another laptop.",
+                hhmm(at)
             ),
         });
     }
@@ -172,6 +159,102 @@ pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
     found
 }
 
+fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
+    let mut found = Vec::new();
+    let window = input.window;
+    // A Boot report is evidence even on the first observed boot. Older sticks still use event order.
+    let reboots: Vec<_> = input
+        .boots
+        .iter()
+        .enumerate()
+        .filter(|(index, boot)| {
+            (*index > 0 || boot.report.is_some()) && inside(window, boot.first_seen)
+        })
+        .collect();
+    for (index, boot) in reboots.iter().take(MAX_REBOOT_FLAGS) {
+        let previous = boot
+            .report
+            .as_ref()
+            .and_then(|report| report.previous_boot_id.as_ref());
+        let verb = if *index > 0 || previous.is_some() {
+            "rebooted"
+        } else {
+            "started"
+        };
+        let unclean = if previous.is_some()
+            && boot
+                .report
+                .as_ref()
+                .is_some_and(|report| !report.clean_shutdown)
+        {
+            " after an unclean shutdown"
+        } else {
+            ""
+        };
+        found.push(Flag {
+            kind: "reboot",
+            text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.first_seen)),
+        });
+    }
+    if reboots.len() > MAX_REBOOT_FLAGS {
+        found.push(Flag {
+            kind: "reboot",
+            text: format!(
+                "{} more reboots inside the contest window.",
+                reboots.len() - MAX_REBOOT_FLAGS
+            ),
+        });
+    }
+
+    // Reboots inside the window are flagged one by one above; only the rest counts as churn.
+    let outside = input
+        .boots
+        .iter()
+        .filter(|boot| !inside(window, boot.first_seen))
+        .count();
+    if outside > MAX_NORMAL_BOOTS {
+        // Guard: repeated reboots or rotated boot IDs reset the per-boot hash chain and sequence budget.
+        found.push(Flag {
+            kind: "boot_churn",
+            text: format!(
+                "Anomalous boot churn: {outside} distinct boot IDs seen from this stick."
+            ),
+        });
+    }
+
+    found
+}
+
+fn fingerprint_change(input: &Input<'_>) -> Option<OffsetDateTime> {
+    let window = input.window?;
+    let reports: HashMap<_, _> = input
+        .boots
+        .iter()
+        .filter_map(|boot| Some((boot.boot_id.as_str(), boot.report.as_ref()?)))
+        .collect();
+    let mut last = None;
+    for boot in input.boots {
+        let Some(report) = &boot.report else { continue };
+        // The reported link wins when a previous boot's events come in late.
+        let previous = report.previous_boot_id.as_deref().map_or_else(
+            || {
+                last.filter(|previous: &&BootReport| {
+                    previous.previous_boot_id.as_deref() != Some(boot.boot_id.as_str())
+                })
+            },
+            |id| reports.get(id).copied(),
+        );
+        if inside(Some(window), boot.first_seen)
+            && previous
+                .is_some_and(|previous| previous.fingerprint_sha256 != report.fingerprint_sha256)
+        {
+            return Some(boot.first_seen);
+        }
+        last = Some(report);
+    }
+    None
+}
+
 /// Whether `boot` ran at some time inside `window`: from when it was first heard of until the next
 /// boot was. A boot the Hub has no start for is kept, so nothing is hidden for lack of a time.
 fn boot_overlaps(
@@ -204,6 +287,7 @@ mod tests {
             .map(|(i, m)| BootStart {
                 boot_id: format!("b{i}"),
                 first_seen: at(*m),
+                report: None,
             })
             .collect()
     }
@@ -211,6 +295,7 @@ mod tests {
     fn input(boots: &[BootStart]) -> Input<'_> {
         Input {
             window: Some((at(100), at(400))),
+            network_changed: false,
             boots,
             holes: &[],
             queue_full_since: None,
@@ -233,6 +318,66 @@ mod tests {
             last_asked: at(0),
             state,
         }
+    }
+
+    fn boot_report(
+        boot: &str,
+        minute: i64,
+        previous: Option<&str>,
+        clean: bool,
+        fingerprint: char,
+    ) -> StoredEvent {
+        StoredEvent {
+            received_at: at(minute),
+            integrity: None,
+            event: ck_protocol::Event {
+                stick_id: ck_protocol::StickId::parse("03c9f556").expect("id"),
+                boot_id: boot.to_owned(),
+                seq: 1,
+                prev_hash: ck_protocol::FIRST_PREV_HASH.to_owned(),
+                sent_at: at(minute).into(),
+                kind: EventKind::Boot,
+                payload: serde_json::json!({
+                    "image_version": "1", "fingerprint_sha256": fingerprint.to_string().repeat(64),
+                    "previous_boot_id": previous, "clean_shutdown": clean,
+                    "protection": { "secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi" },
+                }),
+            },
+        }
+    }
+
+    #[test]
+    fn boot_reports_mark_the_first_start_and_an_unclean_restart_in_the_window() {
+        let stored = [
+            boot_report("first", 100, None, false, 'a'),
+            boot_report("second", 200, Some("first"), false, 'a'),
+        ];
+        let starts = boot_starts(&stored);
+        let flags = window_flags(&input(&starts));
+        assert_eq!(flags.len(), 2);
+        assert!(flags[0].text.contains("started"));
+        assert!(flags[1].text.contains("unclean shutdown"));
+    }
+
+    #[test]
+    fn only_a_changed_fingerprint_in_the_window_is_flagged_even_if_the_parent_arrives_late() {
+        let stored = [
+            boot_report("move", 200, Some("old"), true, 'b'),
+            boot_report("old", 250, None, true, 'a'),
+            boot_report("same", 300, Some("move"), true, 'b'),
+            boot_report("later", 400, Some("same"), true, 'c'),
+        ];
+        let starts = boot_starts(&stored);
+        let flags = window_flags(&input(&starts));
+        let moves: Vec<_> = flags
+            .iter()
+            .filter(|flag| flag.kind == "fingerprint_change")
+            .collect();
+        assert_eq!(moves.len(), 1);
+        assert!(moves[0].text.contains("moved to another laptop"));
+        let mut after_move = input(&starts);
+        after_move.window = Some((at(301), at(400)));
+        assert!(!kinds(&window_flags(&after_move)).contains(&"fingerprint_change"));
     }
 
     #[test]

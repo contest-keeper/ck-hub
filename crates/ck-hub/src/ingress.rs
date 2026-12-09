@@ -262,6 +262,9 @@ impl Ingress {
             signature,
             &crate::routes::session_headers(headers),
             received_at,
+            (path == HEARTBEAT_PATH)
+                .then(|| crate::source::ingress_network(address))
+                .flatten(),
             body,
             QUEUE_WAIT,
         ) {

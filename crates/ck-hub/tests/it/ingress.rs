@@ -262,12 +262,19 @@ async fn everything_else_passes_through_as_it_is() {
     assert_eq!(send(&up, cut).await.0, StatusCode::ACCEPTED);
     seen.lock().expect("seen").queue.clear();
 
-    // The Hub takes longer than a stick waits: the report is queued.
-    assert_eq!(
-        send(&up, report("/api/v1/heartbeat")).await.0,
-        StatusCode::ACCEPTED
+    // The Hub takes longer than a stick waits: the report is queued with its masked source.
+    let mut heartbeat = report("/api/v1/heartbeat");
+    heartbeat.headers_mut().insert(
+        "x-forwarded-for",
+        "2001:db8:2:ace::9".parse().expect("address"),
     );
-    assert_eq!(seen.lock().expect("seen").queue.len(), 1);
+    heartbeat
+        .headers_mut()
+        .insert("ck-source-network", "fake".parse().expect("header"));
+    assert_eq!(send(&up, heartbeat).await.0, StatusCode::ACCEPTED);
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen.queue.len(), 1);
+    assert_eq!(seen.queue[0].0["ck-source-network"], "\"2001:db8:2::\"");
 }
 
 #[tokio::test]
