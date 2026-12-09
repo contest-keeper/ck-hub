@@ -9,7 +9,11 @@ use crate::lock::Locked;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ck_protocol::{HEARTBEAT_PATH, SIGNATURE_HEADER, STICK_HEADER};
+use crate::stick_sessions::SessionHeaders;
+use ck_protocol::{
+    HEARTBEAT_PATH, KEY_HEADER, SECRET_ID_HEADER, SIGNATURE_HEADER, SIGNATURE_VERSION_HEADER,
+    STICK_HEADER,
+};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use ureq::http::HeaderMap;
@@ -72,11 +76,13 @@ impl Inbox {
 
     /// Puts a stick's message in the queue, as the proxy does when the Hub cannot take it. `Ok`
     /// only when the queue says it has it. `wait` bounds the whole request: the stick is waiting.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn put(
         &self,
         path: &str,
         stick: &str,
         signature: &str,
+        session: &SessionHeaders,
         received_at: OffsetDateTime,
         body: &[u8],
         wait: Duration,
@@ -85,7 +91,7 @@ impl Inbox {
         let received_at = received_at
             .format(&Rfc3339)
             .map_err(|_| "the time cannot be written".to_owned())?;
-        let request = self
+        let mut request = self
             .agent
             .post(format!("{}/messages", self.queue))
             .header("Authorization", &format!("Bearer {token}"))
@@ -95,6 +101,17 @@ impl Inbox {
             .header(TIME_PROPERTY, &format!("\"{received_at}\""))
             .header(STICK_HEADER, &format!("\"{stick}\""))
             .header(SIGNATURE_HEADER, &format!("\"{signature}\""));
+        for (name, value) in [
+            (SECRET_ID_HEADER, &session.secret),
+            (KEY_HEADER, &session.key),
+            (SIGNATURE_VERSION_HEADER, &session.version),
+        ] {
+            if let Some(value) = value {
+                let text = serde_json::to_string(value)
+                    .map_err(|_| "a signature header cannot be written".to_owned())?;
+                request = request.header(name, text);
+            }
+        }
         let response = request
             .config()
             .timeout_global(Some(wait))
@@ -270,9 +287,10 @@ fn deliver(hub: &Hub, headers: &HeaderMap, body: &[u8]) -> Result<(), String> {
         return Ok(());
     };
     let (stick, signature) = (stick.as_deref(), signature.as_deref());
+    let session = SessionHeaders::read(|name| property(headers, name));
     let result = match path.as_str() {
-        HEARTBEAT_PATH => hub.replay_heartbeat(stick, signature, body, received_at),
-        EVENTS_PATH => hub.replay_event(stick, signature, body, received_at),
+        HEARTBEAT_PATH => hub.replay_heartbeat_with(stick, signature, body, received_at, &session),
+        EVENTS_PATH => hub.replay_event_with(stick, signature, body, received_at, &session),
         _ => {
             tracing::warn!(
                 path,

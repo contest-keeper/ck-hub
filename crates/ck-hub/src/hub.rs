@@ -39,6 +39,9 @@ use crate::self_test;
 use crate::signup::UNVERIFIED_LIFETIME_HOURS;
 use crate::silence::{OfflineView, QueuedMarks};
 use crate::sites::{FirewallView, firewall_view, sites_state};
+use crate::stick_sessions::{
+    SessionHeaders, SignedMessage, Verified, chain_integrity, event_integrity,
+};
 use crate::store::{BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent};
 use crate::submissions::{self, SubmissionsView};
 
@@ -46,8 +49,8 @@ use crate::submissions::{self, SubmissionsView};
 pub const ONLINE_WINDOW_SECONDS: i64 = 60;
 
 #[derive(Deserialize)]
-struct ContestAssertion {
-    contest_id: Option<serde_json::Value>,
+pub(crate) struct ContestAssertion {
+    pub(crate) contest_id: Option<serde_json::Value>,
 }
 
 /// A stick sends a heartbeat every few seconds and a few events; this leaves room for a burst and
@@ -172,6 +175,11 @@ pub struct StickView {
     pub self_test: Option<self_test::SelfTestView>,
     /// What the firewall flagged, newest first, with the picture taken then.
     pub network_alerts: Vec<account_watch::AlertView>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub cloned_at: Option<OffsetDateTime>,
     /// What the stick saw on its Bluetooth radio, newest first; never counted as a refused site.
     pub bluetooth_alerts: Vec<account_watch::AlertView>,
     /// More than one account was used on the same judge: a contestant must stay in one.
@@ -317,6 +325,7 @@ struct Checked {
     features: Features,
     sites_sha256: Option<String>,
     firewall: Option<Firewall>,
+    key: Option<ck_crypto::BootKey>,
 }
 
 pub struct Hub {
@@ -331,6 +340,7 @@ pub struct Hub {
     pub(crate) config_key: Option<ck_crypto::ConfigSigningKey>,
     /// Keeps the Wi-Fi password of a profile encrypted, when the Hub has a key.
     pub(crate) secrets: Option<crate::secrets::SecretBox>,
+    pub(crate) sessions: crate::stick_sessions::Sessions,
     /// Per stick: how many events are stored, read from the store at the first event after a start.
     event_totals: Mutex<HashMap<StickId, u64>>,
     /// Per stick: whether it has open holes in its events, once the store was asked.
@@ -447,6 +457,7 @@ impl Hub {
             summary_recomputes: std::sync::atomic::AtomicUsize::new(0),
             config_key: None,
             secrets: None,
+            sessions: crate::stick_sessions::Sessions::default(),
         }
     }
 
@@ -537,7 +548,17 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
     ) -> Result<(u64, Vec<SignedCommand>), Rejection> {
-        let result = self.check(stick_header, signature, body, None);
+        self.accept_heartbeat_with(stick_header, signature, body, &SessionHeaders::default())
+    }
+
+    pub(crate) fn accept_heartbeat_with(
+        &self,
+        stick_header: Option<&str>,
+        signature: Option<&str>,
+        body: &[u8],
+        session: &SessionHeaders,
+    ) -> Result<(u64, Vec<SignedCommand>), Rejection> {
+        let result = self.check(stick_header, signature, body, None, session);
         let logged = result
             .as_ref()
             .map(|checked| checked.seq)
@@ -551,6 +572,7 @@ impl Hub {
             features,
             sites_sha256,
             firewall,
+            key,
         } = result?;
         // Before the reply is put together, so a changed list goes out with it.
         if let Some(reported) = &sites_sha256
@@ -570,9 +592,14 @@ impl Hub {
         }
         // A command the Hub cannot read is not worth refusing the heartbeat: the stick would then
         // look offline. It is picked up with the next one.
-        let commands = self
+        let mut commands = self
             .commands_for_reply(&organization, &id, features, sites_sha256.as_deref())
             .unwrap_or_default();
+        if let Some(key) = &key {
+            for signed in &mut commands {
+                *signed = ck_crypto::sign_command_with_boot_key(key, signed.command.clone());
+            }
+        }
         Ok((seq, commands))
     }
 
@@ -589,9 +616,26 @@ impl Hub {
         body: &[u8],
         received_at: OffsetDateTime,
     ) -> Result<u64, Rejection> {
+        self.replay_heartbeat_with(
+            stick_header,
+            signature,
+            body,
+            received_at,
+            &SessionHeaders::default(),
+        )
+    }
+
+    pub(crate) fn replay_heartbeat_with(
+        &self,
+        stick_header: Option<&str>,
+        signature: Option<&str>,
+        body: &[u8],
+        received_at: OffsetDateTime,
+        session: &SessionHeaders,
+    ) -> Result<u64, Rejection> {
         self.saw_queued(received_at);
         let result = self
-            .check(stick_header, signature, body, Some(received_at))
+            .check(stick_header, signature, body, Some(received_at), session)
             .map(|checked| checked.seq);
         self.record(&result, "accepted", "sequence not newer", stick_header);
         self.count_refusal(stick_header, signature, body, &result, true);
@@ -605,15 +649,39 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
         queued_at: Option<OffsetDateTime>,
+        session: &SessionHeaders,
     ) -> Result<Checked, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
-        let (organization, id, _) =
-            self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
+        let heartbeat = serde_json::from_slice::<Heartbeat>(body);
+        let reports = heartbeat.as_ref().ok();
+        let Verified {
+            organization,
+            id,
+            key,
+            ..
+        } = self.authenticate_message(
+            SignedMessage {
+                stick: stick_header,
+                signature,
+                body,
+                session,
+                domain: ck_protocol::HEARTBEAT_SIGNATURE_DOMAIN,
+                boot: reports.map(|report| report.boot_id.as_str()),
+                announces_session: reports.is_some_and(|report| {
+                    report
+                        .capabilities
+                        .iter()
+                        .any(|name| name == ck_protocol::capability::SESSION)
+                }),
+            },
+            received_at,
+            Duration::ZERO,
+        )?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
         }
-        let mut heartbeat: Heartbeat = serde_json::from_slice(body)
-            .map_err(|_| Rejection::BadRequest("the heartbeat cannot be read"))?;
+        let mut heartbeat =
+            heartbeat.map_err(|_| Rejection::BadRequest("the heartbeat cannot be read"))?;
         if heartbeat.stick_id != id {
             return Err(Rejection::BadRequest("the heartbeat is for another stick"));
         }
@@ -684,12 +752,13 @@ impl Hub {
             features,
             sites_sha256,
             firewall,
+            key,
         })
     }
 
     /// The lock that keeps messages of one stick in order. Another stick may share it; that only
     /// makes it wait, never fail.
-    fn write_lock(&self, id: &StickId) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn write_lock(&self, id: &StickId) -> std::sync::MutexGuard<'_, ()> {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(id.as_str());
         let at = usize::try_from(hash % self.write.len() as u64).unwrap_or(0);
@@ -712,82 +781,54 @@ impl Hub {
             .check(id.as_str(), (self.clock)(), Rejection::TooManyRequests)
     }
 
-    /// Who sent this: the stick named in the header, if the registry knows it and its secret
-    /// signed exactly these bytes. Also the organization the stick belongs to.
-    pub(crate) fn authenticate(
-        &self,
-        stick_header: Option<&str>,
-        signature: Option<&str>,
-        body: &[u8],
-        grace: Duration,
-    ) -> Result<(String, StickId, Option<CredentialScope>), Rejection> {
-        self.authenticate_at(stick_header, signature, body, (self.clock)(), grace)
-    }
-
-    /// [`authenticate`](Self::authenticate) for a message received at `received_at`.
-    fn authenticate_at(
-        &self,
-        stick_header: Option<&str>,
-        signature: Option<&str>,
-        body: &[u8],
-        received_at: OffsetDateTime,
-        grace: Duration,
-    ) -> Result<(String, StickId, Option<CredentialScope>), Rejection> {
-        let (Some(stick_header), Some(signature)) = (stick_header, signature) else {
-            return Err(Rejection::BadRequest("a header is missing"));
-        };
-        let id = StickId::parse(stick_header)
-            .map_err(|_| Rejection::BadRequest("the stick header is not a stick id"))?;
-        let Some((organization, token, scope)) = self.stick_secret(&id)? else {
-            return Err(Rejection::Unauthorized);
-        };
-        if !ck_crypto::verify(&token, body, signature) {
-            return Err(Rejection::Unauthorized);
-        }
-        if let Some(scope) = &scope {
-            if !scope.accepts_at(received_at, grace) {
-                return Err(Rejection::Unauthorized);
-            }
-            // Recording chunks, status and completion sign fixed text, with no contest claim.
-            if body.trim_ascii_start().starts_with(b"{") {
-                let claim: ContestAssertion = serde_json::from_slice(body)
-                    .map_err(|_| Rejection::BadRequest("the contest identity cannot be read"))?;
-                if !scope.agrees_with(claim.contest_id.as_ref()) {
-                    return Err(Rejection::Unauthorized);
-                }
-            }
-        }
-        Ok((organization, id, scope))
-    }
-
     /// The organization a stick belongs to and its credential. A stored retirement always blocks
     /// an older copy in the trusted file. The file's sticks belong to the default organization.
     pub(crate) fn stick_secret(
         &self,
         id: &StickId,
     ) -> Result<Option<(String, Token, Option<CredentialScope>)>, StoreError> {
+        let Some((organization, stick)) = self.credential_record(id)? else {
+            return Ok(None);
+        };
+        let token = if stick.sessions.enrol_not_rotated() {
+            self.sessions
+                .secret(&stick, ck_protocol::ENROL_SECRET_ID)
+                .map_err(|_| StoreError("the stick credential could not be opened".to_owned()))?
+        } else {
+            stick.token
+        };
+        Ok(Some((organization, token, stick.credential_scope)))
+    }
+
+    pub(crate) fn credential_record(
+        &self,
+        id: &StickId,
+    ) -> Result<Option<(String, Stick)>, StoreError> {
         let stored = self.store.stick(id)?;
-        // A pre-registered stick has an empty secret until its first boot, so it must never pass
-        // HMAC authentication before claiming a real credential.
+        // A pre-registered, retired, archived or deleted stick cannot authenticate from the file.
         if stored.as_ref().is_some_and(|(_, stick)| {
-            stick.token.expose().is_empty()
+            !stick.activated()
                 || stick.retired_at.is_some()
                 || stick.archived_at.is_some()
                 || stick.deleted_at.is_some()
         }) {
             return Ok(None);
         }
-        let from_file = {
+        // Once rotated or bound, Cosmos also decides which credentials are valid.
+        if stored
+            .as_ref()
+            .is_some_and(|(_, stick)| stick.sessions != crate::StickSessions::default())
+        {
+            return Ok(stored);
+        }
+        let file = {
             let mut registry = self.registry.locked();
             registry.refresh();
-            registry
-                .find(id)
-                .map(|entry| (entry.token.clone(), entry.credential_scope.clone()))
+            registry.find(id).cloned()
         };
-        Ok(match from_file {
-            Some((token, scope)) => Some((self.default_org_id()?, token, scope)),
-            None => stored
-                .map(|(organization, stick)| (organization, stick.token, stick.credential_scope)),
+        Ok(match file {
+            Some(stick) => Some((self.default_org_id()?, stick)),
+            None => stored,
         })
     }
 
@@ -904,6 +945,7 @@ impl Hub {
         let _no_flush = self.refusals.io.locked();
         let deleted = self.store.delete_stick(organization, &id, (self.clock)())?;
         if deleted {
+            self.sessions.forget_stick(&id);
             self.forget_refusals(organization, &id);
             self.stick_summaries
                 .locked()
@@ -974,7 +1016,17 @@ impl Hub {
         signature: Option<&str>,
         body: &[u8],
     ) -> Result<u64, Rejection> {
-        let result = self.check_event(stick_header, signature, body, None);
+        self.accept_event_with(stick_header, signature, body, &SessionHeaders::default())
+    }
+
+    pub(crate) fn accept_event_with(
+        &self,
+        stick_header: Option<&str>,
+        signature: Option<&str>,
+        body: &[u8],
+        session: &SessionHeaders,
+    ) -> Result<u64, Rejection> {
+        let result = self.check_event(stick_header, signature, body, None, session);
         self.record(
             &result,
             "event accepted",
@@ -996,8 +1048,25 @@ impl Hub {
         body: &[u8],
         received_at: OffsetDateTime,
     ) -> Result<u64, Rejection> {
+        self.replay_event_with(
+            stick_header,
+            signature,
+            body,
+            received_at,
+            &SessionHeaders::default(),
+        )
+    }
+
+    pub(crate) fn replay_event_with(
+        &self,
+        stick_header: Option<&str>,
+        signature: Option<&str>,
+        body: &[u8],
+        received_at: OffsetDateTime,
+        session: &SessionHeaders,
+    ) -> Result<u64, Rejection> {
         self.saw_queued(received_at);
-        let result = self.check_event(stick_header, signature, body, Some(received_at));
+        let result = self.check_event(stick_header, signature, body, Some(received_at), session);
         self.record(
             &result,
             "event accepted",
@@ -1008,22 +1077,41 @@ impl Hub {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the order of authentication, chain checks and commit visible.
     fn check_event(
         &self,
         stick_header: Option<&str>,
         signature: Option<&str>,
         body: &[u8],
         queued_at: Option<OffsetDateTime>,
+        session: &SessionHeaders,
     ) -> Result<u64, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
+        let event = serde_json::from_slice::<Event>(body);
         // Guard: expired credentials must not be revived by trusting stick-supplied event.sent_at.
-        let (organization, id, scope) =
-            self.authenticate_at(stick_header, signature, body, received_at, Duration::ZERO)?;
+        let Verified {
+            organization,
+            id,
+            scope,
+            weak,
+            ..
+        } = self.authenticate_message(
+            SignedMessage {
+                stick: stick_header,
+                signature,
+                body,
+                session,
+                domain: ck_protocol::EVENT_SIGNATURE_DOMAIN,
+                boot: event.as_ref().ok().map(|event| event.boot_id.as_str()),
+                announces_session: false,
+            },
+            received_at,
+            Duration::ZERO,
+        )?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
         }
-        let event: Event = serde_json::from_slice(body)
-            .map_err(|_| Rejection::BadRequest("the event cannot be read"))?;
+        let event = event.map_err(|_| Rejection::BadRequest("the event cannot be read"))?;
         if event.stick_id != id {
             return Err(Rejection::BadRequest("the event is for another stick"));
         }
@@ -1071,17 +1159,16 @@ impl Hub {
         let boot = event.boot_id.clone();
         let after = last_of_boot.map_or(0, |last| last.event.seq);
         let ack_event = (event.kind == EventKind::CommandAck).then(|| event.clone());
+        let integrity = event_integrity(weak, integrity);
         let follow = StoredEvent {
             received_at,
             event: event.clone(),
-            integrity: None,
+            integrity: integrity.clone(),
         };
-        let stored = match self.store.append_event(
-            &organization,
-            event,
-            received_at,
-            integrity.map(str::to_owned),
-        ) {
+        let stored = match self
+            .store
+            .append_event(&organization, event, received_at, integrity)
+        {
             Ok(stored) => stored,
             Err(error) => {
                 // The write may have gone through before the error: count again from the store.
@@ -1492,6 +1579,7 @@ impl Hub {
                 entry.retired_at = stick.retired_at;
                 entry.archived_at = stick.archived_at;
                 entry.delete_after = stick.delete_after;
+                entry.sessions = stick.sessions;
             } else {
                 entries.push(stick);
             }
@@ -1562,7 +1650,7 @@ impl Hub {
                 .and_then(|s| s.heartbeat.queue.as_ref()?.full_since)
                 .map(ck_protocol::Timestamp::as_offset_date_time);
             let clock_offset_ms = seen.as_ref().and_then(|s| s.heartbeat.clock_offset_ms);
-            let window_flags = self.window_flags_of(
+            let mut window_flags = self.window_flags_of(
                 organization,
                 entry,
                 &contests,
@@ -1570,6 +1658,12 @@ impl Hub {
                 queue_full_since,
                 now,
             );
+            if entry.sessions.cloned_at.is_some() {
+                window_flags.push(flags::Flag {
+                    kind: "cloned",
+                    text: "Two copies used the stick's signing secret.".to_owned(),
+                });
+            }
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -1596,8 +1690,8 @@ impl Hub {
                 site: entry.site.clone(),
                 contest: entry.contest.clone(),
                 machine_number: entry.machine_number,
-                activated: !entry.token.expose().is_empty(),
-                online: !entry.token.expose().is_empty()
+                activated: entry.activated(),
+                online: entry.activated()
                     && entry.retired_at.is_none()
                     && entry.archived_at.is_none()
                     && last
@@ -1632,6 +1726,7 @@ impl Hub {
                 last_submission: summary.last_submission,
                 submission_problems: summary.submission_problems,
                 network_alerts,
+                cloned_at: entry.sessions.cloned_at,
                 bluetooth_alerts,
                 protection: summary.protection,
                 self_test: summary.self_test,
@@ -2312,7 +2407,7 @@ fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
 fn outage_note(stored: &[StoredEvent]) -> Option<String> {
     let mut queued: Vec<OffsetDateTime> = stored
         .iter()
-        .filter(|item| item.integrity.as_deref() == Some(QUEUED))
+        .filter(|item| chain_integrity(item.integrity.as_deref()) == Some(QUEUED))
         .map(|item| item.received_at)
         .collect();
     queued.sort();
@@ -2336,7 +2431,7 @@ fn outage_note(stored: &[StoredEvent]) -> Option<String> {
 fn late_note(stored: &[StoredEvent]) -> Option<String> {
     let late: Vec<OffsetDateTime> = stored
         .iter()
-        .filter(|item| item.integrity.as_deref() != Some(QUEUED))
+        .filter(|item| chain_integrity(item.integrity.as_deref()) != Some(QUEUED))
         .filter(|item| item.received_at - item.event.sent_at.as_offset_date_time() > LATE_ARRIVAL)
         .map(|item| item.received_at)
         .collect();

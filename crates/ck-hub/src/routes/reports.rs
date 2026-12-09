@@ -5,16 +5,36 @@ use super::{
     auth_headers, json, unavailable,
 };
 
+pub(super) async fn stick_session(
+    State(hub): State<Arc<Hub>>,
+    axum::extract::Extension(source): axum::extract::Extension<crate::source::Source>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (stick, signature) = auth_headers(&headers);
+    let response = match tokio::task::spawn_blocking(move || {
+        hub.rotate_session(stick.as_deref(), signature.as_deref(), &body, &source)
+    })
+    .await
+    {
+        Ok(Ok(reply)) => Json(reply).into_response(),
+        Ok(Err(rejection)) => accepted(Ok(Err(rejection))),
+        Err(_) => unavailable(),
+    };
+    ([(axum::http::header::CACHE_CONTROL, "no-store")], response).into_response()
+}
+
 pub(super) async fn heartbeat(
     State(hub): State<Arc<Hub>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let (stick, signature) = auth_headers(&headers);
+    let session = super::session_headers(&headers);
     // The store may talk to a database, which blocks. That belongs on a thread of its own, never
     // on the threads that serve requests.
     let result = tokio::task::spawn_blocking(move || {
-        hub.accept_heartbeat_reply(stick.as_deref(), signature.as_deref(), &body)
+        hub.accept_heartbeat_with(stick.as_deref(), signature.as_deref(), &body, &session)
     })
     .await;
     // The commands waiting for the stick ride in the answer; with none the answer is as before.
@@ -32,8 +52,9 @@ pub(super) async fn event(
     body: Bytes,
 ) -> Response {
     let (stick, signature) = auth_headers(&headers);
+    let session = super::session_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {
-        hub.accept_event(stick.as_deref(), signature.as_deref(), &body)
+        hub.accept_event_with(stick.as_deref(), signature.as_deref(), &body, &session)
     })
     .await;
     accepted(result)

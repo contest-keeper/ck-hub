@@ -36,6 +36,7 @@ mod inbox;
 mod ingress;
 mod invite;
 mod judge;
+mod key_vault;
 mod letters;
 mod limiter;
 mod lock;
@@ -61,6 +62,7 @@ mod silence;
 mod sites;
 mod source;
 mod status;
+mod stick_sessions;
 mod store;
 mod submissions;
 mod vjudge;
@@ -130,6 +132,7 @@ pub use signup::{
 };
 pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
+pub use stick_sessions::StickSessions;
 pub use store::{
     BootSpan, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member, Membership,
     NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome, ParticipantsRead, Profile,

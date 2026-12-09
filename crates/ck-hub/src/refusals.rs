@@ -104,6 +104,7 @@ impl Hub {
             // stick left on after its contest sends these all the time, and none is lost or forged.
             Ok(Some((_, token, _)))
                 if matches!(rejection, Rejection::Unauthorized)
+                    && !token.expose().is_empty()
                     && signature
                         .is_some_and(|signature| ck_crypto::verify(&token, body, signature)) =>
             {

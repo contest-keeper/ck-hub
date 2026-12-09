@@ -460,7 +460,7 @@ impl Hub {
         self.store.queue_command(
             organization,
             StoredCommand {
-                signed: ck_crypto::sign_command(&token, command),
+                signed: crate::commands::sign_for_delivery(&token, command),
                 sent_by_user_id: String::new(),
                 sent_by_email: SENDER.to_owned(),
                 state: CommandState::Queued,

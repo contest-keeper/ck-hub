@@ -423,6 +423,15 @@ impl CosmosStore {
 }
 
 impl Store for CosmosStore {
+    fn commit_stick_sessions(
+        &self,
+        organization: &str,
+        stick: &Stick,
+        next: &crate::StickSessions,
+    ) -> Result<bool, StoreError> {
+        self.x_commit_stick_sessions(organization, stick, next)
+    }
+
     fn saw_boot(
         &self,
         organization: &str,

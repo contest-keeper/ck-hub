@@ -94,7 +94,7 @@ impl Hub {
         let open = self.store.open_offline_spans(organization)?;
         for stick in self.stick_entries(organization)? {
             let open_span = open.iter().find(|span| span.stick_id == stick.stick_id);
-            let usable = !stick.token.expose().is_empty()
+            let usable = stick.activated()
                 && stick.retired_at.is_none()
                 && stick.archived_at.is_none()
                 && stick.deleted_at.is_none();

@@ -396,6 +396,6 @@ impl Hub {
         if !self.store.replace_hole(organization, seen, &asked)? {
             return Ok(None);
         }
-        Ok(Some(ck_crypto::sign_command(&token, command)))
+        Ok(Some(crate::commands::sign_for_delivery(&token, command)))
     }
 }
