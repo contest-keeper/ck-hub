@@ -16,7 +16,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::CredentialScope;
 use crate::hub::{Hub, Rejection};
-use crate::key_vault::{KeyVault, WrappedKey};
+use crate::key_vault::{KeyVault, KeyWrapping, WrappedKey};
 use crate::lock::Locked;
 use crate::secrets::SecretBox;
 use crate::store::Stick;
@@ -99,9 +99,7 @@ impl DataKey {
 
 #[derive(Default)]
 pub(crate) struct Sessions {
-    vault: Option<KeyVault>,
-    #[cfg(feature = "cosmos-emulator")]
-    emulator_key: Option<SecretBox>,
+    pub(crate) key_wrapping: Option<Arc<KeyWrapping>>,
     data_keys: Mutex<HashMap<StickId, (WrappedKey, Arc<DataKey>)>>,
 }
 
@@ -109,23 +107,8 @@ impl Sessions {
     fn create_data_key(&self, stick: &StickId) -> Result<(WrappedKey, Arc<DataKey>), Rejection> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| Rejection::Unavailable)?;
-        let wrapped = if let Some(vault) = &self.vault {
-            vault.wrap(&URL_SAFE_NO_PAD.encode(bytes))?
-        } else {
-            #[cfg(feature = "cosmos-emulator")]
-            if let Some(key) = &self.emulator_key {
-                let value = key
-                    .seal(stick.as_str(), &URL_SAFE_NO_PAD.encode(bytes))
-                    .ok_or(Rejection::Unavailable)?;
-                let wrapped = WrappedKey {
-                    kid: "local-emulator".to_owned(),
-                    value,
-                };
-                return Self::data_key_from(wrapped, &bytes);
-            }
-            return Err(Rejection::Unavailable);
-        };
-        let _ = stick;
+        let wrapping = self.key_wrapping.as_ref().ok_or(Rejection::Unavailable)?;
+        let wrapped = wrapping.wrap(stick.as_str(), &URL_SAFE_NO_PAD.encode(bytes))?;
         Self::data_key_from(wrapped, &bytes)
     }
 
@@ -145,21 +128,8 @@ impl Sessions {
         {
             return Ok(Arc::clone(key));
         }
-        let value = if let Some(vault) = &self.vault {
-            vault.unwrap(envelope)?
-        } else {
-            #[cfg(feature = "cosmos-emulator")]
-            if let Some(key) = &self.emulator_key {
-                if envelope.kid != "local-emulator" {
-                    return Err(Rejection::Unavailable);
-                }
-                let value = key
-                    .open(stick.as_str(), &envelope.value)
-                    .ok_or(Rejection::Unavailable)?;
-                return self.cache_data_key(stick, envelope, &value);
-            }
-            return Err(Rejection::Unavailable);
-        };
+        let wrapping = self.key_wrapping.as_ref().ok_or(Rejection::Unavailable)?;
+        let value = wrapping.unwrap(stick.as_str(), envelope)?;
         self.cache_data_key(stick, envelope, &value)
     }
 
@@ -280,7 +250,7 @@ pub(crate) struct Verified {
 }
 
 impl Hub {
-    /// Configures the Key Vault key used to wrap the Hub's per-stick data keys.
+    /// Configures the Key Vault key used to wrap stick and organization data keys.
     ///
     /// # Errors
     /// The URI is not an Azure Key Vault org-data-kek URI or there is no managed identity.
@@ -289,7 +259,8 @@ impl Hub {
         url: &str,
         client_id: Option<String>,
     ) -> Result<Self, String> {
-        self.sessions.vault = Some(KeyVault::new(url, client_id)?);
+        self.sessions.key_wrapping =
+            Some(Arc::new(KeyWrapping::Vault(KeyVault::new(url, client_id)?)));
         Ok(self)
     }
 
@@ -297,7 +268,12 @@ impl Hub {
     #[cfg(feature = "cosmos-emulator")]
     #[must_use]
     pub fn with_emulator_session_key(mut self, key: SecretBox) -> Self {
-        self.sessions.emulator_key = Some(key);
+        if !matches!(
+            self.sessions.key_wrapping.as_deref(),
+            Some(KeyWrapping::Vault(_))
+        ) {
+            self.sessions.key_wrapping = Some(Arc::new(KeyWrapping::Emulator(Box::new(key))));
+        }
         self
     }
 

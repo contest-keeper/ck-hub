@@ -45,6 +45,13 @@ fn setup(with_key: bool) -> Option<Setup> {
             ConfigSigningKey::from_seed_base64(seed).expect("the seed just made"),
         );
     }
+    #[cfg(feature = "cosmos-emulator")]
+    {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).expect("test KEK");
+        let key = ck_hub::SecretBox::from_base64(&STANDARD.encode(bytes)).expect("test KEK");
+        hub = hub.with_emulator_session_key(key);
+    }
     for email in [
         "owner@example.org",
         "viewer@example.org",
@@ -176,6 +183,48 @@ async fn an_admin_gets_a_signature_that_checks_for_both_kinds_of_settings() {
         let mut edited = bytes.clone();
         edited.push(b' ');
         assert!(verify_config(&trusted, &edited, file).is_err());
+    }
+}
+
+#[cfg(feature = "cosmos-emulator")]
+#[tokio::test]
+async fn signing_refuses_another_organizations_data_recipient() {
+    let Some(s) = setup(true) else { return };
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let other = cookie(&s.app, "other@example.org").await;
+    let recipient_request = |slug: &str, cookie: &str| {
+        Request::get(format!("/api/v1/orgs/{slug}/data-recipient"))
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .expect("request")
+    };
+    let (own_status, own) = call(&s.app, recipient_request("default", &owner)).await;
+    let (other_status, foreign) = call(&s.app, recipient_request("other", &other)).await;
+    assert_eq!(own_status, StatusCode::OK);
+    assert_eq!(other_status, StatusCode::OK);
+    for (recipient, expected) in [(foreign, StatusCode::BAD_REQUEST), (own, StatusCode::OK)] {
+        let mut config: EnrolmentConfig =
+            serde_json::from_slice(&enrolment_config("aabb1234")).expect("config");
+        config.settings.data_recipient = Some(
+            recipient["data_recipient"]
+                .as_str()
+                .expect("public recipient")
+                .to_owned(),
+        );
+        let bytes = serde_json::to_vec(&config).expect("settings bytes");
+        let (status, body) = sign(&s.app, Some(&owner), "default", &bytes).await;
+        assert_eq!(status, expected, "{body}");
+        if status == StatusCode::OK {
+            let trusted = [s.key.as_ref().expect("key").verifying_key()];
+            assert_eq!(
+                verify_config(
+                    &trusted,
+                    &bytes,
+                    body["signature"].as_str().expect("signature")
+                ),
+                Ok(())
+            );
+        }
     }
 }
 

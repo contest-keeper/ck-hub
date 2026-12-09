@@ -40,7 +40,9 @@ macro_rules! store_methods {
         fn create_user(&self, user: NewUser) -> Result<Option<User>, StoreError>;
         fn user_by_email(&self, email: &str) -> Result<Option<User>, StoreError>;
         fn user(&self, id: &str) -> Result<Option<User>, StoreError>;
-        fn create_organization(&self, slug: &str, name: &str) -> Result<Option<Organization>, StoreError>;
+        fn create_organization_with_data_key(&self, slug: &str, name: &str, data_key: Option<&ck_hub::OrganizationDataKey>) -> Result<Option<Organization>, StoreError>;
+        fn organization_data_key(&self, organization: &str) -> Result<Option<ck_hub::OrganizationDataKey>, StoreError>;
+        fn set_organization_data_key_if_missing(&self, organization: &str, key: &ck_hub::OrganizationDataKey) -> Result<ck_hub::OrganizationDataKey, StoreError>;
         fn ensure_organization(&self, slug: &str, name: &str) -> Result<Organization, StoreError>;
         fn organization_by_slug(&self, slug: &str) -> Result<Option<Organization>, StoreError>;
         fn add_member(&self, organization_id: &str, user_id: &str, role: Role) -> Result<bool, StoreError>;

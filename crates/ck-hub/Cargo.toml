@@ -15,6 +15,7 @@ cosmos-emulator = ["azure_data_cosmos/key_auth", "azure_data_cosmos/control_plan
 workspace = true
 
 [dependencies]
+age = "0.13.0"
 aes-gcm = "0.11.1"
 argon2 = "0.6.0"
 axum = "0.8.9"

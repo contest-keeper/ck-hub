@@ -600,7 +600,29 @@ pub trait Store: Send + Sync {
         &self,
         slug: &str,
         name: &str,
+    ) -> Result<Option<Organization>, StoreError> {
+        self.create_organization_with_data_key(slug, name, None)
+    }
+
+    /// Creates the organization and its wrapped key together.
+    fn create_organization_with_data_key(
+        &self,
+        slug: &str,
+        name: &str,
+        data_key: Option<&crate::OrganizationDataKey>,
     ) -> Result<Option<Organization>, StoreError>;
+
+    fn organization_data_key(
+        &self,
+        organization: &str,
+    ) -> Result<Option<crate::OrganizationDataKey>, StoreError>;
+
+    /// Returns the key already kept when two requests provision the same organization.
+    fn set_organization_data_key_if_missing(
+        &self,
+        organization: &str,
+        key: &crate::OrganizationDataKey,
+    ) -> Result<crate::OrganizationDataKey, StoreError>;
 
     /// Reads one document, to show the database answers. Used by the readiness probe.
     fn ping(&self) -> Result<(), StoreError>;

@@ -36,6 +36,14 @@ fn setup_with(
     with_storage: bool,
     wrap: impl FnOnce(Arc<MemoryBlobs>) -> Arc<dyn ck_hub::Blobs>,
 ) -> Option<Setup> {
+    setup_configured(with_storage, wrap, |hub, _| hub)
+}
+
+fn setup_configured(
+    with_storage: bool,
+    wrap: impl FnOnce(Arc<MemoryBlobs>) -> Arc<dyn ck_hub::Blobs>,
+    configure: impl FnOnce(Hub, &dyn ck_hub::Store) -> Hub,
+) -> Option<Setup> {
     let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(
@@ -57,13 +65,14 @@ fn setup_with(
         Box::new(move || *now.lock().expect("clock"))
     };
     let blobs = Arc::new(MemoryBlobs::default());
-    let mut hub = Hub::new(registry, store, None, clock).with_password_cost(PasswordCost {
+    let mut hub = Hub::new(registry, store.clone(), None, clock).with_password_cost(PasswordCost {
         memory_kib: 8,
         passes: 1,
     });
     if with_storage {
         hub = hub.with_recordings(wrap(blobs.clone()), 30);
     }
+    let hub = configure(hub, store.as_ref());
     for email in ["owner@example.org", "viewer@example.org"] {
         hub.create_user(email, PASSWORD).expect("a user");
     }
@@ -491,6 +500,150 @@ async fn fetch(
     let (parts, body) = response.into_parts();
     let bytes = body.collect().await.expect("body").to_bytes();
     (parts.status, parts.headers, bytes.to_vec())
+}
+
+#[cfg(feature = "cosmos-emulator")]
+fn encrypted_setup() -> Option<Setup> {
+    use base64::Engine;
+    setup_configured(
+        true,
+        |blobs| blobs,
+        |hub, store| {
+            let legacy = store
+                .create_organization("existing", "Existing")
+                .expect("legacy organization")
+                .expect("new slug");
+            assert!(
+                store
+                    .organization_data_key(&legacy.id)
+                    .expect("look up legacy key")
+                    .is_none()
+            );
+            let mut bytes = [0; 32];
+            getrandom::fill(&mut bytes).expect("test KEK");
+            let key = base64::engine::general_purpose::STANDARD.encode(bytes);
+            hub.with_emulator_session_key(ck_hub::SecretBox::from_base64(&key).expect("key"))
+        },
+    )
+}
+
+#[cfg(feature = "cosmos-emulator")]
+fn recipient_request(slug: &str, cookie: &str) -> Request<Body> {
+    Request::get(format!("/api/v1/orgs/{slug}/data-recipient"))
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .expect("request")
+}
+
+#[cfg(feature = "cosmos-emulator")]
+#[tokio::test]
+async fn concurrent_first_recipient_requests_share_the_key_of_an_existing_organization() {
+    let Some(s) = encrypted_setup() else { return };
+    s.hub
+        .add_member("existing", "owner@example.org", Role::Owner)
+        .expect("owner of existing organization");
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let (first, second) = tokio::join!(
+        call(&s.app, recipient_request("existing", &owner)),
+        call(&s.app, recipient_request("existing", &owner)),
+    );
+    assert_eq!(first.0, StatusCode::OK);
+    assert!(
+        first.1["data_recipient"]
+            .as_str()
+            .expect("recipient")
+            .starts_with("age1")
+    );
+    assert_eq!(second, first);
+    assert_eq!(
+        call(&s.app, recipient_request("existing", &owner)).await,
+        first
+    );
+}
+
+#[cfg(feature = "cosmos-emulator")]
+#[tokio::test]
+async fn encrypted_snapshots_stay_ciphertext_until_an_organization_member_views_them() {
+    let Some(s) = encrypted_setup() else { return };
+    s.hub
+        .create_user("other@example.org", PASSWORD)
+        .expect("other owner");
+    s.hub
+        .create_organization("other", "Other", "other@example.org")
+        .expect("other organization");
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let other = cookie(&s.app, "other@example.org").await;
+    let (status, found, _) = call(&s.app, recipient_request("default", &owner)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        found,
+        call(&s.app, recipient_request("default", &owner)).await.1
+    );
+    assert_eq!(found.as_object().expect("public fields").len(), 1);
+    assert_eq!(
+        call(&s.app, recipient_request("default", &viewer)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, foreign, _) = call(&s.app, recipient_request("other", &other)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(found, foreign);
+    #[allow(deprecated)] // The settings contract returns a classic X25519 age recipient.
+    let recipient: age::x25519::Recipient = found["data_recipient"]
+        .as_str()
+        .expect("recipient")
+        .parse()
+        .expect("age key");
+    let plaintext = b"\xFF\xD8\xFF\xE0 private screenshot pixels";
+    let ciphertext = age::encrypt(&recipient, plaintext).expect("encrypt");
+    let stick = "stick-a";
+    let token = "token-of-stick-a";
+    let start = json!({
+        "file": "private.jpg", "kind": "snapshot", "size": ciphertext.len(), "sha256": sha(&ciphertext),
+    }).to_string();
+    let request = Request::post("/api/v1/recordings")
+        .header(STICK_HEADER, stick)
+        .header(SIGNATURE_HEADER, sign(token, start.as_bytes()))
+        .body(Body::from(start))
+        .expect("request");
+    let (status, recording, _) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = recording["id"].as_str().expect("recording id");
+    assert_eq!(
+        chunk(&s.app, stick, token, id, 0, &ciphertext).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(complete(&s.app, stick, token, id).await.0, StatusCode::OK);
+    let names = s.blobs.names();
+    assert_eq!(names.len(), 1);
+    assert_eq!(s.blobs.get(&names[0]).expect("stored bytes"), ciphertext);
+
+    let view = |slug: &str, cookie: &str| {
+        Request::get(format!("/api/v1/orgs/{slug}/recordings/{id}/view"))
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .expect("request")
+    };
+    assert_eq!(
+        call(&s.app, view("other", &other)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, headers, body) = fetch(&s.app, view("default", &viewer)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/jpeg");
+    assert_eq!(body, plaintext);
+    let archive = Request::get("/api/v1/orgs/default/sticks/stick-a/recordings/archive")
+        .header("cookie", viewer)
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, body) = fetch(&s.app, archive).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("archive");
+    let mut file = zip.by_index(0).expect("snapshot");
+    assert!(file.name().expect("name").ends_with("private.jpg"));
+    let mut clear = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut clear).expect("archive bytes");
+    assert_eq!(clear, plaintext);
 }
 
 #[tokio::test]

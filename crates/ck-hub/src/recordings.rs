@@ -18,7 +18,9 @@ use time::{Duration, OffsetDateTime};
 use crate::account_watch::flagged_recordings;
 use crate::download::{Download, encode};
 use crate::hub::Hub;
-use crate::store::StoreError;
+use crate::key_vault::KeyWrapping;
+use crate::org_data::{organization_identity, read_media, valid_age_media_header};
+use crate::store::{Store, StoreError};
 
 /// The size of every chunk but the last of a file.
 pub const CHUNK_BYTES: usize = 4 * 1024 * 1024;
@@ -989,8 +991,12 @@ impl Hub {
                 "the chunk is not the size the file needs here",
             ));
         }
-        // A picture is served to browsers: what is not a JPEG is refused before it is kept.
-        if recording.kind == Kind::Snapshot && index == 0 && !bytes.starts_with(&JPEG_START) {
+        // Plain pictures must be JPEGs. For ciphertext, the JPEG check runs after decryption.
+        if recording.kind == Kind::Snapshot
+            && index == 0
+            && !bytes.starts_with(&JPEG_START)
+            && !valid_age_media_header(bytes)
+        {
             return Err(RecordingError::BadRequest("the picture is not a JPEG"));
         }
         blobs
@@ -1130,10 +1136,27 @@ impl Hub {
         else {
             return Ok(None);
         };
+        let reader = self.recording_bytes(blobs.as_ref(), organization, &recording)?;
+        Ok(reader.map(|reader| (recording, reader)))
+    }
+
+    fn recording_bytes(
+        &self,
+        blobs: &dyn Blobs,
+        organization: &str,
+        recording: &Recording,
+    ) -> Result<Option<Box<dyn Read + Send>>, StoreError> {
         let reader = blobs
             .open(&recording.blob(organization))
             .map_err(|_| StoreError("the recording cannot be read from storage".to_owned()))?;
-        Ok(Some((recording, reader)))
+        let reader = read_media(reader, || {
+            organization_identity(
+                self.store.as_ref(),
+                self.sessions.key_wrapping.as_deref(),
+                organization,
+            )
+        })?;
+        Ok(picture_or_video(recording.kind, reader))
     }
 
     /// The picture a stick took for a screenshot command of the organization, ready to be read, or
@@ -1171,17 +1194,8 @@ impl Hub {
         else {
             return Ok(None);
         };
-        let mut reader = blobs
-            .open(&recording.blob(organization))
-            .map_err(|_| StoreError("the picture cannot be read from storage".to_owned()))?;
-        // The upload checked this; checked again so a file that got into storage another way is
-        // never handed to a browser as a picture.
-        let mut start = [0; 3];
-        if reader.read_exact(&mut start).is_err() || start != JPEG_START {
-            return Ok(None);
-        }
-        let reader = std::io::Cursor::new(start).chain(reader);
-        Ok(Some((recording, Box::new(reader))))
+        let reader = self.recording_bytes(blobs.as_ref(), organization, &recording)?;
+        Ok(reader.map(|reader| (recording, reader)))
     }
 
     /// Everything needed to write all the complete recordings of a stick into one zip, or `None`
@@ -1205,10 +1219,14 @@ impl Hub {
             .map(|r| ArchiveFile {
                 name: archive_name(r),
                 blob: r.blob(organization),
+                kind: r.kind,
             })
             .collect();
         Ok(Some(Archive {
             blobs: Arc::clone(blobs),
+            store: Arc::clone(&self.store),
+            key_wrapping: self.sessions.key_wrapping.clone(),
+            organization: organization.to_owned(),
             files,
         }))
     }
@@ -1244,6 +1262,17 @@ impl Hub {
     }
 }
 
+fn picture_or_video(kind: Kind, mut reader: Box<dyn Read + Send>) -> Option<Box<dyn Read + Send>> {
+    if kind == Kind::Video {
+        return Some(reader);
+    }
+    // An encrypted snapshot's media type could not be checked on upload.
+    let mut start = [0; JPEG_START.len()];
+    reader.read_exact(&mut start).ok()?;
+    (start == JPEG_START)
+        .then(|| Box::new(std::io::Cursor::new(start).chain(reader)) as Box<dyn Read + Send>)
+}
+
 /// A complete recording and its bytes, ready to be read.
 pub type OpenedRecording = (Recording, Box<dyn Read + Send>);
 
@@ -1251,11 +1280,15 @@ pub type OpenedRecording = (Recording, Box<dyn Read + Send>);
 struct ArchiveFile {
     name: String,
     blob: String,
+    kind: Kind,
 }
 
 /// The recordings of one stick, to be written as one zip.
 pub struct Archive {
     blobs: Arc<dyn Blobs>,
+    store: Arc<dyn Store>,
+    key_wrapping: Option<Arc<KeyWrapping>>,
+    organization: String,
     files: Vec<ArchiveFile>,
 }
 
@@ -1281,11 +1314,27 @@ impl Archive {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
             .large_file(true);
+        let mut identity: Option<age::x25519::Identity> = None;
         for file in &self.files {
-            let mut reader = self
+            let raw = self
                 .blobs
                 .open(&file.blob)
                 .map_err(|_| std::io::Error::other("a recording could not be read"))?;
+            let reader = read_media(raw, || {
+                if let Some(identity) = &identity {
+                    return Ok(identity.clone());
+                }
+                let key = organization_identity(
+                    self.store.as_ref(),
+                    self.key_wrapping.as_deref(),
+                    &self.organization,
+                )?;
+                identity = Some(key.clone());
+                Ok(key)
+            })
+            .map_err(std::io::Error::other)?;
+            let mut reader = picture_or_video(file.kind, reader)
+                .ok_or_else(|| std::io::Error::other("a snapshot is not a JPEG"))?;
             zip.start_file(file.name.as_str(), options)
                 .map_err(std::io::Error::other)?;
             std::io::copy(&mut reader, &mut zip)?;

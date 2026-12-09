@@ -525,7 +525,16 @@ impl Hub {
         if let Some(id) = self.default_org.get() {
             return Ok(id.clone());
         }
-        let organization = self.store.ensure_organization("default", "Default")?;
+        let organization = if self.sessions.key_wrapping.is_some() {
+            match self.store.organization_by_slug("default")? {
+                Some(org) => org,
+                None => self
+                    .insert_organization("default", "Default")?
+                    .map_or_else(|| self.store.ensure_organization("default", "Default"), Ok)?,
+            }
+        } else {
+            self.store.ensure_organization("default", "Default")?
+        };
         Ok(self.default_org.get_or_init(|| organization.id).clone())
     }
 

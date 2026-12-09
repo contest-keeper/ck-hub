@@ -12,7 +12,7 @@ use ck_hub::{
     CreateUserError, DEFAULT_RETENTION_DAYS, Delegation, Download, Hub, JudgeKind,
     MIN_PASSWORD_LENGTH, Mailer, NewStick, OrganizationError, PasswordCost, RegisterError,
     Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
-    create_organization, create_user, register_sticks, router,
+    create_user, register_sticks, router,
 };
 use ck_hub::{Inbox, Ingress, ingress_router, link_base};
 use clap::{Args, Parser, Subcommand};
@@ -94,7 +94,7 @@ struct ServeArgs {
     /// Base64 of 32 bytes: encrypts the Wi-Fi passwords kept in profiles. Without it none is kept.
     #[arg(long, env = "CK_SECRET_KEY", hide_env_values = true)]
     secret_key: Option<String>,
-    /// Versionless Azure Key Vault URL for the org-data-kek key that wraps stick session secrets.
+    /// Versionless Azure Key Vault URL for org-data-kek, which wraps stick and organization keys.
     #[arg(long, env = "CK_ORG_DATA_KEK_URL")]
     org_data_kek_url: Option<String>,
     /// A file to add one line to for every heartbeat, accepted or not. No secrets go in it
@@ -317,6 +317,9 @@ struct CreateOrgArgs {
     /// The email of the account that becomes the owner
     #[arg(long)]
     owner: String,
+    /// Versionless Azure Key Vault URL for org-data-kek.
+    #[arg(long, env = "CK_ORG_DATA_KEK_URL")]
+    org_data_kek_url: Option<String>,
     #[command(flatten)]
     database: DatabaseArgs,
 }
@@ -484,12 +487,24 @@ fn organization_problem(error: &OrganizationError) -> String {
 async fn make_org(args: CreateOrgArgs) -> Result<(), String> {
     let name = args.name.unwrap_or_else(|| args.slug.clone());
     let (slug, owner) = (args.slug, args.owner);
+    let client_id = args.database.cosmos_client_id.clone();
+    let store = open_backend(args.database.settings()?).await?;
     let made = {
         let (slug, owner) = (slug.clone(), owner.clone());
-        with_store(args.database, move |store| {
-            create_organization(store, &slug, &name, &owner)
+        tokio::task::spawn_blocking(move || {
+            let mut hub = Hub::new(
+                Registry::empty(),
+                store.into(),
+                None,
+                Box::new(OffsetDateTime::now_utc),
+            );
+            if let Some(url) = args.org_data_kek_url {
+                hub = hub.with_org_data_kek(&url, client_id)?;
+            }
+            Ok::<_, String>(hub.create_organization(&slug, &name, &owner))
         })
-        .await?
+        .await
+        .map_err(|error| error.to_string())??
     };
     match made {
         Ok(_) => {
