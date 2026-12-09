@@ -671,7 +671,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", self_test: "Self-test", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", self_test: "Self-test", note: "Note", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -1012,6 +1012,86 @@ function commandPanel(stick) {
   }
   if (draft.note) {
     box.appendChild(el("p", draft.bad ? "bad" : "hint", draft.note));
+  }
+  return box;
+}
+
+// Notes an organizer wrote about a stick. They are only added, never changed. A note can also go to the
+// stick, which keeps it in its evidence log; that is offered only when the stick lists the capability.
+const noteLists = new Map();
+const noteDrafts = new Map();
+
+function notesPath(stick) {
+  return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/notes";
+}
+
+async function fetchNotes(stick) {
+  const before = noteLists.get(stick.stick_id);
+  noteLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
+  const result = await call("GET", notesPath(stick));
+  noteLists.set(stick.stick_id, { at: Date.now(), data: result.ok ? result.data : (before ? before.data : null), failed: !result.ok });
+  render();
+}
+
+async function addNote(stick, draft) {
+  draft.busy = true;
+  render();
+  const sending = draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
+  const result = await call("POST", notesPath(stick), { text: draft.text.trim(), send_to_stick: sending });
+  draft.busy = false;
+  if (result.ok) {
+    draft.text = "";
+    draft.note = sending ? "The note has been saved and sent to the stick." : "The note has been saved.";
+    draft.bad = false;
+    noteLists.delete(stick.stick_id);
+    commandLists.delete(stick.stick_id);
+  } else {
+    draft.note = (result.data && result.data.error) || "The note could not be saved (HTTP " + result.status + ").";
+    draft.bad = true;
+  }
+  render();
+}
+
+function notesPanel(stick) {
+  const box = el("div", "net");
+  box.appendChild(el("h3", "", "Notes"));
+  const draft = noteDrafts.get(stick.stick_id) || { text: "", send: false, busy: false, note: "", bad: false };
+  noteDrafts.set(stick.stick_id, draft);
+  const input = el("textarea");
+  input.maxLength = 500;
+  input.rows = 2;
+  input.value = draft.text;
+  input.dataset.key = "note-text";
+  input.setAttribute("aria-label", "New note about " + teamName(stick));
+  const save = act("Add note", "note-add", () => addNote(stick, draft), "btn sm pri");
+  save.disabled = draft.busy || !draft.text.trim();
+  input.addEventListener("input", () => {
+    draft.text = input.value;
+    save.disabled = draft.busy || !draft.text.trim();
+  });
+  box.appendChild(input);
+  const bar = el("div", "cmd-bar");
+  bar.appendChild(save);
+  if (stick.last?.capabilities?.includes("evidence")) {
+    const label = el("label", "check", " Also send to the stick");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = draft.send;
+    check.disabled = !stick.online;
+    check.addEventListener("change", () => { draft.send = check.checked; });
+    label.prepend(check);
+    bar.appendChild(label);
+  }
+  box.appendChild(bar);
+  if (draft.note) box.appendChild(el("p", draft.bad ? "bad" : "hint", draft.note));
+  const cached = noteLists.get(stick.stick_id);
+  if (!cached || Date.now() - cached.at > 30000) void fetchNotes(stick);
+  if (!cached || !cached.data) {
+    box.appendChild(el("p", "muted", cached && cached.failed ? "The notes could not be loaded. Please try again." : "Loading…"));
+  } else if (!cached.data.length) {
+    box.appendChild(el("p", "muted", "No notes."));
+  } else {
+    box.appendChild(table(["Time", "Note", "By"], cached.data.map((n) => [[new Date(n.at).toLocaleString(), n.text + (n.command_id ? " (sent to the stick)" : ""), n.author], ""])));
   }
   return box;
 }
@@ -1447,6 +1527,7 @@ function detailPanel(stick) {
     }
     panel.appendChild(facts(stick));
     panel.appendChild(commandPanel(stick));
+    if (isAdmin()) panel.appendChild(notesPanel(stick));
   }
   panel.id = "detail-panel";
   panel.setAttribute("role", "tabpanel");

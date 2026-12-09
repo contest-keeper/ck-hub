@@ -9,6 +9,7 @@ mod commands;
 mod docs;
 mod holes;
 mod identity;
+mod notes;
 mod offline;
 mod org_data;
 mod participants;
@@ -37,6 +38,7 @@ use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::lock::Locked;
+use crate::notes::OrganizerNote;
 use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
@@ -1277,6 +1279,24 @@ impl Store for CosmosStore {
         before: OffsetDateTime,
     ) -> Result<(), StoreError> {
         self.x_delete_activity_before(organization, before)
+    }
+
+    fn add_organizer_note(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        note: &OrganizerNote,
+    ) -> Result<(), StoreError> {
+        self.x_add_organizer_note(organization, stick, note)
+    }
+
+    fn organizer_notes_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<OrganizerNote>, StoreError> {
+        self.x_organizer_notes_of(organization, stick, limit)
     }
 
     fn delete_commands_before(

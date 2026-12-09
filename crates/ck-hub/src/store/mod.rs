@@ -13,6 +13,7 @@ use crate::activity::Activity;
 use crate::commands::StoredCommand;
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
+use crate::notes::OrganizerNote;
 use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
@@ -937,6 +938,22 @@ pub trait Store: Send + Sync {
         organization: &str,
         before: OffsetDateTime,
     ) -> Result<(), StoreError>;
+
+    /// Keeps a note of an organizer about a stick. Notes are only added and listed.
+    fn add_organizer_note(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        note: &OrganizerNote,
+    ) -> Result<(), StoreError>;
+
+    /// The newest notes about a stick, newest first. They go when the stick is deleted.
+    fn organizer_notes_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<OrganizerNote>, StoreError>;
 
     /// Keeps a signed command of the organization for its stick to pick up.
     fn queue_command(&self, organization: &str, command: StoredCommand) -> Result<(), StoreError>;
