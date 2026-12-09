@@ -173,6 +173,30 @@ pub(super) fn stick_change(
     }
 }
 
+pub(super) async fn devices_of(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    match tokio::task::spawn_blocking(move || hub.devices_of(&access.organization.id, &id)).await {
+        Ok(Ok(Some(view))) => (
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(view),
+        )
+            .into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
 pub(super) async fn network_of(
     State(hub): State<Arc<Hub>>,
     Path((slug, id)): Path<(String, String)>,

@@ -365,6 +365,13 @@ fn stick_html(out: &mut String, stick: &ReportStick, slug: &str) {
     for flag in &stick.flags {
         let _ = write!(out, "<li>{}</li>", escape(&flag.text));
     }
+    if stick
+        .flags
+        .iter()
+        .any(|flag| flag.kind.starts_with("devices_"))
+    {
+        out.push_str("<li>Device reports reflect what the booted OS can see. An unprotected image can omit or misreport devices. Passive hardware and disconnected equipment are outside the OS’s view.</li>");
+    }
     for window in &stick.fallback {
         let _ = write!(
             out,
@@ -517,7 +524,8 @@ impl Hub {
             })
             .collect::<Vec<_>>();
         let mut flags = if let Some(w) = window {
-            flags::window_flags(&flags::Input {
+            let seen = self.store.last_heartbeat(organization, id)?;
+            let mut found = flags::window_flags(&flags::Input {
                 window: Some((w.start, w.end)),
                 network_changed: self.store.heartbeat_network_changed(
                     organization,
@@ -528,14 +536,20 @@ impl Hub {
                 roster,
                 boots: &flags::boot_starts(&stored),
                 holes: &self.store.holes(organization, id, false)?,
-                queue_full_since: self
-                    .store
-                    .last_heartbeat(organization, id)?
-                    .and_then(|seen| seen.heartbeat.queue?.full_since)
+                queue_full_since: seen
+                    .as_ref()
+                    .and_then(|seen| seen.heartbeat.queue.as_ref()?.full_since)
                     .map(ck_protocol::Timestamp::as_offset_date_time)
                     .filter(|&at| within(window, at)),
                 fallback: &fallback,
-            })
+            });
+            found.extend(crate::device_inventory::jury_flags(
+                &stored,
+                seen.as_ref(),
+                (w.start, w.end),
+                now,
+            ));
+            found
         } else {
             Vec::new()
         };

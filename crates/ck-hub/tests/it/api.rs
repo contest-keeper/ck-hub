@@ -824,6 +824,175 @@ async fn the_direct_report_limits_keep_heartbeats_and_other_events_at_64_kib() {
     }
 }
 
+const DEVICES_URL: &str = "/api/v1/orgs/default/sticks/stick-a/devices";
+
+async fn device_data(app: &Router, path: &str, cookie: Option<&str>) -> (StatusCode, String) {
+    let mut request = Request::get(path);
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    call(app, request.body(Body::empty()).expect("request")).await
+}
+
+async fn devices_heartbeat(app: &Router, boot: &str, seq: u64, hash: &str) {
+    let mut beat: Heartbeat =
+        serde_json::from_slice(&heartbeat_body("stick-a", boot, seq)).expect("heartbeat");
+    beat.capabilities
+        .push(ck_protocol::capability::DEVICES.to_owned());
+    beat.devices_sha256 = Some(hash.to_owned());
+    let body = serde_json::to_vec(&beat).expect("heartbeat");
+    assert_eq!(
+        send_signed_report(app, "/api/v1/heartbeat", TOKEN_A, body).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn device_history_needs_a_viewer_and_legacy_images_are_unavailable() {
+    let Some(setup) = setup() else { return };
+    assert_eq!(
+        device_data(&setup.app, DEVICES_URL, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(heartbeat(&setup.app, "boot-1", 1).await.0, StatusCode::OK);
+    let cookie = organizer_cookie(&setup.app).await;
+    let response = setup
+        .app
+        .clone()
+        .oneshot(
+            Request::get(DEVICES_URL)
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let view: serde_json::Value = serde_json::from_slice(&body).expect("devices");
+    assert_eq!(view["status"]["state"], "unavailable");
+    assert!(view["latest"].is_null());
+    let missing = DEVICES_URL.replace("stick-a", "other-stick");
+    assert_eq!(
+        device_data(&setup.app, &missing, Some(&cookie)).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn repeated_heartbeats_do_not_delay_a_missing_inventory_warning() {
+    let Some(setup) = setup() else { return };
+    let hash = ck_protocol::devices_sha256(&[]);
+    devices_heartbeat(&setup.app, "boot-1", 1, &hash).await;
+    let first = *setup.now.lock().expect("clock");
+    *setup.now.lock().expect("clock") = first + Duration::seconds(110);
+    devices_heartbeat(&setup.app, "boot-1", 2, &hash).await;
+    let show = |sticks: serde_json::Value| {
+        sticks
+            .as_array()
+            .expect("sticks")
+            .iter()
+            .find(|stick| stick["stick_id"] == "stick-a")
+            .expect("stick")
+            .clone()
+    };
+    let pending = show(list(&setup.app).await);
+    assert_eq!(pending["device_status"]["state"], "waiting");
+    *setup.now.lock().expect("clock") = first + Duration::seconds(125);
+    let missing = show(list(&setup.app).await);
+    assert_eq!(missing["device_status"]["state"], "missing");
+    assert_eq!(
+        missing["device_status"]["flags"][0]["kind"],
+        "devices_missing"
+    );
+
+    let mut event = crate::bodies::wide_devices_event(1);
+    event["payload"]["devices"] = serde_json::json!([]);
+    let body = serde_json::to_vec(&event).expect("event");
+    assert_eq!(
+        send_signed_report(&setup.app, "/api/v1/events", TOKEN_A, body).await,
+        StatusCode::OK
+    );
+    let cleared = show(list(&setup.app).await);
+    assert_eq!(cleared["device_status"]["state"], "current");
+    assert_eq!(cleared["device_status"]["flags"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn replay_fills_device_history_without_replacing_current_inventory() {
+    let Some(setup) = setup() else { return };
+    let db = &setup.store;
+    let org = db
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let first = *setup.now.lock().expect("clock");
+    let device_a = serde_json::json!({ "bus": "usb", "class": "hid", "name": "Keyboard", "allowed": true, "blocked": false });
+    let device_b = serde_json::json!({ "bus": "usb", "class": "net", "name": "Ethernet", "allowed": true, "blocked": false });
+    let mut event = crate::bodies::wide_devices_event(4);
+    event["boot_id"] = serde_json::json!("old-boot");
+    event["payload"]["devices"] = serde_json::json!([device_a]);
+    let older: Event = serde_json::from_value(event.clone()).expect("old boot report");
+    event["boot_id"] = serde_json::json!("new-boot");
+    event["seq"] = serde_json::json!(1);
+    let earlier_in_boot: Event =
+        serde_json::from_value(event.clone()).expect("new boot, first report");
+    event["seq"] = serde_json::json!(2);
+    event["payload"]["devices"] = serde_json::json!([device_b]);
+    let typed: ck_protocol::DeviceReport =
+        serde_json::from_value(event["payload"].clone()).expect("report");
+    devices_heartbeat(&setup.app, "old-boot", 1, &ck_protocol::devices_sha256(&[])).await;
+    *setup.now.lock().expect("clock") = first + Duration::seconds(15);
+    devices_heartbeat(
+        &setup.app,
+        "new-boot",
+        1,
+        &ck_protocol::devices_sha256(&typed.devices),
+    )
+    .await;
+    let body = serde_json::to_vec(&event).expect("event");
+    assert_eq!(
+        send_signed_report(&setup.app, "/api/v1/events", TOKEN_A, body).await,
+        StatusCode::OK
+    );
+
+    // Replayed events carry the original receipt time. Even with a later receipt, neither can override.
+    assert!(
+        db.append_event(
+            &org,
+            older,
+            first + Duration::seconds(18),
+            Some("queued".to_owned())
+        )
+        .expect("late old boot")
+    );
+    assert!(
+        db.append_event(
+            &org,
+            earlier_in_boot,
+            first + Duration::seconds(19),
+            Some("queued".to_owned())
+        )
+        .expect("same boot, older seq")
+    );
+    let cookie = organizer_cookie(&setup.app).await;
+    let (status, body) = device_data(&setup.app, DEVICES_URL, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let view: serde_json::Value = serde_json::from_str(&body).expect("devices");
+    assert_eq!(view["status"]["state"], "current");
+    assert_eq!(view["latest"]["devices"], serde_json::json!([device_b]));
+    let change = &view["history"][0];
+    assert_eq!(change["changes"][0]["after"]["name"], "Ethernet");
+    assert_eq!(change["changes"][1]["before"]["name"], "Keyboard");
+    assert_eq!(change["received_at"], "2026-11-12T10:00:15Z");
+}
+
 #[tokio::test]
 async fn a_chained_login_event_shows_who_is_logged_in() {
     let Some(setup) = setup() else { return };
@@ -3197,19 +3366,16 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
     );
 }
 
-#[tokio::test]
-async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address() {
-    let Some(setup) = setup() else { return };
-    let now = time::macros::datetime!(2026-11-12 10:05 UTC);
-    *setup.now.lock().expect("clock") = now;
+fn assign_readiness_contest(
+    setup: &Setup,
+    now: OffsetDateTime,
+    window: ck_protocol::ContestWindow,
+) {
     let org = setup
         .store
         .organization_by_slug("default")
         .expect("store")
         .expect("org");
-    let start = "2026-11-12T10:10:00Z".parse().expect("start");
-    let end = "2026-11-12T12:00:00Z".parse().expect("end");
-    let window = ck_protocol::ContestWindow { start, end };
     setup
         .store
         .put_profile(
@@ -3234,6 +3400,16 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
             },
         )
         .expect("contest");
+}
+
+#[tokio::test]
+async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address() {
+    let Some(setup) = setup() else { return };
+    let now = time::macros::datetime!(2026-11-12 10:05 UTC);
+    *setup.now.lock().expect("clock") = now;
+    let start = "2026-11-12T10:10:00Z".parse().expect("start");
+    let end = "2026-11-12T12:00:00Z".parse().expect("end");
+    assign_readiness_contest(&setup, now, ck_protocol::ContestWindow { start, end });
 
     let boot = serde_json::json!({
         "image_version": "test", "fingerprint_sha256": "a".repeat(64), "clean_shutdown": true,
@@ -3255,9 +3431,25 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
     let peer = "203.0.113.91:12345"
         .parse::<std::net::SocketAddr>()
         .expect("address");
-    for (seq, hash, status) in [
-        (1, ck_protocol::contest_window_sha256(start, end), "ready"),
-        (2, "c".repeat(64), "failing"),
+    let window_digest = ck_protocol::contest_window_sha256(start, end);
+    let no_issue: &[&str] = &[];
+    for (seq, hash, policy_in_force, status, expected) in [
+        (1, window_digest.clone(), None, "ready", no_issue),
+        (
+            2,
+            "c".repeat(64),
+            None,
+            "failing",
+            &["Contest window differs from the Hub"],
+        ),
+        (3, window_digest.clone(), Some(true), "ready", no_issue),
+        (
+            4,
+            window_digest,
+            Some(false),
+            "warning",
+            &["The stick reported that its configured device controls were not applied."],
+        ),
     ] {
         let mut heartbeat: Heartbeat =
             serde_json::from_slice(&heartbeat_body("stick-a", "boot-1234567890", seq))
@@ -3270,6 +3462,19 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
             disk_free_mb: 1024,
             ..Default::default()
         });
+        if let Some(policy_in_force) = policy_in_force {
+            let payload = serde_json::json!({
+                "trigger": "selftest", "policy_in_force": policy_in_force, "devices": []
+            });
+            assert_eq!(
+                send_kind(&setup.app, seq, EventKind::Devices, payload).await,
+                StatusCode::OK
+            );
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::DEVICES.to_owned());
+            heartbeat.devices_sha256 = Some(ck_protocol::devices_sha256(&[]));
+        }
         let body = serde_json::to_vec(&heartbeat).expect("body");
         let request = Request::post("/api/v1/heartbeat")
             .extension(axum::extract::ConnectInfo(peer))
@@ -3293,11 +3498,6 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
         assert_eq!(readiness["contest"], "Spring");
         assert_eq!(readiness["network"], "203.0.113.0");
         assert_eq!(readiness["status"], status, "{readiness}");
-        let expected = if seq == 1 {
-            Vec::new()
-        } else {
-            vec!["Contest window differs from the Hub"]
-        };
         assert_eq!(readiness["issues"], serde_json::json!(expected));
     }
 }

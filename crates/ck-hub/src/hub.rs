@@ -178,6 +178,7 @@ pub struct StickView {
     pub fallback: Vec<fallback::FallbackWindow>,
     /// The latest self-test the stick reported; absent when it never sent one.
     pub self_test: Option<self_test::SelfTestView>,
+    pub device_status: crate::device_inventory::DeviceStatus,
     /// What the firewall flagged, newest first, with the picture taken then.
     pub network_alerts: Vec<account_watch::AlertView>,
     #[serde(
@@ -302,6 +303,8 @@ struct StickEventSummary {
     alert_events: Vec<StoredEvent>,
     protection: Option<boot_report::BootProtection>,
     self_test: Option<self_test::SelfTestView>,
+    latest_devices: Option<crate::device_inventory::DeviceReading>,
+    device_reports: usize,
     /// Every window, newest first; the view lists the newest few.
     fallback: Vec<fallback::FallbackWindow>,
     /// The boots of the stick, oldest first, for the flags of its contest window.
@@ -1974,6 +1977,12 @@ impl Hub {
                 .and_then(|s| s.heartbeat.queue.as_ref()?.full_since)
                 .map(ck_protocol::Timestamp::as_offset_date_time);
             let clock_offset_ms = seen.as_ref().and_then(|s| s.heartbeat.clock_offset_ms);
+            let device_status = crate::device_inventory::DeviceStatus::new(
+                seen.as_ref(),
+                summary.latest_devices.as_ref(),
+                summary.device_reports,
+                now,
+            );
             let mut window_flags = self.window_flags_of(
                 organization,
                 entry,
@@ -1987,6 +1996,7 @@ impl Hub {
                 ),
                 now,
             );
+            window_flags.extend(device_status.flags.iter().cloned());
             if entry.sessions.cloned_at.is_some() {
                 window_flags.push(flags::Flag {
                     kind: "cloned",
@@ -2098,6 +2108,7 @@ impl Hub {
                 bluetooth_alerts,
                 protection: summary.protection,
                 self_test: summary.self_test,
+                device_status,
                 fallback: summary.fallback.into_iter().take(fallback::SHOWN).collect(),
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
@@ -2288,6 +2299,12 @@ impl Hub {
                 .collect(),
             protection: boot_report::of_boot(&stored, boot),
             self_test: self_test::latest(&stored, boot),
+            latest_devices: crate::device_inventory::latest(stored.iter(), boot)
+                .map(|latest| latest.reading()),
+            device_reports: stored
+                .iter()
+                .filter(|s| s.event.kind == EventKind::Devices)
+                .count(),
             fallback: fallback_windows,
             boots: flags::boot_starts(&stored),
             accounts: review.accounts,

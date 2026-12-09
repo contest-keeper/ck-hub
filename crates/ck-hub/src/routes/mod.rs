@@ -89,8 +89,8 @@ use reports::{event, heartbeat};
 use retention::{MAX_RETENTION_BODY_BYTES, retention_of, save_retention};
 use sites::{MAX_SITES_BODY_BYTES, allowed_sites_of, change_sites_in};
 use sticks::{
-    MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, network_of,
-    register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
+    MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, devices_of,
+    network_of, register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
 
 pub(crate) use recordings::streamed;
@@ -318,6 +318,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_PRIVACY_BODY_BYTES)),
         )
         .route("/api/v1/orgs/{slug}/sticks/{id}/network", get(network_of))
+        .route("/api/v1/orgs/{slug}/sticks/{id}/devices", get(devices_of))
         .route("/api/v1/orgs/{slug}/members", get(members_of))
         .route(
             "/api/v1/orgs/{slug}/members/{user_id}",

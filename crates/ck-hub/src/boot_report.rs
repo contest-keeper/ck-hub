@@ -1,7 +1,7 @@
 //! What a stick says about its own protection, read from the `Boot` event of its current boot.
 //! The stick's word only: a changed OS can send any value, so the page says "reported".
 
-use ck_protocol::{BootMode, BootReport, EventKind};
+use ck_protocol::{BootMode, BootReport, EventKind, Protection};
 use serde::Serialize;
 
 use crate::store::StoredEvent;
@@ -29,15 +29,8 @@ pub fn of_boot(stored: &[StoredEvent], boot: Option<&str>) -> Option<BootProtect
         .min_by_key(|s| s.event.seq)
         .and_then(|s| serde_json::from_value(s.event.payload.clone()).ok())?;
     let p = report.protection;
-    let uefi = p.boot_mode == BootMode::Uefi;
     Some(BootProtection {
-        level: if p.secure_boot && p.verity && p.signed_uki && uefi {
-            "full"
-        } else if p.secure_boot || p.verity || p.signed_uki {
-            "partial"
-        } else {
-            "none"
-        },
+        level: protection_level(p),
         secure_boot: p.secure_boot,
         verity: p.verity,
         signed_uki: p.signed_uki,
@@ -48,6 +41,16 @@ pub fn of_boot(stored: &[StoredEvent], boot: Option<&str>) -> Option<BootProtect
         },
         fingerprint_sha256: report.fingerprint_sha256,
     })
+}
+
+pub(crate) fn protection_level(p: Protection) -> &'static str {
+    if p.secure_boot && p.verity && p.signed_uki && p.boot_mode == BootMode::Uefi {
+        "full"
+    } else if p.secure_boot || p.verity || p.signed_uki {
+        "partial"
+    } else {
+        "none"
+    }
 }
 
 #[cfg(test)]
