@@ -120,11 +120,23 @@ impl Fixture {
         secret: &Token,
         offline: &[&str],
     ) -> (StatusCode, Vec<u8>) {
+        self.session_from(boot, id, secret, offline, &"ab".repeat(32))
+            .await
+    }
+
+    async fn session_from(
+        &self,
+        boot: &str,
+        id: &str,
+        secret: &Token,
+        offline: &[&str],
+        fingerprint: &str,
+    ) -> (StatusCode, Vec<u8>) {
         let request = SessionRequest {
             stick_id: self.stick.clone(),
             boot_id: boot.to_owned(),
             secret_id: id.to_owned(),
-            fingerprint_sha256: "ab".repeat(32),
+            fingerprint_sha256: fingerprint.to_owned(),
             protection: Protection {
                 secure_boot: false,
                 verity: true,
@@ -256,9 +268,43 @@ async fn a_lost_reply_returns_the_same_keys_for_five_minutes() {
     assert_eq!(second.next_secret_id, first.next_secret_id);
     assert!(!f.cloned());
     *f.now.lock().expect("clock") += Duration::minutes(1);
-    let (status, body) = f.session("boot-a", ENROL_SECRET_ID, &f.initial, &[]).await;
+    let (status, body) = f
+        .session_from("boot-a", ENROL_SECRET_ID, &f.initial, &[], &"cd".repeat(32))
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body, b"rotated");
+}
+
+#[tokio::test]
+async fn a_reply_lost_to_a_power_cut_is_recovered_on_the_next_boot_until_the_next_secret_is_used() {
+    let Some(f) = Fixture::new() else { return };
+    let first = f.rotate("boot-a", &[]).await;
+    // The stick never stored the reply: after the power cut it boots again with the old secret.
+    *f.now.lock().expect("clock") += Duration::hours(2);
+    let again = f.rotate("boot-b", &[]).await;
+    assert_eq!(again.next_secret_id, first.next_secret_id);
+    assert_eq!(again.next_secret, first.next_secret);
+    assert!(!f.cloned());
+    // The next secret is now used, so the old one is closed for good.
+    let (status, _) = f
+        .session("boot-c", &first.next_secret_id, &first.next_secret, &[])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = f.session("boot-d", ENROL_SECRET_ID, &f.initial, &[]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, b"rotated");
+    assert!(f.cloned());
+}
+
+#[tokio::test]
+async fn a_lost_reply_is_not_recovered_for_another_machine() {
+    let Some(f) = Fixture::new() else { return };
+    f.rotate("boot-a", &[]).await;
+    let (status, _) = f
+        .session_from("boot-b", ENROL_SECRET_ID, &f.initial, &[], &"cd".repeat(32))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(f.cloned());
 }
 
 #[tokio::test]
@@ -290,7 +336,10 @@ async fn either_copy_can_be_first_and_the_second_opens_a_clone_alert() {
     for (first, second) in [("real", "copy"), ("copy", "real")] {
         let Some(f) = Fixture::new() else { return };
         let reply = f.rotate(first, &[]).await;
-        let (status, body) = f.session(second, ENROL_SECRET_ID, &f.initial, &[]).await;
+        // A copy runs on other hardware, so its fingerprint differs from the rotating machine's.
+        let (status, body) = f
+            .session_from(second, ENROL_SECRET_ID, &f.initial, &[], &"cd".repeat(32))
+            .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body, b"rotated");
         assert!(f.cloned());

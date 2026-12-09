@@ -48,6 +48,9 @@ struct Rotation {
     next: String,
     #[serde(with = "time::serde::rfc3339")]
     time: OffsetDateTime,
+    /// The machine fingerprint that asked for this rotation, to recognise a retry after a lost reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
 }
 
 impl StickSessions {
@@ -336,7 +339,30 @@ impl Hub {
             .get(&request.secret_id)
             .and_then(|saved| saved.rotation.as_ref())
         {
-            if rotation.boot == request.boot_id && now < rotation.time + RECOVERY {
+            // A reply lost to a power cut leaves the stick on this secret with a new boot id. While nothing
+            // has used the next secret yet, the same machine may take it again; a copy on another machine
+            // (another fingerprint) and every use after the next secret was seen remain clones.
+            let lost_reply = state.cloned_at.is_none()
+                && rotation.fingerprint.as_deref() == Some(request.fingerprint_sha256.as_str())
+                && state
+                    .secrets
+                    .get(&rotation.next)
+                    .is_some_and(|next| next.rotation.is_none())
+                && !state.boots.values().any(|bound| bound == &rotation.next)
+                && state
+                    .boots
+                    .get(&request.boot_id)
+                    .is_none_or(|bound| bound == &request.secret_id);
+            if rotation.boot == request.boot_id && now < rotation.time + RECOVERY || lost_reply {
+                if lost_reply && rotation.boot != request.boot_id {
+                    let mut next = state.clone();
+                    for boot in std::iter::once(&request.boot_id).chain(&request.offline_boots) {
+                        next.boots
+                            .entry(boot.clone())
+                            .or_insert_with(|| request.secret_id.clone());
+                    }
+                    self.commit_boot_state(&org, &stick, &next)?;
+                }
                 let next_secret = self.sessions.secret(&stick, &rotation.next)?;
                 let boot_nonce = self.sessions.data_key_of(&stick)?.boot_nonce(
                     id,
@@ -372,6 +398,7 @@ impl Hub {
             boot: request.boot_id.clone(),
             next: next_id.clone(),
             time: now,
+            fingerprint: Some(request.fingerprint_sha256.clone()),
         });
         next.secrets.insert(
             next_id.clone(),
