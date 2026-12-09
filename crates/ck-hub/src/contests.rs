@@ -4,9 +4,10 @@
 
 use crate::forge::new_code;
 use crate::hub::Hub;
+use crate::judge::RoundWindow;
 use crate::lock::Locked;
 use crate::sites::SiteScope;
-use crate::store::{Contest, Round, StoreError};
+use crate::store::{Contest, Round, Store, StoreError};
 use time::OffsetDateTime;
 
 const MAX_NAME_LENGTH: usize = 200;
@@ -21,6 +22,58 @@ pub enum ContestError {
 fn unavailable(error: &StoreError) -> ContestError {
     tracing::error!("{error}");
     ContestError::Unavailable
+}
+
+/// The organizer's P3 window, when their contest has a default profile that sets it.
+pub(crate) fn profile_window(
+    store: &dyn Store,
+    organization: &str,
+    contest: &Contest,
+) -> Result<Option<RoundWindow>, StoreError> {
+    let Some(profile) = &contest.default_profile_id else {
+        return Ok(None);
+    };
+    Ok(store.profile(organization, profile)?.and_then(|profile| {
+        let window: ck_protocol::ContestWindow =
+            serde_json::from_value(profile.settings.get("contest_window")?.clone()).ok()?;
+        window.is_valid().then(|| RoundWindow {
+            start: window.start.as_offset_date_time(),
+            end: window.end.as_offset_date_time(),
+        })
+    }))
+}
+
+/// The contest windows configured for this judge round, including later reuse of the round.
+pub(crate) fn windows_for_round(
+    store: &dyn Store,
+    organization: &str,
+    round: Round,
+) -> Result<Vec<RoundWindow>, StoreError> {
+    let mut windows = Vec::new();
+    for contest in store
+        .contests(organization)?
+        .iter()
+        .filter(|c| c.rounds.contains(&round))
+    {
+        windows.extend(profile_window(store, organization, contest)?);
+    }
+    Ok(windows)
+}
+
+/// Prefer the window that is running, then the next one, then the latest past one.
+pub(crate) fn window_near(
+    windows: impl IntoIterator<Item = RoundWindow>,
+    now: OffsetDateTime,
+) -> Option<RoundWindow> {
+    windows.into_iter().min_by_key(|w| {
+        if (w.start..w.end).contains(&now) {
+            (0, now - w.start)
+        } else if w.start > now {
+            (1, w.start - now)
+        } else {
+            (2, now - w.end)
+        }
+    })
 }
 
 impl Hub {

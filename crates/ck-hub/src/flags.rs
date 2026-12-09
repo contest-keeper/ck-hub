@@ -35,6 +35,7 @@ pub struct Input<'a> {
     /// The stick's contest window; without one only the flags that do not need it are made.
     pub window: Option<(OffsetDateTime, OffsetDateTime)>,
     pub network_changed: bool,
+    pub roster: &'a [Flag],
     /// Oldest first.
     pub boots: &'a [BootStart],
     pub holes: &'a [Hole],
@@ -156,6 +157,7 @@ pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
             }
         }
     }
+    found.extend_from_slice(input.roster);
     found
 }
 
@@ -300,6 +302,7 @@ mod tests {
             holes: &[],
             queue_full_since: None,
             fallback: &[],
+            roster: &[],
         }
     }
 

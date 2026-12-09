@@ -52,6 +52,14 @@ pub struct ContestView {
     /// The contest is on and the judge was not read for [`STALE_AFTER`]: the lists below may miss
     /// submissions, so the page must not call them all clear.
     pub judge_stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster_note: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participants_refusal: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub submissions_not_from_a_stick: Vec<ContestRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub roster_flags: Vec<crate::roster::StickFlags>,
     /// Newest first.
     pub submissions: Vec<ContestRow>,
     pub matched: usize,
@@ -87,45 +95,79 @@ pub struct ContestRow {
     pub suspect: bool,
     pub reason: Option<Reason>,
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster_flag: Option<&'static str>,
 }
 
-/// `judge` and `events` are those of one contest, `events` without the submits the stick saw
-/// refused. `people` are the handles, in lower case, seen on the organization's sticks: anyone
-/// else's submission is neither shown nor counted. It is only left out here, not forgotten, so it
-/// appears once its author signs in on a stick, however late that is told.
+pub(crate) struct RosterScope<'a> {
+    pub(crate) window: RoundWindow,
+    pub(crate) earlier: &'a HashSet<String>,
+    pub(crate) people: &'a HashSet<String>,
+    pub(crate) venue_only: Option<bool>,
+}
+
+/// With roster evidence, unmatched in-window strangers go in their own list. Outside that window
+/// or without roster evidence, retain the previous matching and display rules.
 #[must_use]
 pub(crate) fn view(
     contest_id: u64,
     judge: &[JudgeSubmission],
     events: &[SubmitEvent],
     people: &HashSet<String>,
+    roster: Option<&RosterScope<'_>>,
 ) -> ContestView {
     let judge = &without_ranking_repeats(judge.to_vec())[..];
     let verdicts = match_submissions(judge, events, WINDOW);
     let by_key: HashMap<&EventKey, &SubmitEvent> =
         events.iter().map(|event| (&event.key, event)).collect();
     let mut rows = Vec::with_capacity(judge.len());
+    let mut unseen = Vec::new();
     for (submission, verdict) in judge.iter().zip(&verdicts) {
         let explained = match verdict {
             Verdict::Matched(key) => by_key.get(key).copied(),
             Verdict::Unmatched => None,
         };
         // A matched row stays whatever its names say: a team's row need not name who signed in.
-        if explained.is_none()
+        let within_roster =
+            roster.filter(|r| (r.window.start..r.window.end).contains(&submission.submitted_at));
+        let known = within_roster.map_or(people, |r| r.people);
+        let stranger = explained.is_none()
             && !submission
                 .handles
                 .iter()
-                .any(|handle| people.contains(&handle.to_lowercase()))
-        {
+                .any(|handle| known.contains(&handle.to_ascii_lowercase()));
+        if stranger && within_roster.is_none() {
             continue;
         }
+        let roster_flag = if stranger {
+            within_roster
+                .filter(|r| {
+                    r.venue_only == Some(true)
+                        || submission
+                            .handles
+                            .iter()
+                            .any(|h| r.earlier.contains(&h.to_ascii_lowercase()))
+                })
+                .map(|_| "handle_not_on_any_stick")
+        } else {
+            None
+        };
         let gap = explained.map(|event| event.at - submission.submitted_at);
         let time_gap_s = gap.map(Duration::whole_seconds);
         // An id that matches does not excuse a time that does not: both are checked, on the whole
         // duration, as the matcher does, not on the seconds shown.
         let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
-        let (reason, detail) = Reason::of(explained.is_some(), time_off, time_gap_s);
-        rows.push(ContestRow {
+        let suspect = if stranger {
+            roster_flag.is_some()
+        } else {
+            explained.is_none() || time_off
+        };
+        let (reason, detail) = if suspect {
+            Reason::of(explained.is_some(), time_off, time_gap_s)
+        } else {
+            (None, None)
+        };
+        let row = ContestRow {
             submission_id: submission.submission_id,
             stick_submission_id: explained.and_then(|event| event.submission_id),
             problem: submission.problem_index.clone(),
@@ -143,20 +185,36 @@ pub(crate) fn view(
             }),
             time_gap_s,
             time_off,
-            suspect: explained.is_none() || time_off,
+            suspect,
             reason,
             detail,
-        });
+            roster_flag,
+        };
+        if stranger {
+            unseen.push(row);
+        } else {
+            rows.push(row);
+        }
     }
-    rows.sort_by_key(|row| std::cmp::Reverse((row.submitted_at, row.submission_id)));
+    for list in [&mut rows, &mut unseen] {
+        list.sort_by_key(|row| std::cmp::Reverse((row.submitted_at, row.submission_id)));
+    }
     ContestView {
         contest_id,
         site: "",
         round: None,
         judge_read_at: None,
         judge_stale: false,
+        roster_note: roster.and_then(|r| match r.venue_only {
+            Some(true) => None,
+            Some(false) => Some("Public round: only handles seen on a stick in this or an earlier contest are checked."),
+            None => Some("The judge did not confirm who can participate. Only handles seen on a stick in this or an earlier contest are checked."),
+        }),
+        roster_flags: Vec::new(),
+        participants_refusal: None,
         matched: rows.iter().filter(|row| row.stick_id.is_some()).count(),
-        suspect: rows.iter().filter(|row| row.suspect).count(),
+        suspect: rows.iter().chain(&unseen).filter(|row| row.suspect).count(),
+        submissions_not_from_a_stick: unseen,
         submissions: rows,
     }
 }
@@ -231,7 +289,7 @@ mod tests {
         let people = ["ana", "bob", "cy", "dan"].map(str::to_owned).into();
         let mut everyone = submissions.to_vec();
         everyone.push(judge(5, "eve", 400));
-        let view = view(1, &everyone, &events, &people);
+        let view = view(1, &everyone, &events, &people, None);
         assert_eq!(view.submissions.len(), 4, "a stranger's row is not shown");
 
         let row = |id: u64| {
@@ -258,10 +316,56 @@ mod tests {
     }
 
     #[test]
+    fn phone_rows_are_listed_and_only_participants_in_scope_are_flagged() {
+        let submissions = [
+            judge(1, "decoy", 10),
+            judge(2, "phone", 20),
+            judge(3, "former", 22),
+            judge(4, "late", 30),
+        ];
+        let events = [event("s1", "decoy", 10, Some(1))];
+        let people = HashSet::from(["decoy".to_owned()]);
+        let earlier = HashSet::from(["former".to_owned()]);
+        let scope = RosterScope {
+            window: RoundWindow {
+                start: at(0),
+                end: at(30),
+            },
+            earlier: &earlier,
+            people: &people,
+            venue_only: Some(false),
+        };
+        let public = view(1, &submissions, &events, &people, Some(&scope));
+        let unknown = &public.submissions_not_from_a_stick;
+        assert_eq!(
+            unknown
+                .iter()
+                .map(|r| (r.submission_id, r.roster_flag))
+                .collect::<Vec<_>>(),
+            [(Some(3), Some("handle_not_on_any_stick")), (Some(2), None)]
+        );
+        assert_eq!(public.matched, 1);
+        assert_eq!(public.suspect, 1);
+
+        let venue = view(
+            1,
+            &submissions,
+            &events,
+            &people,
+            Some(&RosterScope {
+                venue_only: Some(true),
+                ..scope
+            }),
+        );
+        assert_eq!(venue.suspect, 2);
+        assert!(venue.submissions_not_from_a_stick.iter().all(|r| r.suspect));
+    }
+
+    #[test]
     fn a_gap_of_half_a_second_over_the_window_is_off_though_it_shows_as_the_window() {
         let mut seen = event("s1", "ana", 130, Some(1));
         seen.at += Duration::milliseconds(500);
-        let view = view(1, &[judge(1, "ana", 100)], &[seen], &HashSet::new());
+        let view = view(1, &[judge(1, "ana", 100)], &[seen], &HashSet::new(), None);
         assert_eq!(view.submissions[0].time_gap_s, Some(30));
         assert!(view.submissions[0].time_off);
     }

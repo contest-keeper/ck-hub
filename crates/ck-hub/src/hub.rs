@@ -1521,8 +1521,8 @@ impl Hub {
         submissions::view_of(kind, stored, ask, now)
     }
 
-    /// The submissions of one contest of a judge the Hub has kept, by the people seen on the
-    /// organization's sticks, with the stick that reported each and whether the time agrees.
+    /// The kept submissions of a judge round with the stick that reported each and the available
+    /// roster evidence.
     pub fn contest_submissions(
         &self,
         organization: &str,
@@ -1538,23 +1538,96 @@ impl Hub {
             .into_iter()
             .filter(|event| event.judge == kind && event.contest_id == contest_id && event.accepted)
             .collect();
-        // shortcut: reads every stick's events, as the stick list does; keep the handles apart
-        // when an organization's events no longer fit that.
+        let now = (self.clock)();
+        let round = crate::store::Round {
+            judge: kind,
+            round_id: contest_id,
+        };
+        let sticks = self.stick_entries(organization)?;
+        let contests = self.contests(organization)?;
+        let configured = crate::contests::window_near(
+            crate::contests::windows_for_round(&*self.store, organization, round)?,
+            now,
+        );
+        let judge_window = if configured.is_none() {
+            self.round_of(kind, contest_id)
+        } else {
+            None
+        };
+        let roster = self.roster(organization, &sticks, &contests, now)?;
+        let window = configured
+            .or_else(|| {
+                crate::contests::window_near(
+                    roster
+                        .iter()
+                        .filter(|entry| entry.round == round)
+                        .map(|entry| entry.window),
+                    now,
+                )
+            })
+            .or(judge_window);
+        let current: Vec<_> = roster
+            .iter()
+            .filter(|entry| {
+                entry.round == round
+                    && window
+                        .is_some_and(|w| w.start < entry.window.end && entry.window.start < w.end)
+            })
+            .collect();
+
+        // shortcut: reads the older events too for rows outside the roster window. Keep handles
+        // apart when an organization's events no longer fit that.
         let mut people = HashSet::new();
-        for entry in self.stick_entries(organization)? {
-            let stored = self.store.events(organization, &entry.stick_id)?;
+        for stick in &sticks {
+            let stored = self.store.events(organization, &stick.stick_id)?;
             people.extend(submissions::people_of(kind, &stored));
         }
-        let mut view = contest::view(contest_id, &judged, &events, &people);
+        let current_handles = current
+            .iter()
+            .flat_map(|entry| entry.handles())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let earlier = roster
+            .iter()
+            .filter(|entry| {
+                entry.round.judge == kind
+                    && window.is_some_and(|w| entry.window.end <= w.start)
+                    && !current.iter().any(|c| c.contest == entry.contest)
+            })
+            .flat_map(crate::roster::StickRoster::handles)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let roster_scope = window
+            .filter(|w| w.start <= now)
+            .filter(|_| !current.is_empty() || contests.iter().any(|c| c.rounds.contains(&round)))
+            .map(|window| contest::RosterScope {
+                window,
+                people: &current_handles,
+                earlier: &earlier,
+                venue_only: if kind == JudgeKind::Vjudge {
+                    Some(true)
+                } else {
+                    self.judges
+                        .get(&kind)
+                        .and_then(|judge| judge.venue_only(contest_id))
+                },
+            });
+        let mut view = contest::view(contest_id, &judged, &events, &people, roster_scope.as_ref());
         view.site = kind.site();
-        view.round = self.round_of(kind, contest_id);
-        // Only a full read counts: a refusal also leaves a record, and clears nothing.
-        view.judge_read_at = self
+        view.round = window;
+        view.roster_flags = self.roster_flags(organization, &current, &judged, &events)?;
+        if let Some(read) = self
             .store
             .participants_read(organization, kind, contest_id)?
-            .filter(|read| read.outcome == crate::store::ParticipantsOutcome::Known)
-            .map(|read| read.read_at);
-        view.judge_stale = contest::judge_stale(view.round, view.judge_read_at, (self.clock)());
+        {
+            match read.outcome {
+                crate::store::ParticipantsOutcome::Known => view.judge_read_at = Some(read.read_at),
+                crate::store::ParticipantsOutcome::Refused { reason } => {
+                    view.participants_refusal = Some(reason);
+                }
+            }
+        }
+        view.judge_stale = contest::judge_stale(view.round, view.judge_read_at, now);
         Ok(view)
     }
 
@@ -1635,6 +1708,8 @@ impl Hub {
         let sites = self.allowed_sites(organization)?;
         let (kept, mut views) = (KeptJudge::for_hub(self, organization)?, Vec::new());
         let contests = self.contests(organization)?;
+        let roster = self.roster(organization, &entries, &contests, now)?;
+        let roster_flags = self.stick_roster_flags(organization, &roster, &kept)?;
         let offline = self.offline_by_stick(organization)?;
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
@@ -1685,7 +1760,12 @@ impl Hub {
                 entry,
                 &contests,
                 &summary,
-                queue_full_since,
+                (
+                    queue_full_since,
+                    roster_flags
+                        .get(entry.stick_id.as_str())
+                        .map_or(&[], Vec::as_slice),
+                ),
                 now,
             );
             if entry.sessions.cloned_at.is_some() {
@@ -1793,7 +1873,7 @@ impl Hub {
         stick: &Stick,
         contests: &[Contest],
         summary: &StickEventSummary,
-        queue_full_since: Option<OffsetDateTime>,
+        (queue_full_since, roster): (Option<OffsetDateTime>, &[flags::Flag]),
         now: OffsetDateTime,
     ) -> Vec<flags::Flag> {
         // `known_round_of`, never `round_of`: this runs on every list and must not call the judge.
@@ -1834,7 +1914,48 @@ impl Hub {
             holes: &holes,
             queue_full_since,
             fallback: &summary.fallback,
+            roster,
         })
+    }
+
+    fn stick_roster_flags(
+        &self,
+        organization: &str,
+        roster: &[crate::roster::StickRoster],
+        kept: &KeptJudge<'_>,
+    ) -> Result<HashMap<String, Vec<flags::Flag>>, StoreError> {
+        let mut by_stick: HashMap<String, Vec<flags::Flag>> = HashMap::new();
+        if roster.is_empty() {
+            return Ok(by_stick);
+        }
+        let events = self.store.submission_events(organization)?;
+        let mut rounds = roster
+            .iter()
+            .map(|entry| (entry.round.judge, entry.round.round_id))
+            .collect::<Vec<_>>();
+        rounds.sort_by_key(|(kind, id)| (kind.key(), *id));
+        rounds.dedup();
+        for (kind, id) in rounds {
+            let current: Vec<_> = roster
+                .iter()
+                .filter(|entry| entry.round.judge == kind && entry.round.round_id == id)
+                .collect();
+            let judged = kept
+                .rows(kind, id, &std::cell::Cell::new(false))
+                .unwrap_or_default();
+            let events: Vec<_> = events
+                .iter()
+                .filter(|event| event.judge == kind && event.contest_id == id && event.accepted)
+                .cloned()
+                .collect();
+            for entry in self.roster_flags(organization, &current, &judged, &events)? {
+                by_stick
+                    .entry(entry.stick_id)
+                    .or_default()
+                    .extend(entry.flags);
+            }
+        }
+        Ok(by_stick)
     }
 
     fn stick_summary(

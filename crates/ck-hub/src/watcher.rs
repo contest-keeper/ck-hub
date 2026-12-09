@@ -342,6 +342,7 @@ struct Following {
     caught_up: bool,
     window: Option<RoundWindow>,
     window_asked: Option<OffsetDateTime>,
+    organizer_window: Option<RoundWindow>,
 }
 
 impl Following {
@@ -351,13 +352,14 @@ impl Following {
             caught_up: false,
             window: None,
             window_asked: None,
+            organizer_window: None,
         }
     }
 
     /// Asks the judge when the contest runs, when that is not known or was last asked long ago.
     /// A judge that refuses or cannot be reached leaves the contest read at any time.
     fn refresh_window(&mut self, job: &Scan, now: OffsetDateTime) {
-        let every = if self.window.is_some() {
+        let every = if self.window.is_some() || self.organizer_window.is_some() {
             WINDOW_RECHECK
         } else {
             NO_WINDOW_RECHECK
@@ -369,6 +371,25 @@ impl Following {
             return;
         }
         self.window_asked = Some(now);
+        let round = crate::store::Round {
+            judge: job.judge,
+            round_id: job.contest_id,
+        };
+        match crate::contests::windows_for_round(job.store, job.organization, round) {
+            Ok(windows) => {
+                let next = crate::contests::window_near(windows, now);
+                if self.organizer_window != next {
+                    self.caught_up = false;
+                    self.organizer_window = next;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(contest_id = job.contest_id, %error, "cannot read organizer window");
+            }
+        }
+        if self.organizer_window.is_some() {
+            return;
+        }
         match job.client.window(job.contest_id) {
             Ok(window) => self.window = window,
             Err(error) => {
@@ -388,7 +409,7 @@ fn follow_step(
     state: &mut Following,
 ) -> Duration {
     state.refresh_window(job, now);
-    match phase(state.window, now) {
+    match phase(state.organizer_window.or(state.window), now) {
         Phase::Before(start) => {
             let until = (start - now).unsigned_abs();
             return until.clamp(Duration::from_secs(1), BEFORE_START_CHECK);
@@ -786,6 +807,53 @@ mod tests {
         );
         assert_eq!(phase(w, at(LENGTH + 6 * 3600)), Phase::Over);
         assert_eq!(phase(None, at(0)), Phase::Open, "no window: read as before");
+    }
+
+    #[test]
+    fn the_organizers_window_reopens_a_gym_after_its_scheduled_read_period() {
+        let judge = Windowed::new(window(), page(&["ana"], 1));
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
+        let mut state = Following::new(EVERY.0);
+        let start = at(LENGTH + 24 * 3600);
+        let end = start + time::Duration::hours(1);
+        let window = ck_protocol::ContestWindow {
+            start: start.into(),
+            end: end.into(),
+        };
+        store
+            .put_profile(
+                "o",
+                crate::NewProfile {
+                    id: "p".to_owned(),
+                    name: "Gym".to_owned(),
+                    settings: serde_json::json!({"contest_window": window}),
+                    wallpaper: None,
+                },
+                start,
+            )
+            .expect("profile");
+        store
+            .put_contest(
+                "o",
+                &crate::Contest {
+                    name: "Gym".to_owned(),
+                    default_profile_id: Some("p".to_owned()),
+                    rounds: vec![crate::Round {
+                        judge: JudgeKind::Codeforces,
+                        round_id: 7,
+                    }],
+                },
+            )
+            .expect("contest");
+        assert_eq!(step(&judge, &store, &mut state, start), EVERY.0);
+        assert_eq!(*judge.pages.locked(), 1);
+        assert_eq!(*judge.windows.locked(), 0);
+        assert_eq!(
+            kept(&store).expect("a read is kept").outcome,
+            ParticipantsOutcome::Known
+        );
     }
 
     #[test]

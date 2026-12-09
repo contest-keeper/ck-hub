@@ -53,6 +53,7 @@ mod refusals;
 mod register;
 mod registry;
 mod retention;
+mod roster;
 mod rounds;
 mod routes;
 mod secrets;
@@ -124,6 +125,7 @@ pub use recordings::{
 pub use register::{NewStick, RegisterError, Registered, register_sticks};
 pub use registry::{Registry, RegistryError};
 pub use retention::{Counts, DeletionRecord, RetentionError, RetentionSettings};
+pub use roster::StickFlags;
 pub use rounds::{ClientFactory, Watchers};
 pub use routes::router;
 pub use secrets::SecretBox;
@@ -136,11 +138,11 @@ pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use stick_sessions::StickSessions;
 pub use store::{
-    BootSpan, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member, Membership,
-    NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome, ParticipantsRead, Profile,
-    ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal, Role, RoleChange, Round,
-    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
-    Wallpaper,
+    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member,
+    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome,
+    ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal,
+    Role, RoleChange, Round, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent,
+    TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use vjudge::Client as VjudgeClient;

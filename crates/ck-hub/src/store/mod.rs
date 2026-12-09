@@ -5,7 +5,7 @@
 //!
 //! Events are append-only: a store never changes or deletes one.
 
-use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
+use ck_protocol::{CommandAck, Event, EventKind, Heartbeat, StickId, Token};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -446,6 +446,15 @@ pub enum RoleChange {
     LastOwner,
 }
 
+/// The first login or submission seen for a stick in its contest window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundHandle {
+    pub handle: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    pub source: EventKind,
+}
+
 /// Every method fails with [`StoreError`] when the data cannot be read or written.
 pub trait Store: Send + Sync {
     fn commit_stick_sessions(
@@ -539,6 +548,23 @@ pub trait Store: Send + Sync {
 
     /// Every event of the stick, in the order they were received.
     fn events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
+
+    /// The stick's login and submission reports.
+    fn roster_events(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Vec<StoredEvent>, StoreError>;
+
+    /// Reads the stick's binding or creates it if a first sighting is now available.
+    fn bound_handle(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        contest: &str,
+        round: Round,
+        first: Option<&BoundHandle>,
+    ) -> Result<Option<BoundHandle>, StoreError>;
 
     /// How many events the stick has stored.
     fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError>;

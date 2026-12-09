@@ -55,6 +55,8 @@ function contestPanel(contest, kind = "codeforces") {
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
+  if (data.participants_refusal) box.appendChild(el("p", "bad", "Participants unknown. The judge refused the read. " + data.participants_refusal));
+  if (data.roster_note) box.appendChild(el("p", "hint", data.roster_note));
   // Said before any list: a list from an unread judge must not look like "all clear".
   if (data.judge_stale) box.appendChild(el("p", "bad", "Judge not read" + (data.judge_read_at ? " since " + new Date(data.judge_read_at).toLocaleString() : " yet") + ". The list below may be missing submissions."));
   const only = data.suspect > 0 && !showEvery.has(key);
@@ -70,26 +72,42 @@ function contestPanel(contest, kind = "codeforces") {
   });
   label.prepend(check);
   box.appendChild(label);
-  const listed = data.submissions.filter((s) => !only || s.suspect);
-  const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
   const stickName = (id) => {
     const stick = sticks.find((s) => s.stick_id === id);
     return stick ? teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "") : id;
   };
-  box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
-    shown.map((s) => [[
-      new Date(s.submitted_at).toLocaleTimeString(),
-      handleLink(s.handles[0], kind, data.site),
-      s.problem,
-      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-      s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick" + (s.detail ? ". " + s.detail : ""),
-      s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
-    ], s.suspect ? "refused" : "ok"]), "contest:" + key));
-  if (listed.length > shown.length) {
-    box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
-      contestRows.set(key, shown.length + ROW_STEP);
-      render();
-    }));
+  if (data.roster_flags?.length) {
+    const list = el("ul", "warnlist");
+    for (const entry of data.roster_flags) {
+      for (const flag of entry.flags) list.appendChild(el("li", "bad", stickName(entry.stick_id) + " · " + flag.text));
+    }
+    box.appendChild(list);
+  }
+  const addRows = (listed, rowKey) => {
+    const shown = listed.slice(0, contestRows.get(rowKey) || ROW_STEP);
+    box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
+      shown.map((s) => [[
+        new Date(s.submitted_at).toLocaleTimeString(),
+        handleLink(s.handles[0], kind, data.site),
+        s.problem,
+        s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
+        s.stick_id ? stickName(s.stick_id)
+          : s.roster_flag ? "Handle never seen on a stick"
+          : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
+          : "No stick report",
+        s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
+      ], s.suspect ? "refused" : "ok"]), "contest:" + rowKey));
+    if (listed.length > shown.length) {
+      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + rowKey, () => {
+        contestRows.set(rowKey, shown.length + ROW_STEP);
+        render();
+      }));
+    }
+  };
+  addRows(data.submissions.filter((s) => !only || s.suspect), key);
+  if (data.submissions_not_from_a_stick?.length) {
+    box.appendChild(el("h3", "", "Submissions not from a stick"));
+    addRows(data.submissions_not_from_a_stick, key + ":no-stick");
   }
   return box;
 }
@@ -3008,6 +3026,7 @@ function contestCard(contest) {
   }
   card.appendChild(contestSites(contest.name, members));
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
+  if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
     const judge = el("select", "input");
