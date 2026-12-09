@@ -381,6 +381,24 @@ fn latest_id(stick: &StickId) -> String {
     format!("hb:{}", stick.as_str())
 }
 
+fn heartbeat_network_id(stick: &StickId, boot: &str, seq: u64) -> String {
+    hashed_id(&format!("hb-net:{stick}"), boot, &format!(":{seq}"))
+}
+
+#[cfg(test)]
+#[test]
+fn heartbeat_network_ids_escape_and_bound_legacy_boot_ids() {
+    let stick = StickId::parse("stick-a").expect("id");
+    let slash = heartbeat_network_id(&stick, "boot/1", 1);
+    assert_eq!(slash, "hb-net:stick-a:boot%2F1:1");
+    assert_ne!(slash, heartbeat_network_id(&stick, "boot%2F1", 1));
+    let long = "legacy/".repeat(60);
+    let first = heartbeat_network_id(&stick, &long, 1);
+    assert!(first.starts_with("hb-net:"));
+    assert!(first.chars().count() <= MAX_ID_CHARS);
+    assert_ne!(first, heartbeat_network_id(&stick, &long, 2));
+}
+
 fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
     hashed_id(
         &format!("ev:{}", stick.as_str()),
@@ -487,7 +505,7 @@ impl Store for CosmosStore {
         let at = micros(received_at);
         let json = serde_json::to_value(&heartbeat).map_err(failed)?;
         let network = network.map(|network| HeartbeatNetworkDoc {
-            id: format!("hb-net:{stick}:{}:{}", heartbeat.boot_id, heartbeat.seq),
+            id: heartbeat_network_id(stick, &heartbeat.boot_id, heartbeat.seq),
             pk: organization,
             stick,
             received_us: at,
