@@ -1619,3 +1619,85 @@ async fn an_export_holds_decrypted_media_only() {
         .expect("photo bytes");
     assert_eq!(clear, plain);
 }
+
+/// A complete recording row of `kind` made at `at`, with its file.
+fn put_file(
+    s: &Setup,
+    blobs: &DisputeBlobs,
+    org: &str,
+    stick: &StickId,
+    id: &str,
+    kind: ck_hub::Kind,
+    at: OffsetDateTime,
+) -> ck_hub::Recording {
+    let recording = ck_hub::Recording {
+        id: id.into(),
+        stick_id: stick.to_string(),
+        file: format!("{id}.log"),
+        kind,
+        size: 1,
+        sha256: ck_crypto::sha256_hex(b"x"),
+        started_at: None,
+        duration_s: None,
+        next_chunk: 1,
+        created_at: at,
+        completed_at: Some(at),
+        expires_at: None,
+    };
+    assert!(s.store.add_recording(org, &recording).expect("row"));
+    let path = recording.blob(org);
+    blobs.put_block(&path, "b0", b"x").expect("block");
+    blobs
+        .commit(&path, &["b0".to_owned()], "application/octet-stream")
+        .expect("commit");
+    recording
+}
+
+#[test]
+fn an_evidence_log_is_deleted_with_its_file_when_due_and_kept_otherwise() {
+    use ck_hub::Kind::Log;
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(cutoff() - Duration::days(1)))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    let other = s
+        .store
+        .create_organization("other", "Other")
+        .expect("org")
+        .expect("new");
+    let theirs = StickId::parse("stick-z").expect("id");
+    let due = put_file(&s, &blobs, &s.org, &stick, "due", Log, cutoff() + PAST);
+    let fresh = put_file(&s, &blobs, &s.org, &stick, "fresh", Log, cutoff() + INSIDE);
+    let foreign = put_file(
+        &s,
+        &blobs,
+        &other.id,
+        &theirs,
+        "foreign",
+        Log,
+        cutoff() + PAST,
+    );
+    // A stick of the organization that is not in the contest is deleted by age as well.
+    s.add_stick("stick-b", "");
+    let later = StickId::parse("stick-b").expect("id");
+    let kept = put_file(&s, &blobs, &s.org, &later, "kept", Log, cutoff() + INSIDE);
+
+    assert!(s.hub.run_retention().expect("run") > 0);
+
+    let there = |org: &str, r: &ck_hub::Recording| {
+        s.store.recording(org, &r.id).expect("read").is_some() || blobs.open(&r.blob(org)).is_ok()
+    };
+    assert!(!there(&s.org, &due), "a due log goes, row and file");
+    assert!(there(&s.org, &fresh));
+    assert!(there(&s.org, &kept));
+    assert!(
+        there(&other.id, &foreign),
+        "another organization is untouched"
+    );
+    let (_, records) = s.hub.retention_of(&s.org).expect("records");
+    assert_eq!(records[0].counts["recordings"], 1);
+}

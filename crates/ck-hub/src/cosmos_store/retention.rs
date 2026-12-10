@@ -239,7 +239,7 @@ impl CosmosStore {
         doc: &ScopedDoc,
     ) -> Result<bool, StoreError> {
         match doc.kind {
-            "recording_uploads" | "screenshot_uploads" => {
+            "recording_uploads" | "screenshot_uploads" | "evidence_logs" => {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
                 let was_there = self.x_recording(organization, id)?.is_some();
                 self.x_delete_recording(organization, id)?;

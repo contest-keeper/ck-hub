@@ -53,9 +53,7 @@ impl Hub {
         selector: &Selector,
     ) -> Result<Counts, PreviewError> {
         let scope = self.contestant_scope(organization, include_registry, name, selector)?;
-        let docs = self
-            .store
-            .contestant_docs(organization, &scope.stick, scope.window)?;
+        let docs = self.contestant_docs(organization, &scope.stick, scope.window)?;
         let mut counts = count_docs(&docs);
         counts.insert(
             "roster_bindings".to_owned(),
@@ -171,7 +169,7 @@ impl Hub {
 }
 
 /// Documents per preview name; every name is there, also with none (`pauses` only when found).
-fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
+pub(crate) fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
     let mut counts = Counts::new();
     for name in [
         "events",
@@ -179,6 +177,7 @@ fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
         "self_test_results",
         "recording_uploads",
         "screenshot_uploads",
+        "evidence_logs",
         "organizer_notes",
     ] {
         counts.insert(name.to_owned(), 0);

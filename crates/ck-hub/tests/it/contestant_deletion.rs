@@ -117,6 +117,9 @@ fn setup(after_end: Duration) -> Option<Setup> {
     .with_secret_key(SecretBox::from_base64(&key).expect("key"))
     .with_recordings(blobs.clone(), 30)
     .with_judge(Arc::new(Ends));
+    // The data-recipient route answers only for a Hub that can wrap organization keys.
+    #[cfg(feature = "cosmos-emulator")]
+    let hub = hub.with_emulator_session_key(SecretBox::from_base64(&key).expect("key"));
     for email in [
         "owner@example.org",
         "admin@example.org",
@@ -604,4 +607,111 @@ async fn a_failed_file_deletion_stops_the_run_and_a_retry_finishes_it() {
     );
     assert_eq!(s.left(0, &sticks[0])["blobs"], 1);
     assert_eq!(others, snapshot(&s, &sticks));
+}
+
+#[cfg(feature = "cosmos-emulator")]
+/// An evidence log of `stick` as a stick uploads it: one `age` line per item for the
+/// organization's key, chained by hash, stored complete with its file.
+async fn add_log(s: &Setup, org: usize, stick: &StickId, id: &str, at: &[OffsetDateTime]) {
+    // Every log is written for the first organization's key: a log of the second one only has to
+    // exist and be left alone.
+    let response = s
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/orgs/rcpc/data-recipient")
+                .header("cookie", &s.owner_cookie)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let found: Value = serde_json::from_slice(
+        &response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("recipient JSON");
+    #[allow(deprecated)] // The settings contract returns a classic X25519 age recipient.
+    let recipient: age::x25519::Recipient = found["data_recipient"]
+        .as_str()
+        .expect("recipient")
+        .parse()
+        .expect("age key");
+    let mut prev = FIRST_PREV_HASH.to_owned();
+    let mut lines = Vec::new();
+    for at in at {
+        let plain = json!({
+            "prev_sha256": prev,
+            "at": ck_protocol::Timestamp::from(*at),
+            "kind": "note",
+            "item": {},
+        });
+        let line = base64::engine::general_purpose::STANDARD
+            .encode(age::encrypt(&recipient, plain.to_string().as_bytes()).expect("encrypt"));
+        prev = ck_crypto::sha256_hex(line.as_bytes());
+        lines.push(line);
+    }
+    let bytes = lines.join("\n").into_bytes();
+    let recording = ck_hub::Recording {
+        id: id.to_owned(),
+        stick_id: stick.to_string(),
+        file: format!("{id}.log"),
+        kind: ck_hub::Kind::Log,
+        size: bytes.len() as u64,
+        sha256: ck_crypto::sha256_hex(&bytes),
+        started_at: None,
+        duration_s: None,
+        next_chunk: 1,
+        created_at: t0() + Duration::hours(30),
+        completed_at: Some(t0() + Duration::hours(30)),
+        expires_at: None,
+    };
+    let org = &s.orgs[org];
+    assert!(s.store.add_recording(org, &recording).expect("log row"));
+    let blob = recording.blob(org);
+    s.blobs.put_block(&blob, "b0", &bytes).expect("block");
+    s.blobs
+        .commit(&blob, &["b0".to_owned()], "application/octet-stream")
+        .expect("commit");
+}
+
+#[cfg(feature = "cosmos-emulator")]
+#[tokio::test]
+async fn an_evidence_log_wholly_inside_the_contest_goes_with_its_file_and_others_stay() {
+    let Some(s) = setup(Duration::hours(25)) else {
+        return;
+    };
+    let [target, mate, _, twin] = world(&s);
+    let inside = [t0() - Duration::minutes(50), t0() - Duration::minutes(5)];
+    let straddling = [t0() - Duration::hours(3), t0() - Duration::minutes(5)];
+    add_log(&s, 0, &target, "target-log", &inside).await;
+    add_log(&s, 0, &target, "target-straddle", &straddling).await;
+    add_log(&s, 0, &mate, "mate-log", &inside).await;
+    add_log(&s, 1, &twin, "twin-log", &inside).await;
+    let (status, preview) = s.preview("rcpc", "Round", json!({"handle": "ana"})).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["counts"]["evidence_logs"], 1);
+    let (status, done) = s.delete("rcpc", "Round", json!({"handle": "ana"})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done, preview);
+    let present = |org: usize, stick: &StickId, id: &str| {
+        s.store.recording(&s.orgs[org], id).expect("read").is_some()
+            && s.blobs
+                .open(&format!("{}/{stick}/{id}", s.orgs[org]))
+                .is_ok()
+    };
+    assert!(!present(0, &target, "target-log"));
+    assert!(
+        s.store
+            .recording(&s.orgs[0], "target-log")
+            .unwrap()
+            .is_none()
+    );
+    assert!(present(0, &target, "target-straddle"));
+    assert!(present(0, &mate, "mate-log"));
+    assert!(present(1, &twin, "twin-log"));
 }
