@@ -53,6 +53,9 @@ pub struct ContestView {
     /// The contest is on and the judge was not read for [`STALE_AFTER`]: the lists below may miss
     /// submissions, so the page must not call them all clear.
     pub judge_stale: bool,
+    /// The organiser's uploaded names for this contest; the page shows them next to handles.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<crate::store::RosterName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roster_note: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +219,7 @@ pub(crate) fn view(
             Some(false) => Some("Public round: only handles seen on a stick in this or an earlier contest are checked."),
             None => Some("The judge did not confirm who can participate. Only handles seen on a stick in this or an earlier contest are checked."),
         }),
+        names: Vec::new(),
         roster_flags: Vec::new(),
         participants_refusal: None,
         matched: rows.iter().filter(|row| row.stick_id.is_some() && row.weak_reasons.is_empty()).count(),

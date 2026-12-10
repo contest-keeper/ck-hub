@@ -1037,6 +1037,14 @@ pub trait Store: Send + Sync {
         contest: &str,
         files: &[DocFile],
     ) -> Result<bool, StoreError>;
+    fn contest_names(&self, org: &str, contest: &str) -> Result<Vec<RosterName>, StoreError>;
+    /// `false` when the contest does not exist.
+    fn save_contest_names(
+        &self,
+        org: &str,
+        contest: &str,
+        names: &[RosterName],
+    ) -> Result<bool, StoreError>;
 
     /// Keeps a contest of the organization, replacing the one with the same name.
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError>;
@@ -1322,6 +1330,15 @@ pub struct Contest {
     pub name: String,
     pub default_profile_id: Option<String>,
     pub rounds: Vec<Round>,
+}
+
+/// A line of the optional CSV of names an organiser uploaded for a contest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterName {
+    pub handle: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 /// A picture kept with a profile.

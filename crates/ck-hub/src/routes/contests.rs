@@ -167,6 +167,43 @@ pub(super) async fn remove_contest(
     }
 }
 
+/// The CSV of names of a contest: for the page and the report, never a check.
+pub(super) const MAX_NAMES_BODY_BYTES: usize = 256 * 1024;
+
+pub(super) async fn save_names(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Ok(text) = String::from_utf8(body.to_vec()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "the file is not UTF-8 text" })),
+        )
+            .into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let rows = hub.set_contest_names(&access.organization.id, &name, &text)?;
+        // Only the count: the names are personal data and stay out of the activity log.
+        let what = format!("saved {rows} names for the contest {name}");
+        hub.note(&access.organization.id, &access.account.email, what, None);
+        Ok(rows)
+    })
+    .await;
+    match result {
+        Ok(Ok(rows)) => Json(json!({ "rows": rows })).into_response(),
+        Ok(Err(ContestError::Invalid(why))) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response()
+        }
+        Ok(Err(ContestError::Unavailable)) | Err(_) => unavailable(),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Format {
     Html,

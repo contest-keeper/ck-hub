@@ -13,7 +13,9 @@ use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored
 use crate::documentation::DocFile;
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
 use crate::lock::Locked;
-use crate::store::{Contest, NewProfile, Profile, ProfileSummary, Round, StoreError, Wallpaper};
+use crate::store::{
+    Contest, NewProfile, Profile, ProfileSummary, RosterName, Round, StoreError, Wallpaper,
+};
 
 /// A document is limited to 2 MB, a wallpaper to 5 MB: the picture is kept as base64 text in
 /// chunks of this many characters, in documents of their own.
@@ -55,6 +57,8 @@ struct ContestDoc {
     rounds: Vec<Round>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     docs: Vec<DocFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    names: Vec<RosterName>,
 }
 
 /// Id `js:<judge>:<contest>:<submission>`: the id is what keeps a submission once.
@@ -293,6 +297,9 @@ impl CosmosStore {
                 docs: existing
                     .as_ref()
                     .map_or_else(Vec::new, |(old, _)| old.docs.clone()),
+                names: existing
+                    .as_ref()
+                    .map_or_else(Vec::new, |(old, _)| old.names.clone()),
             };
             let saved = if let Some((_, etag)) = existing {
                 self.replace_doc(organization, &id, &doc, etag)?
@@ -328,6 +335,35 @@ impl CosmosStore {
                 return Ok(false);
             };
             doc.docs = files.to_vec();
+            if self.replace_doc(organization, &id, &doc, etag)? {
+                return Ok(true);
+            }
+        }
+        Err(failed("the contest changed too many times"))
+    }
+
+    pub(super) fn x_contest_names(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<Vec<RosterName>, StoreError> {
+        Ok(self
+            .read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map_or_else(Vec::new, |(doc, _)| doc.names))
+    }
+
+    pub(super) fn x_save_contest_names(
+        &self,
+        organization: &str,
+        name: &str,
+        names: &[RosterName],
+    ) -> Result<bool, StoreError> {
+        let id = contest_doc_id(name);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<ContestDoc>(organization, &id)? else {
+                return Ok(false);
+            };
+            doc.names = names.to_vec();
             if self.replace_doc(organization, &id, &doc, etag)? {
                 return Ok(true);
             }

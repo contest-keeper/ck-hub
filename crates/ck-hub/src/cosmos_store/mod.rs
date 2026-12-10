@@ -50,7 +50,7 @@ use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership,
     NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary,
-    RefusalCounts, RefusalHour, Removal, Role, RoleChange, Round, SeenHeartbeat, Stick,
+    RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round, SeenHeartbeat, Stick,
     StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 
@@ -1405,6 +1405,19 @@ impl Store for CosmosStore {
         files: &[DocFile],
     ) -> Result<bool, StoreError> {
         self.x_save_contest_docs(org, contest, files)
+    }
+
+    fn contest_names(&self, org: &str, contest: &str) -> Result<Vec<RosterName>, StoreError> {
+        self.x_contest_names(org, contest)
+    }
+
+    fn save_contest_names(
+        &self,
+        org: &str,
+        contest: &str,
+        names: &[RosterName],
+    ) -> Result<bool, StoreError> {
+        self.x_save_contest_names(org, contest, names)
     }
 
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {
