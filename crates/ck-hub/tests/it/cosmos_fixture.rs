@@ -105,6 +105,9 @@ macro_rules! store_methods {
         fn contest_docs(&self, org: &str, contest: &str) -> Result<Option<Vec<DocFile>>, StoreError>;
         fn save_contest_docs(&self, org: &str, contest: &str, files: &[DocFile]) -> Result<bool, StoreError>;
 
+        fn contest_names(&self, org: &str, contest: &str) -> Result<Vec<RosterName>, StoreError>;
+        fn save_contest_names(&self, org: &str, contest: &str, names: &[RosterName]) -> Result<bool, StoreError>;
+
         fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError>;
         fn contest(&self, organization: &str, name: &str) -> Result<Option<Contest>, StoreError>;
         fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError>;

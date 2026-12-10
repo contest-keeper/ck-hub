@@ -1878,6 +1878,9 @@ impl Hub {
         );
         view.site = kind.site();
         view.round = window;
+        if let Some(contest) = selected {
+            view.names = self.store.contest_names(organization, &contest.name)?;
+        }
         view.roster_flags = if report_sticks.is_some() {
             self.roster_flags(organization, &current, &judged, &events)?
         } else {

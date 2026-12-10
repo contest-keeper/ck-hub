@@ -48,6 +48,7 @@ mod mail;
 mod matcher;
 mod messages;
 mod metrics;
+mod names;
 mod network;
 mod notes;
 mod org_data;
@@ -154,8 +155,8 @@ pub use store::{
     BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member,
     Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome,
     ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal,
-    Role, RoleChange, Round, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent,
-    TokenPurpose, User, Wallpaper,
+    Role, RoleChange, RosterName, Round, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
+    StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use vjudge::Client as VjudgeClient;

@@ -47,6 +47,9 @@ pub(crate) struct ReportRound {
 #[derive(Default, Serialize)]
 pub(crate) struct Contestant {
     pub handle: Option<String>,
+    /// From the organiser's uploaded CSV; self-declared, so it names nobody for certain.
+    pub name: Option<String>,
+    pub team: Option<String>,
     pub sticks: Vec<ReportStick>,
     pub submissions: Vec<ReportSubmission>,
 }
@@ -252,7 +255,7 @@ fn csv_cell(value: &str) -> String {
 /// and firewall alert, so the sticks' evidence is in the CSV as it is in the HTML and JSON.
 pub(crate) fn csv(report: &ContestReport) -> String {
     let mut out = String::new();
-    let mut row = |cells: [&str; 13]| {
+    let mut row = |cells: [&str; 15]| {
         out.push_str(&cells.map(csv_cell).join(","));
         out.push_str("\r\n");
     };
@@ -270,10 +273,14 @@ pub(crate) fn csv(report: &ContestReport) -> String {
         "Flagged",
         "Detail",
         "Evidence weight",
+        "Name",
+        "Team",
     ]);
     let at = |time: OffsetDateTime| time.format(&Rfc3339).unwrap_or_default();
     for person in &report.contestants {
         let who = person.handle.as_deref().unwrap_or("");
+        let name = person.name.as_deref().unwrap_or("");
+        let team = person.team.as_deref().unwrap_or("");
         for sub in &person.submissions {
             let matched = sub.row.matched_by.map_or("", |by| match by {
                 MatchedBy::Id => "id",
@@ -300,6 +307,8 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                     Some(_) if sub.row.weak_reasons.is_empty() => "strong",
                     Some(_) => "weak",
                 },
+                name,
+                team,
             ]);
         }
         for stick in &person.sticks {
@@ -318,6 +327,8 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                     "",
                     detail,
                     "",
+                    name,
+                    team,
                 ]);
             };
             for flag in &stick.flags {
@@ -402,6 +413,7 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
             "<section><h2>{}</h2>",
             escape(person.handle.as_deref().unwrap_or("Unbound contestant"))
         );
+        names_html(&mut out, person);
         for stick in &person.sticks {
             stick_html(&mut out, stick, slug);
         }
@@ -438,6 +450,20 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
     }
     out.push_str("</main></html>");
     out
+}
+
+fn names_html(out: &mut String, person: &Contestant) {
+    if let Some(name) = &person.name {
+        let team = person
+            .team
+            .as_deref()
+            .map_or_else(String::new, |t| format!(", {t}"));
+        let _ = write!(
+            out,
+            "<p>{} (from the uploaded names)</p>",
+            escape(&format!("{name}{team}"))
+        );
+    }
 }
 
 fn stick_html(out: &mut String, stick: &ReportStick, slug: &str) {
@@ -598,13 +624,19 @@ impl Hub {
                 )
             })
             .collect::<Result<_, _>>()?;
-        Ok(Some(ContestReport::assemble(
-            name.to_owned(),
-            window,
-            rounds,
-            evidence,
-            now,
-        )))
+        let mut report = ContestReport::assemble(name.to_owned(), window, rounds, evidence, now);
+        let names = self.store.contest_names(organization, name)?;
+        for person in &mut report.contestants {
+            let known = names.iter().find(|row| {
+                person
+                    .handle
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&row.handle))
+            });
+            person.name = known.map(|row| row.name.clone());
+            person.team = known.and_then(|row| row.team.clone());
+        }
+        Ok(Some(report))
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Assemble the scoped stick evidence.
@@ -806,7 +838,7 @@ mod tests {
         assert!(lines[0].starts_with("\"Row\",\"Contest\""));
         assert_eq!(lines.len(), 3, "{csv}");
         assert!(lines[1].starts_with("\"flag\",\"Spring\",\"\",\"\",\"'=cmd|x\",\"stick-a\""));
-        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\""));
+        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\",\"\",\"\""));
         assert!(lines[2].contains("\"offline\"") && lines[2].contains("still offline"));
     }
 

@@ -181,6 +181,24 @@ impl Hub {
         self.store.contest_password(organization, name, &new_code())
     }
 
+    /// Keeps the uploaded CSV of names for a contest (empty clears them). Returns how many rows.
+    pub fn set_contest_names(
+        &self,
+        organization: &str,
+        contest: &str,
+        csv: &str,
+    ) -> Result<usize, ContestError> {
+        let names = crate::names::parse(csv).map_err(ContestError::Invalid)?;
+        if !self
+            .store
+            .save_contest_names(organization, contest, &names)
+            .map_err(|e| unavailable(&e))?
+        {
+            return Err(ContestError::Invalid("there is no such contest".to_owned()));
+        }
+        Ok(names.len())
+    }
+
     pub fn delete_contest(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
         // Held to the end, so a change waiting here finds the contest gone and keeps nothing.
         let _no_site_changes = self.site_changes.locked();

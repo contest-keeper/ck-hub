@@ -92,7 +92,7 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null) {
     box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
       shown.map((s) => [[
         new Date(s.submitted_at).toLocaleTimeString(),
-        handleLink(s.handles[0], kind, data.site),
+        handleWithName(s.handles[0], kind, data.site, data.names),
         s.problem,
         s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
         s.stick_id ? stickName(s.stick_id)
@@ -367,6 +367,15 @@ function handleLink(handle, kind, site) {
   if (!handle) return document.createTextNode("—");
   if (!/^[A-Za-z0-9_.-]{1,24}$/.test(handle)) return document.createTextNode(handle);
   return link(handle, site + (kind === "vjudge" ? "/user/" : "/profile/") + handle);
+}
+
+// The handle, with the organiser's uploaded name after it when there is one (text only, never markup).
+function handleWithName(handle, kind, site, names) {
+  const span = el("span");
+  span.appendChild(handleLink(handle, kind, site));
+  const known = handle && names?.find((n) => n.handle.toLowerCase() === handle.toLowerCase());
+  if (known) span.appendChild(document.createTextNode(" (" + known.name + (known.team ? ", " + known.team : "") + ")"));
+  return span;
 }
 
 function contestLink(contest, site) {
@@ -3057,6 +3066,29 @@ function juryReportLinks(name) {
   return row;
 }
 
+// Optional CSV `handle,name[,team]` for the page and the report. Textual only: nothing is checked against it.
+function namesUpload(name) {
+  const row = el("div", "row");
+  const label = el("label", "hint", "Names CSV (handle,name,team) ");
+  const input = el("input");
+  input.type = "file";
+  input.accept = ".csv,text/csv,text/plain";
+  const status = el("span", "muted");
+  status.setAttribute("role", "status");
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    status.textContent = "Uploading…";
+    const response = await fetch(contestUrl(name) + "/names", { method: "PUT", body: file });
+    const body = await response.json().catch(() => ({}));
+    status.textContent = response.ok ? body.rows + " names saved." : body.error || "Could not save the names (HTTP " + response.status + ").";
+    input.value = "";
+  });
+  label.appendChild(input);
+  row.append(label, status);
+  return row;
+}
+
 function roomGroups(sticks, onlyProblems) {
   const contests = new Map();
   const rows = sticks.filter((stick) => !isInactive(stick)).map((stick) => {
@@ -3619,6 +3651,7 @@ function contestCard(contest) {
     card.appendChild(top);
   }
   card.append(juryReportLinks(contest.name), contestTiles(members, first));
+  if (isAdmin()) card.appendChild(namesUpload(contest.name));
   if (!contest.ends_at || Date.parse(contest.ends_at) > Date.now()) {
     card.appendChild(readinessBoard(contest.name));
   }

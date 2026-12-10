@@ -3358,7 +3358,25 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
             StatusCode::OK
         );
     }
+    let names = [ck_hub::RosterName {
+        handle: "ALICE".into(),
+        name: "=Alice A".into(),
+        team: Some("Red".into()),
+    }];
+    assert!(
+        setup
+            .store
+            .save_contest_names(&org.id, "Spring", &names)
+            .expect("names")
+    );
     let cookie = organizer_cookie(&setup.app).await;
+    let request = Request::get("/api/v1/orgs/default/contests/Spring/report.csv")
+        .header("cookie", cookie.clone())
+        .body(Body::empty())
+        .expect("request");
+    let (status, csv) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert!(csv.contains(",\"'=Alice A\",\"Red\""), "{csv}");
     let request = Request::get("/api/v1/orgs/default/contests/Spring/report.json")
         .header("cookie", cookie.clone())
         .body(Body::empty())
@@ -3533,4 +3551,58 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
         assert_eq!(readiness["status"], status, "{readiness}");
         assert_eq!(readiness["issues"], serde_json::json!(expected));
     }
+}
+
+#[tokio::test]
+async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() {
+    let Some(setup) = setup() else { return };
+    let org = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org");
+    let spring = ck_hub::Contest {
+        name: "Spring".into(),
+        default_profile_id: None,
+        rounds: Vec::new(),
+    };
+    setup.store.put_contest(&org.id, &spring).expect("contest");
+    let viewer = organizer_cookie(&setup.app).await;
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    let upload = |cookie: &str, csv: &str, contest: &str| {
+        Request::put(format!("/api/v1/orgs/default/contests/{contest}/names"))
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", cookie)
+            .body(Body::from(csv.to_owned()))
+            .expect("request")
+    };
+    let csv = "handle,name,team\nalice,=Alice A,Red\nbob,Bob B\n";
+    assert_eq!(
+        call(&setup.app, upload(&viewer, csv, "Spring")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, text) = call(&setup.app, upload(&owner, "alice,A\nalice,B", "Spring")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains("line 2"), "{text}");
+    assert_eq!(
+        call(&setup.app, upload(&owner, csv, "Nope")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, text) = call(&setup.app, upload(&owner, csv, "Spring")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    // Saving the contest again must not wipe the names.
+    let spring = ck_hub::Contest {
+        name: "Spring".into(),
+        default_profile_id: None,
+        rounds: Vec::new(),
+    };
+    setup.store.put_contest(&org.id, &spring).expect("contest");
+    let kept = setup.store.contest_names(&org.id, "Spring").expect("names");
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].name, "=Alice A");
+    let (status, _) = call(&setup.app, upload(&owner, "", "Spring")).await;
+    assert_eq!(status, StatusCode::OK);
+    let cleared = setup.store.contest_names(&org.id, "Spring").expect("names");
+    assert_eq!(cleared.len(), 0);
 }
