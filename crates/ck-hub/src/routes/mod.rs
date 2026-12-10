@@ -41,6 +41,7 @@ mod dashboard_health;
 mod docs;
 mod downloads;
 mod enrolment;
+mod evidence;
 mod notes;
 mod organizations;
 mod privacy;
@@ -73,6 +74,7 @@ use enrolment::{
     MAX_SIGN_REQUEST_BYTES, claim_enrolment, config_hash_in, config_signing_key, enrol,
     hardware_write_in, mint_code_in, sign_config_in,
 };
+use evidence::evidence_of;
 use notes::{add_note_in, notes_of};
 use organizations::{
     accept_invitation, accept_own_invitation, data_recipient, invitations_of, invite, members_of,
@@ -242,6 +244,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/sticks/{id}/notes",
             get(notes_of).post(add_note_in),
         )
+        .route("/api/v1/orgs/{slug}/sticks/{id}/evidence", get(evidence_of))
         .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
         .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))
         .route("/api/v1/orgs/{slug}/batches", post(send_batch_in))

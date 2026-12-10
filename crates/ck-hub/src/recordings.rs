@@ -56,6 +56,9 @@ pub const LIST_LIMIT: u32 = 500;
 /// keeps a stick from filling the storage with a file that only claims to be one.
 pub const MAX_SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The largest evidence log a stick may upload. A view reads the whole log into memory.
+pub const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The first bytes of every JPEG file.
 const JPEG_START: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
@@ -67,6 +70,8 @@ pub enum Kind {
     Video,
     /// One picture of the screen (`.jpg`).
     Snapshot,
+    /// One boot's evidence log (W6): base64 lines of `age` blobs for the organization.
+    Log,
 }
 
 impl Kind {
@@ -75,6 +80,7 @@ impl Kind {
         match self {
             Self::Video => "video",
             Self::Snapshot => "snapshot",
+            Self::Log => "log",
         }
     }
 
@@ -83,6 +89,7 @@ impl Kind {
         match text {
             "video" => Some(Self::Video),
             "snapshot" => Some(Self::Snapshot),
+            "log" => Some(Self::Log),
             _ => None,
         }
     }
@@ -93,6 +100,7 @@ impl Kind {
         match self {
             Self::Video => "video/x-matroska",
             Self::Snapshot => "image/jpeg",
+            Self::Log => "text/plain",
         }
     }
 }
@@ -803,8 +811,9 @@ impl Hub {
         self.chunk_rate_limit(&stick)?;
         let request: StartRequest = serde_json::from_slice(body)
             .map_err(|_| RecordingError::BadRequest("the request cannot be read"))?;
-        let kind = Kind::parse(&request.kind)
-            .ok_or(RecordingError::BadRequest("the kind is video or snapshot"))?;
+        let kind = Kind::parse(&request.kind).ok_or(RecordingError::BadRequest(
+            "the kind is video, snapshot or log",
+        ))?;
         if !valid_file_name(&request.file) {
             return Err(RecordingError::BadRequest("the file name is not valid"));
         }
@@ -818,6 +827,7 @@ impl Hub {
         }
         if request.size > MAX_FILE_BYTES
             || (kind == Kind::Snapshot && request.size > MAX_SNAPSHOT_BYTES)
+            || (kind == Kind::Log && request.size > MAX_LOG_BYTES)
         {
             return Err(RecordingError::TooBig);
         }
@@ -1176,7 +1186,9 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
-        let list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
+        let mut list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
+        // Evidence logs are shown by the admin-only evidence view.
+        list.retain(|r| r.kind != Kind::Log);
         let flagged = flagged_recordings(&self.store.events(organization, &id)?, &list);
         let view = |r: &Recording| RecordingView {
             flagged: flagged.contains(&r.id),
@@ -1201,7 +1213,7 @@ impl Hub {
         let Some(recording) = self
             .store
             .recording(organization, id)?
-            .filter(Recording::is_complete)
+            .filter(|r| r.is_complete() && r.kind != Kind::Log)
         else {
             return Ok(None);
         };
@@ -1282,7 +1294,7 @@ impl Hub {
         let list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
         let files = list
             .iter()
-            .filter(|r| r.is_complete())
+            .filter(|r| r.is_complete() && r.kind != Kind::Log)
             .map(|r| ArchiveFile {
                 name: archive_name(r),
                 blob: r.blob(organization),
@@ -1331,7 +1343,7 @@ impl Hub {
 }
 
 fn picture_or_video(kind: Kind, mut reader: Box<dyn Read + Send>) -> Option<Box<dyn Read + Send>> {
-    if kind == Kind::Video {
+    if kind != Kind::Snapshot {
         return Some(reader);
     }
     // An encrypted snapshot's media type could not be checked on upload.

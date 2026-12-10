@@ -1363,3 +1363,256 @@ async fn a_dropped_request_keeps_its_stick_slot_until_the_write_returns() {
     }
     panic!("the slots were never released");
 }
+
+async fn start_of(
+    app: &Router,
+    kind: &str,
+    file: &str,
+    size: usize,
+    sha256: &str,
+) -> (StatusCode, Value) {
+    let body = json!({ "file": file, "kind": kind, "size": size, "sha256": sha256 }).to_string();
+    let request = Request::post("/api/v1/recordings")
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign("token-of-stick-a", body.as_bytes()))
+        .body(Body::from(body))
+        .expect("request");
+    let (status, json, _) = call(app, request).await;
+    (status, json)
+}
+
+#[tokio::test]
+async fn an_evidence_log_is_accepted_but_not_an_unknown_kind_or_an_oversize_one() {
+    let Some(s) = setup(true) else { return };
+    let data = b"line\n";
+    let (status, started) = start_of(&s.app, "log", "boot-1.log", data.len(), &sha(data)).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let id = started["id"].as_str().expect("id");
+    let (status, _) = chunk(&s.app, "stick-a", "token-of-stick-a", id, 0, data).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = complete(&s.app, "stick-a", "token-of-stick-a", id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        start_of(&s.app, "audio", "a.wav", 5, &sha(data)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let big = usize::try_from(ck_hub::MAX_LOG_BYTES).expect("fits") + 1;
+    assert_eq!(
+        start_of(&s.app, "log", "boot-2.log", big, &sha(data))
+            .await
+            .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
+#[cfg(feature = "cosmos-emulator")]
+mod evidence_view {
+    use super::*;
+    use base64::Engine;
+
+    async fn upload(s: &Setup, kind: &str, file: &str, data: &[u8]) -> String {
+        let (status, started) = start_of(&s.app, kind, file, data.len(), &sha(data)).await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let id = started["id"].as_str().expect("id").to_owned();
+        let (status, _) = chunk(&s.app, "stick-a", "token-of-stick-a", &id, 0, data).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = complete(&s.app, "stick-a", "token-of-stick-a", &id).await;
+        assert_eq!(status, StatusCode::OK);
+        id
+    }
+
+    /// The lines as the stick writes them: base64 of an age blob, each naming the hash of the line before.
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn lines(recipient: &age::x25519::Recipient, items: &[(&str, Value)]) -> Vec<String> {
+        let mut prev = String::new();
+        let mut out = Vec::new();
+        for (kind, item) in items {
+            let plain = json!({ "prev_sha256": prev, "at": "2026-12-10T10:00:00Z", "kind": kind, "item": item });
+            let blob = age::encrypt(recipient, plain.to_string().as_bytes()).expect("encrypt");
+            let line = base64::engine::general_purpose::STANDARD.encode(blob);
+            prev = sha(line.as_bytes());
+            out.push(line);
+        }
+        out
+    }
+
+    fn file_of(lines: &[String]) -> Vec<u8> {
+        (lines.join("\n") + "\n").into_bytes()
+    }
+
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    async fn recipient_of(s: &Setup, owner: &str) -> age::x25519::Recipient {
+        let (_, found, _) = call(&s.app, recipient_request("default", owner)).await;
+        found["data_recipient"]
+            .as_str()
+            .expect("recipient")
+            .parse()
+            .expect("age key")
+    }
+
+    async fn evidence(s: &Setup, slug: &str, cookie: &str) -> (StatusCode, Value) {
+        let request = Request::get(format!("/api/v1/orgs/{slug}/sticks/stick-a/evidence"))
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .expect("request");
+        let (status, json, _) = call(&s.app, request).await;
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn the_log_opens_for_admins_with_the_chain_checked_and_each_look_recorded() {
+        let Some(s) = encrypted_setup() else { return };
+        s.hub
+            .create_user("other@example.org", PASSWORD)
+            .expect("other owner");
+        s.hub
+            .create_organization("other", "Other", "other@example.org")
+            .expect("other organization");
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let viewer = cookie(&s.app, "viewer@example.org").await;
+        let other = cookie(&s.app, "other@example.org").await;
+        let recipient = recipient_of(&s, &owner).await;
+        let picture = age::encrypt(&recipient, b"\xFF\xD8\xFF\xE0 pixels").expect("encrypt");
+        let picture_id = upload(&s, "snapshot", "shot-1.jpg", &picture).await;
+        let log = file_of(&lines(
+            &recipient,
+            &[
+                ("note", json!({ "text": "hello" })),
+                (
+                    "screenshot",
+                    json!({ "file": "shot-1.jpg", "sha256": sha(&picture) }),
+                ),
+                ("alert", json!({ "what": "blocked" })),
+            ],
+        ));
+        upload(&s, "log", "boot-1.log", &log).await;
+        assert!(
+            !s.blobs.names().iter().any(|n| {
+                s.blobs
+                    .get(n)
+                    .is_some_and(|bytes| bytes.windows(5).any(|w| w == b"hello"))
+            }),
+            "no plaintext in storage"
+        );
+
+        let (status, found) = evidence(&s, "default", &owner).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found[0]["chain_ok"], true, "{found}");
+        assert_eq!(found[0]["items"][0]["item"]["text"], "hello");
+        assert_eq!(found[0]["items"][1]["picture"], picture_id);
+        assert_eq!(found[0]["items"].as_array().expect("items").len(), 3);
+        // A viewer, the other organization's owner and another organization's slug see nothing.
+        assert_eq!(
+            evidence(&s, "default", &viewer).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_ne!(evidence(&s, "default", &other).await.0, StatusCode::OK);
+        assert_eq!(evidence(&s, "other", &other).await.0, StatusCode::NOT_FOUND);
+        let request = Request::get("/api/v1/orgs/default/sticks/stick-a/recordings")
+            .header("cookie", &viewer)
+            .body(Body::empty())
+            .expect("request");
+        let (_, listed, _) = call(&s.app, request).await;
+        assert!(!listed.to_string().contains("boot-1.log"), "{listed}");
+        let request = Request::get("/api/v1/orgs/default/activity")
+            .header("cookie", &owner)
+            .body(Body::empty())
+            .expect("request");
+        let (_, activity, _) = call(&s.app, request).await;
+        assert_eq!(
+            activity
+                .to_string()
+                .matches("viewed the evidence of")
+                .count(),
+            1,
+            "{activity}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_line_and_a_line_for_another_key_are_reported() {
+        let Some(s) = encrypted_setup() else { return };
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let recipient = recipient_of(&s, &owner).await;
+        #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+        let stranger = age::x25519::Identity::generate().to_public();
+        let items = [
+            ("note", json!({ "text": "one" })),
+            ("note", json!({ "text": "two" })),
+            ("note", json!({ "text": "three" })),
+        ];
+        let mut dropped = lines(&recipient, &items);
+        dropped.remove(1);
+        upload(&s, "log", "dropped.log", &file_of(&dropped)).await;
+        let mut foreign = lines(&recipient, &items);
+        foreign[1] = lines(&stranger, &items)[1].clone();
+        upload(&s, "log", "foreign.log", &file_of(&foreign)).await;
+        let (status, found) = evidence(&s, "default", &owner).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        let by_file = |name: &str| {
+            found
+                .as_array()
+                .expect("logs")
+                .iter()
+                .find(|l| l["file"] == name)
+                .expect("log")
+                .clone()
+        };
+        let dropped = by_file("dropped.log");
+        assert_eq!(dropped["chain_ok"], false);
+        assert!(
+            dropped["problem"]
+                .as_str()
+                .expect("problem")
+                .contains("line 2")
+        );
+        let foreign = by_file("foreign.log");
+        assert_eq!(foreign["chain_ok"], false);
+        assert_eq!(foreign["items"].as_array().expect("items").len(), 2);
+        assert!(!foreign.to_string().contains("two"));
+    }
+
+    #[tokio::test]
+    async fn hostile_log_content_is_reported_and_the_readable_lines_are_kept() {
+        let Some(s) = encrypted_setup() else { return };
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let recipient = recipient_of(&s, &owner).await;
+        let good = lines(&recipient, &[("note", json!({ "text": "kept" }))]);
+        // Not base64, an age blob holding no JSON, and valid JSON of the wrong shape.
+        let blob = |plain: &[u8]| {
+            base64::engine::general_purpose::STANDARD
+                .encode(age::encrypt(&recipient, plain).expect("encrypt"))
+        };
+        let mut mixed = good.clone();
+        mixed.push("!!! not base64 !!!".to_owned());
+        mixed.push(blob(b"\xff\xfe not json"));
+        mixed.push(blob(br#"{"unexpected": true}"#));
+        upload(&s, "log", "hostile.log", &file_of(&mixed)).await;
+        // Bytes that are not UTF-8 at all.
+        upload(&s, "log", "binary.log", &[0xff, 0xfe, 0x00, 0x80, b'\n']).await;
+        let (status, found) = evidence(&s, "default", &owner).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        let by_file = |name: &str| {
+            found
+                .as_array()
+                .expect("logs")
+                .iter()
+                .find(|l| l["file"] == name)
+                .expect("log")
+                .clone()
+        };
+        let hostile = by_file("hostile.log");
+        assert_eq!(hostile["chain_ok"], false);
+        assert_eq!(hostile["items"].as_array().expect("items").len(), 1);
+        assert!(hostile.to_string().contains("kept"));
+        assert!(
+            hostile["problem"]
+                .as_str()
+                .expect("problem")
+                .contains("Line 2")
+        );
+        let binary = by_file("binary.log");
+        assert_eq!(binary["chain_ok"], false);
+        assert_eq!(binary["problem"], "The file is not text.");
+    }
+}

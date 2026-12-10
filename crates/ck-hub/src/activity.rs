@@ -44,7 +44,10 @@ impl Hub {
         stick: Option<&str>,
     ) {
         let now = (self.clock)();
-        let key = format!("access:{organization}:{actor}:{what}");
+        let key = format!(
+            "access:{organization}:{actor}:{}:{what}",
+            stick.unwrap_or_default()
+        );
         if self.accounts.limiter.take(&key, now, 1, 600) {
             self.note(organization, actor, what, stick);
         }
