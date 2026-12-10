@@ -124,6 +124,11 @@ impl Hub {
         {
             return Err(ContestError::Invalid("there is no such profile".to_owned()));
         }
+        self.check_notice_filled(organization)
+            .map_err(|e| match e {
+                crate::privacy::PrivacyError::Invalid(why) => ContestError::Invalid(why),
+                crate::privacy::PrivacyError::Store(e) => unavailable(&e),
+            })?;
         let contest = Contest {
             name: name.to_owned(),
             default_profile_id,
