@@ -184,6 +184,7 @@ mod tests {
             name: "RCPC".into(),
             default_profile_id: None,
             rounds,
+            rehearsal: false,
         };
         let round = |id| Round {
             judge: JudgeKind::Codeforces,

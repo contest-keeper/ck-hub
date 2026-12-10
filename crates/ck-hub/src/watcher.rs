@@ -845,6 +845,7 @@ mod tests {
                         judge: JudgeKind::Codeforces,
                         round_id: 7,
                     }],
+                    rehearsal: false,
                 },
             )
             .expect("contest");

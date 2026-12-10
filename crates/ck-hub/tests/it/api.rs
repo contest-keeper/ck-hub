@@ -2488,6 +2488,7 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
             },
         )
         .expect("contest");
@@ -2504,6 +2505,7 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 99,
                 }],
+                rehearsal: false,
             },
         )
         .expect("contest");
@@ -2824,6 +2826,7 @@ async fn the_contest_list_says_when_each_contest_starts_and_ends() {
                 round_id,
             })
             .collect(),
+        rehearsal: false,
     };
     let organization = setup
         .store
@@ -2902,6 +2905,7 @@ async fn countdown_updates_are_signed_capability_gated_and_limited_per_stick() {
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
             },
         )
         .expect("kept");
@@ -3004,6 +3008,7 @@ async fn an_organizer_window_overrides_a_rescheduled_gym_on_the_list_and_on_stic
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
             },
         )
         .expect("contest");
@@ -3120,6 +3125,7 @@ async fn the_contest_list_does_not_wait_for_the_judge() {
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
             },
         )
         .expect("kept");
@@ -3179,6 +3185,7 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
     let Some(setup) = setup() else { return };
     let default = setup
@@ -3195,6 +3202,7 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
         name: name.into(),
         default_profile_id: None,
         rounds: Vec::new(),
+        rehearsal: false,
     };
     setup
         .store
@@ -3310,6 +3318,7 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
                         judge: ck_hub::JudgeKind::Codeforces,
                         round_id: 2285,
                     }],
+                    rehearsal: false,
                 },
             )
             .expect("contest");
@@ -3448,6 +3457,7 @@ fn assign_readiness_contest(
                 name: "Spring".into(),
                 default_profile_id: Some("spring".into()),
                 rounds: Vec::new(),
+                rehearsal: false,
             },
         )
         .expect("contest");
@@ -3565,6 +3575,7 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         name: "Spring".into(),
         default_profile_id: None,
         rounds: Vec::new(),
+        rehearsal: false,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let viewer = organizer_cookie(&setup.app).await;
@@ -3597,6 +3608,7 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         name: "Spring".into(),
         default_profile_id: None,
         rounds: Vec::new(),
+        rehearsal: false,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let kept = setup.store.contest_names(&org.id, "Spring").expect("names");

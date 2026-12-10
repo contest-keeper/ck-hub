@@ -413,6 +413,7 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
                 name: "New contest name".to_owned(),
                 default_profile_id: None,
                 rounds: vec![round],
+                rehearsal: false,
             },
         )
         .expect("contest");
@@ -555,6 +556,7 @@ fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
                     name: name.to_owned(),
                     default_profile_id: Some(name.to_owned()),
                     rounds: vec![round],
+                    rehearsal: false,
                 },
             )
             .expect("contest");

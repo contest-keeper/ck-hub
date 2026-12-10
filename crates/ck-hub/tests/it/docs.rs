@@ -71,7 +71,7 @@ impl Setup {
             hub.create_user(&email, &format!("fixture password for {slug}"))
                 .expect("account");
             let org = hub.create_organization(slug, slug, &email).expect("org");
-            hub.put_contest(&org.id, "Round", None, vec![])
+            hub.put_contest(&org.id, "Round", None, vec![], false)
                 .expect("contest");
         }
         let hub = Arc::new(hub);

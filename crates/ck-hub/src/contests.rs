@@ -83,6 +83,7 @@ impl Hub {
         name: &str,
         default_profile_id: Option<String>,
         rounds: Vec<Round>,
+        rehearsal: bool,
     ) -> Result<(), ContestError> {
         // The name is what a stick's `contest` text is compared with, so it is kept exactly as sent.
         if name.trim().is_empty()
@@ -113,6 +114,7 @@ impl Hub {
             name: name.to_owned(),
             default_profile_id,
             rounds,
+            rehearsal,
         };
         self.store
             .put_contest(organization, &contest)
