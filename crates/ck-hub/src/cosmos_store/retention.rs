@@ -221,6 +221,21 @@ impl CosmosStore {
                 ("@note_end", super::commands::ord(end, "").into()),
             ],
         )?;
+        // Export ZIPs already made for this contestant (see `dispute_export`): decrypted media.
+        let exports = self.query_docs::<IdOnly>(
+            organization,
+            "SELECT c.id FROM c WHERE c.pk = @pk AND c.kind = 'recording' \
+             AND c.stick = @marker AND STARTSWITH(c.file, @prefix)",
+            &[
+                scope[0].clone(),
+                ("@marker", crate::dispute_export::MARKER_STICK.into()),
+                ("@prefix", format!("{}:", stick.as_str()).into()),
+            ],
+        )?;
+        docs.extend(exports.into_iter().map(|doc| ScopedDoc {
+            kind: "dispute_exports",
+            id: doc.id,
+        }));
         Ok(docs)
     }
 
@@ -232,7 +247,7 @@ impl CosmosStore {
         doc: &ScopedDoc,
     ) -> Result<bool, StoreError> {
         match doc.kind {
-            "recording_uploads" | "screenshot_uploads" => {
+            "recording_uploads" | "screenshot_uploads" | "dispute_exports" => {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
                 let was_there = self.x_recording(organization, id)?.is_some();
                 self.x_delete_recording(organization, id)?;

@@ -77,7 +77,10 @@ impl Hub {
         counts: &mut Counts,
     ) -> Result<(), StoreError> {
         for doc in docs {
-            let is_media = matches!(doc.kind, "recording_uploads" | "screenshot_uploads");
+            let is_media = matches!(
+                doc.kind,
+                "recording_uploads" | "screenshot_uploads" | "dispute_exports"
+            );
             if is_media {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
                 if let Some(recording) = self.store.recording(organization, id)? {
