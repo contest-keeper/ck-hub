@@ -791,3 +791,35 @@ async fn a_recovery_after_use_and_the_original_boot_after_use_are_clones() {
     );
     assert!(g.cloned());
 }
+
+#[tokio::test]
+async fn untagged_signatures_are_refused_only_when_the_setting_is_on() {
+    for refuse in [false, true] {
+        let Some(f) = Fixture::new_with(|hub| hub.with_refused_untagged_signatures(refuse)) else {
+            return;
+        };
+        let sign = |domain: &[u8], body: &[u8]| {
+            ck_crypto::sign_tagged(domain, f.initial.expose().as_bytes(), body)
+        };
+        let (v1, v2) = (f.event("legacy-boot", 1), f.event("tagged-boot", 1));
+        let v1_sig = sign(b"", &v1);
+        let expected = if refuse {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(
+            f.post("/api/v1/events", v1, &v1_sig, None).await.0,
+            expected,
+            "refuse={refuse}"
+        );
+        let v2_sig = sign(EVENT_SIGNATURE_DOMAIN, &v2);
+        assert_eq!(
+            f.post_version("/api/v1/events", v2, &v2_sig, None, Some("2"))
+                .await
+                .0,
+            StatusCode::OK,
+            "refuse={refuse}"
+        );
+    }
+}
