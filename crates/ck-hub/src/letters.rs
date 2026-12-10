@@ -1,5 +1,5 @@
 //! The wording and layout of every mail the Hub sends. The Hub does not know a reader's language,
-//! so each mail says everything in English and then in Romanian.
+//! so every mail is in English.
 
 use std::fmt::Write;
 
@@ -39,9 +39,8 @@ pub(crate) enum Letter<'a> {
     },
 }
 
-/// One language of a mail.
+/// The words of a mail.
 struct Part {
-    language: &'static str,
     title: String,
     paragraphs: Vec<String>,
     button: &'static str,
@@ -51,20 +50,17 @@ struct Part {
 
 struct Content {
     subject: String,
-    /// The same address in both languages.
     link: String,
-    parts: [Part; 2],
+    part: Part,
 }
 
 fn part(
-    language: &'static str,
     title: impl Into<String>,
     paragraphs: Vec<String>,
     button: &'static str,
     why: &'static str,
 ) -> Part {
     Part {
-        language,
         title: title.into(),
         paragraphs,
         button,
@@ -94,89 +90,42 @@ fn clean(text: &str, max: usize) -> String {
     }
 }
 
-fn romanian_role(role: Role) -> &'static str {
-    match role {
-        Role::Owner => "proprietar",
-        Role::Admin => "administrator",
-        Role::Viewer => "observator",
-    }
-}
-
 #[allow(clippy::too_many_lines)] // all the wording in one place, so it can be read as a whole
 fn content(letter: &Letter, hub: &str) -> Content {
     let home = format!("{hub}/");
     match *letter {
         Letter::Verify { token } => Content {
-            subject: "Keeper Hub: confirm your email / confirmă adresa de e-mail".into(),
+            subject: "Keeper Hub: confirm your email".into(),
             link: format!("{hub}/#verify={token}"),
-            parts: [
-                part(
-                    "en",
-                    "Confirm your email address",
-                    vec![
-                        "Open this link to confirm the email address of your Keeper Hub account."
-                            .into(),
-                        format!(
-                            "The link works once, for {VERIFY_LIFETIME_HOURS} hours. An account that \
+            part: part(
+                "Confirm your email address",
+                vec![
+                    "Open this link to confirm the email address of your Keeper Hub account."
+                        .into(),
+                    format!(
+                        "The link works once, for {VERIFY_LIFETIME_HOURS} hours. An account that \
                              is not confirmed within {UNVERIFIED_LIFETIME_HOURS} hours may be removed."
-                        ),
-                    ],
-                    "Confirm email",
-                    "You received this because someone signed up to Keeper Hub with this address. \
+                    ),
+                ],
+                "Confirm email",
+                "You received this because someone signed up to Keeper Hub with this address. \
                      If it was not you, ignore this email and do not open the link.",
-                ),
-                part(
-                    "ro",
-                    "Confirmați adresa de e-mail",
-                    vec![
-                        "Deschideți acest link pentru a confirma adresa de e-mail a contului \
-                         dumneavoastră Keeper Hub."
-                            .into(),
-                        format!(
-                            "Linkul poate fi folosit o singură dată și este valabil \
-                             {VERIFY_LIFETIME_HOURS} de ore. Un cont neconfirmat în \
-                             {UNVERIFIED_LIFETIME_HOURS} de ore poate fi șters."
-                        ),
-                    ],
-                    "Confirmă adresa",
-                    "Ați primit acest mesaj deoarece cineva a creat un cont Keeper Hub cu această \
-                     adresă. Dacă nu ați fost dumneavoastră, ignorați mesajul și nu deschideți \
-                     linkul.",
-                ),
-            ],
+            ),
         },
         Letter::Reset { token } => Content {
-            subject: "Keeper Hub: reset your password / resetarea parolei".into(),
+            subject: "Keeper Hub: reset your password".into(),
             link: format!("{hub}/#reset={token}"),
-            parts: [
-                part(
-                    "en",
-                    "Reset your password",
-                    vec![
-                        "Open this link to choose a new password.".into(),
-                        format!("The link works once, for {RESET_LIFETIME_MINUTES} minutes."),
-                    ],
-                    "Choose a new password",
-                    "You received this because someone asked to reset the password of the Keeper \
+            part: part(
+                "Reset your password",
+                vec![
+                    "Open this link to choose a new password.".into(),
+                    format!("The link works once, for {RESET_LIFETIME_MINUTES} minutes."),
+                ],
+                "Choose a new password",
+                "You received this because someone asked to reset the password of the Keeper \
                      Hub account with this address. If it was not you, ignore this email: your \
                      password stays as it is.",
-                ),
-                part(
-                    "ro",
-                    "Resetați parola",
-                    vec![
-                        "Deschideți acest link pentru a alege o parolă nouă.".into(),
-                        format!(
-                            "Linkul poate fi folosit o singură dată și este valabil \
-                             {RESET_LIFETIME_MINUTES} de minute."
-                        ),
-                    ],
-                    "Alege o parolă nouă",
-                    "Ați primit acest mesaj deoarece cineva a cerut resetarea parolei contului \
-                     Keeper Hub cu această adresă. Dacă nu ați fost dumneavoastră, ignorați \
-                     mesajul: parola rămâne neschimbată.",
-                ),
-            ],
+            ),
         },
         Letter::PasswordChanged { at } => {
             let at = format!(
@@ -186,79 +135,42 @@ fn content(letter: &Letter, hub: &str) -> Content {
                 at.to_offset(time::UtcOffset::UTC).minute()
             );
             Content {
-                subject: "Keeper Hub: your password was changed / parola a fost schimbată".into(),
+                subject: "Keeper Hub: your password was changed".into(),
                 link: home,
-                parts: [
-                    part(
-                        "en",
-                        "Your password was changed",
-                        vec![
-                            format!(
-                                "The password of the Keeper Hub account with this address was \
+                part: part(
+                    "Your password was changed",
+                    vec![
+                        format!(
+                            "The password of the Keeper Hub account with this address was \
                                  changed on {at}, using a reset link sent to this address."
-                            ),
-                            "If you did this, there is nothing more to do. If you did not, open \
+                        ),
+                        "If you did this, there is nothing more to do. If you did not, open \
                              Keeper Hub, choose \"Forgot password\" to set a new one, change the \
                              password of your email account too, and tell the owner of your \
                              organization."
-                                .into(),
-                        ],
-                        "Open Keeper Hub",
-                        "You received this security notice because the password of your account \
+                            .into(),
+                    ],
+                    "Open Keeper Hub",
+                    "You received this security notice because the password of your account \
                          changed.",
-                    ),
-                    part(
-                        "ro",
-                        "Parola a fost schimbată",
-                        vec![
-                            format!(
-                                "Parola contului Keeper Hub cu această adresă a fost schimbată la \
-                                 {at}, printr-un link de resetare trimis la această adresă."
-                            ),
-                            "Dacă ați făcut dumneavoastră schimbarea, nu mai trebuie să faceți \
-                             nimic. Dacă nu, deschideți Keeper Hub, alegeți „Forgot password” \
-                             pentru a stabili o parolă nouă, schimbați și parola contului de \
-                             e-mail și anunțați proprietarul organizației."
-                                .into(),
-                        ],
-                        "Deschide Keeper Hub",
-                        "Ați primit această notificare de securitate deoarece parola contului \
-                         dumneavoastră s-a schimbat.",
-                    ),
-                ],
+                ),
             }
         }
         Letter::AlreadyRegistered => Content {
-            subject: "Keeper Hub: you already have an account / aveți deja un cont".into(),
+            subject: "Keeper Hub: you already have an account".into(),
             link: home,
-            parts: [
-                part(
-                    "en",
-                    "You already have an account",
-                    vec![
-                        "An account with this address already exists, so no new one was made. \
+            part: part(
+                "You already have an account",
+                vec![
+                    "An account with this address already exists, so no new one was made. \
                          Please log in. If you have forgotten your password, choose \"Forgot \
                          password\"."
-                            .into(),
-                    ],
-                    "Log in",
-                    "You received this because someone tried to sign up to Keeper Hub with this \
+                        .into(),
+                ],
+                "Log in",
+                "You received this because someone tried to sign up to Keeper Hub with this \
                      address. If it was not you, you may ignore this email: nothing changed.",
-                ),
-                part(
-                    "ro",
-                    "Aveți deja un cont",
-                    vec![
-                        "Există deja un cont cu această adresă, așa că nu a fost creat unul nou. \
-                         Autentificați-vă. Dacă ați uitat parola, alegeți „Forgot password”."
-                            .into(),
-                    ],
-                    "Autentificare",
-                    "Ați primit acest mesaj deoarece cineva a încercat să creeze un cont Keeper \
-                     Hub cu această adresă. Dacă nu ați fost dumneavoastră, puteți ignora \
-                     mesajul: nu s-a schimbat nimic.",
-                ),
-            ],
+            ),
         },
         Letter::AlreadyMember {
             organization,
@@ -268,32 +180,18 @@ fn content(letter: &Letter, hub: &str) -> Content {
             let organization = clean(organization, MAX_NAME_IN_MAIL);
             let inviter = clean(inviter, MAX_EMAIL_LENGTH);
             Content {
-                subject: format!("Keeper Hub: you are already in / sunteți deja în {subject}"),
+                subject: format!("Keeper Hub: you are already in {subject}"),
                 link: home,
-                parts: [
-                    part(
-                        "en",
-                        "You are already a member",
-                        vec![format!(
-                            "{inviter} invited this address to {organization} on Keeper Hub, but \
+                part: part(
+                    "You are already a member",
+                    vec![format!(
+                        "{inviter} invited this address to {organization} on Keeper Hub, but \
                              it is already a member. Nothing changed. Please log in."
-                        )],
-                        "Log in",
-                        "You received this because a member of that organization entered your \
+                    )],
+                    "Log in",
+                    "You received this because a member of that organization entered your \
                          address. If you did not expect it, you may ignore this email.",
-                    ),
-                    part(
-                        "ro",
-                        "Sunteți deja membru",
-                        vec![format!(
-                            "{inviter} a invitat această adresă în {organization} pe Keeper Hub, \
-                             dar ea este deja membră. Nu s-a schimbat nimic. Autentificați-vă."
-                        )],
-                        "Autentificare",
-                        "Ați primit acest mesaj deoarece un membru al organizației a introdus \
-                         adresa dumneavoastră. Dacă nu vă așteptați la el, îl puteți ignora.",
-                    ),
-                ],
+                ),
             }
         }
         Letter::Invitation {
@@ -304,60 +202,31 @@ fn content(letter: &Letter, hub: &str) -> Content {
         } => {
             let subject = clean(organization, MAX_NAME_IN_SUBJECT);
             let organization = clean(organization, MAX_NAME_IN_MAIL);
-            let (english, romanian) = match inviter {
-                Some(inviter) => {
-                    let inviter = clean(inviter, MAX_EMAIL_LENGTH);
-                    (inviter.clone(), inviter)
-                }
-                None => (
-                    "A Keeper Hub administrator".to_owned(),
-                    "Un administrator Keeper Hub".to_owned(),
-                ),
-            };
+            let inviter = inviter.map_or_else(
+                || "A Keeper Hub administrator".to_owned(),
+                |inviter| clean(inviter, MAX_EMAIL_LENGTH),
+            );
             Content {
-                subject: format!("Keeper Hub: invitation to / invitație în {subject}"),
+                subject: format!("Keeper Hub: invitation to {subject}"),
                 link: format!("{hub}/#invite={token}"),
-                parts: [
-                    part(
-                        "en",
-                        "You are invited",
-                        vec![
-                            format!(
-                                "{english} invited you to {organization} on Keeper Hub, with the \
+                part: part(
+                    "You are invited",
+                    vec![
+                        format!(
+                            "{inviter} invited you to {organization} on Keeper Hub, with the \
                                  role {}.",
-                                role.as_str()
-                            ),
-                            format!(
-                                "Open the link and log in with this address (make an account first \
+                            role.as_str()
+                        ),
+                        format!(
+                            "Open the link and log in with this address (make an account first \
                                  if you have none). The link works once, for \
                                  {INVITATION_LIFETIME_DAYS} days."
-                            ),
-                        ],
-                        "Open the invitation",
-                        "You received this because your address was invited. If you did not \
+                        ),
+                    ],
+                    "Open the invitation",
+                    "You received this because your address was invited. If you did not \
                          expect it, ignore this email: you join nothing unless you accept.",
-                    ),
-                    part(
-                        "ro",
-                        "Aveți o invitație",
-                        vec![
-                            format!(
-                                "{romanian} v-a invitat în {organization} pe Keeper Hub, cu rolul \
-                                 de {}.",
-                                romanian_role(role)
-                            ),
-                            format!(
-                                "Deschideți linkul și autentificați-vă cu această adresă (creați \
-                                 mai întâi un cont dacă nu aveți). Linkul poate fi folosit o \
-                                 singură dată și este valabil {INVITATION_LIFETIME_DAYS} zile."
-                            ),
-                        ],
-                        "Deschide invitația",
-                        "Ați primit acest mesaj deoarece adresa dumneavoastră a fost invitată. \
-                         Dacă nu vă așteptați la invitație, ignorați mesajul: nu intrați în nicio \
-                         organizație dacă nu acceptați.",
-                    ),
-                ],
+                ),
             }
         }
     }
@@ -367,25 +236,20 @@ fn content(letter: &Letter, hub: &str) -> Content {
 fn legal_links(legal: Option<&str>) -> Vec<(&'static str, String)> {
     legal.map_or_else(Vec::new, |base| {
         vec![
-            (
-                "Privacy notice / Confidențialitate",
-                format!("{base}/privacy/"),
-            ),
-            ("Terms / Termeni", format!("{base}/terms/")),
+            ("Privacy notice", format!("{base}/privacy/")),
+            ("Terms", format!("{base}/terms/")),
         ]
     })
 }
 
-const SENT_BY: [(&str, &str); 2] = [
-    ("en", "Sent automatically by Keeper Hub at"),
-    ("ro", "Trimis automat de Keeper Hub de la"),
-];
+const SENT_BY: &str = "Sent automatically by Keeper Hub at";
 
-const HELP: [(&str, &str); 2] = [("en", "Questions:"), ("ro", "Întrebări:")];
+const HELP: &str = "Questions:";
 
 fn text(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>) -> String {
     let mut out = String::new();
-    for part in &content.parts {
+    {
+        let part = &content.part;
         let _ = write!(out, "{}\n\n", part.title);
         for paragraph in &part.paragraphs {
             let _ = write!(out, "{paragraph}\n\n");
@@ -396,13 +260,9 @@ fn text(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>
             part.button, content.link, part.why
         );
     }
-    for (_, sentence) in SENT_BY {
-        let _ = writeln!(out, "{sentence} {hub}/");
-    }
+    let _ = writeln!(out, "{SENT_BY} {hub}/");
     if let Some(support) = support {
-        for (_, label) in HELP {
-            let _ = writeln!(out, "{label} {support}");
-        }
+        let _ = writeln!(out, "{HELP} {support}");
     }
     for (label, url) in legal_links(legal) {
         let _ = writeln!(out, "{label}: {url}");
@@ -432,12 +292,12 @@ const STYLE: &str = "@media (prefers-color-scheme: dark) {\
 fn html(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>) -> String {
     let link = escape(&content.link);
     let mut body = String::new();
-    for part in &content.parts {
+    {
+        let part = &content.part;
         let _ = write!(
             body,
-            "<div lang=\"{}\" class=\"rule\" style=\"border-bottom:1px solid #d3d6da;padding:0 0 8px;margin:0 0 20px\">\
+            "<div class=\"rule\" style=\"border-bottom:1px solid #d3d6da;padding:0 0 8px;margin:0 0 20px\">\
              <h1 class=\"text\" style=\"font-size:20px;line-height:1.3;margin:0 0 12px;color:#161a1f\">{}</h1>",
-            part.language,
             escape(&part.title)
         );
         for paragraph in &part.paragraphs {
@@ -460,21 +320,18 @@ fn html(content: &Content, hub: &str, legal: Option<&str>, support: Option<&str>
         );
     }
     let home = escape(&format!("{hub}/"));
-    for (language, sentence) in SENT_BY {
-        let _ = write!(
-            body,
-            "<p lang=\"{language}\" class=\"muted\" style=\"margin:0 0 4px;font-size:12px;color:#50585f\">\
-             {sentence} <a class=\"link\" href=\"{home}\" style=\"color:#005f5d\">{home}</a></p>"
-        );
-    }
+    let _ = write!(
+        body,
+        "<p class=\"muted\" style=\"margin:0 0 4px;font-size:12px;color:#50585f\">\
+         {SENT_BY} <a class=\"link\" href=\"{home}\" style=\"color:#005f5d\">{home}</a></p>"
+    );
     if let Some(support) = support {
         let support = escape(support);
-        for (language, label) in HELP {
-            let _ = write!(
-                body,
-                "<p lang=\"{language}\" class=\"muted\" style=\"margin:4px 0 0;font-size:12px;color:#50585f\">\n                 {label} <a class=\"link\" href=\"mailto:{support}\" style=\"color:#005f5d\">{support}</a></p>"
-            );
-        }
+        let _ = write!(
+            body,
+            "<p class=\"muted\" style=\"margin:4px 0 0;font-size:12px;color:#50585f\">\
+             {HELP} <a class=\"link\" href=\"mailto:{support}\" style=\"color:#005f5d\">{support}</a></p>"
+        );
     }
     let links: Vec<String> = legal_links(legal)
         .into_iter()

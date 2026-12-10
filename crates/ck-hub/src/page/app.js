@@ -2551,7 +2551,7 @@ function saveContest(name, change) {
     const response = await fetch(contestUrl(name), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds }),
+      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds, rehearsal: !!next.rehearsal, notice_language: next.notice_language || null }),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -3656,6 +3656,7 @@ function contestCard(contest) {
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const head = el("div", "row");
   head.appendChild(el("h3", "", contest.name));
+  if (contest.rehearsal) head.appendChild(el("span", "pill warn", "Rehearsal"));
   head.appendChild(el("span", "grow"));
   if (isAdmin()) {
     const key = org + ":" + contest.name;
@@ -3710,6 +3711,15 @@ function contestCard(contest) {
     card.appendChild(top);
   }
   card.append(juryReportLinks(contest.name), contestTiles(members, first));
+  if (isAdmin()) {
+    const label = el("label", "check", " Rehearsal: a practice run. Rules and alerts work as in a real contest; the report says rehearsal.");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = !!contest.rehearsal;
+    check.addEventListener("change", () => { void saveContest(contest.name, (c) => c && ({ ...c, rehearsal: check.checked })); });
+    label.prepend(check);
+    card.appendChild(label);
+  }
   if (isAdmin()) card.appendChild(namesUpload(contest.name));
   if (!contest.ends_at || Date.parse(contest.ends_at) > Date.now()) {
     card.appendChild(readinessBoard(contest.name));
@@ -3758,6 +3768,12 @@ function contestCard(contest) {
     for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
     pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
     card.appendChild(pick);
+    // The languages the stick has a notice in (NOTICE_LANGUAGES in contests.rs); English is first.
+    const language = el("select", "input");
+    language.setAttribute("aria-label", "Language the stick shows first");
+    for (const [code, label] of [["", "English (default)"], ["ro", "Romanian"], ...(contest.notice_language && contest.notice_language !== "ro" ? [[contest.notice_language, contest.notice_language]] : [])]) language.appendChild(new Option(label, code, false, (contest.notice_language || "") === code));
+    language.addEventListener("change", () => { language.blur(); return saveContest(contest.name, (c) => c && ({ ...c, notice_language: language.value || null })); });
+    card.appendChild(language);
     const docs = el("button", "btn sm", "Documents for contestants");
     docs.type = "button";
     docs.addEventListener("click", () => void editContestDocs(contest));
@@ -3766,7 +3782,10 @@ function contestCard(contest) {
     preview.type = "button";
     preview.addEventListener("click", () => previewContestantData(contest.name));
     card.appendChild(preview);
-  } else if (contest.default_profile_id) {
+  } else if (contest.notice_language) {
+    card.appendChild(el("p", "muted", "Stick language: " + contest.notice_language));
+  }
+  if (!isAdmin() && contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
   }
   // Only to a current admin: a demoted user keeps the cached listing until the next load.
@@ -3851,7 +3870,7 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
     return;
   }
   // The name stays in the box when the contest was not saved.
-  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] }) && input.value === name) input.value = "";
+  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [], rehearsal: false }) && input.value === name) input.value = "";
 });
 
 // Escape closes an open confirmation in the stick details or people list and restores focus.

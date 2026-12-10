@@ -1343,6 +1343,12 @@ pub struct Contest {
     pub name: String,
     pub default_profile_id: Option<String>,
     pub rounds: Vec<Round>,
+    /// A practice run: its window is judged like a real one, and the report says it was a rehearsal.
+    #[serde(default)]
+    pub rehearsal: bool,
+    /// The language its sticks show the privacy notice and How-to in first. `None` is English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_language: Option<String>,
 }
 
 /// A line of the optional CSV of names an organiser uploaded for a contest.
@@ -1390,6 +1396,12 @@ pub struct ProfileSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contest_stored_without_the_rehearsal_flag_is_not_one() {
+        let old = r#"{"name":"Spring","default_profile_id":null,"rounds":[]}"#;
+        assert!(!serde_json::from_str::<Contest>(old).unwrap().rehearsal);
+    }
 
     #[test]
     fn a_refusal_keeps_no_address_and_at_most_200_characters() {

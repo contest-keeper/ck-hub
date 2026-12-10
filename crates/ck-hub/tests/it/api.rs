@@ -2488,6 +2488,8 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
+                notice_language: None,
             },
         )
         .expect("contest");
@@ -2504,6 +2506,8 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 99,
                 }],
+                rehearsal: false,
+                notice_language: None,
             },
         )
         .expect("contest");
@@ -2824,6 +2828,8 @@ async fn the_contest_list_says_when_each_contest_starts_and_ends() {
                 round_id,
             })
             .collect(),
+        rehearsal: false,
+        notice_language: None,
     };
     let organization = setup
         .store
@@ -2902,6 +2908,8 @@ async fn countdown_updates_are_signed_capability_gated_and_limited_per_stick() {
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
+                notice_language: None,
             },
         )
         .expect("kept");
@@ -3004,6 +3012,8 @@ async fn an_organizer_window_overrides_a_rescheduled_gym_on_the_list_and_on_stic
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
+                notice_language: None,
             },
         )
         .expect("contest");
@@ -3120,6 +3130,8 @@ async fn the_contest_list_does_not_wait_for_the_judge() {
                     judge: ck_hub::JudgeKind::Codeforces,
                     round_id: 2285,
                 }],
+                rehearsal: false,
+                notice_language: None,
             },
         )
         .expect("kept");
@@ -3179,6 +3191,7 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
     let Some(setup) = setup() else { return };
     let default = setup
@@ -3195,15 +3208,12 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
         name: name.into(),
         default_profile_id: None,
         rounds: Vec::new(),
+        rehearsal: false,
+        notice_language: None,
     };
-    setup
-        .store
-        .put_contest(&default.id, &contest)
-        .expect("kept");
-    setup
-        .store
-        .put_contest(&private.id, &contest)
-        .expect("kept");
+    for org in [&default.id, &private.id] {
+        setup.store.put_contest(org, &contest).expect("kept");
+    }
     let cookie = organizer_cookie(&setup.app).await;
     let style_path = "/assets/jury-report.css";
     let req = Request::get(style_path)
@@ -3310,6 +3320,8 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
                         judge: ck_hub::JudgeKind::Codeforces,
                         round_id: 2285,
                     }],
+                    rehearsal: false,
+                    notice_language: None,
                 },
             )
             .expect("contest");
@@ -3448,6 +3460,8 @@ fn assign_readiness_contest(
                 name: "Spring".into(),
                 default_profile_id: Some("spring".into()),
                 rounds: Vec::new(),
+                rehearsal: false,
+                notice_language: None,
             },
         )
         .expect("contest");
@@ -3565,6 +3579,8 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         name: "Spring".into(),
         default_profile_id: None,
         rounds: Vec::new(),
+        rehearsal: false,
+        notice_language: None,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let viewer = organizer_cookie(&setup.app).await;
@@ -3597,6 +3613,8 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         name: "Spring".into(),
         default_profile_id: None,
         rounds: Vec::new(),
+        rehearsal: false,
+        notice_language: None,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let kept = setup.store.contest_names(&org.id, "Spring").expect("names");
@@ -3606,4 +3624,63 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
     assert_eq!(status, StatusCode::OK);
     let cleared = setup.store.contest_names(&org.id, "Spring").expect("names");
     assert_eq!(cleared.len(), 0);
+}
+
+#[tokio::test]
+async fn the_notice_language_of_a_contest_is_saved_listed_and_limited_to_the_sticks_languages() {
+    let Some(setup) = setup() else { return };
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    let save = |body: &str| {
+        Request::put("/api/v1/orgs/default/contests/Lang")
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", owner.clone())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("request")
+    };
+    let language = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("host", "hub.example.org")
+            .header("cookie", owner.clone())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let list: serde_json::Value = serde_json::from_str(&text).expect("json");
+        list.as_array()
+            .expect("a list")
+            .iter()
+            .find(|c| c["name"] == "Lang")
+            .expect("the contest")
+            .get("notice_language")
+            .cloned()
+    };
+    // An older page that does not send it still saves.
+    let (status, text) = call(
+        &setup.app,
+        save(r#"{"default_profile_id":null,"rounds":[]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert_eq!(language().await, None);
+    let body = r#"{"default_profile_id":null,"rounds":[],"notice_language":"ro"}"#;
+    assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(language().await, Some(serde_json::json!("ro")));
+    // A save that does not mention it keeps it.
+    let body = r#"{"default_profile_id":null,"rounds":[]}"#;
+    assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(language().await, Some(serde_json::json!("ro")));
+    // A code the stick has no text for, or one that is not a code, is refused and nothing changes.
+    for bad in ["de", "RO", "r", "romanian", "", "r0"] {
+        let body =
+            format!(r#"{{"default_profile_id":null,"rounds":[],"notice_language":"{bad}"}}"#);
+        let (status, text) = call(&setup.app, save(&body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
+    }
+    assert_eq!(language().await, Some(serde_json::json!("ro")));
+    // `null` clears it back to English.
+    let body = r#"{"default_profile_id":null,"rounds":[],"notice_language":null}"#;
+    assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(language().await, None);
 }

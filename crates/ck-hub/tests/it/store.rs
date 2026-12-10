@@ -1056,6 +1056,7 @@ fn profiles_contract(store: &dyn Store) {
 }
 
 /// Contests are kept per organization, by name; saving again replaces.
+#[allow(clippy::too_many_lines)]
 fn contests_contract(store: &dyn Store) {
     let id = unique();
     let make = |tag: &str| {
@@ -1070,6 +1071,8 @@ fn contests_contract(store: &dyn Store) {
         name: name.to_owned(),
         default_profile_id: profile.map(str::to_owned),
         rounds: Vec::new(),
+        rehearsal: false,
+        notice_language: None,
     };
 
     store
@@ -1087,7 +1090,36 @@ fn contests_contract(store: &dyn Store) {
         vec![contest("Alpha", Some("p-2")), contest("beta/2", None)],
         "one per name, sorted without regard to case"
     );
+    let rehearsal = ck_hub::Contest {
+        rehearsal: true,
+        ..contest("Zed", None)
+    };
+    store.put_contest(&one, &rehearsal).expect("write");
+    assert_eq!(
+        store.contest(&one, "Zed").expect("read"),
+        Some(rehearsal),
+        "the rehearsal flag is kept"
+    );
+    assert!(
+        !store
+            .contest(&one, "Alpha")
+            .expect("read")
+            .expect("kept")
+            .rehearsal
+    );
+    store.delete_contest(&one, "Zed").expect("remove");
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    // The notice language is kept with the contest, replaced by a save and cleared by `None`.
+    let romanian = ck_hub::Contest {
+        notice_language: Some("ro".to_owned()),
+        ..contest("Alpha", Some("p-2"))
+    };
+    store.put_contest(&one, &romanian).expect("write");
+    assert_eq!(store.contests(&one).expect("read")[0], romanian);
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    assert_eq!(store.contests(&one).expect("read")[0].notice_language, None);
     // A name is kept under its bytes in hexadecimal, which is an id of 255 characters at 123 bytes:
     // a longer name (up to 200 characters) is kept under a hash instead.
     for name in ["x".repeat(123), "y".repeat(124), "é".repeat(200)] {

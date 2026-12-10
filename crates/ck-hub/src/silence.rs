@@ -205,6 +205,8 @@ mod tests {
                 judge: JudgeKind::Codeforces,
                 round_id: 7,
             }],
+            rehearsal: false,
+            notice_language: None,
         }];
         let asked = Cell::new(0);
         let now = OffsetDateTime::from_unix_timestamp(1_794_481_200).expect("11:00");

@@ -12,6 +12,11 @@ use time::OffsetDateTime;
 
 const MAX_NAME_LENGTH: usize = 200;
 
+/// The languages the stick has a privacy notice and How-to in (ck-os `ck-privacy`). Every code is
+/// 2 or 3 lowercase ASCII letters, as `Settings::notice_language` in ck-protocol requires. Add a
+/// code here when the stick gains a language.
+pub const NOTICE_LANGUAGES: [&str; 2] = ["en", "ro"];
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContestError {
     /// Something in the request is wrong. Nothing was kept.
@@ -83,6 +88,8 @@ impl Hub {
         name: &str,
         default_profile_id: Option<String>,
         rounds: Vec<Round>,
+        rehearsal: bool,
+        notice_language: Option<String>,
     ) -> Result<(), ContestError> {
         // The name is what a stick's `contest` text is compared with, so it is kept exactly as sent.
         if name.trim().is_empty()
@@ -100,6 +107,14 @@ impl Hub {
                 "a contest has at most one round".to_owned(),
             ));
         }
+        if let Some(code) = &notice_language
+            && !NOTICE_LANGUAGES.contains(&code.as_str())
+        {
+            return Err(ContestError::Invalid(format!(
+                "the stick has no notice in the language {code:?}; it has {}",
+                NOTICE_LANGUAGES.join(", ")
+            )));
+        }
         if let Some(id) = &default_profile_id
             && self
                 .store
@@ -113,6 +128,8 @@ impl Hub {
             name: name.to_owned(),
             default_profile_id,
             rounds,
+            rehearsal,
+            notice_language,
         };
         self.store
             .put_contest(organization, &contest)

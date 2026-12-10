@@ -14,6 +14,24 @@ pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
 struct ContestInput {
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
+    #[serde(default)]
+    rehearsal: bool,
+    /// Absent keeps the stored language, `null` clears it, a code sets it.
+    #[serde(default)]
+    notice_language: Language,
+}
+
+#[derive(Default)]
+enum Language {
+    #[default]
+    Keep,
+    Set(Option<String>),
+}
+
+impl<'de> serde::Deserialize<'de> for Language {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        <Option<String> as serde::Deserialize>::deserialize(d).map(Self::Set)
+    }
 }
 
 /// A contest as listed. Not `Debug`, so the password cannot end up in a log.
@@ -114,11 +132,25 @@ pub(super) async fn save_contest(
         }
     };
     let result = tokio::task::spawn_blocking(move || {
+        let notice_language = match input.notice_language {
+            Language::Set(language) => language,
+            Language::Keep => hub
+                .contests(&access.organization.id)
+                .map_err(|e| {
+                    tracing::error!("{e}");
+                    ContestError::Unavailable
+                })?
+                .into_iter()
+                .find(|c| c.name == name)
+                .and_then(|c| c.notice_language),
+        };
         hub.put_contest(
             &access.organization.id,
             &name,
             input.default_profile_id,
             input.rounds,
+            input.rehearsal,
+            notice_language,
         )?;
         let what = format!("saved the contest {name}");
         hub.note(&access.organization.id, &access.account.email, what, None);
