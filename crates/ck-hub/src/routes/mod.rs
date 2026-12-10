@@ -44,6 +44,7 @@ mod enrolment;
 mod evidence;
 mod notes;
 mod organizations;
+mod pause;
 mod privacy;
 mod profiles;
 mod recordings;
@@ -82,6 +83,7 @@ use organizations::{
     remove_member, revoke_invitation, set_member_role, staff_approve_account,
     staff_create_organization, staff_organizations, staff_pending_accounts,
 };
+use pause::{end_pause_in, start_contest_pause_in, start_pause_in};
 use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
@@ -257,6 +259,11 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
         .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))
         .route("/api/v1/orgs/{slug}/batches", post(send_batch_in))
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/pause",
+            post(start_pause_in).delete(end_pause_in),
+        )
+        .route("/api/v1/orgs/{slug}/pauses", post(start_contest_pause_in))
         .route(
             "/api/v1/orgs/{slug}/commands/{command_id}",
             get(one_command),

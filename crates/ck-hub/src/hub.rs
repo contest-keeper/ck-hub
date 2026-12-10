@@ -44,7 +44,9 @@ use crate::sites::{FirewallView, firewall_view, sites_state};
 use crate::stick_sessions::{
     SessionHeaders, SignedMessage, Verified, chain_integrity, event_integrity,
 };
-use crate::store::{BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent};
+use crate::store::{
+    ApprovedPause, BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent,
+};
 use crate::submissions::{self, SubmissionsView};
 
 /// A stick that has sent nothing for longer than this is shown as offline.
@@ -198,6 +200,12 @@ pub struct StickView {
     /// Times the stick was silent inside its contest window in the last day, newest first. The
     /// one without `to` is the open `offline` alert.
     pub offline_spans: Vec<OfflineView>,
+    /// When the pause an organiser approved ends, while there is one (W5c).
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub paused_until: Option<OffsetDateTime>,
     /// Things an organizer should look at: a chain problem, two users on one stick.
     pub warnings: Vec<String>,
     /// Things worth knowing that ask nothing of anyone, like reports that waited out an outage.
@@ -2215,6 +2223,10 @@ impl Hub {
                 notes: summary.notes,
                 refused_last_hour: refused,
                 offline_spans,
+                paused_until: pauses
+                    .iter()
+                    .find(|p| p.stick_id == entry.stick_id && p.covers(now))
+                    .map(ApprovedPause::end),
                 warnings: {
                     let mut found = summary.warnings;
                     // An approved reboot is for the jury report, not for the warnings.
