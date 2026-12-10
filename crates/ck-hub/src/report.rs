@@ -806,7 +806,7 @@ mod tests {
         assert!(lines[0].starts_with("\"Row\",\"Contest\""));
         assert_eq!(lines.len(), 3, "{csv}");
         assert!(lines[1].starts_with("\"flag\",\"Spring\",\"\",\"\",\"'=cmd|x\",\"stick-a\""));
-        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\""));
+        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\""));
         assert!(lines[2].contains("\"offline\"") && lines[2].contains("still offline"));
     }
 
