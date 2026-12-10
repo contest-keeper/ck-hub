@@ -14,8 +14,8 @@ pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
 struct ContestInput {
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
-    #[serde(default)]
-    rehearsal: bool,
+    /// Absent keeps the stored flag.
+    rehearsal: Option<bool>,
     /// Absent keeps the stored language, `null` clears it, a code sets it.
     #[serde(default)]
     notice_language: Language,
@@ -132,27 +132,34 @@ pub(super) async fn save_contest(
         }
     };
     let result = tokio::task::spawn_blocking(move || {
+        let stored = hub
+            .contests(&access.organization.id)
+            .map_err(|e| {
+                tracing::error!("{e}");
+                ContestError::Unavailable
+            })?
+            .into_iter()
+            .find(|c| c.name == name);
         let notice_language = match input.notice_language {
             Language::Set(language) => language,
-            Language::Keep => hub
-                .contests(&access.organization.id)
-                .map_err(|e| {
-                    tracing::error!("{e}");
-                    ContestError::Unavailable
-                })?
-                .into_iter()
-                .find(|c| c.name == name)
-                .and_then(|c| c.notice_language),
+            Language::Keep => stored.as_ref().and_then(|c| c.notice_language.clone()),
         };
+        let rehearsal = input
+            .rehearsal
+            .unwrap_or_else(|| stored.as_ref().is_some_and(|c| c.rehearsal));
         hub.put_contest(
             &access.organization.id,
             &name,
             input.default_profile_id,
             input.rounds,
-            input.rehearsal,
+            rehearsal,
             notice_language,
         )?;
-        let what = format!("saved the contest {name}");
+        let what = if rehearsal {
+            format!("saved the contest {name} (rehearsal)")
+        } else {
+            format!("saved the contest {name}")
+        };
         hub.note(&access.organization.id, &access.account.email, what, None);
         Ok(())
     })
@@ -237,19 +244,20 @@ pub(super) async fn save_names(
 }
 
 #[derive(Clone, Copy)]
-enum Format {
+pub(super) enum Format {
     Html,
     Json,
     Csv,
     Pdf,
 }
 
-pub(super) async fn jury_csv(
-    State(hub): State<Arc<Hub>>,
-    Path((slug, contest)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    jury_response(hub, slug, contest, headers, Format::Csv).await
+/// The route of one report format.
+pub(super) fn jury(format: Format) -> axum::routing::MethodRouter<Arc<Hub>> {
+    axum::routing::get(
+        move |State(hub): State<Arc<Hub>>,
+              Path((slug, contest)): Path<(String, String)>,
+              headers: HeaderMap| jury_response(hub, slug, contest, headers, format),
+    )
 }
 
 async fn jury_response(
@@ -265,30 +273,38 @@ async fn jury_response(
     };
     let org = access.organization;
     let slug = org.slug;
+    let name = contest.clone();
     match tokio::task::spawn_blocking(move || hub.jury_report(&org.id, &contest)).await {
         Ok(Ok(Some(report))) => {
             let cache = [("cache-control", "private, no-store")];
+            // The contest name in the file name, so downloads of two contests do not overwrite each other.
+            let safe: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let disposition =
+                |ext: &str| format!("attachment; filename=\"jury-report-{safe}.{ext}\"");
             match format {
                 Format::Html => {
                     (cache, super::Html(crate::report::html(&report, &slug))).into_response()
                 }
                 Format::Json => (
                     cache,
-                    [(
-                        "content-disposition",
-                        "attachment; filename=\"jury-report.json\"",
-                    )],
+                    [("content-disposition", disposition("json"))],
                     Json(report),
                 )
                     .into_response(),
                 Format::Pdf => (
                     cache,
                     [
-                        ("content-type", "application/pdf"),
-                        (
-                            "content-disposition",
-                            "attachment; filename=\"jury-report.pdf\"",
-                        ),
+                        ("content-type", "application/pdf".to_owned()),
+                        ("content-disposition", disposition("pdf")),
                     ],
                     crate::report::pdf(&report),
                 )
@@ -296,11 +312,8 @@ async fn jury_response(
                 Format::Csv => (
                     cache,
                     [
-                        ("content-type", "text/csv; charset=utf-8"),
-                        (
-                            "content-disposition",
-                            "attachment; filename=\"jury-report.csv\"",
-                        ),
+                        ("content-type", "text/csv; charset=utf-8".to_owned()),
+                        ("content-disposition", disposition("csv")),
                     ],
                     crate::report::csv(&report),
                 )
@@ -314,28 +327,4 @@ async fn jury_response(
         }
         Err(_) => unavailable(),
     }
-}
-
-pub(super) async fn jury_html(
-    State(hub): State<Arc<Hub>>,
-    Path((slug, contest)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    jury_response(hub, slug, contest, headers, Format::Html).await
-}
-
-pub(super) async fn jury_pdf(
-    State(hub): State<Arc<Hub>>,
-    Path((slug, contest)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    jury_response(hub, slug, contest, headers, Format::Pdf).await
-}
-
-pub(super) async fn jury_json(
-    State(hub): State<Arc<Hub>>,
-    Path((slug, contest)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    jury_response(hub, slug, contest, headers, Format::Json).await
 }

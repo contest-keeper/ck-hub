@@ -345,9 +345,13 @@ pub(super) async fn download(
         let (backend, blob) = if file.is_curated() {
             let blob = file.curated_blob();
             if let Some(download) = &hub.download {
-                return Ok(super::downloads::redirect_to(
-                    download.link(&blob, (hub.clock)()),
-                ));
+                let disposition =
+                    format!("attachment; filename*=UTF-8''{}", encode(&file.filename));
+                return Ok(super::downloads::redirect_to(download.attachment(
+                    &blob,
+                    &disposition,
+                    (hub.clock)(),
+                )));
             }
             (
                 hub.curated_docs.as_deref().ok_or(DocError::Unavailable)?,

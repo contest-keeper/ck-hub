@@ -3688,3 +3688,42 @@ async fn the_notice_language_of_a_contest_is_saved_listed_and_limited_to_the_sti
     assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(language().await, None);
 }
+
+#[tokio::test]
+async fn saving_a_contest_without_the_rehearsal_flag_keeps_it() {
+    let Some(setup) = setup() else { return };
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    let save = |body: &str| {
+        Request::put("/api/v1/orgs/default/contests/Practice")
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", owner.clone())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("request")
+    };
+    let rehearsal = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("host", "hub.example.org")
+            .header("cookie", owner.clone())
+            .body(Body::empty())
+            .expect("request");
+        let (_, text) = call(&setup.app, request).await;
+        let list: serde_json::Value = serde_json::from_str(&text).expect("json");
+        list.as_array()
+            .expect("a list")
+            .iter()
+            .find(|c| c["name"] == "Practice")
+            .expect("the contest")["rehearsal"]
+            .clone()
+    };
+    let body = r#"{"default_profile_id":null,"rounds":[],"rehearsal":true}"#;
+    assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(rehearsal().await, serde_json::json!(true));
+    let body = r#"{"default_profile_id":null,"rounds":[]}"#;
+    assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(rehearsal().await, serde_json::json!(true));
+    let body = r#"{"default_profile_id":null,"rounds":[],"rehearsal":false}"#;
+    assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(rehearsal().await, serde_json::json!(false));
+}

@@ -11,8 +11,8 @@ const PAGE: (f32, f32) = (595.0, 842.0);
 const MARGIN: f32 = 50.0;
 const SIZE: f32 = 9.0;
 const LEADING: f32 = 12.0;
-/// Characters that fit between the margins at 9 pt even when most are capitals.
-const WIDTH: usize = 78;
+/// Characters that fit between the margins at 9 pt even when most are capitals (70 x ~6.5 pt = 455 pt of 495).
+const WIDTH: usize = 70;
 const LINES_PER_PAGE: usize = 60;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // a report has a few hundred pages at most
@@ -294,6 +294,9 @@ mod tests {
         let mut report = report(1);
         let text = lines(&report).join("\n");
         assert!(text.contains("Spring") && text.contains("Flag 0") && text.contains("ALICE"));
+        // The same facts are in the HTML the page shows.
+        let page = super::super::html(&report, "org");
+        assert!(page.contains("Spring") && page.contains("Flag 0") && page.contains("alice"));
         assert!(!text.contains("REHEARSAL"));
         report.rehearsal = true;
         assert!(lines(&report).join("\n").contains("REHEARSAL"));

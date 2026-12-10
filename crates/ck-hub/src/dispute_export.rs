@@ -236,6 +236,7 @@ impl Hub {
             vec![report_stick],
             now,
         );
+        report.rehearsal = scope.rehearsal;
         report.unavailable = NOT_IN_EXPORT;
         let archive = self
             .scoped_recordings(organization, stick, window)
