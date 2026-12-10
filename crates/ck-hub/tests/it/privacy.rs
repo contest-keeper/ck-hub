@@ -251,7 +251,10 @@ async fn only_an_owner_saves_and_only_an_admin_reads() {
 async fn a_contest_is_refused_while_the_notice_has_a_placeholder() {
     let Some(s) = setup() else { return };
     let saved = |text: &str| s.hub.set_privacy_notice(&s.org, Some(text)).expect("saved");
-    let contest = || s.hub.put_contest(&s.org, "Final", None, Vec::new());
+    let contest = || {
+        s.hub
+            .put_contest(&s.org, "Final", None, Vec::new(), false, None)
+    };
 
     // No saved notice: nothing to fill in.
     contest().expect("no notice");
