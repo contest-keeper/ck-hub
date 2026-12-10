@@ -741,9 +741,11 @@ impl Hub {
                     from: clipped.start,
                     to: span.to.map(|_| clipped.end),
                     hub_outage: span.hub_outage,
-                    approved: approved
-                        .iter()
-                        .any(|(from, end)| *from <= span.from && span.from < *end),
+                    approved: span.to.is_some_and(|to| {
+                        approved
+                            .iter()
+                            .any(|(from, end)| *from <= span.from && to <= *end)
+                    }),
                 })
             })
             .collect::<Vec<_>>();

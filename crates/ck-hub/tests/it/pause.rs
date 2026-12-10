@@ -143,6 +143,17 @@ fn silence_inside_a_pause_is_not_alerted_and_after_it_is_and_another_stick_is_un
     // The pause ends at 10 minutes: the stick that is still silent is alerted from then on.
     setup.advance(Duration::minutes(5));
     assert_eq!(setup.open_alerts(), ["stick-a", "stick-b"]);
+
+    // The alert starts where the pause ends, not at the last heartbeat inside it, and it is not
+    // shown as approved: only the silence inside the pause was.
+    let spans = setup.hub.sticks(&setup.org).expect("sticks");
+    let span = &spans
+        .iter()
+        .find(|stick| stick.stick_id == "stick-a")
+        .expect("stick")
+        .offline_spans[0];
+    assert_eq!(span.from, outcome.until);
+    assert!(!span.approved);
 }
 
 #[test]
