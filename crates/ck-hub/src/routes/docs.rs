@@ -1,0 +1,489 @@
+//! Admin and Forge access to organization documents and a contest's explicit choices.
+
+use std::collections::HashSet;
+use std::io::{self, Read};
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+};
+use ck_protocol::{MAX_DOC_PACKAGES, MAX_DOCS_ARCHIVE_BYTES, is_valid_doc_name, is_valid_sha256};
+use serde::Deserialize;
+use tokio::sync::Semaphore;
+
+use super::{
+    Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
+    denied, json, require_in, streamed, unavailable,
+};
+use crate::documentation::{DocError, DocFile, DocInput, DocUpload, curated};
+use crate::download::encode;
+use crate::recordings::{Blobs, CHUNK_BYTES};
+
+pub(super) const METADATA_BYTES: usize = 16 * 1024;
+static CHUNKS: Semaphore = Semaphore::const_new(4);
+static FINALIZERS: Semaphore = Semaphore::const_new(2);
+
+fn blobs(hub: &Hub) -> Result<&dyn Blobs, DocError> {
+    hub.recordings
+        .as_ref()
+        .map(|(blobs, _)| blobs.as_ref())
+        .ok_or(DocError::Unavailable)
+}
+
+fn current(hub: &Hub, org: &str, id: &str) -> Result<DocUpload, DocError> {
+    // Refuse malformed IDs before they can become a storage address.
+    if !is_valid_sha256(id) {
+        return Err(DocError::NotFound);
+    }
+    hub.store.doc_upload(org, id)?.ok_or(DocError::NotFound)
+}
+
+fn available(hub: &Hub, org: &str) -> Result<(Vec<DocFile>, bool), DocError> {
+    let source = hub.curated_docs.as_deref().map(curated).transpose();
+    let curated_unavailable = source.is_err();
+    let mut files = source.ok().flatten().unwrap_or_default();
+    files.extend(
+        hub.store
+            .doc_uploads(org)?
+            .into_iter()
+            .filter(DocUpload::ready)
+            .map(|upload| upload.file),
+    );
+    Ok((files, curated_unavailable))
+}
+
+fn cache_free(value: impl serde::Serialize) -> Response {
+    ([(CACHE_CONTROL, "private, no-store")], Json(value)).into_response()
+}
+
+fn answer(result: Result<Response, DocError>) -> Response {
+    let (status, error) = match result {
+        Ok(response) => return response,
+        Err(DocError::Bad(error)) => (StatusCode::BAD_REQUEST, error),
+        Err(DocError::NotFound) => (
+            StatusCode::NOT_FOUND,
+            "the document or contest was not found",
+        ),
+        Err(DocError::Unavailable) => return unavailable(),
+        Err(DocError::Type) => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "expected PDF, HTML, UTF-8 text or a tar.zst archive",
+        ),
+        Err(DocError::TooLarge) => (StatusCode::PAYLOAD_TOO_LARGE, "the document is too large"),
+        Err(DocError::Quota) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the organization's 512 MiB allowance is full",
+        ),
+        Err(DocError::Incomplete) => (
+            StatusCode::CONFLICT,
+            "the document is incomplete or its upload expired",
+        ),
+    };
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+async fn work(f: impl FnOnce() -> Result<Response, DocError> + Send + 'static) -> Response {
+    answer(
+        tokio::task::spawn_blocking(f)
+            .await
+            .unwrap_or(Err(DocError::Unavailable)),
+    )
+}
+
+pub(super) async fn catalog(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    work(move || {
+        let (packages, curated_unavailable) = available(&hub, &access.organization.id)?;
+        Ok(cache_free(json!({
+            "packages": packages, "curated_unavailable": curated_unavailable,
+            "chunk_size": CHUNK_BYTES, "max_bytes": MAX_DOCS_ARCHIVE_BYTES, "max_picks": MAX_DOC_PACKAGES
+        })))
+    }).await
+}
+
+fn reserve(hub: &Hub, org: &str, upload: &DocUpload) -> Result<DocUpload, DocError> {
+    let blobs = blobs(hub)?;
+    let now = (hub.clock)();
+    if let Some(saved) = hub.store.reserve_doc(org, upload)? {
+        let missing = saved.ready() && blobs.committed_size(&saved.blob(org))?.is_none();
+        if !saved.expired(now) && !missing {
+            return Ok(saved);
+        }
+    }
+    // Only check storage when the reservation cannot be used. External lifecycle rules can remove
+    // completed blobs. Abandoned reservations are reclaimed after expiry and a storage-call grace period.
+    for stale in hub.store.doc_uploads(org)? {
+        if stale.reclaimable(now)
+            && (!stale.ready() || blobs.committed_size(&stale.blob(org))?.is_none())
+        {
+            if !stale.ready() {
+                blobs.delete(&stale.blob(org))?;
+            }
+            hub.store.forget_doc(org, &stale)?;
+        }
+    }
+    let saved = hub.store.reserve_doc(org, upload)?.ok_or(DocError::Quota)?;
+    if saved.expired(now) {
+        return Err(DocError::Incomplete);
+    }
+    Ok(saved)
+}
+
+pub(super) async fn start(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    work(move || {
+        let input: DocInput = serde_json::from_slice(&body)
+            .map_err(|_| DocError::Bad("expected filename, size and block checksums"))?;
+        let upload = DocUpload::new(input, (hub.clock)())?;
+        let reserved = reserve(&hub, &access.organization.id, &upload)?;
+        Ok((
+            StatusCode::CREATED,
+            cache_free(json!({ "id": reserved.file.id, "ready": reserved.ready() })),
+        )
+            .into_response())
+    })
+    .await
+}
+
+pub(super) async fn put_block(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id, index)): Path<(String, String, u32)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Ok(slot) = CHUNKS.try_acquire() else {
+        return unavailable();
+    };
+    let body =
+        match tokio::time::timeout(Duration::from_secs(120), to_bytes(body, CHUNK_BYTES)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => return answer(Err(DocError::TooLarge)),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        };
+    work(move || {
+        let _slot = slot;
+        let org = &access.organization.id;
+        let upload = current(&hub, org, &id)?;
+        if upload.expired((hub.clock)()) {
+            return Err(DocError::Incomplete);
+        }
+        upload.stage(blobs(&hub)?, org, index, &body)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+pub(super) async fn complete(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    // Hashing or inspecting two large uploads at once is enough for the Hub.
+    let Ok(slot) = FINALIZERS.acquire().await else {
+        return unavailable();
+    };
+    work(move || {
+        let _slot = slot;
+        let org = &access.organization.id;
+        let upload = current(&hub, org, &id)?;
+        if upload.ready() {
+            return Ok(cache_free(upload.file));
+        }
+        if upload.expired((hub.clock)()) {
+            return Err(DocError::Incomplete);
+        }
+        let blobs = blobs(&hub)?;
+        let result = upload.check(blobs, org);
+        if matches!(result, Err(DocError::Type)) {
+            // Refused content has no published metadata. Release its allowance once the blob is gone.
+            blobs.delete(&upload.blob(org))?;
+            hub.store.forget_doc(org, &upload)?;
+        }
+        let saved = hub
+            .store
+            .publish_doc(org, &upload, &result?)?
+            .ok_or(DocError::NotFound)?;
+        Ok(cache_free(saved.file))
+    })
+    .await
+}
+
+pub(super) async fn picks(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug.clone(), Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    work(move || {
+        let picks = hub
+            .store
+            .contest_docs(&access.organization.id, &contest)?
+            .ok_or(DocError::NotFound)?;
+        let root = format!(
+            "/api/v1/orgs/{}/contests/{}/docs",
+            encode(&slug),
+            encode(&contest)
+        );
+        let packages: Vec<_> = picks
+            .into_iter()
+            .map(|file| {
+                let url = format!("{root}/{}", file.id);
+                let mut item = json!(file);
+                item["url"] = json!(url);
+                item
+            })
+            .collect();
+        Ok(cache_free(json!({ "packages": packages })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Selection {
+    ids: Vec<String>,
+}
+
+pub(super) async fn save_picks(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    work(move || {
+        let org = &access.organization.id;
+        let input: Selection = serde_json::from_slice(&body)
+            .map_err(|_| DocError::Bad("expected a list of document ids"))?;
+        let mut ids = HashSet::new();
+        if input.ids.len() > MAX_DOC_PACKAGES
+            || !input
+                .ids
+                .iter()
+                .all(|id| is_valid_doc_name(id) && ids.insert(id))
+        {
+            return Err(DocError::Bad(
+                "the document choices contain too many, duplicate or invalid ids",
+            ));
+        }
+        let existing = hub
+            .store
+            .contest_docs(org, &contest)?
+            .ok_or(DocError::NotFound)?;
+        let (catalog, curated_unavailable) = available(&hub, org)?;
+        // A catalog update or temporary storage outage must not silently erase an existing curated pick.
+        let mut picks = Vec::new();
+        for id in input.ids {
+            let item = catalog.iter().find(|file| file.id == id).or_else(|| {
+                existing
+                    .iter()
+                    .find(|file| file.id == id && file.is_curated())
+            });
+            let Some(file) = item else {
+                if curated_unavailable && !is_valid_sha256(&id) {
+                    return Err(DocError::Unavailable);
+                }
+                return Err(DocError::Bad(
+                    "a document does not belong to this organization's library",
+                ));
+            };
+            picks.push(file.clone());
+        }
+        if !hub.store.save_contest_docs(org, &contest, &picks)? {
+            return Err(DocError::NotFound);
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+pub(super) async fn download(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    work(move || {
+        let org = &access.organization.id;
+        let file = hub
+            .store
+            .contest_docs(org, &contest)?
+            .and_then(|files| files.into_iter().find(|file| file.id == id))
+            .ok_or(DocError::NotFound)?;
+        let (backend, blob) = if file.is_curated() {
+            let blob = file.curated_blob();
+            if let Some(download) = &hub.download {
+                return Ok(super::downloads::redirect_to(
+                    download.link(&blob, (hub.clock)()),
+                ));
+            }
+            (
+                hub.curated_docs.as_deref().ok_or(DocError::Unavailable)?,
+                blob,
+            )
+        } else {
+            // The chosen id cannot address an upload outside the authorized partition.
+            let upload = current(&hub, org, &id)?;
+            if upload.file.sha256 != file.sha256 {
+                return Err(DocError::NotFound);
+            }
+            (blobs(&hub)?, upload.blob(org))
+        };
+        send_attachment(backend, &blob, &file, (hub.clock)())
+    })
+    .await
+}
+
+fn send_attachment(
+    backend: &dyn Blobs,
+    blob: &str,
+    file: &DocFile,
+    now: time::OffsetDateTime,
+) -> Result<Response, DocError> {
+    if backend.committed_size(blob)? != Some(file.size) {
+        return Err(DocError::NotFound);
+    }
+    let disposition = format!("attachment; filename*=UTF-8''{}", encode(&file.filename));
+    // Azure's separate origin forces attachment/octet-stream, including for large HTML files.
+    if let Some(url) = backend.attachment_link(blob, &disposition, now)? {
+        return Ok(super::downloads::redirect_to(Ok(url)));
+    }
+    let size = file.size;
+    let mut reader = backend.open(blob)?.take(size);
+    let body = streamed(move |out| {
+        if io::copy(&mut reader, out)? != size {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        Ok(())
+    });
+    Ok((
+        [
+            (CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (CONTENT_DISPOSITION, disposition),
+            (CONTENT_LENGTH, size.to_string()),
+            (CACHE_CONTROL, "private, no-store".to_owned()),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AzureBlobs, BlobError, Download};
+    use std::collections::HashMap;
+    use time::OffsetDateTime;
+
+    struct LargeAttachment(AzureBlobs);
+
+    impl Blobs for LargeAttachment {
+        fn upload_storage_available(&self) -> bool {
+            unreachable!("download only")
+        }
+
+        fn put_block(&self, _: &str, _: &str, _: &[u8]) -> Result<(), BlobError> {
+            unreachable!("download only")
+        }
+
+        fn commit(&self, _: &str, _: &[String], _: &str) -> Result<(), BlobError> {
+            unreachable!("download only")
+        }
+
+        fn delete(&self, _: &str) -> Result<(), BlobError> {
+            unreachable!("download only")
+        }
+
+        fn open(&self, _: &str) -> Result<Box<dyn Read + Send>, BlobError> {
+            panic!("a large HTML file must stay on the separate storage origin");
+        }
+
+        fn staged_blocks(&self, _: &str) -> Result<HashMap<String, u64>, BlobError> {
+            unreachable!("download only")
+        }
+
+        fn committed_size(&self, _: &str) -> Result<Option<u64>, BlobError> {
+            Ok(Some(MAX_DOCS_ARCHIVE_BYTES))
+        }
+
+        fn attachment_link(
+            &self,
+            blob: &str,
+            name: &str,
+            now: OffsetDateTime,
+        ) -> Result<Option<String>, BlobError> {
+            self.0.attachment_link(blob, name, now)
+        }
+    }
+
+    #[test]
+    fn large_html_uses_the_signed_attachment_without_streaming_through_the_hub() {
+        let backend = LargeAttachment(AzureBlobs::new(
+            Download::new("ckdlabc12", "recordings", "a2V5LWZvci10ZXN0cw==").expect("fixture key"),
+        ));
+        let file = DocFile {
+            id: "fixture".into(),
+            filename: "handout.html".into(),
+            name: "handout.html".into(),
+            kind: crate::DocKind::Html,
+            size: MAX_DOCS_ARCHIVE_BYTES,
+            sha256: ck_crypto::sha256_hex(b"fixture"),
+            languages: Vec::new(),
+            version: None,
+            license: None,
+            attribution: None,
+        };
+        let response = send_attachment(
+            &backend,
+            "docs/org/fixture/1",
+            &file,
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("attachment");
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let location = response.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .expect("signed location");
+        assert!(
+            location.starts_with(
+                "https://ckdlabc12.blob.core.windows.net/recordings/docs/org/fixture/1?"
+            )
+        );
+        assert!(location.contains("&rsct=application%2Foctet-stream"));
+        assert!(location.contains("&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27handout.html"));
+        assert!(location.contains("&rscc=private%2C%20no-store"));
+    }
+}

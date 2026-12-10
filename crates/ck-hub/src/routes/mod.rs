@@ -38,6 +38,7 @@ mod activity;
 mod commands;
 mod contests;
 mod dashboard_health;
+mod docs;
 mod downloads;
 mod enrolment;
 mod notes;
@@ -301,6 +302,30 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         // `{contest}` above is a judge's round number; here it is the contest's name.
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))
+        .route(
+            "/api/v1/orgs/{slug}/docs",
+            get(docs::catalog)
+                .post(docs::start)
+                .layer(DefaultBodyLimit::max(docs::METADATA_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/docs/{id}/chunks/{index}",
+            axum::routing::put(docs::put_block),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/docs/{id}/complete",
+            post(docs::complete),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/docs",
+            get(docs::picks)
+                .put(docs::save_picks)
+                .layer(DefaultBodyLimit::max(docs::METADATA_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/docs/{id}",
+            get(docs::download),
+        )
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/report",
             get(jury_html),

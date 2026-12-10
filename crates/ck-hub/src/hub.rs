@@ -365,6 +365,7 @@ pub struct Hub {
     pub(crate) recordings: Option<(Arc<dyn Blobs>, i64)>,
     /// The images organizers may download, once set up.
     pub(crate) images: Option<Arc<dyn ImageSource>>,
+    pub(crate) curated_docs: Option<Arc<dyn Blobs>>,
     /// How mail is sent and the address its links start with, once set up.
     pub(crate) mailer: Option<(Arc<dyn Mailer>, String)>,
     /// Where the privacy notice and the terms are, when they are published.
@@ -440,6 +441,13 @@ impl Hub {
         self
     }
 
+    /// Uses the private downloads container as the curated documentation catalog.
+    #[must_use]
+    pub fn with_curated_docs(mut self, blobs: Arc<dyn Blobs>) -> Self {
+        self.curated_docs = Some(blobs);
+        self
+    }
+
     #[must_use]
     pub fn new(
         registry: Registry,
@@ -461,6 +469,7 @@ impl Hub {
             download: None,
             recordings: None,
             images: None,
+            curated_docs: None,
             mailer: None,
             legal_url: None,
             support: Some(crate::mail::SUPPORT.to_owned()),

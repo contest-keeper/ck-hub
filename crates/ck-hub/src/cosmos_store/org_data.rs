@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use time::OffsetDateTime;
 
 use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
+use crate::documentation::DocFile;
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
 use crate::lock::Locked;
 use crate::store::{Contest, NewProfile, Profile, ProfileSummary, Round, StoreError, Wallpaper};
@@ -52,6 +53,8 @@ struct ContestDoc {
     name: String,
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    docs: Vec<DocFile>,
 }
 
 /// Id `js:<judge>:<contest>:<submission>`: the id is what keeps a submission once.
@@ -276,15 +279,60 @@ impl CosmosStore {
         organization: &str,
         contest: &Contest,
     ) -> Result<(), StoreError> {
-        let doc = ContestDoc {
-            id: contest_doc_id(&contest.name),
-            pk: organization.to_owned(),
-            kind: "contest".to_owned(),
-            name: contest.name.clone(),
-            default_profile_id: contest.default_profile_id.clone(),
-            rounds: contest.rounds.clone(),
-        };
-        self.upsert_doc(organization, &doc.id, &doc)
+        let id = contest_doc_id(&contest.name);
+        for _ in 0..ATTEMPTS {
+            let existing = self.read::<ContestDoc>(organization, &id)?;
+            let doc = ContestDoc {
+                id: id.clone(),
+                pk: organization.to_owned(),
+                kind: "contest".to_owned(),
+                name: contest.name.clone(),
+                default_profile_id: contest.default_profile_id.clone(),
+                rounds: contest.rounds.clone(),
+                // A profile or round edit must preserve document choices made concurrently.
+                docs: existing
+                    .as_ref()
+                    .map_or_else(Vec::new, |(old, _)| old.docs.clone()),
+            };
+            let saved = if let Some((_, etag)) = existing {
+                self.replace_doc(organization, &id, &doc, etag)?
+            } else {
+                self.create_doc(organization, &id, &doc)?
+            };
+            if saved {
+                return Ok(());
+            }
+        }
+        Err(failed("the contest changed too many times"))
+    }
+
+    pub(super) fn x_contest_docs(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<Option<Vec<DocFile>>, StoreError> {
+        Ok(self
+            .read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map(|(doc, _)| doc.docs))
+    }
+
+    pub(super) fn x_save_contest_docs(
+        &self,
+        organization: &str,
+        name: &str,
+        files: &[DocFile],
+    ) -> Result<bool, StoreError> {
+        let id = contest_doc_id(name);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<ContestDoc>(organization, &id)? else {
+                return Ok(false);
+            };
+            doc.docs = files.to_vec();
+            if self.replace_doc(organization, &id, &doc, etag)? {
+                return Ok(true);
+            }
+        }
+        Err(failed("the contest changed too many times"))
     }
 
     pub(super) fn x_contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {

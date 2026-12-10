@@ -290,6 +290,16 @@ pub trait Blobs: Send + Sync {
     /// [`BlobError`] when the store has no such blob or cannot be reached.
     fn open(&self, blob: &str) -> Result<Box<dyn Read + Send>, BlobError>;
 
+    /// A signed attachment handoff, when this storage can keep a long download off the Hub.
+    fn attachment_link(
+        &self,
+        _: &str,
+        _: &str,
+        _: OffsetDateTime,
+    ) -> Result<Option<String>, BlobError> {
+        Ok(None)
+    }
+
     /// Uncommitted block sizes currently staged for `blob`, keyed by block id.
     ///
     /// # Errors
@@ -443,6 +453,18 @@ impl Blobs for AzureBlobs {
             return Err(BlobError);
         }
         Ok(Box::new(response.into_body().into_reader()))
+    }
+
+    fn attachment_link(
+        &self,
+        blob: &str,
+        disposition: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<String>, BlobError> {
+        self.download
+            .attachment(blob, disposition, now)
+            .map(Some)
+            .map_err(|_| BlobError)
     }
 
     fn staged_blocks(&self, blob: &str) -> Result<HashMap<String, u64>, BlobError> {

@@ -9,6 +9,7 @@ mod commands;
 mod docs;
 mod holes;
 mod identity;
+mod library;
 mod notes;
 mod offline;
 mod org_data;
@@ -38,6 +39,7 @@ use time::OffsetDateTime;
 
 use crate::activity::Activity;
 use crate::commands::StoredCommand;
+use crate::documentation::{DocFile, DocUpload};
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::lock::Locked;
@@ -1365,6 +1367,44 @@ impl Store for CosmosStore {
 
     fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
         self.x_delete_profile(organization, id)
+    }
+
+    fn doc_upload(&self, org: &str, id: &str) -> Result<Option<DocUpload>, StoreError> {
+        self.x_doc_upload(org, id)
+    }
+
+    fn doc_uploads(&self, org: &str) -> Result<Vec<DocUpload>, StoreError> {
+        self.x_doc_uploads(org)
+    }
+
+    fn reserve_doc(&self, org: &str, upload: &DocUpload) -> Result<Option<DocUpload>, StoreError> {
+        self.x_reserve_doc(org, upload)
+    }
+
+    fn publish_doc(
+        &self,
+        org: &str,
+        upload: &DocUpload,
+        sha: &str,
+    ) -> Result<Option<DocUpload>, StoreError> {
+        self.x_publish_doc(org, upload, sha)
+    }
+
+    fn forget_doc(&self, org: &str, upload: &DocUpload) -> Result<bool, StoreError> {
+        self.x_forget_doc(org, upload)
+    }
+
+    fn contest_docs(&self, org: &str, contest: &str) -> Result<Option<Vec<DocFile>>, StoreError> {
+        self.x_contest_docs(org, contest)
+    }
+
+    fn save_contest_docs(
+        &self,
+        org: &str,
+        contest: &str,
+        files: &[DocFile],
+    ) -> Result<bool, StoreError> {
+        self.x_save_contest_docs(org, contest, files)
     }
 
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError> {

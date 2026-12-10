@@ -35,6 +35,8 @@ const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 /// of a recording, which the Hub also has to store, may take minutes.
 const HUB_WAIT: Duration = Duration::from_secs(30);
 const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
+// A document finalization reads its whole private blob to verify it.
+const HUB_WAIT_FOR_DOCUMENT: Duration = Duration::from_secs(200);
 /// The legacy Hub status probe gives a sleeping Hub time to wake up.
 const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
 /// Component probes run in the background with their own shorter timeout.
@@ -342,6 +344,8 @@ impl Ingress {
             HUB_WAIT_FOR_REPORT
         } else if *method == Method::PUT && path.starts_with("/api/v1/recordings/") {
             HUB_WAIT_FOR_CHUNK
+        } else if *method == Method::POST && is_document_completion(path) {
+            HUB_WAIT_FOR_DOCUMENT
         } else {
             HUB_WAIT
         };
@@ -561,6 +565,18 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
     })
     .await
     .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
+}
+
+fn is_document_completion(path: &str) -> bool {
+    path.strip_prefix("/api/v1/orgs/")
+        .and_then(|tail| tail.split_once("/docs/"))
+        .is_some_and(|(slug, tail)| {
+            !slug.is_empty()
+                && !slug.contains('/')
+                && tail
+                    .strip_suffix("/complete")
+                    .is_some_and(ck_protocol::is_valid_sha256)
+        })
 }
 
 /// Every request goes to the Hub, except the status page and its data.

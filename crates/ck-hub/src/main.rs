@@ -716,6 +716,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         let (download, recordings) = storage_containers(&args.download, account)?;
         hub = hub
             .with_images(Arc::new(StorageImages::new(download.clone())))
+            .with_curated_docs(Arc::new(AzureBlobs::new(download.clone())))
             .with_download(download)
             .with_recordings(
                 Arc::new(AzureBlobs::new(recordings)),

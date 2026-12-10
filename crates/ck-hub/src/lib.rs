@@ -23,6 +23,7 @@ mod credentials;
 mod csrf;
 mod delegation;
 mod device_inventory;
+mod documentation;
 mod download;
 mod enrol;
 mod evidence;
@@ -98,6 +99,7 @@ pub use contests::ContestError;
 pub use cosmos_store::{CosmosAuth, CosmosStore};
 pub use credentials::CredentialScope;
 pub use delegation::Delegation;
+pub use documentation::{DocFile, DocKind, DocUpload};
 pub use download::{Download, DownloadError, LINK_LIFETIME_MINUTES};
 pub use enrol::{
     DEFAULT_LIFETIME_MINUTES, EnrolError, EnrolledStick, Enrolment, EnrolmentSpec,

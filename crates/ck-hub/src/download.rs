@@ -154,6 +154,34 @@ impl Download {
         content_type: Option<&str>,
         now: OffsetDateTime,
     ) -> Result<String, DownloadError> {
+        self.signed_link(blob, permissions, lifetime, content_type, None, now)
+    }
+
+    pub(crate) fn attachment(
+        &self,
+        blob: &str,
+        disposition: &str,
+        now: OffsetDateTime,
+    ) -> Result<String, DownloadError> {
+        self.signed_link(
+            blob,
+            "r",
+            Duration::minutes(LINK_LIFETIME_MINUTES),
+            Some("application/octet-stream"),
+            Some(disposition),
+            now,
+        )
+    }
+
+    fn signed_link(
+        &self,
+        blob: &str,
+        permissions: &str,
+        lifetime: Duration,
+        content_type: Option<&str>,
+        disposition: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<String, DownloadError> {
         let mut ends = now + lifetime;
         let delegation = match &self.signer {
             Signer::AccountKey(_) => None,
@@ -173,14 +201,23 @@ impl Download {
             .expect("a time in range formats");
         let resource = format!("/blob/{}/{}/{}", self.account, self.container, blob);
         let content_type = content_type.unwrap_or("");
+        let overrides = ResponseOverrides {
+            content_type,
+            disposition: disposition.unwrap_or(""),
+            cache_control: if disposition.is_some() {
+                "private, no-store"
+            } else {
+                ""
+            },
+        };
         let (to_sign, key, identity) = match (&self.signer, &delegation) {
             (Signer::AccountKey(key), _) => (
-                account_key_string(permissions, &expiry, &resource, content_type),
+                account_key_string(permissions, &expiry, &resource, overrides),
                 key.as_slice(),
                 String::new(),
             ),
             (Signer::Delegation(_), Some(key)) => (
-                delegation_string(permissions, &expiry, &resource, key, content_type),
+                delegation_string(permissions, &expiry, &resource, key, overrides),
                 key.value.as_slice(),
                 format!(
                     "&skoid={}&sktid={}&skt={}&ske={}&sks={}&skv={}",
@@ -202,8 +239,15 @@ impl Download {
         } else {
             format!("&rsct={}", encode(content_type))
         };
+        let override_attachment = disposition.map_or_else(String::new, |disposition| {
+            format!(
+                "&rscd={}&rscc={}",
+                encode(disposition),
+                encode(overrides.cache_control)
+            )
+        });
         Ok(format!(
-            "https://{}.blob.core.windows.net/{}/{}?sv={SAS_VERSION}&sp={permissions}&sr=b&se={}&spr=https{identity}{override_type}&sig={}",
+            "https://{}.blob.core.windows.net/{}/{}?sv={SAS_VERSION}&sp={permissions}&sr=b&se={}&spr=https{identity}{override_type}{override_attachment}&sig={}",
             self.account,
             self.container,
             blob,
@@ -213,6 +257,13 @@ impl Download {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ResponseOverrides<'a> {
+    content_type: &'a str,
+    disposition: &'a str,
+    cache_control: &'a str,
+}
+
 /// What the account key signs: the fields in the order Azure signs them (permissions, start,
 /// expiry, resource, identifier, IP range, protocol, version, resource type, snapshot time,
 /// encryption scope and the five response header overrides), the ones not used left empty.
@@ -220,7 +271,7 @@ fn account_key_string(
     permissions: &str,
     expiry: &str,
     resource: &str,
-    content_type: &str,
+    overrides: ResponseOverrides<'_>,
 ) -> String {
     [
         permissions,
@@ -234,11 +285,11 @@ fn account_key_string(
         "b",
         "",
         "",
+        overrides.cache_control,
+        overrides.disposition,
         "",
         "",
-        "",
-        "",
-        content_type,
+        overrides.content_type,
     ]
     .join(
         "
@@ -253,7 +304,7 @@ fn delegation_string(
     expiry: &str,
     resource: &str,
     key: &crate::delegation::DelegationKey,
-    content_type: &str,
+    overrides: ResponseOverrides<'_>,
 ) -> String {
     [
         permissions,
@@ -275,11 +326,11 @@ fn delegation_string(
         "b",
         "",
         "",
+        overrides.cache_control,
+        overrides.disposition,
         "",
         "",
-        "",
-        "",
-        content_type,
+        overrides.content_type,
     ]
     .join(
         "
@@ -363,6 +414,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn attachment_signs_type_disposition_and_cache_policy() {
+        let download =
+            Download::new("ckdlabc12", "downloads", "a2V5LWZvci10ZXN0cw==").expect("valid");
+        let link = download
+            .attachment(
+                "docs/handout",
+                "attachment; filename*=UTF-8''proof%20sheet.pdf",
+                at("2026-11-14T12:00:00Z"),
+            )
+            .expect("attachment link");
+        assert!(link.contains("&rsct=application%2Foctet-stream"));
+        assert!(
+            link.contains("&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27proof%2520sheet.pdf")
+        );
+        assert!(link.contains("&rscc=private%2C%20no-store"));
+        assert!(link.ends_with("&sig=Lh0Attq2fi%2B2%2B%2B483KPzmhfJS5RRcAQ10aukuQ%2F%2Bpkc%3D"));
+    }
+
     fn delegating() -> (Download, Arc<Delegation>) {
         let delegation = Delegation::new(
             crate::delegation::Endpoints {
@@ -388,6 +458,25 @@ mod tests {
             version: "2022-11-02".to_owned(),
             value: b"key-for-tests".to_vec(),
         }
+    }
+
+    #[test]
+    fn delegated_attachment_signs_type_disposition_and_cache_policy() {
+        let (download, delegation) = delegating();
+        delegation.set_key(test_key());
+        let link = download
+            .attachment(
+                "docs/handout",
+                "attachment; filename*=UTF-8''proof%20sheet.pdf",
+                at("2026-11-14T12:00:00Z"),
+            )
+            .expect("attachment link");
+        assert!(link.contains("&rsct=application%2Foctet-stream"));
+        assert!(
+            link.contains("&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27proof%2520sheet.pdf")
+        );
+        assert!(link.contains("&rscc=private%2C%20no-store"));
+        assert!(link.ends_with("&sig=AVbL7me2RkAPlZLNs3zkOqnVjhtdTGFmrMP3icbQCyA%3D"));
     }
 
     #[test]
