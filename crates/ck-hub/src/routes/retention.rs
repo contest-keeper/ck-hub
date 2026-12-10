@@ -221,7 +221,7 @@ pub(super) async fn contestant_dispute_export(
         Ok(Ok(url)) => (
             StatusCode::CREATED,
             [("cache-control", "private, no-store")],
-            Json(json!({ "url": url, "expires_in_seconds": 300, "deleted_after_hours": 24 })),
+            Json(json!({ "url": url, "expires_in_seconds": crate::LINK_LIFETIME_MINUTES * 60, "deleted_after_hours": 24 })),
         )
             .into_response(),
         Ok(Err(ExportError::Scope(error))) => refused(error),
