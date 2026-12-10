@@ -37,8 +37,9 @@ struct IdOnly {
 }
 
 /// What a stick keeps that has a time of its own, as the name the deletion record counts it under
-/// and the test that finds it before `@before`. Device configuration (`hw`, `cfg`) is not here: it
-/// says what a stick should look like, is compared with later, and holds nothing about a person.
+/// and the test that finds it before `@before`. The expected config (`cfg`) is here;
+/// the disk record (`hw`) has no `stick` field and is deleted by its own query below. Both go with the
+/// stick's other old data, because the records of processing list them.
 const STICK_KINDS: [(&str, &str); 10] = [
     (
         "events",
