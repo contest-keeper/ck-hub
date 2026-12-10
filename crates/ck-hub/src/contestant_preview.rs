@@ -11,6 +11,19 @@ use crate::store::{Round, StoreError};
 use crate::submissions::MAX_LATE;
 use crate::submissions::roster_sightings;
 
+/// Whether a report belongs to the contestant of `window`: sent inside it, and not later than the
+/// grace for late reports. The one rule of the preview, the deletion and the dispute export; a report
+/// with a doubtful time is not attributed.
+pub(crate) fn event_in_scope(
+    window: RoundWindow,
+    sent_at: time::OffsetDateTime,
+    received_at: time::OffsetDateTime,
+) -> bool {
+    (window.start..window.end).contains(&sent_at)
+        && sent_at <= received_at
+        && received_at - sent_at <= MAX_LATE
+}
+
 pub(crate) enum Selector {
     Stick(StickId),
     Handle(String),
@@ -187,4 +200,36 @@ fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
         *counts.entry(doc.kind.to_owned()).or_insert(0) += 1;
     }
     counts
+}
+
+#[cfg(test)]
+#[test]
+fn a_report_is_in_scope_only_inside_the_window_and_the_late_grace() {
+    use time::macros::datetime;
+    let window = RoundWindow {
+        start: datetime!(2026-01-01 10:00 UTC),
+        end: datetime!(2026-01-01 12:00 UTC),
+    };
+    let inside = datetime!(2026-01-01 11:00 UTC);
+    assert!(event_in_scope(window, inside, inside));
+    assert!(!event_in_scope(
+        window,
+        datetime!(2026-01-01 09:59 UTC),
+        inside
+    ));
+    assert!(!event_in_scope(
+        window,
+        datetime!(2026-01-01 12:00 UTC),
+        window.end + MAX_LATE
+    ));
+    assert!(!event_in_scope(
+        window,
+        inside,
+        inside - time::Duration::SECOND
+    ));
+    assert!(!event_in_scope(
+        window,
+        inside,
+        inside + MAX_LATE + time::Duration::SECOND
+    ));
 }
