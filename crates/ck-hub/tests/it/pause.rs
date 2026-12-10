@@ -92,7 +92,7 @@ impl Setup {
     fn beat(&self, stick: &str, seq: u64, boot: &str) {
         let body = heartbeat_body_with(seq, START, |heartbeat| {
             heartbeat.stick_id = StickId::parse(stick).expect("id");
-            heartbeat.boot_id = boot.to_owned();
+            heartbeat.boot_id.clone_from(&boot.to_owned());
             heartbeat.capabilities = vec!["pause".to_owned()];
         });
         let signature = ck_crypto::sign(&Token::new(format!("token-of-{stick}")), &body);
