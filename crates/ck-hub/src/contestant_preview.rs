@@ -82,12 +82,8 @@ impl Hub {
         selector: &Selector,
     ) -> Result<Counts, PreviewError> {
         let scope = self.contestant_scope(organization, include_registry, name, selector)?;
-        let docs = self.contestant_docs(
-            organization,
-            &scope.stick,
-            scope.window,
-            &scope.key(name),
-        )?;
+        let docs =
+            self.contestant_docs(organization, &scope.stick, scope.window, &scope.key(name))?;
         let mut counts = count_docs(&docs);
         counts.insert(
             "roster_bindings".to_owned(),

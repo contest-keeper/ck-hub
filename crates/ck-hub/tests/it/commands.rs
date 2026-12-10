@@ -2412,11 +2412,12 @@ async fn a_contest_note_is_kept_for_admins_listed_and_not_sent_to_a_stick() {
     let (_, sticks) = note_call(&s.app, &admin, "default", "stick-a", None).await;
     assert_eq!(sticks.as_array().expect("list").len(), 0);
     assert!(s.hub.delete_contest(&org, "Spring").expect("delete"));
-    assert!(
+    assert_eq!(
         s.store
             .contest_notes_of(&org, "Spring", 10)
             .expect("notes")
-            .is_empty()
+            .len(),
+        0
     );
 }
 

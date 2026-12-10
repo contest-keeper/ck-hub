@@ -40,7 +40,7 @@ struct IdOnly {
 /// and the test that finds it before `@before`. The expected config (`cfg`) is here;
 /// the disk record (`hw`) has no `stick` field and is deleted by its own query below. Both go with the
 /// stick's other old data, because the records of processing list them.
-const STICK_KINDS: [(&str, &str); 10] = [
+const STICK_KINDS: [(&str, &str); 11] = [
     (
         "events",
         "STARTSWITH(c.id, 'ev:') AND c.received_us < @before",
@@ -131,6 +131,7 @@ impl CosmosStore {
 
     /// The documents of one contestant: the one scope both the preview counts and the deletion
     /// removes, so the two can never differ. `kind` is the name the preview counts it under.
+    #[allow(clippy::too_many_lines)] // One query per kind of record, kept together on purpose.
     pub(super) fn x_contestant_docs(
         &self,
         organization: &str,

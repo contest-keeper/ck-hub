@@ -387,13 +387,8 @@ fn a_sticks_disk_record_and_expected_config_go_with_its_old_data() {
 
     s.hub.run_retention().expect("run");
 
-    assert!(s.store.hardware(&s.org).expect("disks").is_empty());
-    assert!(
-        s.store
-            .expected_configs(&s.org)
-            .expect("configs")
-            .is_empty()
-    );
+    assert_eq!(s.store.hardware(&s.org).expect("disks").len(), 0);
+    assert_eq!(s.store.expected_configs(&s.org).expect("configs").len(), 0);
     let (_, records) = s.hub.retention_of(&s.org).expect("records");
     assert_eq!(records[0].counts["device_config"], 1);
     assert_eq!(records[0].counts["device_hardware"], 1);

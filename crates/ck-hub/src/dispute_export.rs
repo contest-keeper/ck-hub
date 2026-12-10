@@ -146,6 +146,7 @@ impl Hub {
                 ExportError::Scope(_) => "refused",
                 ExportError::NoStorage => "failed: no storage",
                 ExportError::Failed => "failed",
+                ExportError::Busy => "refused: another export is running",
             };
             // A refused or failed export is logged too; the entry is best effort, the error stands.
             self.note(
@@ -242,12 +243,13 @@ impl Hub {
         organization: &str,
         stick: &ck_protocol::StickId,
         window: crate::judge::RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
         events: usize,
         notes: usize,
     ) -> io::Result<()> {
         let docs = self
             .store
-            .contestant_docs(organization, stick, window)
+            .contestant_docs(organization, stick, window, who)
             .map_err(|error| io::Error::other(error.0))?;
         let counted = |kinds: &[&str]| docs.iter().filter(|doc| kinds.contains(&doc.kind)).count();
         if counted(&["events", "evidence_refs", "self_test_results"]) != events
@@ -258,6 +260,7 @@ impl Hub {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // Writes the archive in one pass, in file order.
     fn write_export(
         &self,
         organization: &str,
@@ -294,7 +297,14 @@ impl Hub {
             .into_iter()
             .filter(|note| (window.start..window.end).contains(&note.at))
             .collect();
-        self.same_scope_as_deletion(organization, stick, window, events.len(), notes.len())?;
+        self.same_scope_as_deletion(
+            organization,
+            stick,
+            window,
+            &scope.key(contest),
+            events.len(),
+            notes.len(),
+        )?;
         let sticks = self
             .stick_entries_with_registry(organization, include_registry)
             .map_err(failed)?;

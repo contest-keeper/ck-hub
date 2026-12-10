@@ -125,6 +125,7 @@ fn selector_of(body: &[u8]) -> Option<crate::contestant_preview::Selector> {
 }
 
 /// Role, then the body, then the code: a malformed body must not use up a correct code.
+#[allow(clippy::result_large_err)] // The error is the reply itself, built once per request.
 async fn totp_selector(
     hub: &Arc<Hub>,
     headers: &HeaderMap,

@@ -737,7 +737,7 @@ async fn nothing_is_deleted_when_the_audit_entry_cannot_be_kept() {
     let (status, _) = s.delete("rcpc", "Round", json!({"handle": "ana"})).await;
     assert!(status.is_server_error(), "{status}");
     assert_eq!(before, (snapshot(&s, &sticks), s.left(0, &sticks[0])));
-    assert!(s.entries(0).is_empty());
+    assert_eq!(s.entries(0).len(), 0);
     // Once the entry can be kept, the same request deletes.
     s.store.hooks.fail_activity.store(false, Ordering::SeqCst);
     let (status, done) = s.delete("rcpc", "Round", json!({"handle": "ana"})).await;
