@@ -609,13 +609,14 @@ async fn a_failed_file_deletion_stops_the_run_and_a_retry_finishes_it() {
 /// An evidence log of `stick` as a stick uploads it: one `age` line per item for the
 /// organization's key, chained by hash, stored complete with its file.
 async fn add_log(s: &Setup, org: usize, stick: &StickId, id: &str, at: &[OffsetDateTime]) {
-    let slug = ["rcpc", "other"][org];
+    // Every log is written for the first organization's key: a log of the second one only has to
+    // exist and be left alone.
     let response = s
         .app
         .clone()
         .oneshot(
-            Request::get(format!("/api/v1/orgs/{slug}/data-recipient"))
-                .header("cookie", if org == 0 { &s.owner_cookie } else { "" })
+            Request::get("/api/v1/orgs/rcpc/data-recipient")
+                .header("cookie", &s.owner_cookie)
                 .body(Body::empty())
                 .expect("request"),
         )

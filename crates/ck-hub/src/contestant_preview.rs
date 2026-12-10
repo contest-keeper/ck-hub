@@ -169,7 +169,7 @@ impl Hub {
 }
 
 /// Documents per preview name; every name is there, also with none.
-fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
+pub(crate) fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
     let mut counts = Counts::new();
     for name in [
         "events",

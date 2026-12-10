@@ -48,13 +48,15 @@ impl Hub {
                 "deleted one contestant of contest \"{name}\": {}",
                 planned
                     .iter()
+                    .filter(|(_, count)| **count > 0)
                     .map(|(kind, count)| format!("{kind} {count}"))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
             self.try_note(organization, actor, what, None, (self.clock)())?;
         }
-        let mut counts = Counts::new();
+        // Every name the preview shows is there, also with none, so the two can be compared.
+        let mut counts = crate::contestant_preview::count_docs(&[]);
         let result = self.remove_docs(organization, &docs, &mut counts);
         self.forget_event_total(&selected.stick);
         if result.is_ok() && selected.binding.is_some() {
