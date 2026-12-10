@@ -39,7 +39,7 @@ struct IdOnly {
 /// What a stick keeps that has a time of its own, as the name the deletion record counts it under
 /// and the test that finds it before `@before`. Device configuration (`hw`, `cfg`) is not here: it
 /// says what a stick should look like, is compared with later, and holds nothing about a person.
-const STICK_KINDS: [(&str, &str); 9] = [
+const STICK_KINDS: [(&str, &str); 10] = [
     (
         "events",
         "STARTSWITH(c.id, 'ev:') AND c.received_us < @before",
@@ -60,6 +60,10 @@ const STICK_KINDS: [(&str, &str); 9] = [
     (
         "roster_bindings",
         "c.kind = 'roster_binding' AND c.seen_us < @before",
+    ),
+    (
+        "device_config",
+        "STARTSWITH(c.id, 'cfg:') AND c.recorded_us < @before",
     ),
 ];
 
@@ -266,6 +270,20 @@ impl CosmosStore {
             if deleted > 0 {
                 counts.insert(name.to_owned(), deleted);
                 left = left.saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX));
+            }
+        }
+        // The disk record has no `stick` field: it names the stick it was last written for.
+        if left > 0 {
+            let disks = self.delete_found(
+                organization,
+                "c.kind = 'hw' AND c.current = @stick AND c.last_us < @before",
+                &[("@stick", stick.as_str().into())],
+                before,
+                left,
+            )?;
+            if disks > 0 {
+                counts.insert("device_hardware".to_owned(), disks);
+                left = left.saturating_sub(usize::try_from(disks).unwrap_or(usize::MAX));
             }
         }
         let secrets = self.x_prune_stick_sessions(organization, stick, before, left)?;
