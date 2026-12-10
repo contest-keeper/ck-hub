@@ -1591,3 +1591,30 @@ async fn an_export_holds_decrypted_media_only() {
         .expect("photo bytes");
     assert_eq!(clear, plain);
 }
+
+#[tokio::test]
+async fn a_bad_body_does_not_use_up_the_authenticator_code() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    dispute_scene(&s);
+    let uri = "/api/v1/orgs/rcpc/contests/Round/contestant-dispute-export";
+    let owner = s.two_factor("owner@example.org").await;
+    let code = s.fresh_code(&owner.secret);
+    let (status, _, _) = s
+        .post(uri, Some(&owner.cookie), Some(&code), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body, _) = s
+        .post(
+            uri,
+            Some(&owner.cookie),
+            Some(&code),
+            json!({"handle": "fixture-owner"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
