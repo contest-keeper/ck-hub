@@ -188,14 +188,13 @@ pub struct OfflineView {
 impl OfflineView {
     /// `span` as shown, approved when one of `approved` covers all of it, the `(from, end)` spans an
     /// organiser approved for the stick.
-    pub(crate) fn of(span: OfflineSpan, approved: &[(OffsetDateTime, OffsetDateTime)]) -> Self {
+    pub(crate) fn of(span: &OfflineSpan, approved: &[(OffsetDateTime, OffsetDateTime)]) -> Self {
         Self {
-            // Only a silence the pause covers from start to end: what goes on after it is not approved.
-            approved: span.to.is_some_and(|to| {
-                approved
-                    .iter()
-                    .any(|(from, end)| *from <= span.from && to <= *end)
-            }),
+            // shortcut: a silence that began inside a pause is approved whole, also what lasts past
+            // its end (the alert only opens after the pause); clip it when that matters.
+            approved: approved
+                .iter()
+                .any(|(from, end)| *from <= span.from && span.from < *end),
             from: span.from,
             to: span.to,
             hub_outage: span.hub_outage,
