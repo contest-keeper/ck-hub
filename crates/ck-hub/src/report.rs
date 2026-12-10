@@ -12,6 +12,10 @@ use crate::boot_report;
 use crate::contest::{ContestRow, ContestView, MatchedBy};
 use crate::fallback::{self, FallbackWindow};
 use crate::flags::{self, Flag};
+mod pdf;
+
+pub(crate) use pdf::pdf;
+
 use crate::hub::{Hub, reported_person};
 use crate::judge::RoundWindow;
 use crate::letters::escape;
@@ -20,6 +24,7 @@ use crate::silence::OfflineView;
 use crate::store::{OfflineSpan, Round, Stick, StoreError};
 
 const REHEARSAL_NOTE: &str = " (<strong>rehearsal</strong>: a practice run, not the real contest)";
+const REHEARSAL_PLAIN: &str = "REHEARSAL: a practice run, not the real contest";
 const UNAVAILABLE: &str = "Not available on this Hub version";
 
 #[derive(Serialize)]
@@ -789,7 +794,7 @@ mod tests {
     use time::macros::datetime;
 
     impl ReportStick {
-        fn fixture(id: &str, bound: Option<&str>) -> Self {
+        pub(super) fn fixture(id: &str, bound: Option<&str>) -> Self {
             Self {
                 stick_id: id.into(),
                 bound: bound.map(str::to_owned),

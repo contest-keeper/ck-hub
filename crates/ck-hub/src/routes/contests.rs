@@ -241,6 +241,7 @@ enum Format {
     Html,
     Json,
     Csv,
+    Pdf,
 }
 
 pub(super) async fn jury_csv(
@@ -280,6 +281,18 @@ async fn jury_response(
                     Json(report),
                 )
                     .into_response(),
+                Format::Pdf => (
+                    cache,
+                    [
+                        ("content-type", "application/pdf"),
+                        (
+                            "content-disposition",
+                            "attachment; filename=\"jury-report.pdf\"",
+                        ),
+                    ],
+                    crate::report::pdf(&report),
+                )
+                    .into_response(),
                 Format::Csv => (
                     cache,
                     [
@@ -309,6 +322,14 @@ pub(super) async fn jury_html(
     headers: HeaderMap,
 ) -> Response {
     jury_response(hub, slug, contest, headers, Format::Html).await
+}
+
+pub(super) async fn jury_pdf(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    jury_response(hub, slug, contest, headers, Format::Pdf).await
 }
 
 pub(super) async fn jury_json(

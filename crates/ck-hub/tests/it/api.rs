@@ -3246,7 +3246,7 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
         ),
         ("default", encoded, Some(cookie.as_str()), StatusCode::OK),
     ] {
-        for suffix in ["report", "report.json", "report.csv"] {
+        for suffix in ["report", "report.json", "report.csv", "report.pdf"] {
             let mut req = Request::get(format!("/api/v1/orgs/{org}/contests/{name}/{suffix}"));
             if let Some(session) = session {
                 req = req.header("cookie", session);
@@ -3276,6 +3276,10 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
                 .await
                 .expect("body")
                 .to_bytes();
+            if suffix == "report.pdf" {
+                assert!(body.starts_with(b"%PDF-"));
+                continue;
+            }
             let body = std::str::from_utf8(&body).expect("text");
             if suffix == "report" {
                 assert!(body.contains("Spring &lt;img src=x&gt;"));
