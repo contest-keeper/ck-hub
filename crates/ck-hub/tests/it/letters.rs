@@ -81,7 +81,7 @@ fn targets(html: &str) -> Vec<&str> {
 }
 
 #[test]
-fn every_mail_is_bilingual_links_only_to_the_configured_addresses_and_loads_nothing() {
+fn every_mail_is_english_only_links_only_to_the_configured_addresses_and_loads_nothing() {
     let Some(mails) = every_mail("owner@example.org", "Example School", Some(LEGAL)) else {
         return;
     };
@@ -89,7 +89,15 @@ fn every_mail_is_bilingual_links_only_to_the_configured_addresses_and_loads_noth
     for mail in &mails {
         let subject = &mail.subject;
         assert!(mail.html.contains("lang=\"en\""), "{subject}");
-        assert!(mail.html.contains("lang=\"ro\""), "{subject}");
+        assert!(!mail.html.contains("lang=\"ro\""), "{subject}");
+        for romanian in ["Aveți", "Ați", "Confidențialitate", "Termeni", " / "] {
+            assert!(
+                !mail.subject.contains(romanian)
+                    && !mail.body.contains(romanian)
+                    && !mail.html.contains(romanian),
+                "{subject}: {romanian}"
+            );
+        }
         assert_eq!(mail.reply_to.as_deref(), Some(SUPPORT), "{subject}");
         assert!(mail.body.contains(SUPPORT), "{subject}");
         for target in targets(&mail.html) {
