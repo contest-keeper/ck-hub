@@ -1609,7 +1609,7 @@ mod evidence_view {
             hostile["problem"]
                 .as_str()
                 .expect("problem")
-                .contains("line 2")
+                .contains("Line 2")
         );
         let binary = by_file("binary.log");
         assert_eq!(binary["chain_ok"], false);
