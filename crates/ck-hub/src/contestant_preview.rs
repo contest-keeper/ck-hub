@@ -170,7 +170,7 @@ impl Hub {
     }
 }
 
-/// Documents per preview name; every name is there, also with none.
+/// Documents per preview name; every name is there, also with none (`pauses` only when found).
 fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
     let mut counts = Counts::new();
     for name in [
@@ -180,7 +180,6 @@ fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
         "recording_uploads",
         "screenshot_uploads",
         "organizer_notes",
-        "pauses",
     ] {
         counts.insert(name.to_owned(), 0);
     }

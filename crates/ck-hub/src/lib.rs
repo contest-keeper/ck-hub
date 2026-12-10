@@ -132,7 +132,7 @@ pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
 pub use metrics::Metrics;
 pub use notes::OrganizerNote;
 pub use org_data::OrganizationDataKey;
-pub use pause::{PauseError, PauseOutcome};
+pub use pause::{ContestPause, PauseError, PauseOutcome};
 pub use privacy::PrivacyError;
 pub use profiles::{
     MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,

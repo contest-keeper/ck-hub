@@ -262,6 +262,7 @@ fn csv_cell(value: &str) -> String {
 
 /// The report as rows: one per submission and one per stick flag, offline span, fallback window
 /// and firewall alert, so the sticks' evidence is in the CSV as it is in the HTML and JSON.
+#[allow(clippy::too_many_lines)] // One row kind after the other.
 pub(crate) fn csv(report: &ContestReport) -> String {
     let mut out = String::new();
     let contest = if report.rehearsal {

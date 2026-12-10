@@ -33,6 +33,9 @@ pub struct PauseOutcome {
     pub not_sent: Option<String>,
 }
 
+/// One result per stick of a contest pause: its outcome, or the stick and why it failed.
+pub type ContestPause = Vec<Result<PauseOutcome, (StickId, String)>>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum PauseError {
     #[error("The stick was not found.")]
@@ -184,8 +187,8 @@ impl Hub {
         sender: &Account,
         contest: &str,
         minutes: u16,
-        reason: Option<String>,
-    ) -> Result<Vec<Result<PauseOutcome, (StickId, String)>>, PauseError> {
+        reason: Option<&str>,
+    ) -> Result<ContestPause, PauseError> {
         let sticks: Vec<_> = self
             .stick_entries(organization)?
             .into_iter()
@@ -206,7 +209,7 @@ impl Hub {
                     sender,
                     stick.stick_id.as_str(),
                     minutes,
-                    reason.clone(),
+                    reason.map(str::to_owned),
                     false,
                 )
                 .map_err(|error| (stick.stick_id.clone(), error.to_string()))

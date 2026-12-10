@@ -2061,7 +2061,6 @@ impl Hub {
                     let approved = crate::pause::spans_of(&pauses, &entry.stick_id);
                     spans
                         .iter()
-                        .cloned()
                         .map(|span| OfflineView::of(span, &approved))
                         .collect()
                 })
