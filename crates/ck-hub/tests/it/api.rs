@@ -3236,7 +3236,7 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
         ),
         ("default", encoded, Some(cookie.as_str()), StatusCode::OK),
     ] {
-        for suffix in ["report", "report.json"] {
+        for suffix in ["report", "report.json", "report.csv"] {
             let mut req = Request::get(format!("/api/v1/orgs/{org}/contests/{name}/{suffix}"));
             if let Some(session) = session {
                 req = req.header("cookie", session);
@@ -3271,6 +3271,8 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
                 assert!(body.contains("Spring &lt;img src=x&gt;"));
                 assert!(!body.contains("<img"));
                 assert!(body.contains(&format!(r#"href="{style_path}""#)));
+            } else if suffix == "report.csv" {
+                assert!(body.starts_with("\"Row\",\"Contest\""));
             } else {
                 let report: serde_json::Value = serde_json::from_str(body).expect("JSON");
                 assert_eq!(report["contest"], contest.name);

@@ -3049,38 +3049,10 @@ function contestTiles(members, data) {
   return tiles;
 }
 
-async function downloadJuryCsv(name) {
-  const response = await fetch(contestUrl(name) + "/report.json", { cache: "no-store" });
-  if (!response.ok) throw new Error("HTTP " + response.status);
-  const report = await response.json();
-  const lines = [["Contest", "Judge", "Round", "Contestant", "Handles", "Submission", "Problem", "Time",
-    "Stick", "Matched by", "Flagged", "Reason", "Evidence weight"].join(",")];
-  for (const person of report.contestants) {
-    for (const row of person.submissions) {
-      lines.push([report.contest, judgeName(row.judge), row.round_id, person.handle, row.handles.join(", "),
-        row.submission_id ?? row.stick_submission_id, row.problem, row.submitted_at, row.stick_id,
-        row.matched_by, row.suspect ? "yes" : "no", row.detail,
-        row.matched_by ? (row.weak_reasons?.length ? "weak" : "strong") : null].map(csvCell).join(","));
-    }
-  }
-  saveCsv(lines, "jury-report.csv");
-}
-
 function juryReportLinks(name) {
   const row = el("div", "row");
   const url = contestUrl(name) + "/report";
-  const status = el("span", "muted");
-  status.setAttribute("role", "status");
-  const csv = act("Download CSV", "jury-csv:" + name, async () => {
-    status.textContent = "Preparing CSV…";
-    try {
-      await downloadJuryCsv(name);
-      status.textContent = "";
-    } catch {
-      status.textContent = "The jury report could not be downloaded.";
-    }
-  });
-  row.append(link("Printable jury report", url), csv, link("Download JSON", url + ".json"), status);
+  row.append(link("Printable jury report", url), link("Download CSV", url + ".csv"), link("Download JSON", url + ".json"));
   return row;
 }
 

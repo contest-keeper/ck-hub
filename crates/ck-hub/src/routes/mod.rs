@@ -61,7 +61,8 @@ use commands::{
     commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
 };
 use contests::{
-    MAX_CONTEST_BODY_BYTES, contests_of, jury_html, jury_json, remove_contest, save_contest,
+    MAX_CONTEST_BODY_BYTES, contests_of, jury_csv, jury_html, jury_json, remove_contest,
+    save_contest,
 };
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
@@ -298,6 +299,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/report.json",
             get(jury_json),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report.csv",
+            get(jury_csv),
         )
         .route(
             "/api/v1/orgs/{slug}/contests/{name}",
