@@ -11,8 +11,8 @@ const PAGE: (f32, f32) = (595.0, 842.0);
 const MARGIN: f32 = 50.0;
 const SIZE: f32 = 9.0;
 const LEADING: f32 = 12.0;
-/// Characters of Helvetica at 9 pt that fit between the margins, with room for wide letters.
-const WIDTH: usize = 95;
+/// Characters that fit between the margins at 9 pt even when most are capitals.
+const WIDTH: usize = 78;
 const LINES_PER_PAGE: usize = 60;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // a report has a few hundred pages at most
@@ -302,6 +302,20 @@ mod tests {
     #[test]
     fn romanian_letters_lose_their_marks_and_other_scripts_become_question_marks() {
         assert_eq!(encode("Ștefan Țepeș ăâî Д"), b"Stefan Tepes a\xe2\xee ?");
+    }
+
+    #[test]
+    fn brackets_are_escaped_and_control_characters_are_not_written() {
+        let mut report = report(0);
+        report.contestants[0].sticks[0]
+            .flags
+            .push(crate::flags::Flag {
+                kind: "queue_full",
+                text: "odd ) ( \\ \n\t text".to_owned(),
+            });
+        let bytes = pdf(&report);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("odd \\) \\( \\\\ ?? text"), "{text}");
     }
 
     #[test]
