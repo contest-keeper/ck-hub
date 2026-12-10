@@ -1836,6 +1836,63 @@ mod evidence_view {
     }
 
     #[tokio::test]
+    async fn a_log_over_one_chunk_and_one_the_stick_left_half_started_are_both_kept() {
+        let Some(Evidence { s, owner, .. }) = evidence_setup().await else {
+            return;
+        };
+        // More than one chunk: the blocks must come back in order, byte for byte.
+        let big = bytes_of(CHUNK_BYTES + 12_345);
+        let hash = sha(&big);
+        for _ in 0..2 {
+            let status = put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                "big.log",
+                &hash,
+                &big,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert!(
+            s.blobs
+                .names()
+                .iter()
+                .any(|n| s.blobs.get(n).is_some_and(|bytes| bytes == big)),
+            "the stored file is the file that was sent"
+        );
+        // The stick started this upload before it lost the network and sent no chunk: the hash proves the
+        // content, so the admin's upload finishes it instead of being refused.
+        let half = b"half\n";
+        let (status, started) = start_of(&s.app, "log", "half.log", half.len(), &sha(half)).await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let status = put_evidence(
+            &s,
+            Some(&owner),
+            "default",
+            "stick-a",
+            "half.log",
+            &sha(half),
+            half,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, found) = evidence(&s, "default", &owner).await;
+        let files: Vec<_> = found
+            .as_array()
+            .expect("logs")
+            .iter()
+            .map(|l| l["file"].as_str().expect("file"))
+            .collect();
+        assert!(
+            files.contains(&"big.log") && files.contains(&"half.log"),
+            "{found}"
+        );
+    }
+
+    #[tokio::test]
     async fn hostile_log_content_is_reported_and_the_readable_lines_are_kept() {
         let Some(s) = encrypted_setup() else { return };
         let owner = cookie(&s.app, "owner@example.org").await;

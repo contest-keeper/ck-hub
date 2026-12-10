@@ -655,6 +655,11 @@ impl Blobs for MemoryBlobs {
     }
 }
 
+enum EvidenceRecord {
+    Done(UploadStatus),
+    Open(Recording),
+}
+
 /// What an evidence file is, once its name, hash, size and (for a picture) encryption are right.
 fn evidence_kind(file: &str, sha256: &str, bytes: &[u8]) -> Result<Kind, RecordingError> {
     let (kind, limit) = match file.rsplit_once('.') {
@@ -1230,50 +1235,11 @@ impl Hub {
         )?;
         let kind = evidence_kind(file, sha256, bytes)?;
         let size = bytes.len() as u64;
-        let existing = self.store.recordings_of(organization, &id, 10_000)?;
-        if let Some(same) = existing.iter().find(|r| r.file == file) {
-            if same.size != size || same.sha256 != sha256 {
-                return Err(RecordingError::Conflict {
-                    message: "this file name was already used for other content",
-                    next_chunk: same.next_chunk,
-                });
-            }
-            if same.is_complete() {
-                return Ok(UploadStatus::of(same));
-            }
-            // The stick itself is part way through this file: it finishes it.
-            return Err(RecordingError::Conflict {
-                message: "the stick is uploading this file",
-                next_chunk: same.next_chunk,
-            });
-        }
-        if existing.iter().filter(|r| !r.is_complete()).count() >= MAX_OPEN_PER_STICK {
-            return Err(RecordingError::TooMany);
-        }
-        if existing.iter().map(|r| r.size).sum::<u64>() + size > MAX_STICK_BYTES {
-            return Err(RecordingError::TooBig);
-        }
-        let now = (self.clock)();
-        let recording = Recording {
-            id: new_recording_id(),
-            stick_id: id.to_string(),
-            file: file.to_owned(),
-            kind,
-            size,
-            sha256: sha256.to_owned(),
-            started_at: None,
-            duration_s: None,
-            next_chunk: 0,
-            created_at: now,
-            completed_at: None,
-            expires_at: None,
+        let recording = match self.evidence_record(organization, &id, file, kind, sha256, size)? {
+            EvidenceRecord::Done(status) => return Ok(status),
+            EvidenceRecord::Open(recording) => recording,
         };
-        if !self.store.add_recording(organization, &recording)? {
-            return Err(RecordingError::Conflict {
-                message: "this file is being uploaded",
-                next_chunk: 0,
-            });
-        }
+        let now = (self.clock)();
         let blob = recording.blob(organization);
         let mut ids = Vec::new();
         for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
@@ -1281,8 +1247,11 @@ impl Hub {
             blobs
                 .put_block(&blob, &block_id(index), chunk)
                 .inspect_err(|error| self.record_blob_error(error))?;
-            self.store
-                .advance_recording(organization, &recording.id, index)?;
+            // A record the stick left part way already counts its first chunks.
+            if index >= recording.next_chunk {
+                self.store
+                    .advance_recording(organization, &recording.id, index)?;
+            }
             ids.push(block_id(index));
         }
         blobs
@@ -1311,6 +1280,60 @@ impl Hub {
             .recording(organization, &recording.id)?
             .ok_or(RecordingError::Unavailable)?;
         Ok(UploadStatus::of(&after))
+    }
+
+    /// The record an evidence file is written to: the one the stick left part way (the content is
+    /// proven by the hash, so it is finished here), or a new one. Complete already: nothing to write.
+    fn evidence_record(
+        &self,
+        organization: &str,
+        id: &StickId,
+        file: &str,
+        kind: Kind,
+        sha256: &str,
+        size: u64,
+    ) -> Result<EvidenceRecord, RecordingError> {
+        let existing = self.store.recordings_of(organization, id, 10_000)?;
+        if let Some(same) = existing.iter().find(|r| r.file == file) {
+            if same.size != size || same.sha256 != sha256 {
+                return Err(RecordingError::Conflict {
+                    message: "this file name was already used for other content",
+                    next_chunk: same.next_chunk,
+                });
+            }
+            return Ok(if same.is_complete() {
+                EvidenceRecord::Done(UploadStatus::of(same))
+            } else {
+                EvidenceRecord::Open(same.clone())
+            });
+        }
+        if existing.iter().filter(|r| !r.is_complete()).count() >= MAX_OPEN_PER_STICK {
+            return Err(RecordingError::TooMany);
+        }
+        if existing.iter().map(|r| r.size).sum::<u64>() + size > MAX_STICK_BYTES {
+            return Err(RecordingError::TooBig);
+        }
+        let recording = Recording {
+            id: new_recording_id(),
+            stick_id: id.to_string(),
+            file: file.to_owned(),
+            kind,
+            size,
+            sha256: sha256.to_owned(),
+            started_at: None,
+            duration_s: None,
+            next_chunk: 0,
+            created_at: (self.clock)(),
+            completed_at: None,
+            expires_at: None,
+        };
+        if !self.store.add_recording(organization, &recording)? {
+            return Err(RecordingError::Conflict {
+                message: "this file is being uploaded",
+                next_chunk: 0,
+            });
+        }
+        Ok(EvidenceRecord::Open(recording))
     }
 
     /// The recordings of a stick of the organization, newest first, or `None` for an id that is not

@@ -32,6 +32,7 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/logout"),
     ("POST", "/api/v1/orgs/o/config-hashes"),
     ("POST", "/api/v1/orgs/o/sticks/x/notes"),
+    ("PUT", "/api/v1/orgs/o/sticks/x/evidence/f.log"),
     ("POST", "/api/v1/orgs/o/config-signatures"),
     ("POST", "/api/v1/orgs/o/docs"),
     ("PUT", "/api/v1/orgs/o/docs/d/chunks/0"),
