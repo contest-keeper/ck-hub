@@ -1700,8 +1700,9 @@ impl Store for CosmosStore {
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError> {
-        self.x_contestant_docs(organization, stick, window)
+        self.x_contestant_docs(organization, stick, window, who)
     }
 
     fn delete_contestant_doc(

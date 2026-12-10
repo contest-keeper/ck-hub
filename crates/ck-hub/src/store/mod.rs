@@ -469,6 +469,15 @@ pub enum RoleChange {
     LastOwner,
 }
 
+/// Who a contestant deletion is about, beyond the stick: what is kept by contest and handle.
+#[derive(Debug, Clone, Copy)]
+pub struct ContestantKey<'a> {
+    pub contest: &'a str,
+    pub round: Option<Round>,
+    /// The judge handle bound to the stick, or the first one it was seen with.
+    pub handle: Option<&'a str>,
+}
+
 /// One document of a contestant deletion scope, found by the preview's query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopedDoc {
@@ -1299,6 +1308,7 @@ pub trait Store: Send + Sync {
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
+        who: &ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError>;
 
     /// Removes one document that `contestant_docs` returned (a recording with its file-name lock).

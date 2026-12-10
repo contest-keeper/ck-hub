@@ -527,6 +527,16 @@ async fn deleting_a_contestant_removes_what_the_preview_counts_and_nothing_else(
     assert_eq!(done, preview, "it deletes what the preview counted");
     assert_eq!(done["counts"]["events"], 1);
     assert_eq!(done["counts"]["roster_bindings"], 1);
+    // The preview lists every kind the deletion covers, also with none.
+    for kind in [
+        "contest_names",
+        "judge_submissions",
+        "heartbeats",
+        "boots",
+        "offline_spans",
+    ] {
+        assert!(done["counts"].get(kind).is_some(), "{kind}: {done}");
+    }
     // What the preview does not count stays: an event before the contest and a snapshot with no
     // capture time, with its file.
     assert_eq!(

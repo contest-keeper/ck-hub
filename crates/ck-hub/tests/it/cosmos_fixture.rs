@@ -153,7 +153,7 @@ macro_rules! store_methods {
         fn put_privacy_notice(&self, organization: &str, text: Option<&str>) -> Result<(), StoreError>;
         fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError>;
         fn put_retention(&self, organization: &str, settings: &RetentionSettings) -> Result<(), StoreError>;
-        fn contestant_docs(&self, organization: &str, stick: &StickId, window: ck_hub::RoundWindow) -> Result<Vec<ScopedDoc>, StoreError>;
+        fn contestant_docs(&self, organization: &str, stick: &StickId, window: ck_hub::RoundWindow, who: &ck_hub::ContestantKey<'_>) -> Result<Vec<ScopedDoc>, StoreError>;
         fn delete_contestant_doc(&self, organization: &str, doc: &ScopedDoc) -> Result<bool, StoreError>;
         fn delete_roster_binding(&self, organization: &str, stick: &StickId, contest: &str, round: Round) -> Result<bool, StoreError>;
         fn delete_stick_data_before(&self, organization: &str, stick: &StickId, before: OffsetDateTime, limit: usize) -> Result<Counts, StoreError>;

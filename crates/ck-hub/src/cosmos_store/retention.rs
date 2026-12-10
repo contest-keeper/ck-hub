@@ -130,6 +130,7 @@ impl CosmosStore {
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError> {
         use crate::submissions::MAX_LATE;
         use ck_protocol::{EventKind, Timestamp};
@@ -221,6 +222,70 @@ impl CosmosStore {
                 ("@note_end", super::commands::ord(end, "").into()),
             ],
         )?;
+        // What the stick kept about itself while this contestant used it: boots, the last heartbeat
+        // and its masked address, and the silences that overlap the window.
+        let timed: [(&str, serde_json::Value); 3] = [
+            ("@begin", begin.into()),
+            ("@end", end.into()),
+            ("@receipt_end", micros(receipt_end).into()),
+        ];
+        let mut stick_docs = |kind: &'static str, test: &str| -> Result<(), StoreError> {
+            let mut params = vec![scope[0].clone(), scope[1].clone()];
+            params.extend(timed.iter().cloned());
+            let found = self.query_docs::<IdOnly>(
+                organization,
+                &format!("SELECT c.id FROM c WHERE c.pk = @pk AND c.stick = @stick AND {test}"),
+                &params,
+            )?;
+            docs.extend(found.into_iter().map(|doc| ScopedDoc { kind, id: doc.id }));
+            Ok(())
+        };
+        stick_docs(
+            "boots",
+            "STARTSWITH(c.id, 'boot:') AND c.last_us >= @begin AND c.first_us < @end",
+        )?;
+        stick_docs("heartbeats", "STARTSWITH(c.id, 'hb:')")?;
+        stick_docs(
+            "heartbeats",
+            "STARTSWITH(c.id, 'hb-net:') AND c.received_us >= @begin \
+             AND c.received_us < @receipt_end",
+        )?;
+        stick_docs(
+            "offline_spans",
+            "c.kind = 'offline' AND c.from_us < @end \
+             AND (NOT IS_NUMBER(c.to_us) OR c.to_us > @begin)",
+        )?;
+        // Kept by contest and handle: the organiser's name list and the judge's submissions.
+        if let Some(handle) = who.handle {
+            if self
+                .x_contest_names(organization, who.contest)?
+                .iter()
+                .any(|name| name.handle.eq_ignore_ascii_case(handle))
+            {
+                docs.push(ScopedDoc {
+                    kind: "contest_names",
+                    id: format!("{}\u{1f}{handle}", who.contest),
+                });
+            }
+            if let Some(round) = who.round {
+                let found = self.query_docs::<IdOnly>(
+                    organization,
+                    "SELECT c.id FROM c WHERE c.pk = @pk AND c.kind = 'judge_submission' \
+                     AND c.judge = @judge AND c.contest_id = @contest \
+                     AND EXISTS(SELECT VALUE h FROM h IN c.handles WHERE LOWER(h) = @handle)",
+                    &[
+                        scope[0].clone(),
+                        ("@judge", round.judge.key().into()),
+                        ("@contest", round.round_id.into()),
+                        ("@handle", handle.to_lowercase().into()),
+                    ],
+                )?;
+                docs.extend(found.into_iter().map(|doc| ScopedDoc {
+                    kind: "judge_submissions",
+                    id: doc.id,
+                }));
+            }
+        }
         // Export ZIPs already made for this contestant (see `dispute_export`): decrypted media.
         let exports = self.query_docs::<IdOnly>(
             organization,
@@ -255,6 +320,18 @@ impl CosmosStore {
                 let was_there = self.x_recording(organization, id)?.is_some();
                 self.x_delete_recording(organization, id)?;
                 Ok(was_there)
+            }
+            "contest_names" => {
+                // The entry is a line in the contest's name list, not a document of its own.
+                let (contest, handle) = doc.id.split_once('\u{1f}').unwrap_or_default();
+                let names = self.x_contest_names(organization, contest)?;
+                let kept: Vec<_> = names
+                    .iter()
+                    .filter(|name| !name.handle.eq_ignore_ascii_case(handle))
+                    .cloned()
+                    .collect();
+                Ok(kept.len() != names.len()
+                    && self.x_save_contest_names(organization, contest, &kept)?)
             }
             _ => self.delete_doc(organization, &doc.id),
         }

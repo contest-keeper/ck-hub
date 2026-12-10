@@ -31,9 +31,12 @@ impl Hub {
         if !self.window_is_over(selected.contest_end) {
             return Err(PreviewError::NotOver);
         }
-        let docs = self
-            .store
-            .contestant_docs(organization, &selected.stick, selected.window)?;
+        let docs = self.store.contestant_docs(
+            organization,
+            &selected.stick,
+            selected.window,
+            &selected.key(name),
+        )?;
         // The entry goes first, with what this run is about to delete: if the entry cannot be kept
         // nothing is deleted, and a run that fails halfway has already recorded its work, so a
         // retry (which only finds what is left) cannot leave a deletion without a record.

@@ -156,11 +156,11 @@ pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use stick_sessions::StickSessions;
 pub use store::{
-    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member,
-    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome,
-    ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal,
-    Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store,
-    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    BootSpan, BoundHandle, Contest, ContestantKey, EventCursor, Hardware, Hole, HoleState,
+    Invitation, Member, Membership, NewProfile, NewUser, OfflineSpan, Organization,
+    ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour,
+    RefusalReason, Removal, Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick,
+    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use totp::TotpError;
