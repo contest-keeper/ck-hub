@@ -365,8 +365,9 @@ struct EventDoc {
     received_us: i64,
     ord: String,
     integrity: Option<String>,
+    /// Absent in an event stored before the Hub recorded it: unknown, which is not weak.
     #[serde(default)]
-    online_keyed: bool,
+    online_keyed: Option<bool>,
     event: serde_json::Value,
 }
 
@@ -452,11 +453,16 @@ fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
 }
 
 fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {
+    // An event stored before #314 has no record either way; it must not read as a weak match.
+    // Its `integrity` still tells an offline-keyed or cloned one apart.
+    let online_keyed = doc
+        .online_keyed
+        .unwrap_or_else(|| !crate::stick_sessions::weak_event(doc.integrity.as_deref()));
     Ok(StoredEvent {
         received_at: from_micros(doc.received_us)?,
         event: serde_json::from_value(doc.event).map_err(failed)?,
         integrity: doc.integrity,
-        online_keyed: doc.online_keyed,
+        online_keyed,
     })
 }
 
@@ -758,7 +764,7 @@ impl Store for CosmosStore {
             seq: event.seq,
             received_us: at,
             integrity,
-            online_keyed,
+            online_keyed: Some(online_keyed),
             event: serde_json::to_value(&event).map_err(failed)?,
         };
         let created = self.runtime.block_on(self.container.create_item(
@@ -1756,4 +1762,30 @@ impl Store for CosmosStore {
     ) -> Result<Vec<DeletionRecord>, StoreError> {
         self.x_deletion_records(organization, limit)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn event_doc_without_online_keyed_is_not_weak_but_a_stored_false_stays() {
+    let doc = |field: &str, integrity: &str| -> EventDoc {
+        serde_json::from_str(&format!(
+            r#"{{"id":"e","pk":"o","stick":"03c9f556","boot":"b","seq":1,"received_us":0,"ord":"0",
+            "integrity":{integrity},{field}"event":{{"stick_id":"03c9f556","boot_id":"b","seq":1,
+            "prev_hash":"{}","sent_at":"2026-01-01T00:00:00Z","kind":"login","payload":{{}}}}}}"#,
+            ck_protocol::FIRST_PREV_HASH,
+            field = field,
+            integrity = integrity,
+        ))
+        .expect("doc")
+    };
+    let keyed = |field: &str, integrity: &str| {
+        stored_event(doc(field, integrity))
+            .expect("event")
+            .online_keyed
+    };
+    assert!(keyed("", "null"));
+    assert!(!keyed("", r#""offline-keyed""#));
+    assert!(!keyed("", r#""cloned;x""#));
+    assert!(keyed(r#""online_keyed":true,"#, "null"));
+    assert!(!keyed(r#""online_keyed":false,"#, "null"));
 }
