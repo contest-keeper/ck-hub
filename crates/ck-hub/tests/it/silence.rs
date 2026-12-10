@@ -394,6 +394,10 @@ fn the_contest_view_says_when_the_judge_was_not_read_for_five_minutes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one seeded contest checked step by step"
+)]
 fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
     let Some(setup) = setup_at(at(START)) else {
         return;
@@ -497,6 +501,18 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
             .warnings(&setup.hub)
             .iter()
             .any(|text| text.contains("also used"))
+    );
+    // An unreadable judge is shown, not mistaken for a round with nothing to flag.
+    setup
+        .store
+        .hooks
+        .fail_judge_reads
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        setup
+            .warnings(&setup.hub)
+            .iter()
+            .any(|text| text.contains("judge could not be read"))
     );
 }
 
