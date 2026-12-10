@@ -934,7 +934,7 @@ function commandPanel(stick) {
     box.appendChild(bar);
     if (confirmingDelete.has(stick.stick_id)) {
       const ask = el("div", "cmd-confirm");
-      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This action cannot be undone.");
+      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This cannot be undone from the Hub; copies in database backups and recording storage expire on their own within 14 days.");
       question.id = "delete-question";
       ask.appendChild(question);
       const buttons = el("div", "cmd-bar");
@@ -3637,7 +3637,7 @@ function previewContestantData(name) {
   code.placeholder = "Authenticator code";
   const remove = el("button", "btn sm", "Delete this contestant permanently");
   erase.append(
-    el("p", "", "This removes exactly the records counted above. It cannot be undone. Only the contest owner can do it, with a fresh code from the authenticator app."),
+    el("p", "", "This removes exactly the records counted above. It cannot be undone from the Hub; copies in database backups (7 days) and recording storage (14 days) expire on their own, so it is fully gone after 14 days. Only the contest owner can do it, with a fresh code from the authenticator app."),
     code,
     remove,
   );
