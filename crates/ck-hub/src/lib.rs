@@ -78,6 +78,7 @@ mod status;
 mod stick_sessions;
 mod store;
 mod submissions;
+mod terms;
 mod totp;
 mod vjudge;
 mod watcher;
@@ -163,6 +164,7 @@ pub use store::{
     StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
+pub use terms::{DPA_VERSION, TERMS_VERSION, TermsAcceptance, TermsError};
 pub use totp::TotpError;
 pub use vjudge::Client as VjudgeClient;
 pub use watcher::{

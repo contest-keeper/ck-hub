@@ -21,6 +21,7 @@ mod retention;
 mod roster;
 mod sites;
 mod sticks;
+mod terms;
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -54,6 +55,7 @@ use crate::store::{
     SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
     Wallpaper,
 };
+use crate::terms::TermsAcceptance;
 
 /// How a Hub signs in to Cosmos DB.
 pub enum CosmosAuth {
@@ -1529,6 +1531,18 @@ impl Store for CosmosStore {
 
     fn command(&self, organization: &str, id: &str) -> Result<Option<StoredCommand>, StoreError> {
         self.x_command(organization, id)
+    }
+
+    fn add_terms_acceptance(
+        &self,
+        organization: &str,
+        entry: &TermsAcceptance,
+    ) -> Result<(), StoreError> {
+        self.x_add_terms_acceptance(organization, entry)
+    }
+
+    fn terms_acceptances(&self, organization: &str) -> Result<Vec<TermsAcceptance>, StoreError> {
+        self.x_terms_acceptances(organization)
     }
 
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {

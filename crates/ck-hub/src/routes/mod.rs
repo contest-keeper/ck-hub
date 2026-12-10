@@ -52,6 +52,7 @@ mod retention;
 mod sites;
 mod status;
 mod sticks;
+mod terms;
 mod totp;
 
 use accounts::{
@@ -372,6 +373,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(retention_of)
                 .put(save_retention)
                 .layer(DefaultBodyLimit::max(MAX_RETENTION_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/terms",
+            get(terms::terms_of)
+                .post(terms::accept_terms)
+                .layer(DefaultBodyLimit::max(1024)),
         )
         .route(
             "/api/v1/orgs/{slug}/privacy-notice",
