@@ -126,8 +126,8 @@ impl Hub {
         let marker = Recording {
             id: id.clone(),
             stick_id: MARKER_STICK.to_owned(),
-            // `<stick>:<id>` ties the export to its contestant, so a deletion finds it.
-            file: format!("{stick}:{id}"),
+            // `<stick>:<window start>:<id>` ties the export to its contestant and contest, so a deletion finds it.
+            file: format!("{stick}:{}:{id}", scope.window.start.unix_timestamp()),
             kind: Kind::Video,
             size: 0,
             sha256: "0".repeat(64),

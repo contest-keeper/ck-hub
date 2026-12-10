@@ -229,7 +229,10 @@ impl CosmosStore {
             &[
                 scope[0].clone(),
                 ("@marker", crate::dispute_export::MARKER_STICK.into()),
-                ("@prefix", format!("{}:", stick.as_str()).into()),
+                (
+                    "@prefix",
+                    format!("{}:{}:", stick.as_str(), window.start.unix_timestamp()).into(),
+                ),
             ],
         )?;
         docs.extend(exports.into_iter().map(|doc| ScopedDoc {
