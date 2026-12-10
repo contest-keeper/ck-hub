@@ -27,7 +27,8 @@ const ROTATED: &str = "rotated";
 const OFFLINE_KEYED: &str = "offline-keyed";
 const CLONED: &str = "cloned";
 /// Boots that may receive a nonce by recovering one rotation. A stick needs one per lost reply, so a
-/// handful is generous; a full list is a clone, and nothing is evicted for a new boot id.
+/// handful is generous; a full list of live entries is a clone. Expired unused entries are dropped and
+/// a boot already on the list only has its time refreshed.
 const MAX_RECOVERED_BOOTS: usize = 4;
 /// How long a recovered boot's online nonce keeps signing. The stick signs online for the whole boot
 /// (it never gets another nonce), so this must outlast the longest boot, not just the recovery.
@@ -60,6 +61,9 @@ struct Rotation {
     /// Additional boots that received a nonce by recovering this rotation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recovered_boots: Vec<RecoveredBoot>,
+    /// The Hub has accepted a message signed with the original boot's online key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    boot_used: bool,
 }
 
 /// A boot that took the nonce of a rotation by recovering it. Documents written before the time and
@@ -444,6 +448,7 @@ impl Hub {
             // (another fingerprint) and every use after the next secret was seen remain clones.
             let lost_reply = state.cloned_at.is_none()
                 && !rotation.recovered_used()
+                && !rotation.boot_used
                 && rotation.fingerprint.as_deref() == Some(request.fingerprint_sha256.as_str())
                 && state
                     .secrets
@@ -529,6 +534,7 @@ impl Hub {
             time: now,
             fingerprint: Some(request.fingerprint_sha256.clone()),
             recovered_boots: Vec::new(),
+            boot_used: false,
         });
         next.secrets.insert(
             next_id.clone(),
@@ -591,13 +597,24 @@ impl Hub {
             .iter()
             .any(|entry| entry.used && entry.boot != boot);
         if rotation.boot == boot {
-            return if rotation.recovered_used() {
-                Err(self.mark_clone(org, stick)?)
-            } else {
-                Ok(())
-            };
+            if rotation.recovered_used() {
+                return Err(self.mark_clone(org, stick)?);
+            }
+            if !rotation.boot_used {
+                let mut next = stick.sessions.clone();
+                if let Some(rotation) = next
+                    .secrets
+                    .get_mut(secret_id)
+                    .and_then(|saved| saved.rotation.as_mut())
+                {
+                    rotation.boot_used = true;
+                }
+                self.commit_boot_state(org, stick, &next)?;
+            }
+            return Ok(());
         }
-        if other_used {
+        // The original boot signed first, so a recovered nonce is a second holder.
+        if other_used || rotation.boot_used {
             return Err(self.mark_clone(org, stick)?);
         }
         if rotation
@@ -1005,7 +1022,7 @@ mod tests {
             .rotation
             .as_ref()
             .expect("rotation");
-        assert!(!rotation.issued_online_nonce("offline"));
+        assert!(!rotation.issued_online_nonce("offline", now));
         let offline_key = ck_crypto::offline_boot_key(&initial, &stick_id, "offline");
         assert_eq!(
             heartbeat(

@@ -650,7 +650,7 @@ fn recovered_key(f: &Fixture, reply: &SessionReply, boot: &str) -> ck_crypto::Bo
 #[tokio::test]
 async fn a_recovered_boot_keeps_signing_for_the_boot_and_then_expires() {
     let Some(f) = Fixture::new() else { return };
-    let first = f.rotate("boot-a", &[]).await;
+    f.rotate("boot-a", &[]).await;
     *f.now.lock().expect("clock") += Duration::hours(2);
     let again = f.rotate("boot-b", &[]).await;
     let key = recovered_key(&f, &again, "boot-b");
@@ -667,13 +667,28 @@ async fn a_recovered_boot_keeps_signing_for_the_boot_and_then_expires() {
             .await,
         StatusCode::UNAUTHORIZED
     );
-    // The original boot's nonce is not bounded by this window.
+}
+
+#[tokio::test]
+async fn a_recovered_boot_signing_after_the_original_boot_is_a_clone() {
+    let Some(f) = Fixture::new() else { return };
+    let first = f.rotate("boot-a", &[]).await;
+    let (_, body) = recover(&f, "boot-b", &"ab".repeat(32)).await;
+    let reply: SessionReply = serde_json::from_slice(&body).expect("reply");
     let original = recovered_key(&f, &first, "boot-a");
     assert_eq!(
         f.keyed_event("boot-a", ENROL_SECRET_ID, KEY_ONLINE, &original)
             .await,
         StatusCode::OK
     );
+    assert!(!f.cloned());
+    let key = recovered_key(&f, &reply, "boot-b");
+    assert_eq!(
+        f.keyed_event("boot-b", ENROL_SECRET_ID, KEY_ONLINE, &key)
+            .await,
+        StatusCode::CONFLICT
+    );
+    assert!(f.cloned());
 }
 
 #[tokio::test]
