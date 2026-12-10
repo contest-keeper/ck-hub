@@ -586,41 +586,76 @@ impl CosmosStore {
             &[("@before", micros(before).into())],
         )?;
         for user in stale {
-            // Read again and deleted only as read: an address confirmed since the query keeps its
-            // account. The account and its address go in one batch, so no address stays taken.
-            let Some((now, etag)) = self.read::<UserDoc>(GLOBAL, &user.id)? else {
-                continue;
-            };
-            if now.verified_us.is_some() {
-                continue;
-            }
-            let unchanged =
-                BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
-            let mut batch =
-                TransactionalBatch::new(GLOBAL.to_owned()).delete_item(user.id, Some(unchanged));
-            // Everything that must not outlive the account goes in the same batch, so a failure
-            // leaves the account to be found again. Sessions need no such care: an unconfirmed
-            // account cannot sign in, and a session ends by itself.
-            if let Some((_, email)) = self.email_claim(&user.email)? {
-                batch = batch.delete_item(email, None);
-            }
-            let tokens: Vec<TokenDoc> = self.query_docs(
-                GLOBAL,
-                "SELECT * FROM c WHERE c.kind = 'tok' AND c.user_id = @user",
-                &[("@user", user.user_id.as_str().into())],
-            )?;
-            for token in tokens {
-                batch = batch.delete_item(token.id, None);
-            }
-            for purpose in [TokenPurpose::Verify, TokenPurpose::Reset] {
-                let current = format!("tokof:{}:{}", user.user_id, purpose.as_str());
-                if self.read::<TokenOfDoc>(GLOBAL, &current)?.is_some() {
-                    batch = batch.delete_item(current, None);
-                }
-            }
-            if !self.commit(batch)? {
+            self.delete_user_if(&user, |now| now.verified_us.is_none())?;
+        }
+        Ok(())
+    }
+
+    /// Accounts still waiting for approval since before `before`, which nobody asked for: no
+    /// membership and no open invitation. A bound on how long a sign-up nobody approved is kept.
+    pub(super) fn x_delete_stale_pending_users_before(
+        &self,
+        before: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        let stale: Vec<UserDoc> = self.query_docs(
+            GLOBAL,
+            "SELECT * FROM c WHERE c.kind = 'user' AND c.pending = true AND c.staff = false \
+             AND c.created_us < @before",
+            &[("@before", micros(before).into())],
+        )?;
+        for user in stale {
+            // An account that got an invitation or a membership can log in, so it is kept.
+            if !self.x_open_invitations_for(&user.email, now)?.is_empty()
+                || !self.x_memberships(&user.user_id)?.is_empty()
+            {
                 continue;
             }
+            self.delete_user_if(&user, |now| now.pending && !now.staff)?;
+        }
+        Ok(())
+    }
+
+    /// Removes an account with its address claim, tokens and sessions, unless `still` says the
+    /// account changed since it was queried.
+    fn delete_user_if(
+        &self,
+        user: &UserDoc,
+        still: impl Fn(&UserDoc) -> bool,
+    ) -> Result<(), StoreError> {
+        // Read again and deleted only as read: an address confirmed or approved since the query
+        // keeps its account. The account and its address go in one batch, so no address stays taken.
+        let Some((now, etag)) = self.read::<UserDoc>(GLOBAL, &user.id)? else {
+            return Ok(());
+        };
+        if !still(&now) {
+            return Ok(());
+        }
+        let unchanged =
+            BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
+        let mut batch = TransactionalBatch::new(GLOBAL.to_owned())
+            .delete_item(user.id.clone(), Some(unchanged));
+        // Everything that must not outlive the account goes in the same batch, so a failure
+        // leaves the account to be found again. Sessions need no such care: an unconfirmed or
+        // unapproved account cannot sign in, and a session ends by itself.
+        if let Some((_, email)) = self.email_claim(&user.email)? {
+            batch = batch.delete_item(email, None);
+        }
+        let tokens: Vec<TokenDoc> = self.query_docs(
+            GLOBAL,
+            "SELECT * FROM c WHERE c.kind = 'tok' AND c.user_id = @user",
+            &[("@user", user.user_id.as_str().into())],
+        )?;
+        for token in tokens {
+            batch = batch.delete_item(token.id, None);
+        }
+        for purpose in [TokenPurpose::Verify, TokenPurpose::Reset] {
+            let current = format!("tokof:{}:{}", user.user_id, purpose.as_str());
+            if self.read::<TokenOfDoc>(GLOBAL, &current)?.is_some() {
+                batch = batch.delete_item(current, None);
+            }
+        }
+        if self.commit(batch)? {
             self.x_delete_sessions_of(&user.user_id)?;
         }
         Ok(())

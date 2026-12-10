@@ -150,8 +150,8 @@ pub use routes::router;
 pub use secrets::SecretBox;
 pub use signing::{MAX_SIGNATURES_PER_MINUTE, MAX_SIGNED_SETTINGS_BYTES, SignError};
 pub use signup::{
-    RESET_LIFETIME_MINUTES, SignupError, TokenError, UNVERIFIED_LIFETIME_HOURS,
-    VERIFY_LIFETIME_HOURS,
+    PENDING_LIFETIME_DAYS, RESET_LIFETIME_MINUTES, SignupError, TokenError,
+    UNVERIFIED_LIFETIME_HOURS, VERIFY_LIFETIME_HOURS,
 };
 pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};

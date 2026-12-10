@@ -97,6 +97,49 @@ fn the_hourly_clean_up_removes_an_account_nobody_confirmed_without_another_sign_
 }
 
 #[test]
+fn a_confirmed_account_nobody_approved_is_removed_after_thirty_days() {
+    let Some(s) = setup() else { return };
+    s.hub.register_account(NEW, PASSWORD).expect("registered");
+    s.hub
+        .verify_email(&s.link_token(NEW, "#verify="))
+        .expect("verified");
+    s.advance(Duration::days(29));
+    s.hub.purge_expired().expect("purged");
+    assert_eq!(s.hub.login(NEW, PASSWORD).err(), Some(LoginError::Pending));
+    s.advance(Duration::days(2));
+    s.hub.purge_expired().expect("purged");
+    assert_eq!(
+        s.hub.login(NEW, PASSWORD).err(),
+        Some(LoginError::BadCredentials)
+    );
+    // The address is free again.
+    s.hub
+        .register_account(NEW, PASSWORD)
+        .expect("registered again");
+}
+
+#[test]
+fn a_waiting_account_that_was_given_a_membership_is_not_removed() {
+    let Some(s) = setup() else { return };
+    s.hub
+        .create_user("owner@example.org", PASSWORD)
+        .expect("owner");
+    s.hub
+        .create_organization("club", "Club", "owner@example.org")
+        .expect("organization");
+    s.hub.register_account(NEW, PASSWORD).expect("registered");
+    s.hub
+        .verify_email(&s.link_token(NEW, "#verify="))
+        .expect("verified");
+    s.hub
+        .add_member("club", NEW, ck_hub::Role::Viewer)
+        .expect("member");
+    s.advance(Duration::days(31));
+    s.hub.purge_expired().expect("purged");
+    assert!(s.hub.login(NEW, PASSWORD).is_ok());
+}
+
+#[test]
 fn a_wrong_password_is_still_a_wrong_password_for_an_unverified_account() {
     let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");

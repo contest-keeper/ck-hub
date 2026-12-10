@@ -11,6 +11,8 @@ pub const VERIFY_LIFETIME_HOURS: i64 = 24;
 pub const RESET_LIFETIME_MINUTES: i64 = 60;
 /// Accounts nobody confirmed are removed after this long.
 pub const UNVERIFIED_LIFETIME_HOURS: i64 = 48;
+/// How long a confirmed sign-up waits for approval before it is removed.
+pub const PENDING_LIFETIME_DAYS: i64 = 30;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SignupError {
