@@ -49,7 +49,7 @@ pub(super) async fn start_pause_in(
             &access.account,
             &id,
             body.minutes,
-            body.reason.as_deref(),
+            body.reason,
         )
     })
     .await
@@ -104,7 +104,7 @@ pub(super) async fn start_contest_pause_in(
             &access.account,
             &body.contest,
             body.minutes,
-            body.reason,
+            body.reason.as_deref(),
         )
     })
     .await

@@ -741,8 +741,16 @@ async function sendCommand(stick, draft, type = draft.action) {
   render();
   const action = type === "message" ? { type, text: draft.text.trim() } : { type };
   // A pause is approved by the Hub, so it has its own path and not the command one.
-  const pausePath = commandPath(stick).replace(/commands$/, "pause");
-  const result = type === "pause" ? await call("POST", pausePath, { minutes: Number(draft.minutes) || 0, reason: draft.reason.trim() || null })
+  const pausePath = "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/pause";
+  const minutes = Number(draft.minutes);
+  if (type === "pause" && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 120)) {
+    draft.busy = false;
+    draft.note = "Enter 1 to 120 minutes.";
+    draft.bad = true;
+    render();
+    return;
+  }
+  const result = type === "pause" ? await call("POST", pausePath, { minutes, reason: draft.reason.trim() || null })
     : type === "end_pause" ? await call("DELETE", pausePath)
     : await call("POST", commandPath(stick), { action });
   draft.busy = false;
