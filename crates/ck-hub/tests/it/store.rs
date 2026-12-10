@@ -2543,6 +2543,10 @@ fn pause_contract(store: &dyn Store) {
     assert_eq!(other[0].end(), time(100));
     // Only the pauses that are not over before `since`.
     assert_eq!(store.pauses(&one, time(150)).expect("read"), []);
+    // `a` was planned until 100 but ended at 40: at 50 it is over, `b` is not.
+    let at_50 = store.pauses(&one, time(50)).expect("read");
+    assert_eq!(at_50.len(), 1);
+    assert_eq!(at_50[0].stick_id, b);
 }
 
 fn offline_contract(store: &dyn Store) {

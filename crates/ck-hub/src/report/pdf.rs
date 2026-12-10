@@ -331,5 +331,13 @@ mod tests {
             .count();
         assert!(count > 1, "{count} pages");
         assert!(wrap(&"x".repeat(250)).iter().all(|l| l.len() <= WIDTH));
+        // Pinned to 70: a wider line can run past the right margin when it is mostly capitals.
+        assert_eq!(
+            wrap(&"x".repeat(150))
+                .iter()
+                .map(String::len)
+                .collect::<Vec<_>>(),
+            [70, 70, 10]
+        );
     }
 }

@@ -337,14 +337,19 @@ impl CosmosStore {
             "contest_names" => {
                 // The entry is a line in the contest's name list, not a document of its own.
                 let (contest, handle) = doc.id.split_once('\u{1f}').unwrap_or_default();
-                let names = self.x_contest_names(organization, contest)?;
-                let kept: Vec<_> = names
-                    .iter()
-                    .filter(|name| !name.handle.eq_ignore_ascii_case(handle))
-                    .cloned()
-                    .collect();
-                Ok(kept.len() != names.len()
-                    && self.x_save_contest_names(organization, contest, &kept)?)
+                self.x_remove_contest_name(organization, contest, handle)
+            }
+            "judge_submissions" => {
+                // A cached judge summary may have counted this row.
+                let gone = self.delete_doc(organization, &doc.id)?;
+                if gone {
+                    *self
+                        .judge_revisions
+                        .locked()
+                        .entry(organization.to_owned())
+                        .or_insert(0) += 1;
+                }
+                Ok(gone)
             }
             _ => self.delete_doc(organization, &doc.id),
         }

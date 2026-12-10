@@ -721,6 +721,12 @@ async fn an_evidence_log_wholly_inside_the_contest_goes_with_its_file_and_others
             .unwrap()
             .is_none()
     );
+    assert!(
+        s.blobs
+            .open(&format!("{}/{target}/target-log", s.orgs[0]))
+            .is_err(),
+        "the log blob is gone too"
+    );
     assert!(present(0, &target, "target-straddle"));
     assert!(present(0, &mate, "mate-log"));
     assert!(present(1, &twin, "twin-log"));

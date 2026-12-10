@@ -1098,7 +1098,7 @@ function stickNotes(stick) {
 }
 
 function contestNotes(name) {
-  return { key: "contest:" + name, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(name) + "/notes", label: "contest " + name, stick: null };
+  return { key: "contest:" + org + ":" + name, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(name) + "/notes", label: "contest " + name, stick: null };
 }
 
 async function fetchNotes(target) {
@@ -2461,11 +2461,18 @@ function batchPanel(targets, hidden) {
 async function pauseContest() {
   batch.busy = true;
   render();
-  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/pauses", { contest: batch.contest, minutes: Number(batch.minutes) || 0, reason: batch.reason.trim() || null });
+  const states = batch.states; // resetBatch replaces it: a reply for another organization must not touch this one
+  let result;
+  try {
+    result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/pauses", { contest: batch.contest, minutes: Number(batch.minutes) || 0, reason: batch.reason.trim() || null });
+  } catch (error) {
+    result = { ok: false, status: 0, data: { error: "The Hub did not answer, so the pause may or may not have started. Check the sticks before trying again." } };
+  }
+  if (states !== batch.states) return;
   batch.busy = false;
   batch.bad = !result.ok;
   batch.note = result.ok
-    ? "Paused " + result.data.paused + " sticks." + (result.data.failed.length ? " " + result.data.failed.length + " could not be paused: " + result.data.failed.map((f) => f.error).join(" ") : "")
+    ? "Paused " + result.data.paused + " sticks." + (result.data.not_sent ? " " + result.data.not_sent + " of them were not told yet: check them." : "") + (result.data.failed.length ? " " + result.data.failed.length + " could not be paused: " + result.data.failed.map((f) => f.error).join(" ") : "")
     : (result.data && result.data.error) || "The pause failed (HTTP " + result.status + ").";
   if (result.ok) batch.pausing = false;
   render();
@@ -4463,12 +4470,13 @@ function notice(text, good) {
 const termsDone = new Set(); // organizations known to have accepted
 let termsFor = null; // the organization being asked or shown
 async function checkTerms(slug) {
-  if (termsDone.has(slug) || termsFor === slug) return;
   // The banner belongs to one organization: drop it before looking at another.
-  document.getElementById("terms-banner")?.remove();
+  if (termsFor !== slug) document.getElementById("terms-banner")?.remove();
+  if (termsDone.has(slug) || termsFor === slug) return;
   termsFor = slug;
   const base = "/api/v1/orgs/" + encodeURIComponent(slug) + "/terms";
-  const seen = await call("GET", base);
+  let seen;
+  try { seen = await call("GET", base); } catch (error) { if (termsFor === slug) termsFor = null; return; }
   if (termsFor !== slug) return; // another organization was opened meanwhile
   if (!seen.ok || !seen.data) { termsFor = null; return; }
   const { tos_version, dpa_version } = seen.data.current;
@@ -4485,8 +4493,9 @@ async function checkTerms(slug) {
   check.addEventListener("change", () => { button.disabled = !check.checked; });
   button.addEventListener("click", async () => {
     button.disabled = true;
-    const r = await call("POST", base, { tos_version, dpa_version, language: "en" });
-    if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = false; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
+    let r;
+    try { r = await call("POST", base, { tos_version, dpa_version, language: "en" }); } catch (error) { r = { ok: false, status: 0, data: { error: "The Hub did not answer, so the acceptance may not be saved. Try again." } }; }
+    if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = !check.checked; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
   });
   banner.append(label, " ", button);
   document.getElementById("terms-banner")?.remove();

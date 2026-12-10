@@ -1476,7 +1476,7 @@ async fn an_export_goes_after_24_hours_and_a_failed_delete_is_retried() {
     assert!(blob.contains("/dispute_export/"));
     assert!(marker_of(&s, &blob).is_some());
     // The export is part of the contestant's scope, so a deletion removes it with the rest.
-    let cookie = s.cookie("owner@example.org");
+    let cookie = owner.cookie.clone(); // two-factor is on: a plain login would need the code
     let (status, counts) = preview(
         &s,
         "rcpc",
@@ -1748,16 +1748,20 @@ fn an_evidence_log_is_deleted_with_its_file_when_due_and_kept_otherwise() {
 
     assert!(s.hub.run_retention().expect("run") > 0);
 
-    let there = |org: &str, r: &ck_hub::Recording| {
-        s.store.recording(org, &r.id).expect("read").is_some() || blobs.open(&r.blob(org)).is_ok()
-    };
-    assert!(!there(&s.org, &due), "a due log goes, row and file");
-    assert!(there(&s.org, &fresh));
-    assert!(there(&s.org, &kept));
+    let row =
+        |org: &str, r: &ck_hub::Recording| s.store.recording(org, &r.id).expect("read").is_some();
+    let file = |org: &str, r: &ck_hub::Recording| blobs.open(&r.blob(org)).is_ok();
     assert!(
-        there(&other.id, &foreign),
-        "another organization is untouched"
+        !row(&s.org, &due) && !file(&s.org, &due),
+        "a due log goes, row and file"
     );
+    for (name, org, r) in [
+        ("fresh", &s.org, &fresh),
+        ("kept", &s.org, &kept),
+        ("foreign (another organization)", &other.id, &foreign),
+    ] {
+        assert!(row(org, r) && file(org, r), "{name} keeps row and file");
+    }
     let (_, records) = s.hub.retention_of(&s.org).expect("records");
     assert_eq!(records[0].counts["recordings"], 1);
 }

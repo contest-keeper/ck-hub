@@ -111,8 +111,15 @@ pub(super) async fn start_contest_pause_in(
     {
         Ok(Ok(results)) => {
             let (done, failed): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+            // An approval can stand without the stick having been told (`not_sent`): report it apart.
+            let not_sent = done
+                .iter()
+                .filter_map(|outcome| outcome.as_ref().ok())
+                .filter(|outcome| outcome.not_sent.is_some())
+                .count();
             Json(json!({
                 "paused": done.len(),
+                "not_sent": not_sent,
                 "failed": failed
                     .into_iter()
                     .filter_map(Result::err)

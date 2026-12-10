@@ -104,6 +104,7 @@ impl CosmosStore {
         self.query_docs::<PauseDoc>(
             organization,
             "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'pause' AND c.until_us >= @since \
+             AND (NOT IS_DEFINED(c.ended_us) OR IS_NULL(c.ended_us) OR c.ended_us >= @since) \
              ORDER BY c.from_us DESC",
             &[
                 ("@pk", organization.into()),

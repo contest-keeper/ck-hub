@@ -679,17 +679,21 @@ fn evidence_kind(file: &str, sha256: &str, bytes: &[u8]) -> Result<Kind, Recordi
         Some((_, "jpg")) => (Kind::Snapshot, MAX_SNAPSHOT_BYTES),
         _ => return Err(RecordingError::BadRequest("the file is a .log or a .jpg")),
     };
+    // The name becomes a blob path and a lock key: anything but a plain file name could escape the stick's folder.
     if !valid_file_name(file) {
         return Err(RecordingError::BadRequest("the file name is not valid"));
     }
+    // The hash is how a retry is told from a different file under the same name.
     if !valid_sha256(sha256) || ck_crypto::sha256_hex(bytes) != sha256 {
         return Err(RecordingError::BadRequest(
             "the file does not match its sha256",
         ));
     }
+    // An empty file is a failed write on the stick, not evidence.
     if bytes.is_empty() {
         return Err(RecordingError::BadRequest("the file is empty"));
     }
+    // The size limit keeps one upload from filling the organization's storage.
     if bytes.len() as u64 > limit {
         return Err(RecordingError::TooBig);
     }

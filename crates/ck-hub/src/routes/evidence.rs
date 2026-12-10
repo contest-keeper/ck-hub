@@ -31,7 +31,7 @@ pub(super) async fn upload_evidence(
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    let Ok(_slots) = CHUNKS.acquire_many(SLOTS).await else {
+    let Ok(slots) = CHUNKS.acquire_many(SLOTS).await else {
         return unavailable();
     };
     let limit = usize::try_from(MAX_LOG_BYTES).unwrap_or(usize::MAX) + 1;
@@ -41,6 +41,8 @@ pub(super) async fn upload_evidence(
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     let result = tokio::task::spawn_blocking(move || {
+        // The permits go with the buffer: a dropped request must not free them while the write still holds the body.
+        let _slots = slots;
         hub.upload_evidence_file(
             &access.organization.id,
             &access.account.email,

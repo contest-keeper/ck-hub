@@ -250,6 +250,15 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
             ),
         });
     }
+    if approved.len() > MAX_REBOOT_FLAGS {
+        found.push(Flag {
+            kind: APPROVED_REBOOT,
+            text: format!(
+                "{} more reboots during approved pauses.",
+                approved.len() - MAX_REBOOT_FLAGS
+            ),
+        });
+    }
     for (index, boot) in reboots.iter().take(MAX_REBOOT_FLAGS) {
         let previous = boot
             .report
