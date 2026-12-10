@@ -3508,6 +3508,58 @@ async function editContestDocs(contest) {
 }
 
 
+function previewContestantData(name) {
+  const url = contestUrl(name) + "/contestant-deletion-preview";
+  const dialog = el("dialog", "ck-dialog");
+  dialog.setAttribute("aria-label", "Preview contestant data");
+  const content = el("div", "ck-dialog-body ck-stack");
+  const form = el("form", "row");
+  const mode = el("select", "input");
+  mode.setAttribute("aria-label", "Find contestant by");
+  mode.append(new Option("Stick ID", "stick_id"), new Option("Bound judge handle", "handle"));
+  const value = el("input", "input");
+  value.required = true;
+  value.maxLength = 200;
+  value.setAttribute("aria-label", "Stick ID or bound judge handle");
+  const show = el("button", "btn sm", "Preview");
+  const close = el("button", "btn sm", "Close");
+  close.type = "button";
+  close.addEventListener("click", () => dialog.close());
+  form.append(mode, value, show, close);
+  const status = el("p", "muted");
+  status.setAttribute("role", "status");
+  const list = el("ul", "stack");
+  const labels = {
+    events: "Other events", self_test_results: "Self-test results", evidence_refs: "Evidence references",
+    recording_uploads: "Recorded video upload records", screenshot_uploads: "Screenshot upload records",
+    organizer_notes: "Organiser notes", roster_bindings: "Contest roster bindings",
+  };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    list.replaceChildren();
+    show.disabled = true;
+    status.textContent = "Counting contest records…";
+    try {
+      const result = await call("POST", url, { [mode.value]: value.value.trim() });
+      if (!result.ok) throw new Error(result.data?.error || "Could not load the preview.");
+      for (const [kind, label] of Object.entries(labels)) {
+        list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
+      }
+      status.textContent = "Counts cover Hub records attributed to this contest.";
+    } catch (error) {
+      status.textContent = error.message || "Could not load the preview.";
+    } finally {
+      show.disabled = false;
+    }
+  });
+  content.append(el("h2", "ck-h2", "Preview contestant data"), form, status, list);
+  dialog.appendChild(content);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+
 function contestCard(contest) {
   const card = el("div", "card well stack");
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
@@ -3618,6 +3670,10 @@ function contestCard(contest) {
     docs.type = "button";
     docs.addEventListener("click", () => void editContestDocs(contest));
     card.appendChild(docs);
+    const preview = el("button", "btn sm", "Preview contestant data");
+    preview.type = "button";
+    preview.addEventListener("click", () => previewContestantData(contest.name));
+    card.appendChild(preview);
   } else if (contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
   }

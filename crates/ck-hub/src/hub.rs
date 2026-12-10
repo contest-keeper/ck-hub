@@ -1966,8 +1966,16 @@ impl Hub {
     }
 
     pub(crate) fn stick_entries(&self, organization: &str) -> Result<Vec<Stick>, StoreError> {
+        self.stick_entries_with_registry(organization, organization == self.default_org_id()?)
+    }
+
+    pub(crate) fn stick_entries_with_registry(
+        &self,
+        organization: &str,
+        include_registry: bool,
+    ) -> Result<Vec<Stick>, StoreError> {
         // The registry file's sticks belong to the default organization.
-        let mut entries: Vec<Stick> = if organization == self.default_org_id()? {
+        let mut entries: Vec<Stick> = if include_registry {
             let mut registry = self.registry.locked();
             registry.refresh();
             registry.all().cloned().collect()

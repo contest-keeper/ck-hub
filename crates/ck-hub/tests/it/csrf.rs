@@ -13,7 +13,7 @@ use ck_hub::{Hub, PasswordCost, Registry, router};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-/// Method and path of every route that changes something.
+/// Methods checked by the guard, including previews whose selectors are in the body.
 pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/heartbeat"),
     ("POST", "/api/v1/events"),
@@ -34,6 +34,10 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("PUT", "/api/v1/orgs/o/docs/d/chunks/0"),
     ("POST", "/api/v1/orgs/o/docs/d/complete"),
     ("PUT", "/api/v1/orgs/o/contests/c/docs"),
+    (
+        "POST",
+        "/api/v1/orgs/o/contests/c/contestant-deletion-preview",
+    ),
     ("PUT", "/api/v1/orgs/o/contests/c"),
     ("PUT", "/api/v1/orgs/o/profiles/p/settings"),
     ("DELETE", "/api/v1/orgs/o/contests/c"),

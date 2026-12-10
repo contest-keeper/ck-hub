@@ -123,6 +123,103 @@ impl CosmosStore {
         Ok(deleted)
     }
 
+    pub(super) fn x_contestant_counts(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        window: crate::judge::RoundWindow,
+    ) -> Result<Counts, StoreError> {
+        use crate::submissions::MAX_LATE;
+        use ck_protocol::{EventKind, Timestamp};
+
+        #[derive(Deserialize)]
+        struct EventTime {
+            received_us: i64,
+            sent_at: Timestamp,
+            event_kind: EventKind,
+        }
+
+        let begin = micros(window.start);
+        let end = micros(window.end);
+        let scope = [
+            ("@pk", organization.into()),
+            ("@stick", stick.as_str().into()),
+        ];
+        let mut counts = Counts::from([
+            ("events".to_owned(), 0),
+            ("evidence_refs".to_owned(), 0),
+            ("self_test_results".to_owned(), 0),
+        ]);
+        // Count late reports by their timestamp. A report that could only fit by clamping its time
+        // does not give enough evidence to attribute it to this contestant.
+        let receipt_end = window.end.checked_add(MAX_LATE).unwrap_or(window.end);
+        for row in self.query_docs::<EventTime>(
+            organization,
+            "SELECT c.received_us, c.event.sent_at, c.event.kind AS event_kind FROM c \
+             WHERE c.pk = @pk AND c.stick = @stick AND STARTSWITH(c.id, 'ev:') \
+             AND c.received_us >= @begin AND c.received_us < @receipt_end",
+            &[
+                scope[0].clone(),
+                scope[1].clone(),
+                ("@begin", begin.into()),
+                ("@receipt_end", micros(receipt_end).into()),
+            ],
+        )? {
+            let at = row.sent_at.as_offset_date_time();
+            let received = from_micros(row.received_us)?;
+            if !(window.start..window.end).contains(&at)
+                || at > received
+                || received - at > MAX_LATE
+            {
+                continue;
+            }
+            let name = match row.event_kind {
+                EventKind::Evidence => "evidence_refs",
+                EventKind::SelfTest => "self_test_results",
+                _ => "events",
+            };
+            *counts.get_mut(name).expect("known count") += 1;
+        }
+
+        // Media needs a capture time, and video needs a known end, to attribute it to a contest.
+        let mut count = |name: &str,
+                         test: &str,
+                         times: [(&str, serde_json::Value); 2]|
+         -> Result<(), StoreError> {
+            let found = self.query_docs::<u64>(
+                organization,
+                &format!("SELECT VALUE COUNT(1) FROM c WHERE c.pk = @pk AND c.stick = @stick AND {test}"),
+                &[scope[0].clone(), scope[1].clone(), times[0].clone(), times[1].clone()],
+            )?.into_iter().next().unwrap_or(0);
+            counts.insert(name.to_owned(), found);
+            Ok(())
+        };
+        let capture_window = [("@begin", begin.into()), ("@end", end.into())];
+        count(
+            "recording_uploads",
+            "c.kind = 'recording' AND c.media = 'video' AND IS_NUMBER(c.started_us) \
+             AND c.started_us >= @begin AND c.started_us < @end \
+             AND IS_NUMBER(c.duration_s) AND c.duration_s >= 0 \
+             AND c.started_us + c.duration_s * 1000000 <= @end",
+            capture_window.clone(),
+        )?;
+        count(
+            "screenshot_uploads",
+            "c.kind = 'recording' AND c.media = 'snapshot' AND IS_NUMBER(c.started_us) \
+             AND c.started_us >= @begin AND c.started_us < @end",
+            capture_window,
+        )?;
+        count(
+            "organizer_notes",
+            "c.kind = 'organizer_note' AND c.ord >= @note_begin AND c.ord < @note_end",
+            [
+                ("@note_begin", super::commands::ord(begin, "").into()),
+                ("@note_end", super::commands::ord(end, "").into()),
+            ],
+        )?;
+        Ok(counts)
+    }
+
     pub(super) fn x_delete_stick_data_before(
         &self,
         organization: &str,
