@@ -4901,7 +4901,7 @@ Used by:
   - module-lattice 0.2.6  https://github.com/RustCrypto/KEMs
   - p256 0.14.0  https://github.com/RustCrypto/elliptic-curves
   - p384 0.14.0  https://github.com/RustCrypto/elliptic-curves
-  - p521 0.14.0  https://github.com/RustCrypto/elliptic-curves
+  - p521 0.14.1  https://github.com/RustCrypto/elliptic-curves
   - password-hash 0.6.1  https://github.com/RustCrypto/traits
   - pbkdf2 0.13.0  https://github.com/RustCrypto/password-hashes
   - phc 0.6.1  https://github.com/RustCrypto/formats
