@@ -838,6 +838,7 @@ impl Hub {
                         .iter()
                         .any(|name| name == ck_protocol::capability::SESSION)
                 }),
+                queued: queued_at.is_some(),
             },
             received_at,
             Duration::ZERO,
@@ -1277,6 +1278,7 @@ impl Hub {
                 domain: ck_protocol::EVENT_SIGNATURE_DOMAIN,
                 boot: event.as_ref().ok().map(|event| event.boot_id.as_str()),
                 announces_session: false,
+                queued: queued_at.is_some(),
             },
             received_at,
             Duration::ZERO,

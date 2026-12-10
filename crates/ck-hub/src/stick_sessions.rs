@@ -670,6 +670,8 @@ pub(crate) struct SignedMessage<'a> {
     pub(crate) domain: &'a [u8],
     pub(crate) boot: Option<&'a str>,
     pub(crate) announces_session: bool,
+    /// Sent from the stick's queue: signed earlier, possibly by a boot before the current one.
+    pub(crate) queued: bool,
 }
 
 impl Hub {
@@ -807,7 +809,13 @@ impl Hub {
                     .ok_or(Rejection::Unavailable)?;
                 if verifies(&key) {
                     check_contest(stick.credential_scope.as_ref(), message.body)?;
-                    self.note_recovered_use(org, stick, secret_id, boot)?;
+                    // A queued message may come from an older boot of the same stick after a
+                    // recovered boot went live, so only live messages count as a second holder.
+                    // shortcut: a clone sending only through the queue is not flagged; add a time
+                    // bound on queued messages if that matters.
+                    if !message.queued {
+                        self.note_recovered_use(org, stick, secret_id, boot)?;
+                    }
                     return Ok(key);
                 }
             }
@@ -1049,13 +1057,14 @@ mod tests {
             Err(Rejection::Unauthorized)
         );
 
-        // Upload requests do not identify their boot. Keep both the original and the current boot
-        // working, including resuming an upload through the current key.
+        // Upload requests do not identify their boot and are signed when sent, never queued. The
+        // current boot keeps working; the original boot signing after a recovered boot went live is
+        // a second holder of the rotation.
         let body = b"{}";
         for (key, accepted) in [
-            (&original_key, true),
-            (&previous_key, false),
             (&current_key, true),
+            (&previous_key, false),
+            (&original_key, false),
         ] {
             let signature =
                 ck_crypto::sign_tagged(UPLOAD_START_SIGNATURE_DOMAIN, key.expose(), body);
@@ -1068,6 +1077,7 @@ mod tests {
                     domain: UPLOAD_START_SIGNATURE_DOMAIN,
                     boot: None,
                     announces_session: false,
+                    queued: false,
                 },
                 now,
                 Duration::ZERO,

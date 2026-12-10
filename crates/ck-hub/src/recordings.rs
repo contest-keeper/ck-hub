@@ -790,6 +790,7 @@ impl Hub {
                 domain,
                 boot: None,
                 announces_session: false,
+                queued: false,
             },
             (self.clock)(),
             Duration::hours(24),
