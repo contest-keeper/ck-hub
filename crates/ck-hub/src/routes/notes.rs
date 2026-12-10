@@ -1,4 +1,6 @@
-//! Organizer notes about a stick. Admins and owners only: they are about people.
+//! Organizer notes about a stick or a contest. Admins and owners only: they are about people.
+
+use crate::notes::OrganizerNote;
 
 use super::{
     Arc, Bytes, CommandError, Deserialize, HeaderMap, Hub, IntoResponse, Json, Path, Response,
@@ -72,6 +74,14 @@ pub(super) async fn add_note_in(
         )
     })
     .await;
+    note_answer(result)
+}
+
+fn note_answer(
+    result: Result<Result<OrganizerNote, CommandError>, tokio::task::JoinError>,
+) -> Response {
+    let refuse =
+        |status: StatusCode, why: String| (status, Json(json!({ "error": why }))).into_response();
     match result {
         Ok(Ok(note)) => (StatusCode::CREATED, Json(note)).into_response(),
         Ok(Err(CommandError::BadRequest(why))) => refuse(StatusCode::BAD_REQUEST, why),
@@ -88,4 +98,63 @@ pub(super) async fn add_note_in(
         }
         Err(_) => unavailable(),
     }
+}
+
+pub(super) async fn contest_notes_of(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    match tokio::task::spawn_blocking(move || {
+        hub.contest_notes_of(&access.organization.id, &contest)
+    })
+    .await
+    {
+        Ok(Ok(Some(list))) => {
+            ([("cache-control", "private, no-store")], Json(list)).into_response()
+        }
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The contest was not found." })),
+        )
+            .into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
+pub(super) async fn add_contest_note_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, contest)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Ok(body) = serde_json::from_slice::<NewNote>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "The note could not be read." })),
+        )
+            .into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        hub.add_contest_note(
+            &access.organization.id,
+            &access.account,
+            &contest,
+            &body.text,
+        )
+    })
+    .await;
+    note_answer(result)
 }

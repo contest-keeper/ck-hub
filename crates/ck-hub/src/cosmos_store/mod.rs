@@ -1605,6 +1605,24 @@ impl Store for CosmosStore {
             .map(|_| ())
     }
 
+    fn add_contest_note(
+        &self,
+        organization: &str,
+        contest: &str,
+        note: &OrganizerNote,
+    ) -> Result<(), StoreError> {
+        self.x_add_contest_note(organization, contest, note)
+    }
+
+    fn contest_notes_of(
+        &self,
+        organization: &str,
+        contest: &str,
+        limit: u32,
+    ) -> Result<Vec<OrganizerNote>, StoreError> {
+        self.x_contest_notes_of(organization, contest, limit)
+    }
+
     fn organizer_notes_of(
         &self,
         organization: &str,

@@ -87,6 +87,68 @@ impl Hub {
         Ok(note)
     }
 
+    /// Keeps a note about a contest of the organization. It is never sent to a stick.
+    ///
+    /// # Errors
+    /// [`CommandError::NotFound`] for a contest that does not exist, `BadRequest` for bad text.
+    pub fn add_contest_note(
+        &self,
+        organization: &str,
+        author: &Account,
+        contest: &str,
+        text: &str,
+    ) -> Result<OrganizerNote, CommandError> {
+        let text = text.trim();
+        if !ck_protocol::command::is_valid_message_text(text) {
+            return Err(CommandError::BadRequest(
+                "A note is 1 to 500 characters of plain text.".to_owned(),
+            ));
+        }
+        if !self
+            .contests(organization)?
+            .iter()
+            .any(|c| c.name == contest)
+        {
+            return Err(CommandError::NotFound);
+        }
+        let note = OrganizerNote {
+            id: new_command_id(),
+            at: (self.clock)(),
+            author: author.email.clone(),
+            text: text.to_owned(),
+            command_id: None,
+        };
+        self.store.add_contest_note(organization, contest, &note)?;
+        self.note(
+            organization,
+            &author.email,
+            format!("added a note to the contest {contest}"),
+            None,
+        );
+        Ok(note)
+    }
+
+    /// The notes of a contest of the organization, newest first; `None` for any other contest.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the store cannot be read.
+    pub fn contest_notes_of(
+        &self,
+        organization: &str,
+        contest: &str,
+    ) -> Result<Option<Vec<OrganizerNote>>, StoreError> {
+        if !self
+            .contests(organization)?
+            .iter()
+            .any(|c| c.name == contest)
+        {
+            return Ok(None);
+        }
+        self.store
+            .contest_notes_of(organization, contest, LIST_LIMIT)
+            .map(Some)
+    }
+
     /// The notes of a stick of the organization, newest first; `None` for any other stick.
     ///
     /// # Errors

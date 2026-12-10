@@ -1212,6 +1212,22 @@ pub trait Store: Send + Sync {
     /// Takes back a note just added, when the command it was written for was refused.
     fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError>;
 
+    /// Keeps a note about a contest; they go when the contest is deleted.
+    fn add_contest_note(
+        &self,
+        organization: &str,
+        contest: &str,
+        note: &OrganizerNote,
+    ) -> Result<(), StoreError>;
+
+    /// The newest notes about a contest, newest first.
+    fn contest_notes_of(
+        &self,
+        organization: &str,
+        contest: &str,
+        limit: u32,
+    ) -> Result<Vec<OrganizerNote>, StoreError>;
+
     /// The newest notes about a stick, newest first. They go when the stick is deleted or past the retention.
     fn organizer_notes_of(
         &self,

@@ -8,7 +8,7 @@ use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, PasswordCost, Registry, Role, Store, router};
 use ck_protocol::{
     Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Firewall, Heartbeat, QueueState,
     RecorderState, RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand,
@@ -2339,4 +2339,83 @@ async fn a_note_whose_write_fails_is_not_sent_and_not_answered_with_success() {
     let (status, list) = note_call(&s.app, &admin, "default", "stick-a", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
+async fn a_contest_note_is_kept_for_admins_listed_and_not_sent_to_a_stick() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let org = s
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org")
+        .id;
+    s.store
+        .put_contest(
+            &org,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: vec![],
+                rehearsal: false,
+                notice_language: None,
+            },
+        )
+        .expect("contest");
+    let call = |cookie: &str, contest: &str, body: Option<Value>| {
+        let path = format!("/api/v1/orgs/default/contests/{contest}/notes");
+        let mut request = match body {
+            Some(body) => Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())),
+            None => Request::get(path).body(Body::empty()),
+        }
+        .expect("request");
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().expect("cookie"));
+        call(&s.app, request)
+    };
+    let (status, saved) = call(&admin, "Spring", Some(json!({"text": "room changed"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert!(saved["command_id"].is_null());
+    for (cookie, contest, body, want) in [
+        (
+            &viewer,
+            "Spring",
+            Some(json!({"text": "x"})),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &admin,
+            "Spring",
+            Some(json!({"text": " "})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &admin,
+            "Nope",
+            Some(json!({"text": "x"})),
+            StatusCode::NOT_FOUND,
+        ),
+        (&admin, "Nope", None, StatusCode::NOT_FOUND),
+        (&viewer, "Spring", None, StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(call(cookie, contest, body).await.0, want);
+    }
+    let (status, list) = call(&admin, "Spring", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().expect("list").len(), 1);
+    // A stick's notes do not list it.
+    let (_, sticks) = note_call(&s.app, &admin, "default", "stick-a", None).await;
+    assert_eq!(sticks.as_array().expect("list").len(), 0);
+    assert!(s.hub.delete_contest(&org, "Spring").expect("delete"));
+    assert!(
+        s.store
+            .contest_notes_of(&org, "Spring", 10)
+            .expect("notes")
+            .is_empty()
+    );
 }

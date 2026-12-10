@@ -36,6 +36,8 @@ macro_rules! store_methods {
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
         fn add_judge_submissions(&self, organization: &str, judge: &str, submissions: &[JudgeSubmission], received_at: OffsetDateTime) -> Result<usize, StoreError>;
         fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;
+        fn add_contest_note(&self, organization: &str, contest: &str, note: &OrganizerNote) -> Result<(), StoreError>;
+        fn contest_notes_of(&self, organization: &str, contest: &str, limit: u32) -> Result<Vec<OrganizerNote>, StoreError>;
         fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError>;
         fn organizer_notes_of(&self, organization: &str, stick: &StickId, limit: u32) -> Result<Vec<OrganizerNote>, StoreError>;
         fn put_participants_read(&self, organization: &str, read: &ParticipantsRead) -> Result<(), StoreError>;

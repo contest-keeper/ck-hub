@@ -406,6 +406,13 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
+        // Notes go only after the contest did, so a failed delete costs a kept contest nothing.
+        let deleted = self.delete_contest_docs(organization, name)?;
+        self.x_delete_contest_notes(organization, name)?;
+        Ok(deleted)
+    }
+
+    fn delete_contest_docs(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
         let contest_id = contest_doc_id(name);
         let password_id = contest_password_id(name);
         // Both go in one step, so a failed delete never costs a kept contest its password.
