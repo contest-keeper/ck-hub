@@ -3117,7 +3117,7 @@ function contestTiles(members, data) {
 function juryReportLinks(name) {
   const row = el("div", "row");
   const url = contestUrl(name) + "/report";
-  row.append(link("Printable jury report", url), link("Download CSV", url + ".csv"), link("Download JSON", url + ".json"));
+  row.append(link("Printable jury report", url), link("Download CSV", url + ".csv"), link("Download PDF", url + ".pdf"), link("Download JSON", url + ".json"));
   return row;
 }
 
