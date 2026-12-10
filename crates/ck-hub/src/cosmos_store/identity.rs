@@ -611,7 +611,7 @@ impl CosmosStore {
             {
                 continue;
             }
-            self.delete_user_if(&user, |now| now.pending)?;
+            self.delete_user_if(&user, |now| now.pending && !now.staff)?;
         }
         Ok(())
     }
