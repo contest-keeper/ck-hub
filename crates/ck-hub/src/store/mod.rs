@@ -238,6 +238,47 @@ pub struct OfflineSpan {
     pub hub_outage: bool,
 }
 
+/// A time an organiser approved for a stick (W5c): a pause, or a power cut. Alerts and flags that
+/// fall inside it are shown as approved, never deleted. Only an organiser's action makes one: what
+/// a stick reports about a pause is not trusted for this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovedPause {
+    pub stick_id: StickId,
+    pub from: OffsetDateTime,
+    /// The planned end.
+    pub until: OffsetDateTime,
+    /// When the organiser ended it early.
+    pub ended_at: Option<OffsetDateTime>,
+    pub reason: Option<String>,
+    pub by_email: String,
+}
+
+impl ApprovedPause {
+    /// When it really ends: the planned end, or the early end.
+    #[must_use]
+    pub fn end(&self) -> OffsetDateTime {
+        self.ended_at
+            .map_or(self.until, |ended| ended.min(self.until))
+    }
+
+    /// Whether `at` is inside it (the end excluded).
+    #[must_use]
+    pub fn covers(&self, at: OffsetDateTime) -> bool {
+        self.from <= at && at < self.end()
+    }
+
+    /// Whether it overlaps `from` to `to` (open ended when `to` is `None`).
+    #[must_use]
+    pub fn overlaps(&self, from: OffsetDateTime, to: Option<OffsetDateTime>) -> bool {
+        self.from
+            < to.unwrap_or(OffsetDateTime::new_utc(
+                time::Date::MAX,
+                time::Time::MIDNIGHT,
+            ))
+            && from < self.end()
+    }
+}
+
 /// Events of one boot of a stick that the stick made and the Hub does not have (W1 1.4). The
 /// Hub asks for them again with `resend`; the record stays after the hole is settled, so the
 /// holes that were never filled can be flagged.
@@ -873,6 +914,25 @@ pub trait Store: Send + Sync {
 
     /// The open silences of every stick of the organization.
     fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
+
+    /// Keeps `pause` as approved. `false` when the stick already has one that began at the same
+    /// time.
+    fn add_pause(&self, organization: &str, pause: &ApprovedPause) -> Result<bool, StoreError>;
+
+    /// Ends the pause of `stick` that covers `at`, at `at`. `false` when none does.
+    fn end_pause(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        at: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
+
+    /// The approved pauses of every stick of the organization that end at or after `since`.
+    fn pauses(
+        &self,
+        organization: &str,
+        since: OffsetDateTime,
+    ) -> Result<Vec<ApprovedPause>, StoreError>;
 
     /// Forgets the closed silences that began before `before`.
     fn delete_offline_before(

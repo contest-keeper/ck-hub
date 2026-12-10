@@ -2027,6 +2027,7 @@ impl Hub {
         let roster = self.roster(organization, &entries, &contests, now)?;
         let roster_flags = self.stick_roster_flags(organization, &roster, &kept)?;
         let offline = self.offline_by_stick(organization)?;
+        let pauses = self.all_pauses(organization)?;
         let mut readiness_windows = HashMap::new();
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
@@ -2058,7 +2059,13 @@ impl Hub {
                 });
             let offline_spans = offline
                 .get(&entry.stick_id)
-                .map(|spans| spans.iter().cloned().map(OfflineView::from).collect())
+                .map(|spans| {
+                    let approved = crate::pause::spans_of(&pauses, &entry.stick_id);
+                    spans
+                        .iter()
+                        .map(|span| OfflineView::of(span, &approved))
+                        .collect()
+                })
                 .unwrap_or_default();
             let sites_state = seen
                 .as_ref()
@@ -2088,6 +2095,7 @@ impl Hub {
                     roster_flags
                         .get(entry.stick_id.as_str())
                         .map_or(&[], Vec::as_slice),
+                    &crate::pause::spans_of(&pauses, &entry.stick_id),
                 ),
                 now,
             );
@@ -2206,7 +2214,13 @@ impl Hub {
                 offline_spans,
                 warnings: {
                     let mut found = summary.warnings;
-                    found.extend(window_flags.into_iter().map(|flag| flag.text));
+                    // An approved reboot is for the jury report, not for the warnings.
+                    found.extend(
+                        window_flags
+                            .into_iter()
+                            .filter(|flag| flag.kind != flags::APPROVED_REBOOT)
+                            .map(|flag| flag.text),
+                    );
                     found.extend(clock_warning(clock_offset_ms));
                     found.extend(refusal_warning(&refused));
                     found.extend(self.two_places(organization, &entry.stick_id, now)?);
@@ -2239,7 +2253,11 @@ impl Hub {
         stick: &Stick,
         contests: &[Contest],
         summary: &StickEventSummary,
-        (queue_full_since, roster): (Option<OffsetDateTime>, &[flags::Flag]),
+        (queue_full_since, roster, approved): (
+            Option<OffsetDateTime>,
+            &[flags::Flag],
+            &[(OffsetDateTime, OffsetDateTime)],
+        ),
         now: OffsetDateTime,
     ) -> Vec<flags::Flag> {
         // `known_round_of`, never `round_of`: this runs on every list and must not call the judge.
@@ -2281,6 +2299,7 @@ impl Hub {
             queue_full_since,
             fallback: &summary.fallback,
             roster,
+            approved,
         })
     }
 

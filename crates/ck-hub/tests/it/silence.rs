@@ -117,6 +117,7 @@ fn silence_in_the_window_opens_an_alert_and_the_next_heartbeat_closes_it() {
             from: heard,
             to: None,
             hub_outage: false,
+            approved: false,
         }]
     );
     // Checking again does not open a second one.
@@ -131,6 +132,7 @@ fn silence_in_the_window_opens_an_alert_and_the_next_heartbeat_closes_it() {
             from: heard,
             to: Some(back),
             hub_outage: false,
+            approved: false,
         }]
     );
     assert_eq!(
@@ -188,6 +190,7 @@ fn a_silence_the_hub_caused_is_marked_as_a_hub_outage() {
             from: heard,
             to: None,
             hub_outage: true,
+            approved: false,
         }]
     );
 }

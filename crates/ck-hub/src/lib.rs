@@ -55,6 +55,7 @@ mod names;
 mod network;
 mod notes;
 mod org_data;
+mod pause;
 mod privacy;
 mod profiles;
 mod readiness;
@@ -131,6 +132,7 @@ pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
 pub use metrics::Metrics;
 pub use notes::OrganizerNote;
 pub use org_data::OrganizationDataKey;
+pub use pause::{ContestPause, PauseError, PauseOutcome};
 pub use privacy::PrivacyError;
 pub use profiles::{
     MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
@@ -156,11 +158,11 @@ pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use stick_sessions::StickSessions;
 pub use store::{
-    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member,
-    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome,
-    ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal,
-    Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store,
-    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState,
+    Invitation, Member, Membership, NewProfile, NewUser, OfflineSpan, Organization,
+    ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour,
+    RefusalReason, Removal, Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick,
+    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use totp::TotpError;
