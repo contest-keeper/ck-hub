@@ -117,25 +117,30 @@ impl Hub {
         let Some((blobs, _)) = &self.recordings else {
             return Ok(Vec::new());
         };
-        let mut docs = Vec::new();
-        for recording in self
+        let logs: Vec<_> = self
             .store
             .evidence_recordings_of(organization, stick, u32::MAX)?
-            .iter()
+            .into_iter()
             .filter(|r| r.kind == Kind::Log && r.is_complete())
-        {
-            let unreadable =
-                || StoreError("an evidence log cannot be read from storage".to_owned());
+            .collect();
+        if logs.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A missing key stops the run: logs that cannot be judged must not be reported as handled.
+        let identity = self
+            .sessions
+            .organization_identity(self.store.as_ref(), organization)?;
+        let mut docs = Vec::new();
+        for recording in &logs {
             let mut bytes = Vec::new();
-            blobs
+            // A log that cannot be read from storage is kept, like one that cannot be opened.
+            let read = blobs
                 .open(&recording.blob(organization))
-                .map_err(|_| unreadable())?
-                .take(MAX_LOG_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| unreadable())?;
-            let identity = self
-                .sessions
-                .organization_identity(self.store.as_ref(), organization)?;
+                .ok()
+                .and_then(|file| file.take(MAX_LOG_BYTES + 1).read_to_end(&mut bytes).ok());
+            if read.is_none() {
+                continue;
+            }
             let (items, problem) = open_log(&bytes, &identity, &[]);
             let inside = |item: &EvidenceItem| {
                 serde_json::from_value::<ck_protocol::Timestamp>(item.at.clone())
