@@ -655,6 +655,34 @@ impl Blobs for MemoryBlobs {
     }
 }
 
+/// What an evidence file is, once its name, hash, size and (for a picture) encryption are right.
+fn evidence_kind(file: &str, sha256: &str, bytes: &[u8]) -> Result<Kind, RecordingError> {
+    let (kind, limit) = match file.rsplit_once('.') {
+        Some((_, "log")) => (Kind::Log, MAX_LOG_BYTES),
+        Some((_, "jpg")) => (Kind::Snapshot, MAX_SNAPSHOT_BYTES),
+        _ => return Err(RecordingError::BadRequest("the file is a .log or a .jpg")),
+    };
+    if !valid_file_name(file) {
+        return Err(RecordingError::BadRequest("the file name is not valid"));
+    }
+    if !valid_sha256(sha256) || ck_crypto::sha256_hex(bytes) != sha256 {
+        return Err(RecordingError::BadRequest(
+            "the file does not match its sha256",
+        ));
+    }
+    if bytes.is_empty() {
+        return Err(RecordingError::BadRequest("the file is empty"));
+    }
+    if bytes.len() as u64 > limit {
+        return Err(RecordingError::TooBig);
+    }
+    // Pictures on a stick are ciphertext; a plain file here is not one of ours.
+    if kind == Kind::Snapshot && !valid_age_media_header(bytes) {
+        return Err(RecordingError::BadRequest("the picture is not encrypted"));
+    }
+    Ok(kind)
+}
+
 fn valid_file_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && !name.starts_with('.')
@@ -1170,6 +1198,118 @@ impl Hub {
             self.metrics.count(crate::metrics::Metric::Uploads);
         }
         let after = self.own_recording(&organization, &stick, id)?;
+        Ok(UploadStatus::of(&after))
+    }
+
+    /// Takes one whole evidence file (a `.log`, or an encrypted `.jpg` picture) for a stick of the
+    /// organization from an admin's session: Keeper Forge read it off the stick's disk, where it
+    /// never reached the Hub. It is kept like the stick's own upload and under the same limits. The
+    /// same file with the same content again changes nothing.
+    ///
+    /// # Errors
+    /// See [`RecordingError`].
+    pub fn upload_evidence_file(
+        &self,
+        organization: &str,
+        actor: &str,
+        stick: &str,
+        file: &str,
+        sha256: &str,
+        bytes: &[u8],
+    ) -> Result<UploadStatus, RecordingError> {
+        let (blobs, days) = self.blobs()?;
+        let id = StickId::parse(stick).map_err(|_| RecordingError::NotFound)?;
+        // Fails closed: one organization cannot write evidence into another's stick, or a deleted one.
+        if !self.is_stick_of(organization, &id)? {
+            return Err(RecordingError::NotFound);
+        }
+        self.rate_limiter("evidence_upload", 120, 60).check(
+            actor,
+            (self.clock)(),
+            RecordingError::TooMany,
+        )?;
+        let kind = evidence_kind(file, sha256, bytes)?;
+        let size = bytes.len() as u64;
+        let existing = self.store.recordings_of(organization, &id, 10_000)?;
+        if let Some(same) = existing.iter().find(|r| r.file == file) {
+            if same.size != size || same.sha256 != sha256 {
+                return Err(RecordingError::Conflict {
+                    message: "this file name was already used for other content",
+                    next_chunk: same.next_chunk,
+                });
+            }
+            if same.is_complete() {
+                return Ok(UploadStatus::of(same));
+            }
+            // The stick itself is part way through this file: it finishes it.
+            return Err(RecordingError::Conflict {
+                message: "the stick is uploading this file",
+                next_chunk: same.next_chunk,
+            });
+        }
+        if existing.iter().filter(|r| !r.is_complete()).count() >= MAX_OPEN_PER_STICK {
+            return Err(RecordingError::TooMany);
+        }
+        if existing.iter().map(|r| r.size).sum::<u64>() + size > MAX_STICK_BYTES {
+            return Err(RecordingError::TooBig);
+        }
+        let now = (self.clock)();
+        let recording = Recording {
+            id: new_recording_id(),
+            stick_id: id.to_string(),
+            file: file.to_owned(),
+            kind,
+            size,
+            sha256: sha256.to_owned(),
+            started_at: None,
+            duration_s: None,
+            next_chunk: 0,
+            created_at: now,
+            completed_at: None,
+            expires_at: None,
+        };
+        if !self.store.add_recording(organization, &recording)? {
+            return Err(RecordingError::Conflict {
+                message: "this file is being uploaded",
+                next_chunk: 0,
+            });
+        }
+        let blob = recording.blob(organization);
+        let mut ids = Vec::new();
+        for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
+            let index = u32::try_from(index).map_err(|_| RecordingError::TooBig)?;
+            blobs
+                .put_block(&blob, &block_id(index), chunk)
+                .inspect_err(|error| self.record_blob_error(error))?;
+            self.store
+                .advance_recording(organization, &recording.id, index)?;
+            ids.push(block_id(index));
+        }
+        blobs
+            .commit(&blob, &ids, kind.content_type())
+            .inspect_err(|error| self.record_blob_error(error))?;
+        if self.store.complete_recording(
+            organization,
+            &recording.id,
+            now,
+            now + Duration::days(days),
+        )? {
+            self.metrics.count(crate::metrics::Metric::Uploads);
+        }
+        // The file name is in the text, so each upload is its own entry in the activity log.
+        self.note_access(
+            organization,
+            actor,
+            format!(
+                "uploaded the evidence file {file} for {}",
+                self.stick_name(organization, stick)
+            ),
+            Some(stick),
+        );
+        let after = self
+            .store
+            .recording(organization, &recording.id)?
+            .ok_or(RecordingError::Unavailable)?;
         Ok(UploadStatus::of(&after))
     }
 
