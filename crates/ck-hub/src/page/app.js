@@ -1054,6 +1054,7 @@ function commandPanel(stick) {
 // stick, which keeps it in its evidence log; that is offered only when the stick lists the capability.
 const noteLists = new Map();
 const noteDrafts = new Map();
+const openContestNotes = new Set();
 
 // A target is a stick or a contest: `key` names its cache entries, `path` its notes route.
 function stickNotes(stick) {
@@ -1104,7 +1105,7 @@ function notesPanel(target) {
   input.maxLength = 500;
   input.rows = 2;
   input.value = draft.text;
-  input.dataset.key = "note-text";
+  input.dataset.key = "note-text:" + target.key;
   input.setAttribute("aria-label", "New note about " + target.label);
   const save = act("Add note", "note-add", () => addNote(target, draft), "btn sm pri");
   save.disabled = draft.busy || !draft.text.trim();
@@ -3798,7 +3799,17 @@ function contestCard(contest) {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
   card.appendChild(contestSites(contest.name, members));
-  if (isAdmin()) card.appendChild(notesPanel(contestNotes(contest.name)));
+  if (isAdmin()) {
+    // Opened on request, so a page of many contests does not fetch every contest's notes.
+    const show = el("button", "btn sm", openContestNotes.has(contest.name) ? "Hide notes" : "Notes");
+    show.type = "button";
+    show.addEventListener("click", () => {
+      if (!openContestNotes.delete(contest.name)) openContestNotes.add(contest.name);
+      render();
+    });
+    card.appendChild(show);
+    if (openContestNotes.has(contest.name)) card.appendChild(notesPanel(contestNotes(contest.name)));
+  }
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge, contest.name));
   if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   if (isAdmin() && !contest.rounds.length) {
