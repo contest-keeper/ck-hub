@@ -290,6 +290,30 @@ impl Hub {
         lifetime_seconds: Option<i64>,
         limited: bool,
     ) -> Result<CommandView, CommandError> {
+        self.queue_command_as(
+            organization,
+            sender,
+            stick,
+            action,
+            lifetime_seconds,
+            limited,
+            new_command_id(),
+        )
+    }
+
+    /// [`Hub::queue_command_for`] with the id chosen by the caller, who needs it before the command
+    /// is queued (a note is stored with it first).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_command_as(
+        &self,
+        organization: &str,
+        sender: &Account,
+        stick: &str,
+        action: Action,
+        lifetime_seconds: Option<i64>,
+        limited: bool,
+        command_id: String,
+    ) -> Result<CommandView, CommandError> {
         // The Hub sends this one itself from the kept lists; one sent by hand would be undone at the
         // next heartbeat, and a stick that does not know it would drop the whole reply.
         if is_list(&action) {
@@ -331,7 +355,7 @@ impl Hub {
         }
         let issued_at = now.replace_nanosecond(0).unwrap_or(now);
         let command = Command {
-            id: new_command_id(),
+            id: command_id,
             stick_id: id.clone(),
             issued_at: Timestamp::from(issued_at),
             expires_at: Timestamp::from(issued_at + Duration::seconds(lifetime)),

@@ -28,6 +28,7 @@ struct Setup {
     _dir: TempDir,
     app: Router,
     hub: Arc<Hub>,
+    store: Arc<TestCosmos>,
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
@@ -52,7 +53,7 @@ fn setup() -> Option<Setup> {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(registry, store, None, clock)
+    let hub = Hub::new(registry, store.clone(), None, clock)
         .with_password_cost(PasswordCost {
             memory_kib: 8,
             passes: 1,
@@ -76,6 +77,7 @@ fn setup() -> Option<Setup> {
         _dir: dir,
         app: router(Arc::clone(&hub)),
         hub,
+        store,
         now,
     })
 }
@@ -2314,4 +2316,27 @@ async fn a_note_goes_to_the_stick_only_with_the_capability_and_is_listed_for_adm
             .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn a_note_whose_write_fails_is_not_sent_and_not_answered_with_success() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["evidence"], None)).await;
+    s.store
+        .hooks
+        .fail_note_writes
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let body = json!({ "text": "lost", "send_to_stick": true });
+    let (status, _) = note_call(&s.app, &admin, "default", "stick-a", Some(&body)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // Nothing reached the stick, so a retry cannot send the note twice.
+    assert_eq!(history(&s.app, &admin, "stick-a").await, json!([]));
+    s.store
+        .hooks
+        .fail_note_writes
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let (status, list) = note_call(&s.app, &admin, "default", "stick-a", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!([]));
 }

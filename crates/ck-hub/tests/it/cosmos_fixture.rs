@@ -36,7 +36,7 @@ macro_rules! store_methods {
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
         fn add_judge_submissions(&self, organization: &str, judge: &str, submissions: &[JudgeSubmission], received_at: OffsetDateTime) -> Result<usize, StoreError>;
         fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;
-        fn add_organizer_note(&self, organization: &str, stick: &StickId, note: &OrganizerNote) -> Result<(), StoreError>;
+        fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError>;
         fn organizer_notes_of(&self, organization: &str, stick: &StickId, limit: u32) -> Result<Vec<OrganizerNote>, StoreError>;
         fn put_participants_read(&self, organization: &str, read: &ParticipantsRead) -> Result<(), StoreError>;
         fn participants_read(&self, organization: &str, judge: JudgeKind, contest_id: u64) -> Result<Option<ParticipantsRead>, StoreError>;
@@ -175,6 +175,8 @@ pub struct Hooks {
     pub fail_judge_reads: std::sync::atomic::AtomicBool,
     /// `Some(n)`: `queue_command` fails once `n` commands have been queued through this store.
     pub command_room: std::sync::Mutex<Option<usize>>,
+    /// While set, `add_organizer_note` fails.
+    pub fail_note_writes: std::sync::atomic::AtomicBool,
     /// While set, `ping` fails.
     pub fail_ping: std::sync::atomic::AtomicBool,
     /// How many times `ping` was called.
@@ -442,6 +444,18 @@ mod emulator {
                 return Err(StoreError("judge store read failed".to_owned()));
             }
             self.call(|store| store.judge_submissions(organization, judge, contest_id))
+        }
+
+        fn add_organizer_note(
+            &self,
+            organization: &str,
+            stick: &StickId,
+            note: &OrganizerNote,
+        ) -> Result<(), StoreError> {
+            if self.hooks.fail_note_writes.load(Ordering::Relaxed) {
+                return Err(StoreError("note write failed".to_owned()));
+            }
+            self.call(|store| store.add_organizer_note(organization, stick, note))
         }
 
         fn queue_command(

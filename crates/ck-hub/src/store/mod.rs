@@ -1121,6 +1121,9 @@ pub trait Store: Send + Sync {
         note: &OrganizerNote,
     ) -> Result<(), StoreError>;
 
+    /// Takes back a note just added, when the command it was written for was refused.
+    fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError>;
+
     /// The newest notes about a stick, newest first. They go when the stick is deleted.
     fn organizer_notes_of(
         &self,

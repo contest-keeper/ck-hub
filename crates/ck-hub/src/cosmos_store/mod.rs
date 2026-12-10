@@ -1556,6 +1556,11 @@ impl Store for CosmosStore {
         self.x_add_organizer_note(organization, stick, note)
     }
 
+    fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError> {
+        self.delete_doc(organization, &format!("onote:{note}"))
+            .map(|_| ())
+    }
+
     fn organizer_notes_of(
         &self,
         organization: &str,
