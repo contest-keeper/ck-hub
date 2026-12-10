@@ -4,22 +4,21 @@ use crate::totp::TotpError;
 
 use super::{
     Access, AccessError, Arc, Denied, Deserialize, HeaderMap, Hub, IntoResponse, Json, Response,
-    Role, State, StatusCode, denied, denied_for, json, require_in, session_token, unavailable,
+    State, StatusCode, denied, denied_for, json, session_token, unavailable,
 };
 
 /// The header that carries a code for one action.
 const CODE_HEADER: &str = "x-ck-totp";
 
-/// [`require_in`] and a fresh authenticator code in the `X-CK-TOTP` header: for the actions that
+/// A fresh authenticator code in the `X-CK-TOTP` header, after `require_in`: for the actions that
 /// must not run on a session alone, such as deleting people's data. The account must have
-/// two-factor on, so it cannot be skipped by never turning it on.
-pub(super) async fn require_totp_in(
+/// two-factor on, so it cannot be skipped by never turning it on. Call it after the body is
+/// checked: a correct code is used up.
+pub(super) async fn require_totp(
     hub: &Arc<Hub>,
     headers: &HeaderMap,
-    slug: String,
-    needed: Role,
+    access: Access,
 ) -> Result<Access, Denied> {
-    let access = require_in(hub, headers, slug, needed).await?;
     let code = headers
         .get(CODE_HEADER)
         .and_then(|value| value.to_str().ok())

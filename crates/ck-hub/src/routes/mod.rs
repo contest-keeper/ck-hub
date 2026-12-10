@@ -98,7 +98,7 @@ use sticks::{
     network_of, register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
 #[allow(unused_imports)]
-use totp::{require_totp_in, totp_begin, totp_disable, totp_enable};
+use totp::{require_totp, totp_begin, totp_disable, totp_enable};
 
 pub(crate) use recordings::streamed;
 
