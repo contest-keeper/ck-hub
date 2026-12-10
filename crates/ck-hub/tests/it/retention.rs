@@ -1526,6 +1526,17 @@ async fn a_failed_export_leaves_no_blob_and_no_marker() {
     let owner = s.two_factor("owner@example.org").await;
     assert_eq!(export(&s, &owner).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(blobs.memory.names(), Vec::<String>::new());
+    // The failure is in the audit log too.
+    let failed = s
+        .store
+        .activity_of(&s.org, 100)
+        .expect("log")
+        .into_iter()
+        .filter(|entry| {
+            entry.what.starts_with("a dispute export") && entry.what.contains(" failed")
+        })
+        .count();
+    assert_eq!(failed, 1);
     // The marker went with it: nothing is left for the purge, even after a day.
     s.skew.store(25 * 3600, Ordering::SeqCst);
     assert_eq!(s.hub.purge_recordings().expect("purge"), 0);

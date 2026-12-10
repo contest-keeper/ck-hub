@@ -118,6 +118,36 @@ impl Hub {
         selector: &Selector,
         actor: &str,
     ) -> Result<String, ExportError> {
+        let result =
+            self.build_dispute_export(organization, include_registry, contest, selector, actor);
+        if let Err(error) = &result {
+            let why = match error {
+                ExportError::Scope(_) => "refused",
+                ExportError::NoStorage => "failed: no storage",
+                ExportError::Failed => "failed",
+            };
+            // A refused or failed export is logged too; the entry is best effort, the error stands.
+            self.note(
+                organization,
+                actor,
+                format!(
+                    "a dispute export in contest {} {why}",
+                    contest.chars().take(80).collect::<String>()
+                ),
+                None,
+            );
+        }
+        result
+    }
+
+    fn build_dispute_export(
+        &self,
+        organization: &str,
+        include_registry: bool,
+        contest: &str,
+        selector: &Selector,
+        actor: &str,
+    ) -> Result<String, ExportError> {
         let scope = self.contestant_scope(organization, include_registry, contest, selector)?;
         let (blobs, _) = self.recordings.as_ref().ok_or(ExportError::NoStorage)?;
         let stick = &scope.stick;
@@ -162,12 +192,20 @@ impl Hub {
         let url = sign((self.clock)())
             .map_err(|_| ExportError::Failed)?
             .ok_or(ExportError::NoStorage)?;
-        self.note(
+        // The link is handed out only once the audit entry is stored.
+        if let Err(error) = self.try_note(
             organization,
             actor,
             format!("exported the dispute evidence of stick {stick} in contest {contest}"),
             Some(stick.as_str()),
-        );
+            (self.clock)(),
+        ) {
+            tracing::warn!("the dispute export audit entry failed: {}", error.0);
+            if blobs.delete(&blob).is_ok() {
+                self.store.delete_recording(organization, &marker.id)?;
+            }
+            return Err(ExportError::Failed);
+        }
         Ok(url)
     }
 
