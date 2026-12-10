@@ -51,6 +51,7 @@ impl Hub {
         dpa_version: &str,
         language: &str,
     ) -> Result<TermsAcceptance, TermsError> {
+        // Only the published versions can be accepted: a stale or invented version would record consent to text nobody saw.
         if tos_version != TERMS_VERSION
             || dpa_version != DPA_VERSION
             || !TERMS_LANGUAGES.contains(&language)

@@ -2277,7 +2277,7 @@ function batchTools(active) {
   search.addEventListener("input", () => { batch.query = search.value; render(); });
   tools.appendChild(search);
   const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (contestNames.length > 1 || batch.contest) {
+  if (contestNames.length > 0 || batch.contest) {
     const pick = el("select", "input");
     pick.dataset.key = "batch-contest";
     pick.setAttribute("aria-label", "Contest");
@@ -4446,12 +4446,18 @@ const changingRole = new Set();
 let peopleData = null;
 
 async function call(method, path, body, headers = {}) {
-  const response = await fetch(path, {
-    method,
-    cache: "no-store",
-    headers: body ? { "Content-Type": "application/json", ...headers } : headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      cache: "no-store",
+      headers: body ? { "Content-Type": "application/json", ...headers } : headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (error) {
+    // A network failure is an answer too: callers release their buttons and show it, and the outcome is unknown.
+    return { ok: false, status: 0, data: { error: "The Hub did not answer, so the outcome is unknown. Check before trying again." }, headers: new Headers() };
+  }
   let data = null;
   try { data = await response.json(); } catch (error) { /* no body, or not JSON */ }
   return { ok: response.ok, status: response.status, data, headers: response.headers };

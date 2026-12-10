@@ -64,8 +64,11 @@ impl Hub {
         let mut counts = crate::contestant_preview::count_docs(&[]);
         let result = self.remove_docs(organization, &docs, &mut counts);
         self.forget_event_total(&selected.stick);
-        if result.is_ok() && selected.binding.is_some() {
-            counts.insert("roster_bindings".to_owned(), 1);
+        if result.is_ok() {
+            counts.insert(
+                "roster_bindings".to_owned(),
+                u64::from(selected.binding.is_some()),
+            );
         }
         result?;
         if let Some(round) = selected.binding {
