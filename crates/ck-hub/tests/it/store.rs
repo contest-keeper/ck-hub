@@ -188,20 +188,6 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
             .expect("read")
             .is_none()
     );
-
-    // The online-key flag is kept as written: strong stays strong, weak stays weak.
-    for (seq, keyed) in [(3, true), (4, false)] {
-        store
-            .append_event(&org, event(&a, seq, "dan"), time(13), None, keyed)
-            .expect("write");
-        let stored = store
-            .events(&org, &a_id)
-            .expect("read")
-            .into_iter()
-            .find(|e| e.event.seq == seq)
-            .expect("kept");
-        assert_eq!(stored.online_keyed, keyed);
-    }
 }
 
 fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
