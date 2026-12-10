@@ -578,15 +578,17 @@ async fn a_failed_file_deletion_stops_the_run_and_a_retry_finishes_it() {
     s.blobs.fail_delete.store(false, Ordering::SeqCst);
     let (status, done) = s.delete("rcpc", "Round", json!({"handle": "ana"})).await;
     assert_eq!(status, StatusCode::OK, "{done}");
-    // The entries of the two runs add up to what the preview counted.
-    let mut total = std::collections::BTreeMap::<String, u64>::new();
-    for entry in s.entries(0) {
+    // The failed run wrote its entry before it deleted anything, with everything the preview
+    // counted; the retry then records what was left, so no deletion is without a record.
+    let counts_of = |entry: &str| {
         let list = entry.rsplit_once(": ").expect("counts").1;
-        for part in list.split(", ") {
-            let (kind, count) = part.rsplit_once(' ').expect("pair");
-            *total.entry(kind.to_owned()).or_default() += count.parse::<u64>().expect("count");
-        }
-    }
+        list.split(", ")
+            .map(|part| {
+                let (kind, count) = part.rsplit_once(' ').expect("pair");
+                (kind.to_owned(), count.parse::<u64>().expect("count"))
+            })
+            .collect::<std::collections::BTreeMap<String, u64>>()
+    };
     let expected: std::collections::BTreeMap<String, u64> = preview["counts"]
         .as_object()
         .expect("counts")
@@ -594,7 +596,12 @@ async fn a_failed_file_deletion_stops_the_run_and_a_retry_finishes_it() {
         .filter(|(_, count)| count.as_u64() != Some(0))
         .map(|(kind, count)| (kind.clone(), count.as_u64().expect("number")))
         .collect();
-    assert_eq!(total, expected);
+    let entries = s.entries(0);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(
+        entries.iter().any(|entry| counts_of(entry) == expected),
+        "{entries:?}"
+    );
     assert_eq!(s.left(0, &sticks[0])["blobs"], 1);
     assert_eq!(others, snapshot(&s, &sticks));
 }
