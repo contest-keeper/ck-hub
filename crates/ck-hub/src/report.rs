@@ -350,7 +350,11 @@ pub(crate) fn csv(report: &ContestReport) -> String {
             }
             for span in &stick.offline {
                 let to = span.to.map_or_else(|| "still offline".to_owned(), at);
-                let note = if span.hub_outage { " (Hub outage)" } else { "" };
+                let note = match (span.hub_outage, span.approved) {
+                    (_, true) => " (approved pause)",
+                    (true, false) => " (Hub outage)",
+                    (false, false) => "",
+                };
                 evidence("offline", at(span.from), &format!("until {to}{note}"));
             }
             for window in &stick.fallback {
@@ -667,6 +671,7 @@ impl Hub {
         bound: Option<String>,
     ) -> Result<ReportStick, StoreError> {
         let id = &stick.stick_id;
+        let approved = self.pauses_of_stick(organization, id);
         let stored = self.store.events(organization, id)?;
         let fallback = fallback::windows(&stored, None)
             .into_iter()
@@ -693,6 +698,7 @@ impl Hub {
                     .map(ck_protocol::Timestamp::as_offset_date_time)
                     .filter(|&at| within(window, at)),
                 fallback: &fallback,
+                approved: &approved,
             });
             if let Err(error) = network_changed {
                 tracing::warn!(%error, "the jury report network history could not be read");
@@ -734,6 +740,9 @@ impl Hub {
                     from: clipped.start,
                     to: span.to.map(|_| clipped.end),
                     hub_outage: span.hub_outage,
+                    approved: approved.iter().any(|(from, end)| {
+                        *from < span.to.unwrap_or(clipped.end) && span.from < *end
+                    }),
                 })
             })
             .collect::<Vec<_>>();
@@ -866,6 +875,7 @@ mod tests {
             from: datetime!(2026-11-12 10:00 UTC),
             to: None,
             hub_outage: false,
+            approved: false,
         });
         let report = ContestReport::assemble(
             "Spring".into(),
@@ -896,16 +906,19 @@ mod tests {
                 from: at(-10),
                 to: Some(at(10)),
                 hub_outage: true,
+                approved: false,
             },
             OfflineView {
                 from: at(5),
                 to: Some(at(20)),
                 hub_outage: false,
+                approved: false,
             },
             OfflineView {
                 from: at(50),
                 to: None,
                 hub_outage: true,
+                approved: false,
             },
         ];
         assert_eq!(online_seconds(window, [window], &offline), Some(30));

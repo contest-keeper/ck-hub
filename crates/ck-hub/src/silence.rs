@@ -92,6 +92,7 @@ impl Hub {
         let now = (self.clock)();
         let contests = self.contests(organization)?;
         let open = self.store.open_offline_spans(organization)?;
+        let pauses = self.store.pauses(organization, now)?;
         for stick in self.stick_entries(organization)? {
             let open_span = open.iter().find(|span| span.stick_id == stick.stick_id);
             let usable = stick.activated()
@@ -123,6 +124,14 @@ impl Hub {
                 || now - self.started_at < OFFLINE_AFTER
                 || now - heard <= OFFLINE_AFTER
                 || !self.in_contest_window(&stick, &contests, now)
+            {
+                continue;
+            }
+            // Guard: inside a pause the organiser approved (a power cut, a bathroom break) silence
+            // is expected. Once it ends the normal rule applies, so a stick still silent is alerted.
+            if pauses
+                .iter()
+                .any(|pause| pause.stick_id == stick.stick_id && pause.covers(now))
             {
                 continue;
             }
@@ -171,11 +180,23 @@ pub struct OfflineView {
     pub to: Option<OffsetDateTime>,
     /// The Hub was down or unreachable during it: not held against the contestant.
     pub hub_outage: bool,
+    /// It overlaps a pause an organiser approved: not held against the contestant (W5c).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
 }
 
-impl From<OfflineSpan> for OfflineView {
-    fn from(span: OfflineSpan) -> Self {
+impl OfflineView {
+    /// `span` as shown, approved when it overlaps one of `approved`, the `(from, end)` spans an
+    /// organiser approved for the stick.
+    pub(crate) fn of(span: OfflineSpan, approved: &[(OffsetDateTime, OffsetDateTime)]) -> Self {
+        let open_end = span.to.unwrap_or(OffsetDateTime::new_utc(
+            time::Date::MAX,
+            time::Time::MIDNIGHT,
+        ));
         Self {
+            approved: approved
+                .iter()
+                .any(|(from, end)| *from < open_end && span.from < *end),
             from: span.from,
             to: span.to,
             hub_outage: span.hub_outage,

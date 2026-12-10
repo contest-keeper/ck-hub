@@ -144,6 +144,9 @@ macro_rules! store_methods {
         fn close_offline(&self, organization: &str, stick: &StickId, to: OffsetDateTime, hub_outage: bool) -> Result<Option<OfflineSpan>, StoreError>;
         fn offline_spans(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<OfflineSpan>, StoreError>;
         fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
+        fn add_pause(&self, organization: &str, pause: &ApprovedPause) -> Result<bool, StoreError>;
+        fn end_pause(&self, organization: &str, stick: &StickId, at: OffsetDateTime) -> Result<bool, StoreError>;
+        fn pauses(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<ApprovedPause>, StoreError>;
         fn delete_offline_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
         fn add_hole(&self, organization: &str, hole: &Hole) -> Result<bool, StoreError>;
         fn replace_hole(&self, organization: &str, seen: &Hole, hole: &Hole) -> Result<bool, StoreError>;

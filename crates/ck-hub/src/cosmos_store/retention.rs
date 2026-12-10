@@ -39,7 +39,7 @@ struct IdOnly {
 /// What a stick keeps that has a time of its own, as the name the deletion record counts it under
 /// and the test that finds it before `@before`. Device configuration (`hw`, `cfg`) is not here: it
 /// says what a stick should look like, is compared with later, and holds nothing about a person.
-const STICK_KINDS: [(&str, &str); 9] = [
+const STICK_KINDS: [(&str, &str); 10] = [
     (
         "events",
         "STARTSWITH(c.id, 'ev:') AND c.received_us < @before",
@@ -55,6 +55,7 @@ const STICK_KINDS: [(&str, &str); 9] = [
     ),
     ("holes", "c.kind = 'hole' AND c.last_asked_us < @before"),
     ("offline", "c.kind = 'offline' AND c.to_us < @before"),
+    ("pauses", "c.kind = 'pause' AND c.until_us < @before"),
     ("refusals", "c.kind = 'refusals' AND c.hour_us < @before"),
     ("commands", "c.kind = 'command' AND c.created_us < @before"),
     (
@@ -220,6 +221,12 @@ impl CosmosStore {
                 ("@note_begin", super::commands::ord(begin, "").into()),
                 ("@note_end", super::commands::ord(end, "").into()),
             ],
+        )?;
+        // The organiser's reason is free text and can name the contestant.
+        find(
+            "pauses",
+            "c.kind = 'pause' AND c.from_us >= @begin AND c.from_us < @end",
+            [("@begin", begin.into()), ("@end", end.into())],
         )?;
         Ok(docs)
     }

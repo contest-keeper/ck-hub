@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hole, HoleState, Hub, JudgeKind, NewUser, OfflineSpan, ParticipantsOutcome, ParticipantsRead,
-    PasswordCost, RefusalCounts, RefusalHour, Registry, Removal, Role, RoleChange, SiteScope,
-    Store, TokenPurpose,
+    ApprovedPause, Hole, HoleState, Hub, JudgeKind, NewUser, OfflineSpan, ParticipantsOutcome,
+    ParticipantsRead, PasswordCost, RefusalCounts, RefusalHour, Registry, Removal, Role,
+    RoleChange, SiteScope, Store, TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -2502,6 +2502,49 @@ fn event_of_boot_contract(store: &dyn Store) {
     );
 }
 
+fn pause_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let (a, b) = (
+        StickId::parse(&format!("{id}-a")).expect("id"),
+        StickId::parse(&format!("{id}-b")).expect("id"),
+    );
+    let pause = |stick: &StickId, from: i64, until: i64| ApprovedPause {
+        stick_id: stick.clone(),
+        from: time(from),
+        until: time(until),
+        ended_at: None,
+        reason: Some("bathroom".to_owned()),
+        by_email: "owner@example.org".to_owned(),
+    };
+    assert!(store.add_pause(&one, &pause(&a, 10, 100)).expect("write"));
+    assert!(
+        !store.add_pause(&one, &pause(&a, 10, 200)).expect("write"),
+        "one pause per stick and start"
+    );
+    assert!(store.add_pause(&one, &pause(&b, 10, 100)).expect("write"));
+    assert!(
+        store
+            .add_pause(&two, &pause(&a, 10, 100))
+            .expect("another organization")
+    );
+
+    // Ending one stick's pause changes neither the other stick's nor another organization's.
+    assert!(!store.end_pause(&one, &a, time(5)).expect("not yet running"));
+    assert!(store.end_pause(&one, &a, time(40)).expect("write"));
+    assert!(!store.end_pause(&one, &a, time(50)).expect("already ended"));
+    let all = store.pauses(&one, time(0)).expect("read");
+    let of = |stick: &StickId| all.iter().find(|p| p.stick_id == *stick).expect("pause");
+    assert_eq!(of(&a).end(), time(40));
+    assert!(of(&a).covers(time(39)) && !of(&a).covers(time(40)));
+    assert_eq!(of(&b).end(), time(100));
+    let other = store.pauses(&two, time(0)).expect("read");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].end(), time(100));
+    // Only the pauses that are not over before `since`.
+    assert_eq!(store.pauses(&one, time(150)).expect("read"), []);
+}
+
 fn offline_contract(store: &dyn Store) {
     let id = unique();
     let (one, two) = (format!("{id}-one"), format!("{id}-two"));
@@ -3131,6 +3174,7 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     refusals_contract(&store);
     participants_read_contract(&store);
     offline_contract(&store);
+    pause_contract(&store);
     holes_contract(&store);
     event_of_boot_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.

@@ -14,6 +14,7 @@ mod notes;
 mod offline;
 mod org_data;
 mod participants;
+mod pause;
 mod privacy;
 mod recordings;
 mod refusals;
@@ -48,11 +49,11 @@ use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 use crate::store::{
-    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership,
-    NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary,
-    RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round, ScopedDoc,
-    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
-    Wallpaper,
+    ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member,
+    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile,
+    ProfileSummary, RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round,
+    ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose,
+    User, Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -1194,6 +1195,27 @@ impl Store for CosmosStore {
 
     fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError> {
         self.x_open_offline_spans(organization)
+    }
+
+    fn add_pause(&self, organization: &str, pause: &ApprovedPause) -> Result<bool, StoreError> {
+        self.x_add_pause(organization, pause)
+    }
+
+    fn end_pause(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        self.x_end_pause(organization, stick, at)
+    }
+
+    fn pauses(
+        &self,
+        organization: &str,
+        since: OffsetDateTime,
+    ) -> Result<Vec<ApprovedPause>, StoreError> {
+        self.x_pauses(organization, since)
     }
 
     fn delete_offline_before(
