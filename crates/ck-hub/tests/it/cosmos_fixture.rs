@@ -547,6 +547,15 @@ impl Store for TestCosmos {
         match self.never {}
     }
 
+    fn add_organizer_note(
+        &self,
+        _organization: &str,
+        _stick: &StickId,
+        _note: &OrganizerNote,
+    ) -> Result<(), StoreError> {
+        match self.never {}
+    }
+
     fn judge_submissions(
         &self,
         _organization: &str,

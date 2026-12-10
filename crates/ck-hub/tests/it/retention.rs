@@ -382,6 +382,34 @@ fn nothing_inside_the_retention_is_deleted() {
 }
 
 #[test]
+fn an_old_organizer_note_goes_with_its_stick_data_and_a_new_one_stays() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    for (id, at) in [
+        ("old-note", cutoff() - Duration::seconds(1)),
+        ("new-note", cutoff() + INSIDE),
+    ] {
+        let note = ck_hub::OrganizerNote {
+            id: id.into(),
+            at,
+            author: "organiser@example.org".into(),
+            text: id.into(),
+            command_id: None,
+        };
+        s.store
+            .add_organizer_note(&s.org, &stick, &note)
+            .expect("note");
+    }
+    assert_eq!(s.hub.run_retention().expect("run"), 1);
+    let left = s
+        .store
+        .organizer_notes_of(&s.org, &stick, 10)
+        .expect("notes");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, "new-note");
+}
+
+#[test]
 fn a_contest_whose_end_is_unknown_keeps_its_old_data() {
     // No judge is configured, as after a restart: the round's end cannot be known.
     let Some(s) = setup(None) else { return };

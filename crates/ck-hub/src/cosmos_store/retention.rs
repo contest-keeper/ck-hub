@@ -268,6 +268,29 @@ impl CosmosStore {
                 left = left.saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX));
             }
         }
+        if left > 0 {
+            // Notes sort by `ord` text, not by a number, so they cannot go through `delete_found`.
+            let old = self.query_docs::<IdOnly>(
+                organization,
+                &format!(
+                    "SELECT TOP {left} c.id FROM c WHERE c.pk = @pk AND c.kind = 'organizer_note' \
+                     AND c.stick = @stick AND c.ord < @ord ORDER BY c.ord"
+                ),
+                &[
+                    ("@pk", organization.into()),
+                    ("@stick", stick.as_str().into()),
+                    ("@ord", super::commands::ord(micros(before), "").into()),
+                ],
+            )?;
+            let mut deleted = 0_u64;
+            for doc in old {
+                deleted += u64::from(self.delete_doc(organization, &doc.id)?);
+            }
+            if deleted > 0 {
+                counts.insert("organizer_notes".to_owned(), deleted);
+                left = left.saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX));
+            }
+        }
         let secrets = self.x_prune_stick_sessions(organization, stick, before, left)?;
         if secrets > 0 {
             counts.insert(
