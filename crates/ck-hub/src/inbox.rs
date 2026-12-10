@@ -331,6 +331,13 @@ impl QueueProbe {
         if self.checking.swap(true, Ordering::AcqRel) {
             return last.and_then(|(_, counts)| counts);
         }
+        // Another viewer may have refreshed between our read and the swap.
+        if let Some((at, counts)) = *self.checked.locked()
+            && at.elapsed() < QUEUE_CHECK_EVERY
+        {
+            self.checking.store(false, Ordering::Release);
+            return counts;
+        }
         let counts = self.read_counts(url);
         *self.checked.locked() = Some((Instant::now(), counts));
         self.checking.store(false, Ordering::Release);
