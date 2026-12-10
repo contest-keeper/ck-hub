@@ -358,6 +358,8 @@ pub struct Hub {
     pub(crate) open_holes: Mutex<HashMap<StickId, bool>>,
     /// Per stick: how many chunk uploads are currently in flight.
     pub(crate) in_flight_chunks: Mutex<HashMap<StickId, usize>>,
+    /// Organizations whose dispute export is being built: one at a time each.
+    pub(crate) exporting: Mutex<HashSet<String>>,
     log: Option<Mutex<File>>,
     default_org: OnceLock<String>,
     pub(crate) download: Option<Download>,
@@ -464,6 +466,7 @@ impl Hub {
             event_totals: Mutex::new(HashMap::new()),
             open_holes: Mutex::new(HashMap::new()),
             in_flight_chunks: Mutex::new(HashMap::new()),
+            exporting: Mutex::new(HashSet::new()),
             log: log.map(Mutex::new),
             default_org: OnceLock::new(),
             download: None,
