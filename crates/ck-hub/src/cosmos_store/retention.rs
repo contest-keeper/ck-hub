@@ -181,7 +181,7 @@ impl CosmosStore {
             *counts.get_mut(name).expect("known count") += 1;
         }
 
-        // Media without a capture time cannot be attributed safely to one contest on a reused stick.
+        // Media needs a capture time, and video needs a known end, to attribute it to a contest.
         let mut count = |name: &str,
                          test: &str,
                          times: [(&str, serde_json::Value); 2]|
@@ -199,7 +199,8 @@ impl CosmosStore {
             "recording_uploads",
             "c.kind = 'recording' AND c.media = 'video' AND IS_NUMBER(c.started_us) \
              AND c.started_us >= @begin AND c.started_us < @end \
-             AND (NOT IS_NUMBER(c.duration_s) OR c.started_us + c.duration_s * 1000000 <= @end)",
+             AND IS_NUMBER(c.duration_s) AND c.duration_s >= 0 \
+             AND c.started_us + c.duration_s * 1000000 <= @end",
             capture_window.clone(),
         )?;
         count(

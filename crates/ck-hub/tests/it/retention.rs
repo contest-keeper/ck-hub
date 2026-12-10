@@ -805,6 +805,12 @@ fn preview_media(s: &Setup, stick: &StickId, end: OffsetDateTime) {
         ),
         ("unattributed", ck_hub::Kind::Snapshot, None, None),
         (
+            "unknown-video-duration",
+            ck_hub::Kind::Video,
+            Some(end - Duration::minutes(10)),
+            None,
+        ),
+        (
             "straddles",
             ck_hub::Kind::Video,
             Some(end - Duration::seconds(1)),
@@ -894,5 +900,42 @@ async fn contestant_preview_preserves_unbound_sightings_and_requires_a_window() 
         .await
         .0,
         StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn contestant_preview_refuses_a_legacy_multi_round_contest_explicitly() {
+    let Some(s) = setup(Some(Arc::new(Ends(now())))) else {
+        return;
+    };
+    s.store
+        .put_contest(
+            &s.org,
+            &Contest {
+                name: "Legacy".into(),
+                default_profile_id: None,
+                rounds: [ROUND, ROUND + 1]
+                    .map(|round_id| Round {
+                        judge: JudgeKind::Codeforces,
+                        round_id,
+                    })
+                    .into(),
+            },
+        )
+        .expect("legacy contest");
+    s.add_stick("target", "Legacy");
+    let owner = s.cookie("owner@example.org");
+    let (status, body) = preview(
+        &s,
+        "rcpc",
+        "Legacy",
+        Some(&owner),
+        json!({"stick_id": "target"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "Contests with multiple judge rounds cannot be previewed."
     );
 }

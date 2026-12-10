@@ -18,6 +18,7 @@ pub(crate) enum Selector {
 pub(crate) enum PreviewError {
     NotFound,
     Ambiguous,
+    MultipleRounds,
     UnknownWindow,
     Store(StoreError),
 }
@@ -45,7 +46,7 @@ impl Hub {
             [] if matches!(selector, Selector::Stick(_)) => None,
             [] => return Err(PreviewError::NotFound),
             [round] => Some(*round),
-            _ => return Err(PreviewError::Ambiguous),
+            _ => return Err(PreviewError::MultipleRounds),
         };
         let window = profile_window(&*self.store, organization, contest)?
             .or_else(|| round.and_then(|round| self.round_of(round.judge, round.round_id)))

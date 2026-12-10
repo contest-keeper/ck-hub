@@ -160,6 +160,10 @@ pub(super) async fn contestant_preview(
             StatusCode::CONFLICT,
             "The contestant's assignment is ambiguous.",
         )),
+        Ok(Err(PreviewError::MultipleRounds)) => denied((
+            StatusCode::CONFLICT,
+            "Contests with multiple judge rounds cannot be previewed.",
+        )),
         Ok(Err(PreviewError::UnknownWindow)) => denied((
             StatusCode::CONFLICT,
             "This contest has no verified time window for the preview.",
