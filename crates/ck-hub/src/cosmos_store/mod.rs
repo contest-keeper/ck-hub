@@ -453,15 +453,16 @@ fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
 }
 
 fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {
+    // An event stored before #314 has no record either way; it must not read as a weak match.
+    // Its `integrity` still tells an offline-keyed or cloned one apart.
+    let online_keyed = doc
+        .online_keyed
+        .unwrap_or_else(|| !crate::stick_sessions::weak_event(doc.integrity.as_deref()));
     Ok(StoredEvent {
         received_at: from_micros(doc.received_us)?,
         event: serde_json::from_value(doc.event).map_err(failed)?,
-        integrity: doc.integrity.clone(),
-        // An event stored before #314 has no record either way; it must not read as a weak match.
-        // Its `integrity` still tells an offline-keyed or cloned one apart.
-        online_keyed: doc
-            .online_keyed
-            .unwrap_or_else(|| !crate::stick_sessions::weak_event(doc.integrity.as_deref())),
+        integrity: doc.integrity,
+        online_keyed,
     })
 }
 
