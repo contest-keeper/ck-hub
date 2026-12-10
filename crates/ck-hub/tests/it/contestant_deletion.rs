@@ -725,3 +725,22 @@ async fn an_evidence_log_wholly_inside_the_contest_goes_with_its_file_and_others
     assert!(present(0, &mate, "mate-log"));
     assert!(present(1, &twin, "twin-log"));
 }
+
+#[tokio::test]
+async fn nothing_is_deleted_when_the_audit_entry_cannot_be_kept() {
+    let Some(s) = setup(Duration::hours(25)) else {
+        return;
+    };
+    let sticks = world(&s);
+    let before = (snapshot(&s, &sticks), s.left(0, &sticks[0]));
+    s.store.hooks.fail_activity.store(true, Ordering::SeqCst);
+    let (status, _) = s.delete("rcpc", "Round", json!({"handle": "ana"})).await;
+    assert!(status.is_server_error(), "{status}");
+    assert_eq!(before, (snapshot(&s, &sticks), s.left(0, &sticks[0])));
+    assert!(s.entries(0).is_empty());
+    // Once the entry can be kept, the same request deletes.
+    s.store.hooks.fail_activity.store(false, Ordering::SeqCst);
+    let (status, done) = s.delete("rcpc", "Round", json!({"handle": "ana"})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(s.entries(0).len(), 1);
+}
