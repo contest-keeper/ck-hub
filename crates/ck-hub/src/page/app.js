@@ -4887,7 +4887,7 @@ async function refresh() {
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
-    if (myRole === "owner") checkTerms(org); else { termsFor = null; document.getElementById("terms-banner")?.remove(); }
+    if (myRole === "owner") void checkTerms(org); else { termsFor = null; document.getElementById("terms-banner")?.remove(); }
     myEmail = account.email;
     document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
     const who = account.email + (current ? " · " + capital(current.role) : "");
