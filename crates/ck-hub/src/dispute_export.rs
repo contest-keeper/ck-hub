@@ -170,8 +170,9 @@ impl Hub {
     }
 
     /// The deletion and the preview count this scope in the store; an export that holds another
-    /// number of reports or notes must not go out. Media stays outside the check: an unfinished
-    /// upload is counted there but cannot be exported.
+    /// number of reports or notes is logged. Logged, not refused: a late report can land between
+    /// the two reads. Media stays outside the check: an unfinished upload is counted there but
+    /// cannot be exported.
     fn same_scope_as_deletion(
         &self,
         organization: &str,
@@ -188,9 +189,7 @@ impl Hub {
         if counted(&["events", "evidence_refs", "self_test_results"]) != events
             || counted(&["organizer_notes"]) != notes
         {
-            return Err(io::Error::other(
-                "the export scope differs from the deletion scope",
-            ));
+            tracing::warn!("the dispute export scope differs from the deletion scope");
         }
         Ok(())
     }

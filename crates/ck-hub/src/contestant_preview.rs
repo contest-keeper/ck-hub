@@ -217,11 +217,8 @@ fn a_report_is_in_scope_only_inside_the_window_and_the_late_grace() {
         datetime!(2026-01-01 09:59 UTC),
         inside
     ));
-    assert!(!event_in_scope(
-        window,
-        datetime!(2026-01-01 12:00 UTC),
-        window.end + MAX_LATE
-    ));
+    assert!(!event_in_scope(window, window.end, window.end));
+    assert!(event_in_scope(window, inside, inside + MAX_LATE));
     assert!(!event_in_scope(
         window,
         inside,
