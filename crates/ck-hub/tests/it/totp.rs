@@ -90,7 +90,15 @@ fn base32_decode(text: &str) -> Vec<u8> {
 
 /// The code the authenticator app shows `offset` steps from now.
 fn code(s: &Setup, secret: &str, offset: i64) -> String {
-    let step = s.now.lock().expect("clock").unix_timestamp() / 30 + offset;
+    totp_code(
+        secret,
+        s.now.lock().expect("clock").unix_timestamp() + 30 * offset,
+    )
+}
+
+/// The code of `secret` at the Unix time `at`.
+pub(crate) fn totp_code(secret: &str, at: i64) -> String {
+    let step = at / 30;
     let mut mac = Hmac::<Sha1>::new_from_slice(&base32_decode(secret)).expect("key");
     mac.update(&u64::try_from(step).expect("step").to_be_bytes());
     let digest = mac.finalize().into_bytes();

@@ -13,3 +13,6 @@ extend-exclude = ["THIRD-PARTY-LICENSES", "CHANGELOG.md", "crates/ck-hub/src/pag
 alege = "alege"
 ignora = "ignora"
 introdus = "introdus"
+concurent = "concurent"
+exclusiv = "exclusiv"
+elemente = "elemente"

@@ -53,7 +53,7 @@ impl Hub {
         }
     }
 
-    fn try_note(
+    pub(crate) fn try_note(
         &self,
         organization: &str,
         actor: &str,

@@ -5,6 +5,7 @@ mod auth_sweep;
 mod bodies;
 mod codeforces_watcher;
 mod commands;
+mod contestant_deletion;
 mod cosmos_fixture;
 mod csrf;
 mod docs;

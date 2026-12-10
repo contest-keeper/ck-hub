@@ -10,7 +10,7 @@ use super::{CosmosStore, from_micros, micros};
 use crate::judge::JudgeKind;
 use crate::lock::Locked;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
-use crate::store::StoreError;
+use crate::store::{ScopedDoc, StoreError};
 
 #[derive(Serialize, Deserialize)]
 struct SettingsDoc {
@@ -123,17 +123,20 @@ impl CosmosStore {
         Ok(deleted)
     }
 
-    pub(super) fn x_contestant_counts(
+    /// The documents of one contestant: the one scope both the preview counts and the deletion
+    /// removes, so the two can never differ. `kind` is the name the preview counts it under.
+    pub(super) fn x_contestant_docs(
         &self,
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
-    ) -> Result<Counts, StoreError> {
+    ) -> Result<Vec<ScopedDoc>, StoreError> {
         use crate::submissions::MAX_LATE;
         use ck_protocol::{EventKind, Timestamp};
 
         #[derive(Deserialize)]
         struct EventTime {
+            id: String,
             received_us: i64,
             sent_at: Timestamp,
             event_kind: EventKind,
@@ -145,17 +148,13 @@ impl CosmosStore {
             ("@pk", organization.into()),
             ("@stick", stick.as_str().into()),
         ];
-        let mut counts = Counts::from([
-            ("events".to_owned(), 0),
-            ("evidence_refs".to_owned(), 0),
-            ("self_test_results".to_owned(), 0),
-        ]);
-        // Count late reports by their timestamp. A report that could only fit by clamping its time
-        // does not give enough evidence to attribute it to this contestant.
+        let mut docs = Vec::new();
+        // Late reports are attributed by their timestamp. A report that could only fit by clamping
+        // its time does not give enough evidence to attribute it to this contestant.
         let receipt_end = window.end.checked_add(MAX_LATE).unwrap_or(window.end);
         for row in self.query_docs::<EventTime>(
             organization,
-            "SELECT c.received_us, c.event.sent_at, c.event.kind AS event_kind FROM c \
+            "SELECT c.id, c.received_us, c.event.sent_at, c.event.kind AS event_kind FROM c \
              WHERE c.pk = @pk AND c.stick = @stick AND STARTSWITH(c.id, 'ev:') \
              AND c.received_us >= @begin AND c.received_us < @receipt_end",
             &[
@@ -173,29 +172,34 @@ impl CosmosStore {
             {
                 continue;
             }
-            let name = match row.event_kind {
+            let kind = match row.event_kind {
                 EventKind::Evidence => "evidence_refs",
                 EventKind::SelfTest => "self_test_results",
                 _ => "events",
             };
-            *counts.get_mut(name).expect("known count") += 1;
+            docs.push(ScopedDoc { kind, id: row.id });
         }
 
         // Media needs a capture time, and video needs a known end, to attribute it to a contest.
-        let mut count = |name: &str,
-                         test: &str,
-                         times: [(&str, serde_json::Value); 2]|
+        let mut find = |kind: &'static str,
+                        test: &str,
+                        times: [(&str, serde_json::Value); 2]|
          -> Result<(), StoreError> {
-            let found = self.query_docs::<u64>(
+            let found = self.query_docs::<IdOnly>(
                 organization,
-                &format!("SELECT VALUE COUNT(1) FROM c WHERE c.pk = @pk AND c.stick = @stick AND {test}"),
-                &[scope[0].clone(), scope[1].clone(), times[0].clone(), times[1].clone()],
-            )?.into_iter().next().unwrap_or(0);
-            counts.insert(name.to_owned(), found);
+                &format!("SELECT c.id FROM c WHERE c.pk = @pk AND c.stick = @stick AND {test}"),
+                &[
+                    scope[0].clone(),
+                    scope[1].clone(),
+                    times[0].clone(),
+                    times[1].clone(),
+                ],
+            )?;
+            docs.extend(found.into_iter().map(|doc| ScopedDoc { kind, id: doc.id }));
             Ok(())
         };
         let capture_window = [("@begin", begin.into()), ("@end", end.into())];
-        count(
+        find(
             "recording_uploads",
             "c.kind = 'recording' AND c.media = 'video' AND IS_NUMBER(c.started_us) \
              AND c.started_us >= @begin AND c.started_us < @end \
@@ -203,13 +207,13 @@ impl CosmosStore {
              AND c.started_us + c.duration_s * 1000000 <= @end",
             capture_window.clone(),
         )?;
-        count(
+        find(
             "screenshot_uploads",
             "c.kind = 'recording' AND c.media = 'snapshot' AND IS_NUMBER(c.started_us) \
              AND c.started_us >= @begin AND c.started_us < @end",
             capture_window,
         )?;
-        count(
+        find(
             "organizer_notes",
             "c.kind = 'organizer_note' AND c.ord >= @note_begin AND c.ord < @note_end",
             [
@@ -217,7 +221,25 @@ impl CosmosStore {
                 ("@note_end", super::commands::ord(end, "").into()),
             ],
         )?;
-        Ok(counts)
+        Ok(docs)
+    }
+
+    /// Removes one document found by [`Self::x_contestant_docs`]. A recording goes with its file
+    /// name lock, so the name is free again. `false` when it was already gone.
+    pub(super) fn x_delete_contestant_doc(
+        &self,
+        organization: &str,
+        doc: &ScopedDoc,
+    ) -> Result<bool, StoreError> {
+        match doc.kind {
+            "recording_uploads" | "screenshot_uploads" => {
+                let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
+                let was_there = self.x_recording(organization, id)?.is_some();
+                self.x_delete_recording(organization, id)?;
+                Ok(was_there)
+            }
+            _ => self.delete_doc(organization, &doc.id),
+        }
     }
 
     pub(super) fn x_delete_stick_data_before(
