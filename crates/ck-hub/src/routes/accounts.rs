@@ -251,9 +251,8 @@ pub(super) async fn me(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Respo
         let account = hub.account(&token)?;
         let memberships = hub.organizations_of(&account)?;
         let invitations = hub.invitations_for(&account)?;
-        let totp = hub
-            .totp_enabled(&account)
-            .map_err(|_| AccessError::Unavailable)?;
+        // Only the menu reads it: a failed read is no reason to lose the session.
+        let totp = hub.totp_enabled(&account).unwrap_or(false);
         Ok::<_, AccessError>((account, memberships, invitations, totp))
     })
     .await;

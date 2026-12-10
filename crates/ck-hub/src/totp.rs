@@ -115,9 +115,9 @@ impl Hub {
     fn verify_code(&self, user_id: &str, secret: &[u8], code: &str) -> Result<(), TotpError> {
         let now = (self.clock)();
         let limiter = self.rate_limiter("totp", MAX_FAILED_CODES, NAME_LOCKOUT_SECONDS);
-        if limiter.blocked(user_id, now) {
-            return Err(TotpError::TooManyAttempts);
-        }
+        // The attempt is taken before the code is looked at, in one step, so parallel requests
+        // cannot all pass a check before any of them is counted. A right code gives it back.
+        limiter.check(user_id, now, TotpError::TooManyAttempts)?;
         let mut last = self.accounts.totp_steps.lock().expect("totp steps");
         // A step at or before the last accepted one is a replay of a code someone may have seen.
         let fresh = matching_step(secret, now, code).filter(|step| last.get(user_id) < Some(step));
@@ -126,7 +126,6 @@ impl Hub {
             limiter.clear(user_id);
             Ok(())
         } else {
-            limiter.count(user_id, now);
             Err(TotpError::WrongCode)
         }
     }
@@ -189,16 +188,15 @@ impl Hub {
         // Wrong passwords count against the same limit as wrong codes.
         let limiter = self.rate_limiter("totp", MAX_FAILED_CODES, NAME_LOCKOUT_SECONDS);
         let now = (self.clock)();
-        if limiter.blocked(&account.id, now) {
-            return Err(TotpError::TooManyAttempts);
-        }
+        limiter.check(&account.id, now, TotpError::TooManyAttempts)?;
         let right = Argon2::default()
             .verify_password(password.as_bytes(), user.password_hash.as_str())
             .is_ok();
         if !right {
-            limiter.count(&account.id, now);
             return Err(TotpError::WrongPassword);
         }
+        // The attempt is given back: the code check below takes its own.
+        limiter.clear(&account.id);
         let secret = self
             .totp_secret(&account.id, pending)
             .ok_or(TotpError::WrongCode)?;
