@@ -9,7 +9,7 @@ Generated with cargo-about from Cargo.lock. Do not edit by hand: run
 
 Licences used
 -------------
-Apache License 2.0  (274 crates)
+Apache License 2.0  (275 crates)
 MIT License  (62 crates)
 ISC License  (25 crates)
 Unicode License v3  (19 crates)
@@ -4913,6 +4913,7 @@ Used by:
   - salsa20 0.11.0  https://github.com/RustCrypto/stream-ciphers
   - scrypt 0.12.0  https://github.com/RustCrypto/password-hashes
   - sec1 0.8.1  https://github.com/RustCrypto/formats
+  - sha1 0.11.0  https://github.com/RustCrypto/hashes
   - sha2 0.10.9  https://github.com/RustCrypto/hashes
   - sha2 0.11.1  https://github.com/RustCrypto/hashes
   - sha3 0.12.0  https://github.com/RustCrypto/hashes
