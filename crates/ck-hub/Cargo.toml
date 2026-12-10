@@ -11,6 +11,11 @@ rust-version.workspace = true
 # The real account has keys switched off, so a release build must not enable this.
 cosmos-emulator = ["azure_data_cosmos/key_auth", "azure_data_cosmos/control_plane"]
 
+# The tests of the load simulator run with the others.
+[[example]]
+name = "loadsim"
+test = true
+
 [lints]
 workspace = true
 
