@@ -2442,8 +2442,8 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
     assert!(script.contains("() => thumbs.delete(recording.id)"));
 }
 
-/// As above, only the served script is looked at: the experimental light image has its own name, and only
-/// the Debian image is marked "Recommended" and listed first.
+/// As above, only the served script is looked at: only the Debian image is marked "Recommended" and listed
+/// first, and the retired debian-light family (still in an old manifest) shows under its own name, never recommended.
 #[tokio::test]
 async fn the_script_recommends_only_the_debian_image() {
     let Some(setup) = setup() else { return };
@@ -2451,10 +2451,10 @@ async fn the_script_recommends_only_the_debian_image() {
         .body(Body::empty())
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
-    assert!(
-        script
-            .contains("\"debian-light\": \"Debian Light (experimental, C, C++ and Python only)\"")
-    );
+    assert!(!script.contains("debian-light\":"));
+    assert!(script.contains(
+        "LINUX_NAMES[image.family] || image.family.charAt(0).toUpperCase() + image.family.slice(1)"
+    ));
     assert!(script.contains("const RECOMMENDED_FAMILY = \"debian\";"));
     // One image only: the newest stable Debian across hardware profiles, whatever the manifest order.
     assert!(script.contains("function pickRecommended(images) {"));

@@ -4050,8 +4050,8 @@ const imageOlderList = document.getElementById("image-older-list");
 const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
-// What organizers call each Linux; a family not listed shows its own name capitalised.
-const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint", "debian-light": "Debian Light (experimental, C, C++ and Python only)" };
+// What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
+const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
 const isDevBuild = (image) => image.version.includes("-");
 // The Linux the Hub recommends: only its newest release gets the Recommended pill, and it is listed first.
 const RECOMMENDED_FAMILY = "debian";
