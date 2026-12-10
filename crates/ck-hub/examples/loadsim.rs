@@ -927,6 +927,7 @@ impl Sim {
             event_head: self.head.clone(),
             config_trust: None,
             connectivity: None,
+            devices_sha256: None,
             // Not `session` (it needs a boot key) and not `fallback`.
             capabilities: ["resend", "self_test", "pause", "evidence", "countdown"]
                 .map(str::to_owned)
