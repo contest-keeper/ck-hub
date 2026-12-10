@@ -63,6 +63,7 @@ macro_rules! store_methods {
         fn take_email_token(&self, token_hash: &str, purpose: TokenPurpose, now: OffsetDateTime) -> Result<Option<String>, StoreError>;
         fn delete_expired_email_tokens(&self, now: OffsetDateTime) -> Result<(), StoreError>;
         fn delete_unverified_users_before(&self, before: OffsetDateTime) -> Result<(), StoreError>;
+        fn delete_stale_pending_users_before(&self, before: OffsetDateTime, now: OffsetDateTime) -> Result<(), StoreError>;
         fn put_invitation(&self, organization_id: &str, email: &str, role: Role, token_hash: &str, invited_by: Option<&str>, expires_at: OffsetDateTime) -> Result<Invitation, StoreError>;
         fn invitation_for_token(&self, token_hash: &str) -> Result<Option<Invitation>, StoreError>;
         fn take_invitation(&self, token_hash: &str, now: OffsetDateTime) -> Result<Option<Invitation>, StoreError>;

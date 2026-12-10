@@ -1086,6 +1086,14 @@ impl Store for CosmosStore {
         self.x_delete_unverified_users_before(before)
     }
 
+    fn delete_stale_pending_users_before(
+        &self,
+        before: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.x_delete_stale_pending_users_before(before, now)
+    }
+
     fn put_invitation(
         &self,
         organization_id: &str,
