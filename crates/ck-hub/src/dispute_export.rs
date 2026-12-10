@@ -12,7 +12,6 @@ use crate::hub::Hub;
 use crate::recordings::{Blobs, CHUNK_BYTES, Kind, Recording, block_id};
 use crate::report::ContestReport;
 use crate::store::StoreError;
-use crate::submissions::MAX_LATE;
 
 /// How long a finished export stays in storage.
 const KEEP: Duration = Duration::hours(24);
@@ -209,6 +208,31 @@ impl Hub {
         Ok(url)
     }
 
+    /// The deletion and the preview count this scope in the store; an export that holds another
+    /// number of reports or notes is logged. Logged, not refused: a late report can land between
+    /// the two reads. Media stays outside the check: an unfinished upload is counted there but
+    /// cannot be exported.
+    fn same_scope_as_deletion(
+        &self,
+        organization: &str,
+        stick: &ck_protocol::StickId,
+        window: crate::judge::RoundWindow,
+        events: usize,
+        notes: usize,
+    ) -> io::Result<()> {
+        let docs = self
+            .store
+            .contestant_docs(organization, stick, window)
+            .map_err(|error| io::Error::other(error.0))?;
+        let counted = |kinds: &[&str]| docs.iter().filter(|doc| kinds.contains(&doc.kind)).count();
+        if counted(&["events", "evidence_refs", "self_test_results"]) != events
+            || counted(&["organizer_notes"]) != notes
+        {
+            tracing::warn!("the dispute export scope differs from the deletion scope");
+        }
+        Ok(())
+    }
+
     fn write_export(
         &self,
         organization: &str,
@@ -227,10 +251,11 @@ impl Hub {
             .map_err(failed)?
             .into_iter()
             .filter(|item| {
-                let at = item.event.sent_at.as_offset_date_time();
-                (window.start..window.end).contains(&at)
-                    && at <= item.received_at
-                    && item.received_at - at <= MAX_LATE
+                crate::contestant_preview::event_in_scope(
+                    window,
+                    item.event.sent_at.as_offset_date_time(),
+                    item.received_at,
+                )
             })
             .map(|item| {
                 json!({"received_at": rfc3339(item.received_at), "integrity": item.integrity,
@@ -244,6 +269,7 @@ impl Hub {
             .into_iter()
             .filter(|note| (window.start..window.end).contains(&note.at))
             .collect();
+        self.same_scope_as_deletion(organization, stick, window, events.len(), notes.len())?;
         let sticks = self
             .stick_entries_with_registry(organization, include_registry)
             .map_err(failed)?;

@@ -168,10 +168,7 @@ impl CosmosStore {
         )? {
             let at = row.sent_at.as_offset_date_time();
             let received = from_micros(row.received_us)?;
-            if !(window.start..window.end).contains(&at)
-                || at > received
-                || received - at > MAX_LATE
-            {
+            if !crate::contestant_preview::event_in_scope(window, at, received) {
                 continue;
             }
             let kind = match row.event_kind {
