@@ -34,33 +34,33 @@ impl Hub {
         let docs = self
             .store
             .contestant_docs(organization, &selected.stick, selected.window)?;
-        let mut counts = Counts::new();
-        let result = self.remove_docs(organization, &docs, &mut counts);
-        self.forget_event_total(&selected.stick);
-        let binding_is_left = selected.binding.is_some();
-        if result.is_ok() && binding_is_left {
-            // Counted before it is removed: the entry must exist before the last step, so a crash
-            // between them cannot leave a deletion without its entry.
-            counts.insert("roster_bindings".to_owned(), 1);
+        // The entry goes first, with what this run is about to delete: if the entry cannot be kept
+        // nothing is deleted, and a run that fails halfway has already recorded its work, so a
+        // retry (which only finds what is left) cannot leave a deletion without a record.
+        let mut planned = Counts::new();
+        for doc in &docs {
+            *planned.entry(doc.kind.to_owned()).or_insert(0) += 1;
         }
-        let total: u64 = counts.values().sum();
-        if total > 0 {
+        if selected.binding.is_some() {
+            planned.insert("roster_bindings".to_owned(), 1);
+        }
+        if !planned.is_empty() {
             // Counts per kind and the contest name; never the stick, the handle or any content.
             let what = format!(
                 "deleted one contestant of contest \"{name}\": {}",
-                counts
+                planned
                     .iter()
                     .map(|(kind, count)| format!("{kind} {count}"))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            if let Err(error) =
-                self.try_note(organization, actor, what.clone(), None, (self.clock)())
-            {
-                // The documents are gone: keep the counts somewhere, and a retry will not repeat them.
-                tracing::error!("the deletion entry was not kept ({what}): {error}");
-                return Err(error.into());
-            }
+            self.try_note(organization, actor, what, None, (self.clock)())?;
+        }
+        let mut counts = Counts::new();
+        let result = self.remove_docs(organization, &docs, &mut counts);
+        self.forget_event_total(&selected.stick);
+        if result.is_ok() && selected.binding.is_some() {
+            counts.insert("roster_bindings".to_owned(), 1);
         }
         result?;
         if let Some(round) = selected.binding {
