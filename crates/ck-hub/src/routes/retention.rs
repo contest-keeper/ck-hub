@@ -2,7 +2,7 @@
 
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
-    denied, json, require_in, unavailable,
+    denied, json, require_in, require_totp_in, unavailable,
 };
 use crate::retention::{DEFAULT_DAYS, MAX_DAYS, MIN_DAYS, RetentionError};
 
@@ -110,19 +110,10 @@ struct PreviewInput {
     handle: Option<String>,
 }
 
-pub(super) async fn contestant_preview(
-    State(hub): State<Arc<Hub>>,
-    Path((slug, name)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    use crate::contestant_preview::{PreviewError, Selector};
+fn selector_of(body: &[u8]) -> Option<crate::contestant_preview::Selector> {
+    use crate::contestant_preview::Selector;
 
-    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
-        Ok(access) => access,
-        Err(reason) => return denied(reason),
-    };
-    let selector = serde_json::from_slice::<PreviewInput>(&body)
+    serde_json::from_slice::<PreviewInput>(body)
         .ok()
         .and_then(|input| match (input.stick_id, input.handle) {
             (Some(id), None) => ck_protocol::StickId::parse(&id).ok().map(Selector::Stick),
@@ -130,8 +121,47 @@ pub(super) async fn contestant_preview(
                 Some(Selector::Handle(handle))
             }
             _ => None,
-        });
-    let Some(selector) = selector else {
+        })
+}
+
+fn refused(error: crate::contestant_preview::PreviewError) -> Response {
+    use crate::contestant_preview::PreviewError;
+
+    match error {
+        PreviewError::NotFound => denied((
+            StatusCode::NOT_FOUND,
+            "The contestant was not found in this contest.",
+        )),
+        PreviewError::Ambiguous => denied((
+            StatusCode::CONFLICT,
+            "The contestant's assignment is ambiguous.",
+        )),
+        PreviewError::MultipleRounds => denied((
+            StatusCode::CONFLICT,
+            "Contests with multiple judge rounds cannot be previewed.",
+        )),
+        PreviewError::UnknownWindow => denied((
+            StatusCode::CONFLICT,
+            "This contest has no verified time window for the preview.",
+        )),
+        PreviewError::Store(error) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+    }
+}
+
+pub(super) async fn contestant_preview(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Some(selector) = selector_of(&body) else {
         return denied((
             StatusCode::BAD_REQUEST,
             "Provide one stick ID or bound judge handle.",
@@ -152,26 +182,53 @@ pub(super) async fn contestant_preview(
             Json(json!({ "counts": counts })),
         )
             .into_response(),
-        Ok(Err(PreviewError::NotFound)) => denied((
-            StatusCode::NOT_FOUND,
-            "The contestant was not found in this contest.",
-        )),
-        Ok(Err(PreviewError::Ambiguous)) => denied((
-            StatusCode::CONFLICT,
-            "The contestant's assignment is ambiguous.",
-        )),
-        Ok(Err(PreviewError::MultipleRounds)) => denied((
-            StatusCode::CONFLICT,
-            "Contests with multiple judge rounds cannot be previewed.",
-        )),
-        Ok(Err(PreviewError::UnknownWindow)) => denied((
-            StatusCode::CONFLICT,
-            "This contest has no verified time window for the preview.",
-        )),
-        Ok(Err(PreviewError::Store(error))) => {
-            tracing::error!("{error}");
-            unavailable()
-        }
+        Ok(Err(error)) => refused(error),
         Err(_) => unavailable(),
+    }
+}
+
+/// Makes the dispute export of one contestant and answers with its five-minute read-only link.
+pub(super) async fn contestant_dispute_export(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::dispute_export::ExportError;
+
+    // Decrypted pictures of one person: a fresh authenticator code, like the deletion.
+    let access = match require_totp_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Some(selector) = selector_of(&body) else {
+        return denied((
+            StatusCode::BAD_REQUEST,
+            "Provide one stick ID or bound judge handle.",
+        ));
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        hub.dispute_export(
+            &access.organization.id,
+            access.organization.slug == "default",
+            &name,
+            &selector,
+            &access.account.email,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(url)) => (
+            StatusCode::CREATED,
+            [("cache-control", "private, no-store")],
+            Json(json!({ "url": url, "expires_in_seconds": 300, "deleted_after_hours": 24 })),
+        )
+            .into_response(),
+        Ok(Err(ExportError::Scope(error))) => refused(error),
+        Ok(Err(ExportError::NoStorage)) => denied((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This Hub has no storage that can hand out an export link.",
+        )),
+        Ok(Err(ExportError::Failed)) | Err(_) => unavailable(),
     }
 }

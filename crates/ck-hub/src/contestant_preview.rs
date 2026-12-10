@@ -29,6 +29,14 @@ impl From<StoreError> for PreviewError {
     }
 }
 
+/// The one verified stick of a contestant, with the time window their evidence is read from.
+pub(crate) struct Scope {
+    pub stick: StickId,
+    pub window: RoundWindow,
+    /// The judge handle bound to the stick, when there is a stored binding.
+    pub handle: Option<String>,
+}
+
 impl Hub {
     pub(crate) fn contestant_preview(
         &self,
@@ -37,6 +45,25 @@ impl Hub {
         name: &str,
         selector: &Selector,
     ) -> Result<Counts, PreviewError> {
+        let scope = self.contestant_scope(organization, include_registry, name, selector)?;
+        let mut counts = self
+            .store
+            .contestant_counts(organization, &scope.stick, scope.window)?;
+        counts.insert(
+            "roster_bindings".to_owned(),
+            u64::from(scope.handle.is_some()),
+        );
+        Ok(counts)
+    }
+
+    /// Reads only: it never infers or writes a binding.
+    pub(crate) fn contestant_scope(
+        &self,
+        organization: &str,
+        include_registry: bool,
+        name: &str,
+        selector: &Selector,
+    ) -> Result<Scope, PreviewError> {
         let contests = self.store.contests(organization)?;
         let contest = contests
             .iter()
@@ -106,14 +133,16 @@ impl Hub {
             if switched || selected.is_some() {
                 return Err(PreviewError::Ambiguous);
             }
-            selected = Some((stick.stick_id, window, bound.is_some()));
+            selected = Some((stick.stick_id, window, bound.map(|bound| bound.handle)));
         }
-        let (id, window, bound) = selected.ok_or(PreviewError::NotFound)?;
+        let (stick, window, handle) = selected.ok_or(PreviewError::NotFound)?;
         if another_sighting {
             return Err(PreviewError::Ambiguous);
         }
-        let mut counts = self.store.contestant_counts(organization, &id, window)?;
-        counts.insert("roster_bindings".to_owned(), u64::from(bound));
-        Ok(counts)
+        Ok(Scope {
+            stick,
+            window,
+            handle,
+        })
     }
 }

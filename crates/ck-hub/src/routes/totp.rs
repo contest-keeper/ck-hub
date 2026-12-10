@@ -13,8 +13,6 @@ const CODE_HEADER: &str = "x-ck-totp";
 /// [`require_in`] and a fresh authenticator code in the `X-CK-TOTP` header: for the actions that
 /// must not run on a session alone, such as deleting people's data. The account must have
 /// two-factor on, so it cannot be skipped by never turning it on.
-// Its first caller is the contestant deletion (W3 7.3), in its own PR.
-#[allow(dead_code)]
 pub(super) async fn require_totp_in(
     hub: &Arc<Hub>,
     headers: &HeaderMap,

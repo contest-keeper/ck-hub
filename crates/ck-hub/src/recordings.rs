@@ -1210,11 +1210,11 @@ impl Hub {
         let Some((blobs, _)) = self.recordings.as_ref() else {
             return Ok(None);
         };
-        let Some(recording) = self
-            .store
-            .recording(organization, id)?
-            .filter(|r| r.is_complete() && r.kind != Kind::Log)
-        else {
+        let Some(recording) = self.store.recording(organization, id)?.filter(|r| {
+            r.is_complete()
+                && r.kind != Kind::Log
+                && r.stick_id != crate::dispute_export::MARKER_STICK
+        }) else {
             return Ok(None);
         };
         let reader = self.recording_bytes(blobs.as_ref(), organization, &recording)?;
@@ -1307,6 +1307,55 @@ impl Hub {
             key_wrapping: self.sessions.key_wrapping.clone(),
             organization: organization.to_owned(),
             files,
+            extras: Vec::new(),
+        }))
+    }
+
+    /// The complete recordings that were captured inside `window` (a video must also end inside
+    /// it), under `media/`. The same rule as the `recording_uploads` and `screenshot_uploads`
+    /// counts of the deletion preview, so the export holds what the preview announced.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the list cannot be read.
+    pub(crate) fn scoped_recordings(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        window: crate::judge::RoundWindow,
+    ) -> Result<Option<Archive>, StoreError> {
+        let Some((blobs, _)) = self.recordings.as_ref() else {
+            return Ok(None);
+        };
+        let inside = |r: &Recording| {
+            let Some(start) = r
+                .started_at
+                .filter(|at| (window.start..window.end).contains(at))
+            else {
+                return false;
+            };
+            r.kind == Kind::Snapshot
+                || r.duration_s
+                    .and_then(|s| i64::try_from(s).ok())
+                    .is_some_and(|s| start + Duration::seconds(s) <= window.end)
+        };
+        let files = self
+            .store
+            .recordings_of(organization, stick, u32::MAX)?
+            .iter()
+            .filter(|r| r.is_complete() && r.kind != Kind::Log && inside(r))
+            .map(|r| ArchiveFile {
+                name: format!("media/{}", archive_name(r)),
+                blob: r.blob(organization),
+                kind: r.kind,
+            })
+            .collect();
+        Ok(Some(Archive {
+            blobs: Arc::clone(blobs),
+            store: Arc::clone(&self.store),
+            key_wrapping: self.sessions.key_wrapping.clone(),
+            organization: organization.to_owned(),
+            files,
+            extras: Vec::new(),
         }))
     }
 
@@ -1370,9 +1419,21 @@ pub struct Archive {
     key_wrapping: Option<Arc<KeyWrapping>>,
     organization: String,
     files: Vec<ArchiveFile>,
+    /// Small files written before the recordings.
+    extras: Vec<(String, Vec<u8>)>,
 }
 
 impl Archive {
+    /// The names of the recordings in the zip.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|file| file.name.as_str())
+    }
+
+    pub(crate) fn with_extras(mut self, extras: Vec<(String, Vec<u8>)>) -> Self {
+        self.extras = extras;
+        self
+    }
+
     /// How many files the zip holds.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -1395,6 +1456,11 @@ impl Archive {
             .compression_method(zip::CompressionMethod::Stored)
             .large_file(true);
         let mut identity: Option<age::x25519::Identity> = None;
+        for (name, bytes) in &self.extras {
+            zip.start_file(name.as_str(), options)
+                .map_err(std::io::Error::other)?;
+            std::io::Write::write_all(&mut zip, bytes)?;
+        }
         for file in &self.files {
             let raw = self
                 .blobs
