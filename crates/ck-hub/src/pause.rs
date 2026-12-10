@@ -140,7 +140,11 @@ impl Hub {
             reason,
             by_email: sender.email.clone(),
         };
-        self.store.add_pause(organization, &pause)?;
+        if !self.store.add_pause(organization, &pause)? {
+            return Err(PauseError::BadRequest(
+                "This stick is paused already. End that pause first.".to_owned(),
+            ));
+        }
         // Kept first: a stick that cannot be told is still paused as far as the Hub is concerned.
         // The command dies with the pause, so a stick that wakes up late is not locked after it.
         let lifetime = i64::from(minutes)
@@ -176,8 +180,9 @@ impl Hub {
         })
     }
 
-    /// Approves a pause for every active stick of the contest `contest` of the organization that
-    /// is not paused already. Sticks that fail are listed with their error, the others go on.
+    /// Approves a pause for every active stick of the contest `contest` of the organization.
+    /// Sticks that fail (one that is paused already, say) are listed with their error, the others
+    /// go on.
     ///
     /// # Errors
     /// [`PauseError::Store`] when the sticks cannot be read.

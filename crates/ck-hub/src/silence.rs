@@ -180,23 +180,22 @@ pub struct OfflineView {
     pub to: Option<OffsetDateTime>,
     /// The Hub was down or unreachable during it: not held against the contestant.
     pub hub_outage: bool,
-    /// It overlaps a pause an organiser approved: not held against the contestant (W5c).
+    /// A pause an organiser approved covers all of it: not held against the contestant (W5c).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
 }
 
 impl OfflineView {
-    /// `span` as shown, approved when it overlaps one of `approved`, the `(from, end)` spans an
+    /// `span` as shown, approved when one of `approved` covers all of it, the `(from, end)` spans an
     /// organiser approved for the stick.
     pub(crate) fn of(span: OfflineSpan, approved: &[(OffsetDateTime, OffsetDateTime)]) -> Self {
-        let open_end = span.to.unwrap_or(OffsetDateTime::new_utc(
-            time::Date::MAX,
-            time::Time::MIDNIGHT,
-        ));
         Self {
-            approved: approved
-                .iter()
-                .any(|(from, end)| *from < open_end && span.from < *end),
+            // Only a silence the pause covers from start to end: what goes on after it is not approved.
+            approved: span.to.is_some_and(|to| {
+                approved
+                    .iter()
+                    .any(|(from, end)| *from <= span.from && to <= *end)
+            }),
             from: span.from,
             to: span.to,
             hub_outage: span.hub_outage,
