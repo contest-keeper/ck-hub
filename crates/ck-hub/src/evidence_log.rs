@@ -104,6 +104,7 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
+        // Fails closed: keeps one organization from reading another's evidence, and a deleted stick's.
         if !self.is_stick_of(organization, &id)? {
             return Ok(None);
         }

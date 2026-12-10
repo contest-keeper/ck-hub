@@ -1136,9 +1136,16 @@ const evidenceLists = new Map();
 
 async function fetchEvidence(stick) {
   const session = sessionEnds;
-  evidenceLists.set(stick.stick_id, { data: null, failed: false });
-  const result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/evidence");
-  if (session !== sessionEnds) return;
+  const mine = { data: null, failed: false };
+  evidenceLists.set(stick.stick_id, mine);
+  let result = { ok: false };
+  try {
+    result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/evidence");
+  } catch {
+    // a network failure shows as "could not be loaded"; Reload tries again
+  }
+  // Only the latest request for this stick may write, and not after the session ended.
+  if (session !== sessionEnds || evidenceLists.get(stick.stick_id) !== mine) return;
   evidenceLists.set(stick.stick_id, { data: result.ok ? result.data : null, failed: !result.ok });
   render();
 }
@@ -4670,6 +4677,7 @@ async function refresh() {
       listedAt = null;
       activity = [];
       activityOrg = org;
+      if (account.email !== myEmail) evidenceLists.clear(); // a late answer for the old account finds its entry gone and is dropped
       clearHealth();
       // Also where the picker was not used: an invitation, or an organization that is gone.
       resetBatch();
