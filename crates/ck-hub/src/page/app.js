@@ -1050,35 +1050,43 @@ function commandPanel(stick) {
   return box;
 }
 
-// Notes an organizer wrote about a stick. They are only added, never changed. A note can also go to the
+// Notes an organizer wrote about a stick or a contest. They are only added, never changed. A note can also go to the
 // stick, which keeps it in its evidence log; that is offered only when the stick lists the capability.
 const noteLists = new Map();
 const noteDrafts = new Map();
 
-function notesPath(stick) {
-  return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/notes";
+// A target is a stick or a contest: `key` names its cache entries, `path` its notes route.
+function stickNotes(stick) {
+  return { key: stick.stick_id, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/notes", label: teamName(stick), stick };
 }
 
-async function fetchNotes(stick) {
-  const before = noteLists.get(stick.stick_id);
-  noteLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
-  const result = await call("GET", notesPath(stick));
-  noteLists.set(stick.stick_id, { at: Date.now(), data: result.ok ? result.data : (before ? before.data : null), failed: !result.ok });
+function contestNotes(name) {
+  return { key: "contest:" + name, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(name) + "/notes", label: "contest " + name, stick: null };
+}
+
+async function fetchNotes(target) {
+  const before = noteLists.get(target.key);
+  noteLists.set(target.key, { at: Date.now(), data: before ? before.data : null, failed: false });
+  const result = await call("GET", target.path);
+  noteLists.set(target.key, { at: Date.now(), data: result.ok ? result.data : (before ? before.data : null), failed: !result.ok });
   render();
 }
 
-async function addNote(stick, draft) {
+async function addNote(target, draft) {
+  const stick = target.stick;
   draft.busy = true;
   render();
-  const sending = draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
-  const result = await call("POST", notesPath(stick), { text: draft.text.trim(), send_to_stick: sending });
+  const sending = !!stick && draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
+  const body = { text: draft.text.trim() };
+  if (stick) body.send_to_stick = sending;
+  const result = await call("POST", target.path, body);
   draft.busy = false;
   if (result.ok) {
     draft.text = "";
     draft.note = sending ? "The note has been saved and sent to the stick." : "The note has been saved.";
     draft.bad = false;
-    noteLists.delete(stick.stick_id);
-    commandLists.delete(stick.stick_id);
+    noteLists.delete(target.key);
+    if (stick) commandLists.delete(stick.stick_id);
   } else {
     draft.note = (result.data && result.data.error) || "The note could not be saved (HTTP " + result.status + ").";
     draft.bad = true;
@@ -1086,18 +1094,19 @@ async function addNote(stick, draft) {
   render();
 }
 
-function notesPanel(stick) {
+function notesPanel(target) {
+  const stick = target.stick;
   const box = el("div", "net");
   box.appendChild(el("h3", "", "Notes"));
-  const draft = noteDrafts.get(stick.stick_id) || { text: "", send: false, busy: false, note: "", bad: false };
-  noteDrafts.set(stick.stick_id, draft);
+  const draft = noteDrafts.get(target.key) || { text: "", send: false, busy: false, note: "", bad: false };
+  noteDrafts.set(target.key, draft);
   const input = el("textarea");
   input.maxLength = 500;
   input.rows = 2;
   input.value = draft.text;
   input.dataset.key = "note-text";
-  input.setAttribute("aria-label", "New note about " + teamName(stick));
-  const save = act("Add note", "note-add", () => addNote(stick, draft), "btn sm pri");
+  input.setAttribute("aria-label", "New note about " + target.label);
+  const save = act("Add note", "note-add", () => addNote(target, draft), "btn sm pri");
   save.disabled = draft.busy || !draft.text.trim();
   input.addEventListener("input", () => {
     draft.text = input.value;
@@ -1106,7 +1115,7 @@ function notesPanel(stick) {
   box.appendChild(input);
   const bar = el("div", "cmd-bar");
   bar.appendChild(save);
-  if (stick.last?.capabilities?.includes("evidence")) {
+  if (stick?.last?.capabilities?.includes("evidence")) {
     const label = el("label", "check", " Also send to the stick");
     const check = el("input");
     check.type = "checkbox";
@@ -1118,8 +1127,8 @@ function notesPanel(stick) {
   }
   box.appendChild(bar);
   if (draft.note) box.appendChild(el("p", draft.bad ? "bad" : "hint", draft.note));
-  const cached = noteLists.get(stick.stick_id);
-  if (!cached || Date.now() - cached.at > 30000) void fetchNotes(stick);
+  const cached = noteLists.get(target.key);
+  if (!cached || Date.now() - cached.at > 30000) void fetchNotes(target);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The notes could not be loaded. Please try again." : "Loading…"));
   } else if (!cached.data.length) {
@@ -1707,7 +1716,7 @@ function detailPanel(stick) {
     }
     panel.appendChild(facts(stick));
     panel.appendChild(commandPanel(stick));
-    if (isAdmin()) panel.appendChild(notesPanel(stick));
+    if (isAdmin()) panel.appendChild(notesPanel(stickNotes(stick)));
   }
   panel.id = "detail-panel";
   panel.setAttribute("role", "tabpanel");
@@ -3789,6 +3798,7 @@ function contestCard(contest) {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
   card.appendChild(contestSites(contest.name, members));
+  if (isAdmin()) card.appendChild(notesPanel(contestNotes(contest.name)));
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge, contest.name));
   if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   if (isAdmin() && !contest.rounds.length) {

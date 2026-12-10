@@ -75,7 +75,7 @@ use enrolment::{
     hardware_write_in, mint_code_in, sign_config_in,
 };
 use evidence::evidence_of;
-use notes::{add_note_in, notes_of};
+use notes::{add_contest_note_in, add_note_in, contest_notes_of, notes_of};
 use organizations::{
     accept_invitation, accept_own_invitation, data_recipient, invitations_of, invite, members_of,
     remove_member, revoke_invitation, set_member_role, staff_approve_account,
@@ -243,6 +243,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/notes",
             get(notes_of).post(add_note_in),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/notes",
+            get(contest_notes_of).post(add_contest_note_in),
         )
         .route("/api/v1/orgs/{slug}/sticks/{id}/evidence", get(evidence_of))
         .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))

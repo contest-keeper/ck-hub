@@ -406,6 +406,7 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
+        self.x_delete_contest_notes(organization, name)?;
         let contest_id = contest_doc_id(name);
         let password_id = contest_password_id(name);
         // Both go in one step, so a failed delete never costs a kept contest its password.
