@@ -19,11 +19,14 @@ use crate::self_test::{self, SelfTestView};
 use crate::silence::OfflineView;
 use crate::store::{OfflineSpan, Round, Stick, StoreError};
 
+const REHEARSAL_NOTE: &str = " (<strong>rehearsal</strong>: a practice run, not the real contest)";
 const UNAVAILABLE: &str = "Not available on this Hub version";
 
 #[derive(Serialize)]
 pub(crate) struct ContestReport {
     pub contest: String,
+    /// A practice run: the report says so wherever it is read.
+    pub rehearsal: bool,
     pub window: Option<RoundWindow>,
     pub rounds: Vec<ReportRound>,
     pub hub_outages: Vec<RoundWindow>,
@@ -153,6 +156,7 @@ impl ContestReport {
             .collect();
         Self {
             contest,
+            rehearsal: false,
             window,
             rounds,
             hub_outages,
@@ -255,6 +259,11 @@ fn csv_cell(value: &str) -> String {
 /// and firewall alert, so the sticks' evidence is in the CSV as it is in the HTML and JSON.
 pub(crate) fn csv(report: &ContestReport) -> String {
     let mut out = String::new();
+    let contest = if report.rehearsal {
+        format!("{} (rehearsal)", report.contest)
+    } else {
+        report.contest.clone()
+    };
     let mut row = |cells: [&str; 15]| {
         out.push_str(&cells.map(csv_cell).join(","));
         out.push_str("\r\n");
@@ -288,7 +297,7 @@ pub(crate) fn csv(report: &ContestReport) -> String {
             });
             row([
                 "submission",
-                &report.contest,
+                &contest,
                 sub.round.judge.label(),
                 &sub.round.round_id.to_string(),
                 who,
@@ -315,7 +324,7 @@ pub(crate) fn csv(report: &ContestReport) -> String {
             let mut evidence = |kind: &str, time: String, detail: &str| {
                 row([
                     kind,
-                    &report.contest,
+                    &contest,
                     "",
                     "",
                     who,
@@ -356,8 +365,9 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
     );
     let _ = write!(
         out,
-        "<h1>{}</h1><p>Jury report</p><p>Contest window: {}</p>",
+        "<h1>{}</h1><p>Jury report{}</p><p>Contest window: {}</p>",
         escape(&report.contest),
+        if report.rehearsal { REHEARSAL_NOTE } else { "" },
         report
             .window
             .map_or_else(|| "Unavailable".to_owned(), range)
@@ -625,6 +635,7 @@ impl Hub {
             })
             .collect::<Result<_, _>>()?;
         let mut report = ContestReport::assemble(name.to_owned(), window, rounds, evidence, now);
+        report.rehearsal = contest.rehearsal;
         let names = self.store.contest_names(organization, name)?;
         for person in &mut report.contestants {
             let known = names.iter().find(|row| {
@@ -812,6 +823,31 @@ mod tests {
         assert_eq!(report.contestants.len(), 3);
         assert_eq!(report.contestants[0].handle.as_deref(), Some("Alice"));
         assert_eq!(report.contestants[0].sticks.len(), 2);
+    }
+
+    #[test]
+    fn a_rehearsal_is_labelled_in_the_html_csv_and_json() {
+        let mut report = ContestReport::assemble(
+            "Spring".into(),
+            None,
+            Vec::new(),
+            vec![ReportStick::fixture("stick-a", Some("alice"))],
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        report.contestants[0].sticks[0].flags.push(Flag {
+            kind: "queue_full",
+            text: "full".to_owned(),
+        });
+        assert!(!html(&report, "org").contains("rehearsal"));
+        assert!(!csv(&report).contains("rehearsal"));
+        report.rehearsal = true;
+        assert!(html(&report, "org").contains("<strong>rehearsal</strong>"));
+        assert!(csv(&report).contains("\"Spring (rehearsal)\""));
+        assert!(
+            serde_json::to_string(&report)
+                .unwrap()
+                .contains("\"rehearsal\":true")
+        );
     }
 
     #[test]

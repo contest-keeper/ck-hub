@@ -14,6 +14,8 @@ pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
 struct ContestInput {
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
+    #[serde(default)]
+    rehearsal: bool,
 }
 
 /// A contest as listed. Not `Debug`, so the password cannot end up in a log.
@@ -119,6 +121,7 @@ pub(super) async fn save_contest(
             &name,
             input.default_profile_id,
             input.rounds,
+            input.rehearsal,
         )?;
         let what = format!("saved the contest {name}");
         hub.note(&access.organization.id, &access.account.email, what, None);
