@@ -2,22 +2,28 @@
 //! inside it, skips held contests and contests whose end is not known, and the setting is refused
 //! when it is wrong or not an owner's.
 
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use base64::Engine;
 use ck_hub::{
-    CodeforcesError, Contest, Hub, Judge, JudgeKind, JudgeSubmission, ParticipantsOutcome,
-    ParticipantsRead, PasswordCost, RefusalCounts, RefusalReason, Registry, Round, RoundWindow,
-    Store, router,
+    AzureBlobs, BlobError, Blobs, CodeforcesError, Contest, Download, Hub, Judge, JudgeKind,
+    JudgeSubmission, MemoryBlobs, ParticipantsOutcome, ParticipantsRead, PasswordCost,
+    RefusalCounts, RefusalReason, Registry, Round, RoundWindow, Store, router,
 };
 use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
     StickId, Token,
 };
+use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sha1::Sha1;
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 
@@ -55,6 +61,8 @@ impl Judge for Ends {
 }
 
 struct Setup {
+    /// Seconds the Hub's clock runs ahead of `now()`.
+    skew: Arc<AtomicI64>,
     hub: Arc<Hub>,
     store: Arc<TestCosmos>,
     app: Router,
@@ -62,8 +70,19 @@ struct Setup {
 }
 
 fn setup(judge: Option<Arc<dyn Judge>>) -> Option<Setup> {
+    setup_configured(judge, |hub| hub)
+}
+
+fn setup_configured(
+    judge: Option<Arc<dyn Judge>>,
+    configure: impl FnOnce(Hub) -> Hub,
+) -> Option<Setup> {
     let store = Arc::new(TestCosmos::new()?);
-    let clock = Box::new(now);
+    let skew = Arc::new(AtomicI64::new(0));
+    let clock = {
+        let skew = Arc::clone(&skew);
+        Box::new(move || now() + Duration::seconds(skew.load(Ordering::SeqCst)))
+    };
     let mut hub = Hub::new(
         Registry::empty(),
         Arc::clone(&store) as Arc<dyn Store>,
@@ -77,6 +96,8 @@ fn setup(judge: Option<Arc<dyn Judge>>) -> Option<Setup> {
     if let Some(judge) = judge {
         hub = hub.with_judge(judge);
     }
+    let key = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+    let hub = configure(hub.with_secret_key(ck_hub::SecretBox::from_base64(&key).expect("key")));
     hub.create_user("owner@example.org", PASSWORD)
         .expect("owner");
     let org = hub
@@ -84,6 +105,7 @@ fn setup(judge: Option<Arc<dyn Judge>>) -> Option<Setup> {
         .expect("organization");
     let hub = Arc::new(hub);
     Some(Setup {
+        skew,
         app: router(Arc::clone(&hub)),
         org: org.id,
         hub,
@@ -537,7 +559,26 @@ async fn preview(
     cookie: Option<&str>,
     input: Value,
 ) -> (StatusCode, Value) {
-    let path = format!("/api/v1/orgs/{org}/contests/{contest}/contestant-deletion-preview");
+    contestant_request(
+        s,
+        org,
+        contest,
+        "contestant-deletion-preview",
+        cookie,
+        input,
+    )
+    .await
+}
+
+async fn contestant_request(
+    s: &Setup,
+    org: &str,
+    contest: &str,
+    action: &str,
+    cookie: Option<&str>,
+    input: Value,
+) -> (StatusCode, Value) {
+    let path = format!("/api/v1/orgs/{org}/contests/{contest}/{action}");
     let mut request = Request::post(path).header("content-type", "application/json");
     if let Some(cookie) = cookie {
         request = request.header("cookie", cookie);
@@ -560,6 +601,125 @@ async fn preview(
         .expect("body")
         .to_bytes();
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// One account with two-factor on: its session and its authenticator secret.
+struct Exporter {
+    email: String,
+    cookie: String,
+    secret: Vec<u8>,
+}
+
+fn base32_decode(text: &str) -> Vec<u8> {
+    let (mut out, mut buffer, mut bits) = (Vec::new(), 0u32, 0u32);
+    for c in text.bytes() {
+        let value = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+            .iter()
+            .position(|&a| a == c)
+            .and_then(|at| u32::try_from(at).ok())
+            .expect("base32");
+        buffer = (buffer << 5) | value;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from(buffer >> bits).expect("a byte"));
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
+impl Setup {
+    /// The code the authenticator shows at the Hub's clock; each call moves the clock to a new
+    /// 30-second step first, because a code is accepted once.
+    fn fresh_code(&self, secret: &[u8]) -> String {
+        self.skew.fetch_add(30, Ordering::SeqCst);
+        let at = (now() + Duration::seconds(self.skew.load(Ordering::SeqCst))).unix_timestamp();
+        let mut mac = Hmac::<Sha1>::new_from_slice(secret).expect("key");
+        mac.update(&u64::try_from(at / 30).expect("step").to_be_bytes());
+        let digest = mac.finalize().into_bytes();
+        let at = usize::from(digest[19] & 15);
+        let word =
+            u32::from_be_bytes(digest[at..at + 4].try_into().expect("four bytes")) & 0x7fff_ffff;
+        format!("{:06}", word % 1_000_000)
+    }
+
+    async fn post(
+        &self,
+        uri: &str,
+        cookie: Option<&str>,
+        code: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, Value, Option<String>) {
+        let mut request = Request::post(uri).header("content-type", "application/json");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        if let Some(code) = code {
+            request = request.header("x-ck-totp", code);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_string())).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let set = response.headers().get("set-cookie").map(|value| {
+            value
+                .to_str()
+                .expect("text")
+                .split(';')
+                .next()
+                .expect("cookie")
+                .to_owned()
+        });
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            set,
+        )
+    }
+
+    /// Turns two-factor on for `email` (made if new) and signs in again with a code.
+    async fn two_factor(&self, email: &str) -> Exporter {
+        let cookie = self.cookie(email);
+        let (status, begun, _) = self
+            .post("/api/v1/totp/begin", Some(&cookie), None, json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{begun}");
+        let secret = base32_decode(begun["secret"].as_str().expect("secret"));
+        let code = self.fresh_code(&secret);
+        let body = json!({"password": PASSWORD, "pending": begun["pending"], "code": code});
+        let (status, answer, _) = self
+            .post("/api/v1/totp/enable", Some(&cookie), None, body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let code = self.fresh_code(&secret);
+        let body = json!({"email": email, "password": PASSWORD, "code": code});
+        let (status, answer, set) = self.post("/api/v1/login", None, None, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Exporter {
+            email: email.to_owned(),
+            cookie: set.expect("session"),
+            secret,
+        }
+    }
+}
+
+impl Exporter {
+    async fn export(&self, s: &Setup, org: &str, input: Value) -> (StatusCode, Value) {
+        let code = s.fresh_code(&self.secret);
+        let uri = format!("/api/v1/orgs/{org}/contests/Round/contestant-dispute-export");
+        let (status, body, _) = s.post(&uri, Some(&self.cookie), Some(&code), input).await;
+        (status, body)
+    }
 }
 
 fn bind_preview(s: &Setup, stick: &StickId, handle: &str, at: OffsetDateTime) {
@@ -714,6 +874,9 @@ async fn contestant_preview_refuses_missing_ambiguous_and_foreign_identities() {
     s.hub
         .create_organization("foreign", "Foreign", "outsider@example.org")
         .expect("foreign");
+    let owner2 = s.two_factor("owner@example.org").await;
+    let viewer2 = s.two_factor("viewer@example.org").await;
+    let outsider2 = s.two_factor("outsider@example.org").await;
     let select = json!({"handle": "fixture-owner"});
     for (org, auth, input, status) in [
         (
@@ -760,8 +923,268 @@ async fn contestant_preview_refuses_missing_ambiguous_and_foreign_identities() {
         ),
         ("rcpc", None, select, StatusCode::UNAUTHORIZED),
     ] {
-        assert_eq!(preview(&s, org, "Round", auth, input).await.0, status);
+        // Turning two-factor on ended the first sessions, so the signed-in ones are used.
+        let signed = [
+            (&owner, &owner2),
+            (&viewer, &viewer2),
+            (&outsider, &outsider2),
+        ]
+        .into_iter()
+        .find(|(plain, _)| Some(plain.as_str()) == auth)
+        .map(|(_, strong)| strong);
+        let cookie = signed.map(|person| person.cookie.as_str()).or(auth);
+        assert_eq!(
+            preview(&s, org, "Round", cookie, input.clone()).await.0,
+            status
+        );
+        // The export route asks for a code first, so each person signs in with one.
+        let strong = [
+            (&owner, &owner2),
+            (&viewer, &viewer2),
+            (&outsider, &outsider2),
+        ]
+        .into_iter()
+        .find(|(plain, _)| Some(plain.as_str()) == auth)
+        .map(|(_, strong)| strong);
+        let exported = match strong {
+            Some(person) => person.export(&s, org, input).await.0,
+            None => {
+                contestant_request(&s, org, "Round", "contestant-dispute-export", auth, input)
+                    .await
+                    .0
+            }
+        };
+        assert_eq!(exported, status);
     }
+}
+
+struct DisputeBlobs {
+    memory: MemoryBlobs,
+    signer: AzureBlobs,
+    /// How many of the next deletes fail.
+    fail_deletes: AtomicU32,
+    fail_blocks: AtomicBool,
+}
+
+fn dispute_blobs() -> Arc<DisputeBlobs> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).expect("fixture key");
+    let key = base64::engine::general_purpose::STANDARD.encode(random);
+    Arc::new(DisputeBlobs {
+        memory: MemoryBlobs::default(),
+        signer: AzureBlobs::new(
+            Download::new("fixturestorage", "recordings", &key).expect("fixture signer"),
+        ),
+        fail_deletes: AtomicU32::new(0),
+        fail_blocks: AtomicBool::new(false),
+    })
+}
+
+impl Blobs for DisputeBlobs {
+    fn upload_storage_available(&self) -> bool {
+        true
+    }
+
+    fn put_block(&self, name: &str, id: &str, bytes: &[u8]) -> Result<(), BlobError> {
+        if self.fail_blocks.load(Ordering::SeqCst) {
+            return Err(BlobError);
+        }
+        self.memory.put_block(name, id, bytes)
+    }
+
+    fn commit(&self, name: &str, ids: &[String], content_type: &str) -> Result<(), BlobError> {
+        self.memory.commit(name, ids, content_type)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), BlobError> {
+        if self
+            .fail_deletes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(BlobError);
+        }
+        self.memory.delete(name)
+    }
+
+    fn open(&self, name: &str) -> Result<Box<dyn Read + Send>, BlobError> {
+        self.memory.open(name)
+    }
+
+    fn attachment_link(
+        &self,
+        name: &str,
+        disposition: &str,
+        at: OffsetDateTime,
+    ) -> Result<Option<String>, BlobError> {
+        self.signer.attachment_link(name, disposition, at)
+    }
+
+    fn staged_blocks(&self, name: &str) -> Result<HashMap<String, u64>, BlobError> {
+        self.memory.staged_blocks(name)
+    }
+
+    fn committed_size(&self, name: &str) -> Result<Option<u64>, BlobError> {
+        self.memory.committed_size(name)
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One contestant's story, in order.
+async fn dispute_archive_contains_only_verified_contestant_evidence() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    s.contest("Round", Some(ROUND));
+    s.contest("Other", Some(ROUND + 1));
+    let target = s.add_stick("target", "Round");
+    let other = s.add_stick("other", "Other");
+    let in_round = now() - Duration::minutes(30);
+    let start = now() - Duration::hours(2);
+    bind_preview(&s, &target, "fixture-owner", in_round);
+    for (stick, seq, at) in [
+        (&target, 1, start),
+        (&target, 2, start - Duration::microseconds(1)),
+        (&target, 3, now()),
+        (&other, 1, in_round),
+    ] {
+        preview_event(&s, stick, seq, at, at, EventKind::Name);
+    }
+    let pic = b"\xff\xd8\xff\xe0 fixture screenshot";
+    for (stick, name, kind, at, duration, bytes) in [
+        (
+            &target,
+            "inside",
+            ck_hub::Kind::Snapshot,
+            in_round,
+            None,
+            pic.as_slice(),
+        ),
+        (
+            &target,
+            "before",
+            ck_hub::Kind::Snapshot,
+            start - Duration::seconds(1),
+            None,
+            pic.as_slice(),
+        ),
+        (
+            &target,
+            "straddles",
+            ck_hub::Kind::Video,
+            now() - Duration::seconds(1),
+            Some(2),
+            b"outside video".as_slice(),
+        ),
+        (
+            &other,
+            "other-media",
+            ck_hub::Kind::Snapshot,
+            in_round,
+            None,
+            pic.as_slice(),
+        ),
+    ] {
+        let recording = ck_hub::Recording {
+            id: name.into(),
+            stick_id: stick.to_string(),
+            file: format!("{name}.bin"),
+            kind,
+            size: u64::try_from(bytes.len()).expect("size"),
+            sha256: ck_crypto::sha256_hex(bytes),
+            started_at: Some(at),
+            duration_s: duration,
+            next_chunk: 1,
+            created_at: at,
+            completed_at: Some(at),
+            expires_at: None,
+        };
+        let path = recording.blob(&s.org);
+        let block = ck_hub::block_id(0);
+        blobs
+            .put_block(&path, &block, bytes)
+            .expect("fixture block");
+        blobs
+            .commit(&path, &[block], "application/octet-stream")
+            .expect("fixture media");
+        assert!(
+            s.store
+                .add_recording(&s.org, &recording)
+                .expect("media row")
+        );
+    }
+    for (stick, at, name) in [
+        (&target, in_round, "selected note"),
+        (&target, now(), "after note"),
+        (&other, in_round, "other note"),
+    ] {
+        s.store
+            .add_organizer_note(
+                &s.org,
+                stick,
+                &ck_hub::OrganizerNote {
+                    id: name.into(),
+                    at,
+                    author: "fixture-organizer@example.org".into(),
+                    text: name.into(),
+                    command_id: None,
+                },
+            )
+            .expect("note");
+    }
+    let owner = s.two_factor("owner@example.org").await;
+    let (status, data) = owner
+        .export(&s, "rcpc", json!({"handle": "FIXTURE-OWNER"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let url = data["url"].as_str().expect("signed link");
+    let (blob, query) = url
+        .strip_prefix("https://fixturestorage.blob.core.windows.net/recordings/")
+        .and_then(|path| path.split_once('?'))
+        .expect("recordings attachment");
+    assert!(query.split('&').any(|pair| pair == "sp=r"));
+    let ends = (now() + Duration::seconds(s.skew.load(Ordering::SeqCst)) + Duration::minutes(5))
+        .format(&time::format_description::well_known::Rfc3339)
+        .expect("expiry")
+        .replace(':', "%3A");
+    assert!(query.split('&').any(|pair| pair == format!("se={ends}")));
+    assert!(query.contains("rscc=private%2C%20no-store"));
+
+    let bytes = blobs.memory.get(blob).expect("committed ZIP");
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("valid ZIP");
+    assert_eq!(zip.len(), 5);
+    let media = zip
+        .file_names()
+        .flatten()
+        .find(|name| name.starts_with("media/"))
+        .expect("media entry")
+        .into_owned();
+    let mut contents = Vec::new();
+    zip.by_name(&media)
+        .expect("photo")
+        .read_to_end(&mut contents)
+        .expect("photo bytes");
+    assert_eq!(contents, pic);
+    let events: Value =
+        serde_json::from_reader(zip.by_name("events.json").expect("events")).expect("event JSON");
+    assert_eq!(events.as_array().expect("event list").len(), 1);
+    let notes: Value =
+        serde_json::from_reader(zip.by_name("notes.json").expect("notes")).expect("note JSON");
+    assert_eq!(notes.as_array().expect("note list").len(), 1);
+    assert_eq!(notes[0]["text"], "selected note");
+    let report: Value =
+        serde_json::from_reader(zip.by_name("report.json").expect("report")).expect("report JSON");
+    assert_eq!(
+        report["contestants"].as_array().expect("contestants").len(),
+        1
+    );
+    assert_eq!(report["contestants"][0]["sticks"][0]["stick_id"], "target");
+    assert!(zip.by_name("index.json").is_ok());
 }
 
 fn preview_event(
@@ -942,4 +1365,229 @@ async fn contestant_preview_refuses_a_legacy_multi_round_contest_explicitly() {
         body["error"],
         "Contests with multiple judge rounds cannot be previewed."
     );
+}
+
+/// A contest, one bound stick, and an export request for it.
+fn dispute_scene(s: &Setup) -> StickId {
+    s.contest("Round", Some(ROUND));
+    let target = s.add_stick("target", "Round");
+    bind_preview(s, &target, "fixture-owner", now() - Duration::minutes(30));
+    target
+}
+
+async fn export(s: &Setup, owner: &Exporter) -> (StatusCode, Value) {
+    owner
+        .export(s, "rcpc", json!({"handle": "fixture-owner"}))
+        .await
+}
+
+fn export_blob(data: &Value) -> String {
+    let url = data["url"].as_str().expect("signed link");
+    url.strip_prefix("https://fixturestorage.blob.core.windows.net/recordings/")
+        .and_then(|path| path.split_once('?'))
+        .expect("recordings attachment")
+        .0
+        .to_owned()
+}
+
+fn marker_of(s: &Setup, blob: &str) -> Option<ck_hub::Recording> {
+    let id = blob.rsplit('/').next().expect("export id");
+    s.store.recording(&s.org, id).expect("marker read")
+}
+
+#[tokio::test]
+async fn an_export_goes_after_24_hours_and_a_failed_delete_is_retried() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    dispute_scene(&s);
+    let owner = s.two_factor("owner@example.org").await;
+    let (status, data) = export(&s, &owner).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let blob = export_blob(&data);
+    assert!(blob.contains("/dispute_export/"));
+    assert!(marker_of(&s, &blob).is_some());
+
+    // Relative to the marker, because every sign-in code moves the test clock on.
+    let due = marker_of(&s, &blob)
+        .expect("marker")
+        .expires_at
+        .expect("expiry");
+    let until_due = (due - now()).whole_seconds();
+    s.skew.store(until_due - 60, Ordering::SeqCst);
+    assert_eq!(s.hub.purge_recordings().expect("purge"), 0);
+    assert!(blobs.memory.get(&blob).is_some());
+
+    // Storage refuses once: blob and marker stay, so the next round tries again.
+    s.skew.store(until_due + 60, Ordering::SeqCst);
+    blobs.fail_deletes.store(1, Ordering::SeqCst);
+    assert_eq!(s.hub.purge_recordings().expect("purge"), 0);
+    assert!(blobs.memory.get(&blob).is_some() && marker_of(&s, &blob).is_some());
+    assert_eq!(s.hub.purge_recordings().expect("purge"), 1);
+    assert!(blobs.memory.get(&blob).is_none() && marker_of(&s, &blob).is_none());
+}
+
+#[tokio::test]
+async fn an_export_needs_a_fresh_code_and_is_logged_once_made() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    dispute_scene(&s);
+    let uri = "/api/v1/orgs/rcpc/contests/Round/contestant-dispute-export";
+    let input = json!({"handle": "fixture-owner"});
+    // Two-factor is off: refused even with some code, and nothing is written.
+    let plain = s.cookie("owner@example.org");
+    let (status, _, _) = s
+        .post(uri, Some(&plain), Some("123456"), input.clone())
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let owner = s.two_factor("owner@example.org").await;
+    let (status, _, _) = s.post(uri, Some(&owner.cookie), None, input.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = s
+        .post(uri, Some(&owner.cookie), Some("000000"), input)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(blobs.memory.names(), Vec::<String>::new());
+    let logged = |s: &Setup| {
+        s.store
+            .activity_of(&s.org, 100)
+            .expect("log")
+            .into_iter()
+            .filter(|entry| entry.what.starts_with("exported the dispute evidence"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(logged(&s).len(), 0);
+
+    assert_eq!(export(&s, &owner).await.0, StatusCode::CREATED);
+    let entries = logged(&s);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].actor, owner.email);
+    assert_eq!(entries[0].stick_id.as_deref(), Some("target"));
+}
+
+#[tokio::test]
+async fn a_failed_export_leaves_no_blob_and_no_marker() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    dispute_scene(&s);
+    blobs.fail_blocks.store(true, Ordering::SeqCst);
+    let owner = s.two_factor("owner@example.org").await;
+    assert_eq!(export(&s, &owner).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(blobs.memory.names(), Vec::<String>::new());
+    // The marker went with it: nothing is left for the purge, even after a day.
+    s.skew.store(25 * 3600, Ordering::SeqCst);
+    assert_eq!(s.hub.purge_recordings().expect("purge"), 0);
+
+    // The same request from another organization's admin finds no such contestant.
+    blobs.fail_blocks.store(false, Ordering::SeqCst);
+    s.hub
+        .create_user("other@example.org", PASSWORD)
+        .expect("other owner");
+    s.hub
+        .create_organization("other", "Other", "other@example.org")
+        .expect("other organization");
+    let other = s.two_factor("other@example.org").await;
+    let (status, _) = other
+        .export(&s, "other", json!({"handle": "fixture-owner"}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(blobs.memory.names(), Vec::<String>::new());
+}
+
+#[cfg(feature = "cosmos-emulator")]
+#[tokio::test]
+async fn an_export_holds_decrypted_media_only() {
+    let blobs = dispute_blobs();
+    let mut kek = [0; 32];
+    getrandom::fill(&mut kek).expect("test KEK");
+    let kek = base64::engine::general_purpose::STANDARD.encode(kek);
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+            .with_emulator_session_key(ck_hub::SecretBox::from_base64(&kek).expect("key"))
+    }) else {
+        return;
+    };
+    let target = dispute_scene(&s);
+    let owner = s.cookie("owner@example.org");
+    let response = s
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/orgs/rcpc/data-recipient")
+                .header("cookie", &owner)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("recipient");
+    assert_eq!(response.status(), StatusCode::OK);
+    let found: Value = serde_json::from_slice(
+        &response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("recipient JSON");
+    #[allow(deprecated)] // The settings contract returns a classic X25519 age recipient.
+    let recipient: age::x25519::Recipient = found["data_recipient"]
+        .as_str()
+        .expect("recipient")
+        .parse()
+        .expect("age key");
+    let plain = b"\xff\xd8\xff\xe0 private screenshot pixels";
+    let cipher = age::encrypt(&recipient, plain).expect("encrypt");
+    let at = now() - Duration::minutes(30);
+    let recording = ck_hub::Recording {
+        id: "enc".into(),
+        stick_id: target.to_string(),
+        file: "enc.jpg".into(),
+        kind: ck_hub::Kind::Snapshot,
+        size: u64::try_from(cipher.len()).expect("size"),
+        sha256: ck_crypto::sha256_hex(&cipher),
+        started_at: Some(at),
+        duration_s: None,
+        next_chunk: 1,
+        created_at: at,
+        completed_at: Some(at),
+        expires_at: None,
+    };
+    let path = recording.blob(&s.org);
+    let block = ck_hub::block_id(0);
+    blobs.put_block(&path, &block, &cipher).expect("block");
+    blobs
+        .commit(&path, &[block], "application/octet-stream")
+        .expect("media");
+    assert!(s.store.add_recording(&s.org, &recording).expect("row"));
+
+    let owner = s.two_factor("owner@example.org").await;
+    let (status, data) = export(&s, &owner).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let bytes = blobs.memory.get(&export_blob(&data)).expect("ZIP");
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("valid ZIP");
+    let name = zip
+        .file_names()
+        .flatten()
+        .find(|name| name.starts_with("media/"))
+        .expect("media entry")
+        .into_owned();
+    let mut clear = Vec::new();
+    zip.by_name(&name)
+        .expect("photo")
+        .read_to_end(&mut clear)
+        .expect("photo bytes");
+    assert_eq!(clear, plain);
 }

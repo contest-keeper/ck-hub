@@ -41,6 +41,10 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
         "POST",
         "/api/v1/orgs/o/contests/c/contestant-deletion-preview",
     ),
+    (
+        "POST",
+        "/api/v1/orgs/o/contests/c/contestant-dispute-export",
+    ),
     ("PUT", "/api/v1/orgs/o/contests/c/names"),
     ("PUT", "/api/v1/orgs/o/contests/c"),
     ("PUT", "/api/v1/orgs/o/profiles/p/settings"),

@@ -308,6 +308,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/contests/{contest}/contestant-deletion-preview",
             post(retention::contestant_preview).layer(DefaultBodyLimit::max(1024)),
         )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/contestant-dispute-export",
+            post(retention::contestant_dispute_export).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))
         .route(
             "/api/v1/orgs/{slug}/docs",

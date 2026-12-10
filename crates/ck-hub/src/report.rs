@@ -656,7 +656,7 @@ impl Hub {
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Assemble the scoped stick evidence.
-    fn jury_stick(
+    pub(crate) fn jury_stick(
         &self,
         organization: &str,
         stick: &Stick,
