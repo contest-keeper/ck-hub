@@ -271,6 +271,10 @@ pub(super) async fn contestant_dispute_export(
             StatusCode::SERVICE_UNAVAILABLE,
             "This Hub has no storage that can hand out an export link.",
         )),
+        Ok(Err(ExportError::Busy)) => denied((
+            StatusCode::TOO_MANY_REQUESTS,
+            "An export of this organization is still being made. Try again in a minute.",
+        )),
         Ok(Err(ExportError::Failed)) | Err(_) => unavailable(),
     }
 }

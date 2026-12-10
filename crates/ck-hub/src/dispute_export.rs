@@ -1,7 +1,9 @@
 //! A dispute export (W7 7.6): one contestant's evidence as a ZIP in recording storage, handed over
 //! through a short read-only link and removed after 24 hours.
 
+use std::collections::HashSet;
 use std::io::{self, Write};
+use std::sync::Mutex;
 
 use serde_json::json;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -9,6 +11,7 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::commands::new_command_id;
 use crate::contestant_preview::{PreviewError, Selector};
 use crate::hub::Hub;
+use crate::lock::Locked;
 use crate::recordings::{Blobs, CHUNK_BYTES, Kind, Recording, block_id};
 use crate::report::ContestReport;
 use crate::store::StoreError;
@@ -34,6 +37,25 @@ pub(crate) enum ExportError {
     /// No recording storage, or one that cannot sign a read-only link.
     NoStorage,
     Failed,
+    /// This organization's other export is still being built.
+    Busy,
+}
+
+/// Holds the one export slot of an organization until dropped.
+struct Slot<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl<'a> Slot<'a> {
+    fn take(set: &'a Mutex<HashSet<String>>, organization: &str) -> Option<Self> {
+        set.locked()
+            .insert(organization.to_owned())
+            .then(|| Self(set, organization.to_owned()))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.locked().remove(&self.1);
+    }
 }
 
 impl From<PreviewError> for ExportError {
@@ -120,6 +142,9 @@ impl Hub {
     ) -> Result<String, ExportError> {
         let scope = self.contestant_scope(organization, include_registry, contest, selector)?;
         let (blobs, _) = self.recordings.as_ref().ok_or(ExportError::NoStorage)?;
+        // shortcut: one export at a time per organization on this instance, no daily cap; add one
+        // when a store count of the markers is possible (the marker stick is no StickId).
+        let _slot = Slot::take(&self.exporting, organization).ok_or(ExportError::Busy)?;
         let stick = &scope.stick;
         let now = (self.clock)();
         let id = new_command_id();
@@ -285,6 +310,16 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_organization_has_one_export_slot() {
+        let set = super::Mutex::default();
+        let first = super::Slot::take(&set, "a").expect("free");
+        assert!(super::Slot::take(&set, "a").is_none());
+        assert!(super::Slot::take(&set, "b").is_some());
+        drop(first);
+        assert!(super::Slot::take(&set, "a").is_some());
+    }
+
     #[test]
     fn the_marker_stick_is_no_stick_id() {
         assert!(ck_protocol::StickId::parse(super::MARKER_STICK).is_err());
