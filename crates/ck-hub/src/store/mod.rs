@@ -1346,6 +1346,9 @@ pub struct Contest {
     /// A practice run: its window is judged like a real one, and the report says it was a rehearsal.
     #[serde(default)]
     pub rehearsal: bool,
+    /// The language its sticks show the privacy notice and How-to in first. `None` is English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_language: Option<String>,
 }
 
 /// A line of the optional CSV of names an organiser uploaded for a contest.

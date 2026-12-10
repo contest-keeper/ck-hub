@@ -619,7 +619,7 @@ dependencies = [
 [[package]]
 name = "ck-crypto"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=a0d247246b74f70bb168e0d24c35b3466c62a404#a0d247246b74f70bb168e0d24c35b3466c62a404"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=116cddac95ad05ff45d553666905422bbab13d96#116cddac95ad05ff45d553666905422bbab13d96"
 dependencies = [
  "base64 0.23.1",
  "ck-protocol",
@@ -676,7 +676,7 @@ dependencies = [
 [[package]]
 name = "ck-protocol"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=a0d247246b74f70bb168e0d24c35b3466c62a404#a0d247246b74f70bb168e0d24c35b3466c62a404"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=116cddac95ad05ff45d553666905422bbab13d96#116cddac95ad05ff45d553666905422bbab13d96"
 dependencies = [
  "psl",
  "serde",

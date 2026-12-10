@@ -846,6 +846,7 @@ mod tests {
                         round_id: 7,
                     }],
                     rehearsal: false,
+                    notice_language: None,
                 },
             )
             .expect("contest");
