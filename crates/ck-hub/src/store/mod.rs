@@ -446,7 +446,8 @@ pub struct StoredEvent {
     pub received_at: OffsetDateTime,
     pub event: Event,
     pub integrity: Option<String>,
-    /// Recorded only when the Hub verified this body with an online boot key.
+    /// Recorded when the Hub verified this body with an online boot key. An event stored before it was
+    /// recorded reads as keyed unless its `integrity` says it was offline-keyed or cloned.
     pub online_keyed: bool,
 }
 
