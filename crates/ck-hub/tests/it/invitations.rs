@@ -411,6 +411,7 @@ fn staff_session(s: &Setup) -> String {
     let account = s.hub.account(&session).expect("account");
     assert!(!account.staff);
     s.store.set_staff(&account.id, true).expect("staff");
+    s.store.set_totp(&account.id, Some("sealed")).expect("totp");
     session
 }
 
@@ -492,6 +493,7 @@ fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
     let staff = s.session("staff@example.org");
     let staff_id = s.hub.account(&staff).expect("staff").id;
     s.store.set_staff(&staff_id, true).expect("staff");
+    s.store.set_totp(&staff_id, Some("sealed")).expect("totp");
     s.hub
         .invite(&owner, SLUG, "asked@example.org", Role::Viewer)
         .expect("invited");

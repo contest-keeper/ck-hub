@@ -19,6 +19,9 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/events"),
     ("POST", "/api/v1/enrol"),
     ("POST", "/api/v1/enrol/claim"),
+    ("POST", "/api/v1/totp/begin"),
+    ("POST", "/api/v1/totp/enable"),
+    ("POST", "/api/v1/totp/disable"),
     ("POST", "/api/v1/forge/connect"),
     ("POST", "/api/v1/forge/token"),
     ("POST", "/api/v1/forge/pairings"),
@@ -45,7 +48,6 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/orgs/o/allowed-sites"),
     ("PUT", "/api/v1/orgs/o/retention"),
     ("PUT", "/api/v1/orgs/o/privacy-notice"),
-    ("DELETE", "/api/v1/orgs/o/activity"),
     ("POST", "/api/v1/orgs/o/enrolment-codes"),
     ("POST", "/api/v1/orgs/o/hardware-writes"),
     ("POST", "/api/v1/orgs/o/invitations"),
@@ -76,6 +78,7 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
 
 /// Paths that only answer GET, so nothing can be forged through them.
 pub(crate) const READ_ONLY: &[&str] = &[
+    "/api/v1/orgs/{slug}/activity",
     "/api/v1/staff/accounts",
     "/api/v1/config-signing-key",
     "/api/v1/images",

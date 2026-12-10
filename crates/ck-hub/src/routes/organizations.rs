@@ -242,6 +242,10 @@ pub(super) fn staff_denied(error: &StaffError) -> Response {
     match error {
         StaffError::Unauthorized => denied(denied_for(&AccessError::Unauthorized)),
         StaffError::Forbidden => StatusCode::NOT_FOUND.into_response(),
+        StaffError::TotpNeeded => error_text(
+            StatusCode::FORBIDDEN,
+            "Staff accounts must turn on two-factor sign-in first.",
+        ),
         StaffError::NoMail => no_mail(),
         StaffError::BadEmail => bad_request("Please enter a valid email address."),
         StaffError::BadSlug => bad_request(

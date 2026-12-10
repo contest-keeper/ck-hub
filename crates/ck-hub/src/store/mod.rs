@@ -149,6 +149,8 @@ pub struct User {
     pub is_platform_staff: bool,
     /// Signed up by itself and neither invited nor approved yet: it cannot log in.
     pub pending: bool,
+    /// The authenticator secret, sealed with the Hub's key. `None` until two-factor is turned on.
+    pub totp: Option<String>,
 }
 
 /// What a store needs to make an account. The store picks the id.
@@ -815,6 +817,9 @@ pub trait Store: Send + Sync {
 
     /// Lets a waiting account log in from now on.
     fn approve_user(&self, user_id: &str) -> Result<(), StoreError>;
+
+    /// Keeps the sealed authenticator secret of the account, or removes it with `None`.
+    fn set_totp(&self, user_id: &str, sealed: Option<&str>) -> Result<(), StoreError>;
 
     /// Confirmed accounts still waiting for approval, ordered by email.
     fn pending_users(&self) -> Result<Vec<User>, StoreError>;

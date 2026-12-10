@@ -4623,7 +4623,6 @@ async function refresh() {
       listedAt = null;
       activity = [];
       activityOrg = org;
-      confirmingClear = false;
       clearHealth();
       // Also where the picker was not used: an invitation, or an organization that is gone.
       resetBatch();
@@ -4739,7 +4738,6 @@ document.getElementById("org").addEventListener("change", (event) => {
   org = picked.slug;
   resetBatch();
   activity = [];
-  confirmingClear = false;
   contests = [];
   contestsOrg = null;
   siteLists = noSites();
@@ -4794,6 +4792,7 @@ function setMode(next) {
     help.textContent = m.help || "";
   }
   setPasswordShown(false);
+  document.getElementById("code-row").hidden = true;
   document.getElementById("login-submit").textContent = m.button;
   document.getElementById("to-forgot").hidden = next !== "login";
   document.getElementById("new-here").hidden = next !== "login";
@@ -4826,7 +4825,7 @@ document.getElementById("login").addEventListener("submit", async (event) => {
   if (m.pass !== null && !password) { say("Please enter your password.", false); document.getElementById("pass").focus(); return; }
   const body = mode === "forgot" ? { email }
     : mode === "reset" ? { token: resetToken, password }
-    : { email, password };
+    : { email, password, code: document.getElementById("code").value.trim() || undefined };
   const submit = document.getElementById("login-submit");
   submit.disabled = true;
   let response;
@@ -4838,8 +4837,9 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     return;
   }
   submit.disabled = false;
-  document.getElementById("pass").value = "";
-  if (mode === "login" && response.ok) { await refresh(); return; }
+  let waitingForCode = false;
+  if (response.ok) document.getElementById("pass").value = "";
+  if (mode === "login" && response.ok) { document.getElementById("code-row").hidden = true; document.getElementById("code").value = ""; await refresh(); return; }
   if (response.ok) {
     const done = m.done;
     if (mode === "reset") { resetToken = null; setMode("login"); }
@@ -4852,8 +4852,15 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     // The Hub answers plain text when it cannot reach its database (503): show that instead of a guess.
     // Plain text is read as text first, because a bare word such as "Failed" is not JSON but "42" would be.
     if ((response.headers.get("content-type") || "").toLowerCase().startsWith("text/plain")) said = (await response.text()).trim() || generic;
-    else said = (await response.json()).error || generic;
+    else {
+      const data = await response.json();
+      said = data.error || generic;
+      // The password was right: ask for the code and keep the email.
+      if (data.totp_required) { waitingForCode = true; document.getElementById("code-row").hidden = false; document.getElementById("code").value = ""; document.getElementById("code").focus(); }
+    }
   } catch (error) { /* the body could not be read or is not what was expected: keep the generic message */ }
+  // The password stays while the form waits for the code, so the second step is one field.
+  if (!waitingForCode) document.getElementById("pass").value = "";
   say(said, false);
 });
 
@@ -5026,8 +5033,7 @@ function drawTools() {
   count.textContent = unread;
   document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
   const menu = document.getElementById("notif-menu");
-  const clearable = isAdmin() && activity.length > 0;
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label]), clearable, confirmingClear]);
+  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label])]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
@@ -5064,24 +5070,12 @@ function drawTools() {
     menu.append(row);
   };
   for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text);
-  const clear = clearable ? el("button", "menu-item", confirmingClear ? "Yes, delete everything" : "Delete all activity…") : null;
-  if (clear) {
-    clear.type = "button";
-    clear.setAttribute("role", "menuitem");
-    clear.addEventListener("click", (event) => {
-      // The menu is redrawn under the pointer, which must not count as a click outside it.
-      event.stopPropagation();
-      void clearActivity();
-    });
-    menu.append(clear);
-  }
-  if (hadFocus) (clear && confirmingClear ? clear : document.getElementById("notif-btn")).focus();
+  if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
 // The activity log the Hub keeps, for admins and owners.
 let activity = [];
 let activityOrg = null;
-let confirmingClear = false;
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
 const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
@@ -5105,40 +5099,8 @@ async function loadActivity() {
   if (kept.activityRead === undefined) writeNews({ ...kept, activityRead: newestActivity() });
 }
 
-async function clearActivity() {
-  if (!confirmingClear) {
-    confirmingClear = true;
-    drawTools();
-    return;
-  }
-  confirmingClear = false;
-  const gen = navGen;
-  const target = org;
-  let result;
-  try {
-    result = await call("DELETE", activityPath());
-  } catch (error) {
-    notice("Could not reach the Hub, so the log may or may not have been deleted.", false);
-    drawTools();
-    return;
-  }
-  // Logged out or moved to another organization meanwhile: nothing here is about it any more.
-  if (gen !== navGen || org !== target) return;
-  if (result.ok) {
-    writeNews({ ...readNews(), events: [] });
-    // Gone on the Hub, so gone here even if the new list cannot be read, and an answer to a
-    // question asked before must not bring it back.
-    activity = [];
-    logShown = logsAsked + 1;
-    await loadActivity();
-  } else {
-    notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);
-  }
-  drawTools();
-}
-
 // Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
-const ROUTINE = /^(saved|edited) the profile /;
+const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;
 const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
 
 // A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
@@ -5401,7 +5363,6 @@ function closeMenus() {
   }
   notifMenu.hidden = true;
   notifBtn.setAttribute("aria-expanded", "false");
-  confirmingClear = false;
   document.getElementById("gresults").hidden = true;
 }
 notifBtn.addEventListener("click", () => {
@@ -5611,6 +5572,28 @@ document.getElementById("acct-btn").addEventListener("click", () => {
   toggleMenu(document.getElementById("acct-btn"), document.getElementById("acct-menu"));
 });
 document.getElementById("acct-appearance").addEventListener("click", () => { closeMenus(); document.querySelector("#settings-host .set-btn").click(); });
+document.getElementById("acct-totp").addEventListener("click", async () => {
+  closeMenus();
+  const failed = (r) => notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false);
+  try {
+    const me = await call("GET", "/api/v1/me");
+    if (me.data && me.data.totp) {
+      const code = window.prompt("Two-factor sign-in is on. Enter a code from your authenticator app to turn it off:");
+      if (code === null) return;
+      const r = await call("POST", "/api/v1/totp/disable", { code: code.trim() });
+      if (r.ok) { notice("Two-factor sign-in is off. Please log in again.", true); await refresh(); } else failed(r);
+      return;
+    }
+    const begun = await call("POST", "/api/v1/totp/begin");
+    if (!begun.ok) { failed(begun); return; }
+    const password = window.prompt("Your password:");
+    if (password === null) return;
+    const code = window.prompt("Add this key to your authenticator app (time based, 6 digits):\n\n" + begun.data.secret + "\n\nThen enter the code it shows. Turning this on logs you out everywhere.");
+    if (code === null) return;
+    const r = await call("POST", "/api/v1/totp/enable", { password, pending: begun.data.pending, code: code.trim() });
+    if (r.ok) { notice("Two-factor sign-in is on. Please log in again.", true); await refresh(); } else failed(r);
+  } catch (error) { notice("Could not reach the Hub. Please try again.", false); }
+});
 document.getElementById("acct-logout").addEventListener("click", () => { closeMenus(); document.getElementById("logout").click(); });
 
 // Narrow screens: the navigation slides over the page.

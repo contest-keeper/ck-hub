@@ -371,6 +371,8 @@ async fn staff_routes_are_hidden_from_everyone_else() {
         .expect("account")
         .id;
     s.store.set_staff(&id, true).expect("staff");
+    // Staff need two-factor on; the session was opened before, so it is unaffected.
+    s.store.set_totp(&id, Some("sealed")).expect("totp");
     let (_, me) = call(&s.app, "GET", "/api/v1/me", Some(&staff), None).await;
     assert_eq!(me["staff"], true);
 

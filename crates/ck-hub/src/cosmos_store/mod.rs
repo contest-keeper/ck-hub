@@ -1143,6 +1143,10 @@ impl Store for CosmosStore {
         self.x_approve_user(user_id)
     }
 
+    fn set_totp(&self, user_id: &str, sealed: Option<&str>) -> Result<(), StoreError> {
+        self.x_set_totp(user_id, sealed)
+    }
+
     fn pending_users(&self) -> Result<Vec<User>, StoreError> {
         self.x_pending_users()
     }

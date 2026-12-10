@@ -295,7 +295,7 @@ async fn activity(app: &Router, cookie: &str, method: &str) -> (StatusCode, Valu
 }
 
 /// The log names people, so a viewer gets none of it; it never holds a message's text; and it
-/// cannot be emptied without saying who did.
+/// cannot be emptied at all.
 #[tokio::test]
 async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
     let Some(s) = setup() else { return };
@@ -310,7 +310,7 @@ async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
 }
 
 #[tokio::test]
-async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
+async fn the_activity_log_is_for_admins_and_nobody_can_empty_it() {
     let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
@@ -318,10 +318,8 @@ async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
     assert_eq!(status, StatusCode::CREATED, "{sent}");
     let id = sent["id"].as_str().expect("id");
     assert!(ack(&s.app, "stick-a", TOKEN_A, id, "ok").await.is_success());
-    for method in ["GET", "DELETE"] {
-        let refused = activity(&s.app, &viewer, method).await.0;
-        assert_eq!(refused, StatusCode::FORBIDDEN, "{method}");
-    }
+    let refused = activity(&s.app, &viewer, "GET").await.0;
+    assert_eq!(refused, StatusCode::FORBIDDEN);
     let (status, list) = activity(&s.app, &admin, "GET").await;
     assert_eq!(status, StatusCode::OK, "{list}");
     let text = list.to_string();
@@ -342,14 +340,11 @@ async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
     let (status, sent) = send(&s.app, &admin, "stick-a", &message("again")).await;
     assert_eq!(status, StatusCode::CREATED, "{sent}");
 
+    // Append-only: no route empties it.
     assert_eq!(
         activity(&s.app, &admin, "DELETE").await.0,
-        StatusCode::NO_CONTENT
+        StatusCode::METHOD_NOT_ALLOWED
     );
-    let list = activity(&s.app, &admin, "GET").await.1;
-    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
-    assert_eq!(list[0]["actor"], "admin@example.org");
-    assert_eq!(list[0]["what"], "deleted the activity log");
 }
 
 #[tokio::test]

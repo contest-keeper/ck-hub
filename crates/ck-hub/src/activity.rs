@@ -32,6 +32,24 @@ impl Hub {
         }
     }
 
+    /// [`note`](Self::note) for a read of contestant data: the same person opening the same thing
+    /// again within ten minutes is one entry, because a page's thumbnails reload on every draw.
+    /// shortcut: the repeat window lives in the rate limiter's memory, so a restart or a flood of
+    /// other keys can drop or repeat an entry; keep a per-actor marker in the store if that matters.
+    pub(crate) fn note_access(
+        &self,
+        organization: &str,
+        actor: &str,
+        what: String,
+        stick: Option<&str>,
+    ) {
+        let now = (self.clock)();
+        let key = format!("access:{organization}:{actor}:{what}");
+        if self.accounts.limiter.take(&key, now, 1, 600) {
+            self.note(organization, actor, what, stick);
+        }
+    }
+
     fn try_note(
         &self,
         organization: &str,
@@ -56,17 +74,6 @@ impl Hub {
         let mut entries = self.store.activity_of(organization, LIST_LIMIT)?;
         entries.retain(|entry| entry.at >= oldest);
         Ok(entries)
-    }
-
-    /// Removes every entry. One new entry says who did, so the log cannot be emptied unnoticed.
-    pub(crate) fn clear_activity(&self, organization: &str, actor: &str) -> Result<(), StoreError> {
-        // The entry is kept first, so a failed write leaves the log intact. It is stamped at the
-        // cutoff, which the delete keeps, so the delete does not take it too.
-        let cutoff = (self.clock)() + Duration::milliseconds(1);
-        let what = "deleted the activity log".to_owned();
-        self.try_note(organization, actor, what, None, cutoff)?;
-        self.store.delete_activity_before(organization, cutoff)?;
-        Ok(())
     }
 
     /// Removes the entries older than [`ACTIVITY_DAYS`] in every organization.

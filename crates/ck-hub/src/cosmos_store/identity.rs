@@ -28,6 +28,8 @@ struct UserDoc {
     // Missing in accounts made before approval existed: those stay able to log in.
     #[serde(default)]
     pending: bool,
+    #[serde(default)]
+    totp: Option<String>,
 }
 
 /// Id `email:<lower case address>`: its existence is what keeps an address to one account.
@@ -156,6 +158,7 @@ fn user_from(doc: UserDoc) -> Result<User, StoreError> {
         created_at: from_micros(doc.created_us)?,
         is_platform_staff: doc.staff,
         pending: doc.pending,
+        totp: doc.totp,
     })
 }
 
@@ -224,6 +227,7 @@ impl CosmosStore {
             created_us: micros(user.created_at),
             staff: false,
             pending: user.pending,
+            totp: None,
         };
         let email = EmailDoc {
             id: email_id(&user.email),
@@ -835,6 +839,13 @@ impl CosmosStore {
     pub(super) fn x_approve_user(&self, user_id: &str) -> Result<(), StoreError> {
         self.update_doc::<UserDoc, _>(GLOBAL, &user_key(user_id), |user| user.pending = false)
             .map(|_| ())
+    }
+
+    pub(super) fn x_set_totp(&self, user_id: &str, sealed: Option<&str>) -> Result<(), StoreError> {
+        self.update_doc::<UserDoc, _>(GLOBAL, &user_key(user_id), |user| {
+            user.totp = sealed.map(str::to_owned);
+        })
+        .map(|_| ())
     }
 
     pub(super) fn x_pending_users(&self) -> Result<Vec<User>, StoreError> {

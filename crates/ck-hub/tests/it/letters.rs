@@ -49,6 +49,8 @@ fn every_mail(owner: &str, name: &str, legal: Option<&str>) -> Option<Vec<Mail>>
         .expect("member");
     store.set_staff(&user.id, true).expect("staff");
     let session = hub.login(owner, PASSWORD).expect("login").0;
+    // Staff need two-factor on; the session was opened before, so it is unaffected.
+    store.set_totp(&user.id, Some("sealed")).expect("totp");
 
     hub.register_account("new@example.org", PASSWORD)
         .expect("verify");
