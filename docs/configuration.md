@@ -37,6 +37,10 @@ Every flag also has an environment variable where noted. See also [accounts](acc
   matched by its run id and by VJudge's own submit time, which the stick reads from VJudge, so the stick's clock
   does not matter. Contest numbers are kept apart per judge; `GET .../contests/{id}/submissions?judge=vjudge`
   is the VJudge contest view.
+- `--refuse-untagged-signatures` (or `CK_REFUSE_UNTAGGED_SIGNATURES=true`) makes the Hub refuse a stick's report, heartbeat
+  or event signed without the version 2 tag (`401`). Off by default, because sticks built before the tag sign
+  without it; turn it on once every stick in the field is tagged. Chunk, status and completion requests of an
+  upload have no tag and are not affected.
 - `--log` adds one line per heartbeat, accepted or refused. It never holds a secret or a signature.
 
 

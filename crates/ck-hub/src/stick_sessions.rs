@@ -112,6 +112,8 @@ impl DataKey {
 #[derive(Default)]
 pub(crate) struct Sessions {
     pub(crate) key_wrapping: Option<Arc<KeyWrapping>>,
+    /// Refuse a message that has its own signature tag but was signed untagged (version 1).
+    refuse_untagged: bool,
     data_keys: Mutex<HashMap<StickId, (WrappedKey, Arc<DataKey>)>>,
     /// Unwrapped organization recording identities: each unwrap is a Key Vault round trip, and a
     /// page of screenshots would make one per thumbnail.
@@ -303,6 +305,14 @@ impl Hub {
         self.sessions.key_wrapping =
             Some(Arc::new(KeyWrapping::Vault(KeyVault::new(url, client_id)?)));
         Ok(self)
+    }
+
+    /// Refuses untagged (version 1) signatures on the messages that have a tag: reports, uploads' starts
+    /// and events. Off by default, because sticks built before the tag sign without it.
+    #[must_use]
+    pub fn with_refused_untagged_signatures(mut self, refuse: bool) -> Self {
+        self.sessions.refuse_untagged = refuse;
+        self
     }
 
     /// Uses an ephemeral key-encryption key with the local Cosmos emulator.
@@ -519,6 +529,10 @@ impl Hub {
         let id = StickId::parse(stick_id)
             .map_err(|_| Rejection::BadRequest("the stick header is not a stick id"))?;
         let domain = message.session.domain(message.domain)?;
+        // A message with no tag of its own (an upload's chunk, status or completion) is always version 1.
+        if self.sessions.refuse_untagged && !message.domain.is_empty() && domain.is_empty() {
+            return Err(Rejection::Unauthorized);
+        }
         let _only_writer = self.write_lock(&id);
         let (organization, stick) = self
             .credential_record(&id)?
