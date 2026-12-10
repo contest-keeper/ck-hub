@@ -51,6 +51,7 @@ mod retention;
 mod sites;
 mod status;
 mod sticks;
+mod totp;
 
 use accounts::{
     SESSION_COOKIE, TokenBody, accepted_mail, bad_link, bad_request, forge_connect, forge_token,
@@ -94,6 +95,7 @@ use sticks::{
     MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, devices_of,
     network_of, register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
+use totp::{require_totp_in, totp_begin, totp_disable, totp_enable};
 
 pub(crate) use recordings::streamed;
 
@@ -388,6 +390,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(me))
+        .route("/api/v1/totp/begin", post(totp_begin))
+        .route("/api/v1/totp/enable", post(totp_enable))
+        .route("/api/v1/totp/disable", post(totp_disable))
         .route("/api/v1/forge/connect", post(forge_connect))
         .route("/api/v1/forge/token", post(forge_token))
         .route("/api/v1/forge/pairings", post(pairing_start))

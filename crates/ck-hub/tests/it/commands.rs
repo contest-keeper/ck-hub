@@ -295,7 +295,7 @@ async fn activity(app: &Router, cookie: &str, method: &str) -> (StatusCode, Valu
 }
 
 /// The log names people, so a viewer gets none of it; it never holds a message's text; and it
-/// cannot be emptied without saying who did.
+/// cannot be emptied by a session alone.
 #[tokio::test]
 async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
     let Some(s) = setup() else { return };
@@ -310,7 +310,7 @@ async fn the_hourly_clean_up_removes_old_commands_when_no_new_one_comes() {
 }
 
 #[tokio::test]
-async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
+async fn the_activity_log_is_for_admins_and_a_session_alone_cannot_empty_it() {
     let Some(s) = setup() else { return };
     let admin = cookie(&s.app, "admin@example.org").await;
     let viewer = cookie(&s.app, "viewer@example.org").await;
@@ -342,14 +342,11 @@ async fn the_activity_log_is_for_admins_and_says_who_emptied_it() {
     let (status, sent) = send(&s.app, &admin, "stick-a", &message("again")).await;
     assert_eq!(status, StatusCode::CREATED, "{sent}");
 
+    // Emptying it needs two-factor, and a session alone is refused: see `totp.rs`.
     assert_eq!(
         activity(&s.app, &admin, "DELETE").await.0,
-        StatusCode::NO_CONTENT
+        StatusCode::FORBIDDEN
     );
-    let list = activity(&s.app, &admin, "GET").await.1;
-    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
-    assert_eq!(list[0]["actor"], "admin@example.org");
-    assert_eq!(list[0]["what"], "deleted the activity log");
 }
 
 #[tokio::test]

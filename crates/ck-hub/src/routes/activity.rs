@@ -2,7 +2,7 @@
 
 use super::{
     Arc, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode, denied,
-    require_in, unavailable,
+    require_in, require_totp_in, unavailable,
 };
 
 pub(super) async fn activity_in(
@@ -31,7 +31,8 @@ pub(super) async fn delete_activity_in(
     Path(slug): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+    // The audit log must not be wiped by a stolen session: a fresh code is needed.
+    let access = match require_totp_in(&hub, &headers, slug, Role::Admin).await {
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };

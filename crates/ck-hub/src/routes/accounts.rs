@@ -23,6 +23,9 @@ pub(super) const SESSION_COOKIE: &str = "ck_session";
 pub(super) struct LoginBody {
     email: String,
     password: String,
+    /// From the authenticator app, for an account that has two-factor on.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 pub(super) async fn login(
@@ -40,7 +43,10 @@ pub(super) async fn login(
     };
     // Hashing a password is slow on purpose, so it runs off the request threads.
     let counted = Arc::clone(&hub);
-    let result = tokio::task::spawn_blocking(move || hub.login(&body.email, &body.password)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        hub.login_with_code(&body.email, &body.password, body.code.as_deref())
+    })
+    .await;
     if matches!(result, Ok(Err(LoginError::BadCredentials))) {
         counted.source_failed("login", &source, LOGIN_WINDOW_SECONDS);
     }
@@ -66,6 +72,17 @@ pub(super) async fn login(
         Ok(Err(LoginError::Pending)) => (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Your account is waiting for an administrator to approve it." })),
+        )
+            .into_response(),
+        // After a right password only, so a guesser learns nothing from it.
+        Ok(Err(LoginError::TotpRequired)) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Enter the code from your authenticator app.", "totp_required": true })),
+        )
+            .into_response(),
+        Ok(Err(LoginError::WrongCode)) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "That code is not right. Please try the next one.", "totp_required": true })),
         )
             .into_response(),
         Ok(Err(LoginError::TooManyAttempts)) => login_refused(),

@@ -12,6 +12,7 @@ use time::{Duration, OffsetDateTime};
 use crate::hub::Hub;
 use crate::limiter::Limiter;
 use crate::store::{Membership, NewUser, Organization, Role, Store, StoreError, User};
+use crate::totp::TotpError;
 
 /// A session ends this long after the login, used or not.
 pub const SESSION_LIFETIME_HOURS: i64 = 12;
@@ -64,6 +65,11 @@ pub enum LoginError {
     /// the password matched.
     Pending,
     TooManyAttempts,
+    /// The password was right and the account has two-factor on, but no code came with it. Said
+    /// only after the password matched.
+    TotpRequired,
+    /// The code was wrong, old or used before.
+    WrongCode,
     Unavailable,
 }
 
@@ -123,6 +129,10 @@ pub struct Accounts {
     /// Failed logins, mail and every other count of events in a window.
     pub(crate) limiter: Limiter,
     /// Codes the forge may trade for a session, see `forge.rs`.
+    /// The newest authenticator step accepted for each account, so a code works once.
+    /// shortcut: kept in memory, which is right while the Hub runs one replica (ck-infra sets
+    /// `max_replicas = 1`); keep it in the store before there are two.
+    pub(crate) totp_steps: Mutex<HashMap<String, u64>>,
     pub(crate) forge_codes: Mutex<crate::forge::OpenCodes>,
     /// Pairing codes waiting for an answer in the browser, see `forge.rs`.
     pub(crate) forge_pairings: Mutex<crate::forge::OpenPairings>,
@@ -134,6 +144,7 @@ impl Accounts {
             cost,
             dummy_hash: hash(cost, "a password nobody uses").expect("the dummy hash"),
             limiter: Limiter::new(),
+            totp_steps: Mutex::new(HashMap::new()),
             forge_codes: Mutex::new(HashMap::new()),
             forge_pairings: Mutex::new(HashMap::new()),
         }
@@ -222,6 +233,17 @@ impl Hub {
 
     /// Checks an email and password. On success returns the session token for the browser's cookie.
     pub fn login(&self, email: &str, password: &str) -> Result<(String, Account), LoginError> {
+        self.login_with_code(email, password, None)
+    }
+
+    /// [`login`](Self::login) for an account that may have two-factor on: `code` is the one from
+    /// its authenticator app.
+    pub fn login_with_code(
+        &self,
+        email: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<(String, Account), LoginError> {
         let now = (self.clock)();
         // No account has a longer email, so such a text is not remembered by name: it must not
         // make the Hub keep keys of arbitrary size that a stranger sends.
@@ -273,6 +295,19 @@ impl Hub {
                 return Err(LoginError::Pending);
             }
             self.store.approve_user(&user.id).map_err(failed)?;
+        }
+
+        // A stolen password alone must not open an account that has two-factor on. The code has
+        // its own attempt limit, which a right password does not reset.
+        if user.totp.is_some() {
+            let Some(code) = code else {
+                return Err(LoginError::TotpRequired);
+            };
+            self.check_totp(&user, code).map_err(|error| match error {
+                TotpError::WrongCode => LoginError::WrongCode,
+                TotpError::TooManyAttempts => LoginError::TooManyAttempts,
+                _ => LoginError::Unavailable,
+            })?;
         }
 
         // Expired sessions are only ever deleted here, so the table does not grow for ever.

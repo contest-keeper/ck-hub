@@ -75,6 +75,7 @@ mod status;
 mod stick_sessions;
 mod store;
 mod submissions;
+mod totp;
 mod vjudge;
 mod watcher;
 
@@ -159,6 +160,7 @@ pub use store::{
     StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
+pub use totp::TotpError;
 pub use vjudge::Client as VjudgeClient;
 pub use watcher::{
     Page, Pages, Participants, Roster, WatchError, backfill, participants, poll_once, run as watch,

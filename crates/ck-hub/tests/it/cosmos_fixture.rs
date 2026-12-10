@@ -74,6 +74,7 @@ macro_rules! store_methods {
         fn set_member_role(&self, organization_id: &str, user_id: &str, role: Role) -> Result<RoleChange, StoreError>;
         fn set_staff(&self, user_id: &str, staff: bool) -> Result<(), StoreError>;
         fn approve_user(&self, user_id: &str) -> Result<(), StoreError>;
+        fn set_totp(&self, user_id: &str, sealed: Option<&str>) -> Result<(), StoreError>;
         fn pending_users(&self) -> Result<Vec<User>, StoreError>;
         fn open_invitations_for(&self, email: &str, now: OffsetDateTime) -> Result<Vec<Invitation>, StoreError>;
         fn organizations(&self) -> Result<Vec<Organization>, StoreError>;
