@@ -130,7 +130,10 @@ impl Hub {
             self.note(
                 organization,
                 actor,
-                format!("a dispute export in contest {contest} {why}"),
+                format!(
+                    "a dispute export in contest {} {why}",
+                    contest.chars().take(80).collect::<String>()
+                ),
                 None,
             );
         }

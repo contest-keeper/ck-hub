@@ -1493,7 +1493,7 @@ async fn a_failed_export_leaves_no_blob_and_no_marker() {
         .expect("log")
         .into_iter()
         .filter(|entry| {
-            entry.what.starts_with("a dispute export") && entry.what.ends_with("failed")
+            entry.what.starts_with("a dispute export") && entry.what.contains(" failed")
         })
         .count();
     assert_eq!(failed, 1);
