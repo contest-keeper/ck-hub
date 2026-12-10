@@ -50,8 +50,9 @@ use crate::sites::SiteScope;
 use crate::store::{
     BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership,
     NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary,
-    RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round, SeenHeartbeat, Stick,
-    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round, ScopedDoc,
+    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
+    Wallpaper,
 };
 
 /// How a Hub signs in to Cosmos DB.
@@ -1688,13 +1689,31 @@ impl Store for CosmosStore {
         self.x_put_retention(organization, settings)
     }
 
-    fn contestant_counts(
+    fn contestant_docs(
         &self,
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
-    ) -> Result<Counts, StoreError> {
-        self.x_contestant_counts(organization, stick, window)
+    ) -> Result<Vec<ScopedDoc>, StoreError> {
+        self.x_contestant_docs(organization, stick, window)
+    }
+
+    fn delete_contestant_doc(
+        &self,
+        organization: &str,
+        doc: &ScopedDoc,
+    ) -> Result<bool, StoreError> {
+        self.x_delete_contestant_doc(organization, doc)
+    }
+
+    fn delete_roster_binding(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        contest: &str,
+        round: Round,
+    ) -> Result<bool, StoreError> {
+        self.x_delete_roster_binding(organization, stick, contest, round)
     }
 
     fn delete_stick_data_before(

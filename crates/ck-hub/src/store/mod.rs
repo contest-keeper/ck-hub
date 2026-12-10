@@ -468,6 +468,14 @@ pub enum RoleChange {
     LastOwner,
 }
 
+/// One document of a contestant deletion scope, found by the preview's query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedDoc {
+    /// The name the preview counts it under, such as `events` or `recording_uploads`.
+    pub kind: &'static str,
+    pub id: String,
+}
+
 /// The first login or submission seen for a stick in its contest window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundHandle {
@@ -1283,13 +1291,32 @@ pub trait Store: Send + Sync {
         settings: &RetentionSettings,
     ) -> Result<(), StoreError>;
 
-    /// Counts records attributable to this stick in the contest window.
-    fn contestant_counts(
+    /// The documents attributable to this stick in the contest window: what the preview counts and
+    /// what a contestant deletion removes. The one query for both, so they cannot differ.
+    fn contestant_docs(
         &self,
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
-    ) -> Result<Counts, StoreError>;
+    ) -> Result<Vec<ScopedDoc>, StoreError>;
+
+    /// Removes one document that `contestant_docs` returned (a recording with its file-name lock).
+    /// `false` when it was already gone.
+    fn delete_contestant_doc(
+        &self,
+        organization: &str,
+        doc: &ScopedDoc,
+    ) -> Result<bool, StoreError>;
+
+    /// Removes the binding of a stick to a judge handle in one contest round. `false` when there
+    /// was none.
+    fn delete_roster_binding(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        contest: &str,
+        round: Round,
+    ) -> Result<bool, StoreError>;
 
     /// Deletes up to `limit` documents of `stick` that are older than `before`: events, boots, the
     /// latest heartbeat, holes, closed silences, refusal counts and commands. Counts per kind.
