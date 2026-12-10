@@ -142,7 +142,7 @@ pub(crate) struct Status {
     url: Option<String>,
     /// An async lock: viewers waiting for one answer hold no thread, which reports need.
     probe: tokio::sync::Mutex<Option<(Instant, bool)>>,
-    component_probe: Mutex<()>,
+    pub(crate) component_probe: Mutex<()>,
     /// A history that could not be read is not overwritten.
     unread: Mutex<bool>,
     pub(crate) incidents: Incidents,

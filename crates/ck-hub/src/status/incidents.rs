@@ -39,7 +39,12 @@ fn valid(incidents: &[Incident]) -> bool {
 }
 
 fn public_text(text: &str, max_bytes: usize) -> bool {
-    !text.trim().is_empty() && text.len() <= max_bytes && !text.chars().any(char::is_control)
+    // Bidirectional overrides and zero-width characters are not control characters but can reverse
+    // or hide public text, so they are refused too.
+    let spoofing = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    !text.trim().is_empty()
+        && text.len() <= max_bytes
+        && !text.chars().any(|c| c.is_control() || spoofing(c))
 }
 
 fn revision(incidents: &[Incident]) -> Option<String> {
@@ -138,8 +143,16 @@ impl Incidents {
 mod tests {
     use axum::http::{HeaderValue, StatusCode};
 
-    use super::Incidents;
+    use super::{Incidents, public_text};
     use crate::{Inbox, lock::Locked};
+
+    #[test]
+    fn public_text_refuses_bidi_overrides_and_zero_width_characters() {
+        assert!(public_text("Hub outage", 100));
+        assert!(!public_text("Hub \u{202E}egatuo", 100));
+        assert!(!public_text("Hub\u{200B}outage", 100));
+        assert!(!public_text("Hub \u{2066}outage", 100));
+    }
 
     #[test]
     fn incident_replacement_refuses_unloaded_and_changed_documents_before_writing() {

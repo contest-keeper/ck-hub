@@ -113,11 +113,26 @@ impl Ingress {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(60));
+                saver.watch();
                 saver.save_status();
                 saver.status.incidents.load(&saver.queue);
             }
         });
         ingress
+    }
+
+    /// Records the Hub and the other components without anyone viewing the page, so an outage at night
+    /// is in the history and the uptime is not biased toward "up". Page views still observe too.
+    fn watch(&self) {
+        if let Ok(_one_probe) = self.status.component_probe.try_lock() {
+            let up = self.hub_answers();
+            self.status.observe(
+                OffsetDateTime::now_utc(),
+                Component::Hub,
+                if up { Condition::Ok } else { Condition::Outage },
+            );
+            self.observe_components();
+        }
     }
 
     /// Keeps the status history, when it changed.
