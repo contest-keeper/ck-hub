@@ -244,7 +244,10 @@ impl CosmosStore {
             "boots",
             "STARTSWITH(c.id, 'boot:') AND c.last_us >= @begin AND c.first_us < @end",
         )?;
-        stick_docs("heartbeats", "STARTSWITH(c.id, 'hb:')")?;
+        stick_docs(
+            "heartbeats",
+            "STARTSWITH(c.id, 'hb:') AND c.received_us >= @begin AND c.received_us < @receipt_end",
+        )?;
         stick_docs(
             "heartbeats",
             "STARTSWITH(c.id, 'hb-net:') AND c.received_us >= @begin \
@@ -271,7 +274,7 @@ impl CosmosStore {
                 let found = self.query_docs::<IdOnly>(
                     organization,
                     "SELECT c.id FROM c WHERE c.pk = @pk AND c.kind = 'judge_submission' \
-                     AND c.judge = @judge AND c.contest_id = @contest \
+                     AND c.judge = @judge AND c.contest_id = @contest AND ARRAY_LENGTH(c.handles) = 1 \
                      AND EXISTS(SELECT VALUE h FROM h IN c.handles WHERE LOWER(h) = @handle)",
                     &[
                         scope[0].clone(),
