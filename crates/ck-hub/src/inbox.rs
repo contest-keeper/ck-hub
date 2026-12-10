@@ -219,6 +219,90 @@ impl Inbox {
         }
     }
 
+    /// Deletes the dead-lettered messages received before `cutoff`, oldest first, and returns how
+    /// many. A dead-letter queue never expires its messages by itself, and nothing reads them
+    /// again, so personal data would stay there for good.
+    ///
+    /// The run stops at the first message received after `cutoff`: later ones are younger, and a
+    /// message put back would come first again. Most arrive 14 days after receipt (their time to
+    /// live); one set aside earlier for its delivery count can hold up older ones only until it
+    /// is old enough itself. A message with no usable time is deleted.
+    ///
+    /// Only the count is logged, never anything of a message.
+    ///
+    /// # Errors
+    /// When the queue cannot be used. Messages already deleted stay deleted.
+    pub fn purge_dead_letters(&self, cutoff: OffsetDateTime) -> Result<usize, String> {
+        let token = self.token()?;
+        let mut purged = 0;
+        let result = loop {
+            let response = self
+                .agent
+                .post(format!(
+                    "{}/$deadletterqueue/messages/head?timeout=1",
+                    self.queue
+                ))
+                .header("Authorization", &format!("Bearer {token}"))
+                .send_empty()
+                .map_err(|_| "the dead-letter queue cannot be reached".to_owned());
+            let response = match response {
+                Ok(response) => response,
+                Err(reason) => break Err(reason),
+            };
+            match response.status().as_u16() {
+                201 => {}
+                204 => break Ok(()),
+                status => break Err(self.refused(status)),
+            }
+            let headers = response.headers();
+            let received = property(headers, TIME_PROPERTY)
+                .and_then(|text| OffsetDateTime::parse(&text, &Rfc3339).ok())
+                .or_else(|| enqueued_at(headers));
+            if received.is_some_and(|received| received >= cutoff) {
+                // Its lock lapses by itself.
+                break Ok(());
+            }
+            let Some(lock) =
+                property(headers, "location").filter(|address| self.dead_letter_lock(address))
+            else {
+                break Err("the dead-letter queue named no usable lock address".to_owned());
+            };
+            let removed = self
+                .agent
+                .delete(&lock)
+                .header("Authorization", &format!("Bearer {token}"))
+                .call()
+                .map_err(|_| "the dead-letter queue cannot be reached".to_owned());
+            match removed {
+                Ok(removed) if removed.status().as_u16() == 200 => purged += 1,
+                Ok(removed) => break Err(self.refused(removed.status().as_u16())),
+                Err(reason) => break Err(reason),
+            }
+        };
+        if purged > 0 {
+            tracing::info!(
+                purged,
+                "dead-lettered messages past their retention deleted"
+            );
+        }
+        result.map(|()| purged)
+    }
+
+    /// Whether `address` is a message of this queue's dead-letter queue, so the token goes
+    /// nowhere else.
+    fn dead_letter_lock(&self, address: &str) -> bool {
+        let Some(rest) = address.strip_prefix(&self.queue) else {
+            return false;
+        };
+        let rest = rest.to_ascii_lowercase();
+        [
+            "/$deadletterqueue/messages/",
+            "/%24deadletterqueue/messages/",
+        ]
+        .iter()
+        .any(|prefix| rest.starts_with(prefix))
+    }
+
     /// Repeats `give` until it succeeds, renewing the message's lock between tries. Letting go
     /// instead would let later messages overtake this one, and every new lock counts towards the
     /// limit at which the queue sets a message aside for good.
@@ -431,6 +515,17 @@ fn property(headers: &HeaderMap, name: &str) -> Option<String> {
     Some(serde_json::from_str(value).unwrap_or_else(|_| value.to_owned()))
 }
 
+/// When the queue first got the message, from the `BrokerProperties` header it answers with.
+fn enqueued_at(headers: &HeaderMap) -> Option<OffsetDateTime> {
+    let broker: serde_json::Value =
+        serde_json::from_str(headers.get("brokerproperties")?.to_str().ok()?).ok()?;
+    OffsetDateTime::parse(
+        broker.get("EnqueuedTimeUtc")?.as_str()?,
+        &time::format_description::well_known::Rfc2822,
+    )
+    .ok()
+}
+
 fn queued_session_headers(headers: &HeaderMap) -> SessionHeaders {
     SessionHeaders::read(|name| {
         // Keep malformed metadata present so verification does not read it as legacy.
@@ -594,5 +689,170 @@ mod health_tests {
         ] {
             assert!(queue_management_url(&invalid).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod dead_letter_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    const BODY: &str = "SECRET-PERSONAL-BODY";
+
+    /// Answers each request in turn with the given status and headers, and returns the request
+    /// lines it saw. The first answer is the identity token.
+    fn serve(
+        answers: Vec<(u16, String, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let address = base.clone();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, extra, body) in answers {
+                let extra = extra.replace("BASE", &address);
+                let (stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).expect("request line");
+                let mut line = String::new();
+                let mut length = 0;
+                while line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).expect("header");
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink()).ok();
+                write!(
+                    reader.into_inner(),
+                    "HTTP/1.1 {status} X\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .expect("answer");
+                seen.push(first);
+            }
+            seen
+        });
+        (base, server)
+    }
+
+    fn message(received: &str) -> (u16, String, &'static str) {
+        (
+            201,
+            format!(
+                "Location: BASE/$DeadLetterQueue/messages/1/lock\r\nck-received-at: \"{received}\"\r\n"
+            ),
+            BODY,
+        )
+    }
+
+    fn token() -> (u16, String, &'static str) {
+        (200, String::new(), r#"{"access_token":"t"}"#)
+    }
+
+    fn inbox(base: &str) -> Inbox {
+        Inbox::new(base, format!("{base}/token"), "header".to_owned(), None)
+    }
+
+    fn cutoff() -> OffsetDateTime {
+        OffsetDateTime::parse("2026-11-10T00:00:00Z", &Rfc3339).expect("time")
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.locked().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn old_dead_letters_are_deleted_and_the_run_stops_at_a_recent_one() {
+        let (base, server) = serve(vec![
+            token(),
+            message("2026-10-01T00:00:00Z"),
+            (200, String::new(), ""),
+            message("2026-11-20T00:00:00Z"),
+        ]);
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        let purged = tracing::subscriber::with_default(subscriber, || {
+            inbox(&base).purge_dead_letters(cutoff())
+        });
+
+        assert_eq!(purged, Ok(1));
+        let seen = server.join().expect("server");
+        assert!(
+            seen[1].starts_with("POST /$deadletterqueue/messages/head"),
+            "{seen:?}"
+        );
+        assert!(
+            seen[2].starts_with("DELETE /$DeadLetterQueue/messages/1/lock "),
+            "{seen:?}"
+        );
+        assert!(
+            seen[3].starts_with("POST /$deadletterqueue/messages/head"),
+            "{seen:?}"
+        );
+        // The recent message is neither deleted nor followed by another request.
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        let logged = String::from_utf8(log.0.locked().clone()).expect("utf8");
+        assert!(
+            logged.contains("purged=1") || logged.contains("purged: 1"),
+            "{logged}"
+        );
+        assert!(
+            !logged.contains(BODY) && !logged.contains("2026-10-01"),
+            "{logged}"
+        );
+    }
+
+    #[test]
+    fn an_empty_dead_letter_queue_ends_the_run() {
+        let (base, server) = serve(vec![token(), (204, String::new(), "")]);
+        assert_eq!(inbox(&base).purge_dead_letters(cutoff()), Ok(0));
+        assert_eq!(server.join().expect("server").len(), 2);
+    }
+
+    #[test]
+    fn a_lock_address_outside_the_dead_letter_queue_is_refused() {
+        let inbox = inbox("https://ns.servicebus.windows.net/reports");
+        for ok in [
+            "https://ns.servicebus.windows.net/reports/$deadletterqueue/messages/1/2",
+            "https://ns.servicebus.windows.net/reports/%24DeadLetterQueue/messages/1/2",
+        ] {
+            assert!(inbox.dead_letter_lock(ok), "{ok}");
+        }
+        for bad in [
+            "https://evil.example/reports/$deadletterqueue/messages/1/2",
+            "https://ns.servicebus.windows.net/reports/messages/1/2",
+            "https://ns.servicebus.windows.net/reports2/$deadletterqueue/messages/1/2",
+        ] {
+            assert!(!inbox.dead_letter_lock(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_enqueue_time_is_read_when_the_hub_property_is_missing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "brokerproperties",
+            ureq::http::HeaderValue::from_static(
+                r#"{"EnqueuedTimeUtc":"Thu, 01 Oct 2026 00:00:00 GMT"}"#,
+            ),
+        );
+        let at = enqueued_at(&headers).expect("time");
+        assert_eq!(at.unix_timestamp(), 1_790_812_800);
     }
 }

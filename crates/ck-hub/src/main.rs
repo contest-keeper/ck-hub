@@ -791,6 +791,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     );
     start_following(&hub);
     if let Some(inbox) = inbox {
+        start_dead_letter_purge(&inbox);
         inbox
             .start(Arc::clone(&hub))
             .map_err(|error| format!("the queue cannot be read: {error}"))?;
@@ -982,6 +983,29 @@ fn start_archive_purge(hub: &Arc<Hub>) {
         });
     if let Err(error) = started {
         tracing::error!("the archived stick clean-up cannot start: {error}");
+    }
+}
+
+/// How long a dead-lettered message may stay, from when its stick sent it. The queue holds a message
+/// 14 days before setting it aside, so this leaves about two weeks to look at the alert.
+const DEAD_LETTER_DAYS: i64 = 30;
+
+/// Deletes dead-lettered queue messages past [`DEAD_LETTER_DAYS`], every hour, on a thread of its own.
+fn start_dead_letter_purge(inbox: &Arc<Inbox>) {
+    let inbox = Arc::clone(inbox);
+    let started = std::thread::Builder::new()
+        .name("dead-letter-purge".into())
+        .spawn(move || {
+            loop {
+                let cutoff = OffsetDateTime::now_utc() - time::Duration::days(DEAD_LETTER_DAYS);
+                if let Err(error) = inbox.purge_dead_letters(cutoff) {
+                    tracing::error!("the dead-letter queue was not purged: {error}");
+                }
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        });
+    if let Err(error) = started {
+        tracing::error!("the dead-letter purge cannot start: {error}");
     }
 }
 
