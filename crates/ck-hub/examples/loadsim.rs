@@ -185,6 +185,13 @@ fn enrol(args: &[String]) {
         die("--hub must be an https:// address (http:// only for localhost, 127.0.0.1 or [::1])");
     }
     let org = option(args, "--org").unwrap_or_else(|| usage());
+    if org.is_empty()
+        || !org
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        die("--org must be a slug of letters, digits, '-' and '_'");
+    }
     let out = option(args, "--out").unwrap_or_else(|| usage());
     let count = number(args, "--sticks", 10);
     if !(1..=500).contains(&count) {
@@ -203,6 +210,7 @@ fn enrol(args: &[String]) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
+        .max_redirects(0)
         .build()
         .into();
     let (status, text) = call(&agent, &format!("{hub}/api/v1/forge/pairings"), None, b"");
@@ -241,9 +249,11 @@ fn enrol(args: &[String]) {
     };
     // The file comes first: the secrets exist only here, so a failed write must not follow a registration.
     // Never replace an earlier registry: its sticks stay on the Hub, and this file holds their only secrets.
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
         .open(&out)
         .unwrap_or_else(|error| die(&format!("{out}: {error} (give --out a new file name)")));
     file.write_all(&serde_json::to_vec_pretty(&registry).expect("json"))
