@@ -14,6 +14,7 @@
 
 use ::time::OffsetDateTime;
 use ck_hub::*;
+use ck_hub::{DocFile, DocUpload};
 use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
 
 /// The methods of `Store`, written once: `store_methods!(name)` calls `name! { .. }` with them.
@@ -96,6 +97,14 @@ macro_rules! store_methods {
         fn profile(&self, organization: &str, id: &str) -> Result<Option<Profile>, StoreError>;
         fn profile_wallpaper(&self, organization: &str, id: &str) -> Result<Option<Wallpaper>, StoreError>;
         fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError>;
+        fn doc_upload(&self, org: &str, id: &str) -> Result<Option<DocUpload>, StoreError>;
+        fn doc_uploads(&self, org: &str) -> Result<Vec<DocUpload>, StoreError>;
+        fn reserve_doc(&self, org: &str, upload: &DocUpload) -> Result<Option<DocUpload>, StoreError>;
+        fn publish_doc(&self, org: &str, upload: &DocUpload, sha: &str) -> Result<Option<DocUpload>, StoreError>;
+        fn forget_doc(&self, org: &str, upload: &DocUpload) -> Result<bool, StoreError>;
+        fn contest_docs(&self, org: &str, contest: &str) -> Result<Option<Vec<DocFile>>, StoreError>;
+        fn save_contest_docs(&self, org: &str, contest: &str, files: &[DocFile]) -> Result<bool, StoreError>;
+
         fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError>;
         fn contest(&self, organization: &str, name: &str) -> Result<Option<Contest>, StoreError>;
         fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError>;

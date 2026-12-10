@@ -43,6 +43,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 webpki-roots = "1.0.12"
 zip = { version = "9.9.0", default-features = false }
 tokio-stream = "0.1.19"
+zstd = { version = "0.13.3", default-features = false }
 
 [dev-dependencies]
 http-body = "1"

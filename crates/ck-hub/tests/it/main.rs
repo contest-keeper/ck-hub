@@ -7,6 +7,7 @@ mod codeforces_watcher;
 mod commands;
 mod cosmos_fixture;
 mod csrf;
+mod docs;
 mod enrol;
 mod follow;
 mod forge_connect;

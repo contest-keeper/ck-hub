@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 
 use crate::activity::Activity;
 use crate::commands::StoredCommand;
+use crate::documentation::{DocFile, DocUpload};
 use crate::enrol::{NewEnrolmentCode, Redemption};
 use crate::judge::{JudgeKind, JudgeSubmission, SubmitEvent};
 use crate::notes::OrganizerNote;
@@ -1017,6 +1018,25 @@ pub trait Store: Send + Sync {
 
     /// Returns whether there was such a profile.
     fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError>;
+
+    /// Reads an organization document even if the upload is still pending.
+    fn doc_upload(&self, org: &str, id: &str) -> Result<Option<DocUpload>, StoreError>;
+    fn doc_uploads(&self, org: &str) -> Result<Vec<DocUpload>, StoreError>;
+    fn reserve_doc(&self, org: &str, upload: &DocUpload) -> Result<Option<DocUpload>, StoreError>;
+    fn publish_doc(
+        &self,
+        org: &str,
+        upload: &DocUpload,
+        sha: &str,
+    ) -> Result<Option<DocUpload>, StoreError>;
+    fn forget_doc(&self, org: &str, upload: &DocUpload) -> Result<bool, StoreError>;
+    fn contest_docs(&self, org: &str, contest: &str) -> Result<Option<Vec<DocFile>>, StoreError>;
+    fn save_contest_docs(
+        &self,
+        org: &str,
+        contest: &str,
+        files: &[DocFile],
+    ) -> Result<bool, StoreError>;
 
     /// Keeps a contest of the organization, replacing the one with the same name.
     fn put_contest(&self, organization: &str, contest: &Contest) -> Result<(), StoreError>;

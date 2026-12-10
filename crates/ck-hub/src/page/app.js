@@ -3362,6 +3362,152 @@ function readinessBoard(name) {
   return box;
 }
 
+async function uploadContestDoc(base, file, limit, chunkSize, progress) {
+  if (!file.size || file.size > limit) throw new Error("Choose a non-empty file under " + bytesText(limit) + ".");
+  const blocks = [];
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    const bytes = await file.slice(offset, offset + chunkSize).arrayBuffer();
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    blocks.push(Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join(""));
+  }
+  const start = await call("POST", base, { filename: file.name, size: file.size, blocks });
+  if (!start.ok) throw new Error(start.data?.error || "Could not start the upload.");
+  if (start.data.ready) return;
+  const url = base + "/" + encodeURIComponent(start.data.id);
+  for (let i = 0; i < blocks.length; i++) {
+    progress("Uploading " + bytesText(Math.min(file.size, (i + 1) * chunkSize)) + " of " + bytesText(file.size) + "…");
+    const result = await fetch(url + "/chunks/" + i, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file.slice(i * chunkSize, (i + 1) * chunkSize),
+    });
+    if (!result.ok) throw new Error("The upload was interrupted. Select the same file to retry.");
+  }
+  progress("Checking the document…");
+  const done = await call("POST", url + "/complete");
+  if (!done.ok) throw new Error(done.data?.error || "Could not finish the upload. Select the same file to retry.");
+}
+
+async function editContestDocs(contest) {
+  const orgUrl = "/api/v1/orgs/" + encodeURIComponent(org);
+  const base = orgUrl + "/docs";
+  const url = contestUrl(contest.name) + "/docs";
+  const dialog = el("dialog", "ck-dialog");
+  dialog.setAttribute("aria-label", "Documents for contestants");
+  const content = el("div", "ck-dialog-body ck-stack");
+  const title = el("h2", "ck-h2", "Documents for contestants");
+  const status = el("p", "muted", "Loading…");
+  status.setAttribute("role", "status");
+  const choices = el("div", "stack");
+  const row = el("div", "row");
+  const close = el("button", "btn sm", "Close");
+  close.type = "button";
+  close.addEventListener("click", () => dialog.close());
+  row.appendChild(close);
+  content.append(title, status, choices, row);
+  dialog.appendChild(content);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  try {
+    let [catalog, selected] = await Promise.all([call("GET", base), call("GET", url)]);
+    if (!catalog.ok || !selected.ok) throw new Error("Could not load the document library.");
+    const selectedFiles = selected.data.packages;
+    const picked = new Set(selectedFiles.map((file) => file.id));
+    const show = () => {
+      const library = new Map(catalog.data.packages.map((file) => [file.id, file]));
+      for (const file of selectedFiles) {
+        if (picked.has(file.id) && !library.has(file.id)) library.set(file.id, file);
+      }
+      choices.replaceChildren();
+      for (const file of library.values()) {
+        const option = el("div", "row");
+        const label = el("label", "row");
+        const check = el("input");
+        check.type = "checkbox";
+        check.checked = picked.has(file.id);
+        check.addEventListener("change", () => {
+          if (check.checked && picked.size >= catalog.data.max_picks) {
+            check.checked = false;
+            status.textContent = "Choose at most " + catalog.data.max_picks + " documents.";
+            return;
+          }
+          if (check.checked) picked.add(file.id);
+          else picked.delete(file.id);
+        });
+        const details = [];
+        for (const language of file.languages || []) {
+          details.push(({ c: "C", cpp: "C++", python3: "Python" })[language]);
+        }
+        details.push(bytesText(file.size));
+        if (file.version) details.push(file.version);
+        if (file.license) details.push(file.license);
+        if (file.attribution) details.push(file.attribution);
+        label.append(check, el("span", "", file.name + " (" + details.join(" · ") + ")"));
+        option.appendChild(label);
+        const saved = selectedFiles.find((selected) => selected.id === file.id);
+        if (saved) {
+          const link = el("a", "", "Download");
+          link.href = saved.url;
+          option.appendChild(link);
+        }
+        choices.appendChild(option);
+      }
+      status.textContent = catalog.data.curated_unavailable
+        ? "Curated packages are temporarily unavailable."
+        : library.size ? "" : "The library is empty.";
+    };
+    const file = el("input", "input");
+    file.type = "file";
+    file.accept = ".pdf,.html,.htm,.txt,.tar.zst";
+    file.setAttribute("aria-label", "Organisation document to upload");
+    const upload = el("button", "btn sm", "Upload");
+    const save = el("button", "btn sm", "Save documents");
+    upload.type = save.type = "button";
+    file.addEventListener("change", () => { upload.disabled = !file.files.length; });
+    upload.disabled = true;
+    upload.addEventListener("click", async () => {
+      const documentFile = file.files[0];
+      if (!documentFile) return;
+      upload.disabled = save.disabled = file.disabled = true;
+      status.textContent = "Checking the file…";
+      try {
+        await uploadContestDoc(base, documentFile, catalog.data.max_bytes, catalog.data.chunk_size,
+          (text) => { status.textContent = text; });
+        const updated = await call("GET", base);
+        if (!updated.ok) throw new Error("Document uploaded. Reopen the library to see it.");
+        catalog = updated;
+        file.value = "";
+        show();
+        status.textContent = "Document uploaded. Select it to include it in this contest.";
+      } catch (error) {
+        status.textContent = error.message || "Could not upload the document.";
+      } finally {
+        upload.disabled = !file.files.length;
+        save.disabled = file.disabled = false;
+      }
+    });
+    save.addEventListener("click", async () => {
+      upload.disabled = save.disabled = file.disabled = true;
+      try {
+        const result = await call("PUT", url, { ids: [...picked] });
+        if (!result.ok) throw new Error(result.data?.error || "Could not save the selected documents.");
+        dialog.close();
+      } catch (error) {
+        status.textContent = error.message || "Could not save the selected documents.";
+      } finally {
+        upload.disabled = !file.files.length;
+        save.disabled = file.disabled = false;
+      }
+    });
+    row.prepend(file, upload, save);
+    show();
+  } catch (error) {
+    status.textContent = error.message || "Could not load the document library.";
+  }
+}
+
+
 function contestCard(contest) {
   const card = el("div", "card well stack");
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
@@ -3468,6 +3614,10 @@ function contestCard(contest) {
     for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
     pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
     card.appendChild(pick);
+    const docs = el("button", "btn sm", "Documents for contestants");
+    docs.type = "button";
+    docs.addEventListener("click", () => void editContestDocs(contest));
+    card.appendChild(docs);
   } else if (contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
   }
