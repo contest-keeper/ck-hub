@@ -3079,9 +3079,13 @@ function namesUpload(name) {
     const file = input.files[0];
     if (!file) return;
     status.textContent = "Uploading…";
-    const response = await fetch(contestUrl(name) + "/names", { method: "PUT", body: file });
-    const body = await response.json().catch(() => ({}));
-    status.textContent = response.ok ? body.rows + " names saved." : body.error || "Could not save the names (HTTP " + response.status + ").";
+    try {
+      const response = await fetch(contestUrl(name) + "/names", { method: "PUT", body: file });
+      const body = await response.json().catch(() => ({}));
+      status.textContent = response.ok ? body.rows + " names saved." : body.error || "Could not save the names (HTTP " + response.status + ").";
+    } catch {
+      status.textContent = "Could not reach the Hub. Try again.";
+    }
     input.value = "";
   });
   label.appendChild(input);

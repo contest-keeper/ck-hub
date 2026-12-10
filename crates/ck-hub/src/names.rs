@@ -22,7 +22,9 @@ pub(crate) fn parse(text: &str) -> Result<Vec<RosterName>, String> {
             continue;
         }
         if line.contains('"') {
-            return Err(format!("line {number}: quotes are not supported"));
+            return Err(format!(
+                "line {number}: quotes are not supported; export without quoting and without commas in names"
+            ));
         }
         let cells: Vec<&str> = line.split(',').map(str::trim).collect();
         if !(2..=3).contains(&cells.len()) {

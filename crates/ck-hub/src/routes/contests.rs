@@ -168,7 +168,7 @@ pub(super) async fn remove_contest(
 }
 
 /// The CSV of names of a contest: for the page and the report, never a check.
-pub(super) const MAX_NAMES_BODY_BYTES: usize = 512 * 1024;
+pub(super) const MAX_NAMES_BODY_BYTES: usize = 256 * 1024;
 
 pub(super) async fn save_names(
     State(hub): State<Arc<Hub>>,
