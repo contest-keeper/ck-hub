@@ -41,7 +41,7 @@ impl CosmosStore {
         &self,
         organization: &str,
     ) -> Result<Vec<TermsAcceptance>, StoreError> {
-        Ok(self
+        let mut all: Vec<_> = self
             .query_docs::<TermsDoc>(
                 organization,
                 "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'terms' ORDER BY c.ord DESC",
@@ -49,6 +49,9 @@ impl CosmosStore {
             )?
             .into_iter()
             .map(|doc| doc.entry)
-            .collect())
+            .collect();
+        // The key keeps microseconds only: the full timestamp settles ties inside one microsecond.
+        all.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
+        Ok(all)
     }
 }

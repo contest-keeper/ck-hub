@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use crate::accounts::Account;
 use crate::commands::{CommandError, new_command_id};
 use crate::hub::Hub;
+use crate::lock::Locked;
 use crate::store::StoreError;
 
 /// How many notes the page is given.
@@ -99,11 +100,15 @@ impl Hub {
         text: &str,
     ) -> Result<OrganizerNote, CommandError> {
         let text = text.trim();
+        // Notes are shown to every organizer: no control characters, no wall of text.
         if !ck_protocol::command::is_valid_message_text(text) {
             return Err(CommandError::BadRequest(
                 "A note is 1 to 500 characters of plain text.".to_owned(),
             ));
         }
+        // Held across the check and the write: `delete_contest` waits on it, so no note outlives its contest.
+        let _no_site_changes = self.site_changes.locked();
+        // A note under a contest the organization does not have would show up when the name is used later.
         if !self
             .contests(organization)?
             .iter()

@@ -156,5 +156,12 @@ pub(super) async fn add_contest_note_in(
         )
     })
     .await;
+    if matches!(result, Ok(Err(CommandError::NotFound))) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The contest was not found." })),
+        )
+            .into_response();
+    }
     note_answer(result)
 }
