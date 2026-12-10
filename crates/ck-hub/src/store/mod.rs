@@ -18,6 +18,7 @@ use crate::notes::OrganizerNote;
 use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
+use crate::terms::TermsAcceptance;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the store failed: {0}")]
@@ -1176,6 +1177,16 @@ pub trait Store: Send + Sync {
 
     /// Every kept list of the organization.
     fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
+
+    /// Keeps an acceptance of the terms and DPA. Acceptances are only added and listed.
+    fn add_terms_acceptance(
+        &self,
+        organization: &str,
+        entry: &TermsAcceptance,
+    ) -> Result<(), StoreError>;
+
+    /// The organization's acceptances, newest first.
+    fn terms_acceptances(&self, organization: &str) -> Result<Vec<TermsAcceptance>, StoreError>;
 
     /// Keeps an entry of the organization's activity log.
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;

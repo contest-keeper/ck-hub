@@ -35,5 +35,6 @@ mod stick_sessions;
 mod sticks;
 #[cfg(feature = "cosmos-emulator")]
 mod store;
+mod terms;
 mod totp;
 mod vjudge_watcher;

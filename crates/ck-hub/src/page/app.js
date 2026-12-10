@@ -4363,6 +4363,40 @@ function notice(text, good) {
   noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
 }
 
+// The owner accepts the current Terms of Service and DPA once; the Hub keeps who, which version and when.
+const termsDone = new Set(); // organizations known to have accepted
+let termsFor = null; // the organization being asked or shown
+async function checkTerms(slug) {
+  if (termsDone.has(slug) || termsFor === slug) return;
+  // The banner belongs to one organization: drop it before looking at another.
+  document.getElementById("terms-banner")?.remove();
+  termsFor = slug;
+  const base = "/api/v1/orgs/" + encodeURIComponent(slug) + "/terms";
+  const seen = await call("GET", base);
+  if (termsFor !== slug) return; // another organization was opened meanwhile
+  if (!seen.ok || !seen.data) { termsFor = null; return; }
+  const { tos_version, dpa_version } = seen.data.current;
+  if (seen.data.accepted.some((a) => a.tos_version === tos_version && a.dpa_version === dpa_version)) { termsDone.add(slug); termsFor = null; return; }
+  const banner = el("div", "ck-note ck-note--error");
+  banner.id = "terms-banner";
+  const label = el("label", "");
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  label.append(check, " I accept the Terms of Service and the Data Processing Agreement (version " + tos_version + ") for this organization.");
+  const button = el("button", "ck-btn", "Accept");
+  button.type = "button";
+  button.disabled = true;
+  check.addEventListener("change", () => { button.disabled = !check.checked; });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    const r = await call("POST", base, { tos_version, dpa_version, language: "en" });
+    if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = false; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
+  });
+  banner.append(label, " ", button);
+  document.getElementById("terms-banner")?.remove();
+  document.getElementById("notice").insertAdjacentElement("afterend", banner);
+}
+
 // Account and organization of each invitation already tried by itself, so a failing one is left to the button.
 // Keyed by them, not the invitation id (a restored invitation gets a new id), and by the account so that
 // another tab signing in someone else does not inherit the attempts.
@@ -4757,6 +4791,7 @@ async function refresh() {
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
+    if (myRole === "owner") checkTerms(org); else { termsFor = null; document.getElementById("terms-banner")?.remove(); }
     myEmail = account.email;
     document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
     const who = account.email + (current ? " · " + capital(current.role) : "");

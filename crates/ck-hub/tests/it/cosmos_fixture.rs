@@ -118,6 +118,8 @@ macro_rules! store_methods {
         fn put_site_list(&self, organization: &str, scope: &SiteScope, sites: Option<&[String]>) -> Result<(), StoreError>;
         fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Option<Vec<String>>, StoreError>;
         fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
+        fn add_terms_acceptance(&self, organization: &str, entry: &TermsAcceptance) -> Result<(), StoreError>;
+        fn terms_acceptances(&self, organization: &str) -> Result<Vec<TermsAcceptance>, StoreError>;
         fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError>;
         fn delete_activity_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
         fn pending_commands(&self, organization: &str, stick: &StickId, now: OffsetDateTime) -> Result<Vec<StoredCommand>, StoreError>;
