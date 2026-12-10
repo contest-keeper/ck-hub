@@ -775,6 +775,14 @@ pub trait Store: Send + Sync {
     /// sessions.
     fn delete_unverified_users_before(&self, before: OffsetDateTime) -> Result<(), StoreError>;
 
+    /// Removes accounts still waiting for approval that were made before `before`, unless they
+    /// have an open invitation (at `now`) or a membership. Tokens and sessions go with them.
+    fn delete_stale_pending_users_before(
+        &self,
+        before: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError>;
+
     /// Keeps an invitation. It replaces the open one for the same organization and address (capitals
     /// do not matter).
     fn put_invitation(

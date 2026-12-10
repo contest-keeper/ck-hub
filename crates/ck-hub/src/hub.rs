@@ -38,7 +38,7 @@ use crate::recordings::Blobs;
 use crate::refusals::{RefusalBook, refusal_warning};
 use crate::registry::Registry;
 use crate::self_test;
-use crate::signup::UNVERIFIED_LIFETIME_HOURS;
+use crate::signup::{PENDING_LIFETIME_DAYS, UNVERIFIED_LIFETIME_HOURS};
 use crate::silence::{OfflineView, QueuedMarks};
 use crate::sites::{FirewallView, firewall_view, sites_state};
 use crate::stick_sessions::{
@@ -1139,7 +1139,7 @@ impl Hub {
     }
 
     /// Removes what is past its time: ended sessions, mailed links and invitations, accounts never
-    /// confirmed, old commands and old enrolment codes. They also go when the next one is made, but a
+    /// confirmed or approved, old commands and old enrolment codes. They also go when the next one is made, but a
     /// quiet Hub would then keep them for ever.
     ///
     /// # Errors
@@ -1151,6 +1151,8 @@ impl Hub {
         self.store.delete_expired_invitations(now)?;
         self.store
             .delete_unverified_users_before(now - Duration::hours(UNVERIFIED_LIFETIME_HOURS))?;
+        self.store
+            .delete_stale_pending_users_before(now - Duration::days(PENDING_LIFETIME_DAYS), now)?;
         for organization in self.store.organizations()? {
             self.store
                 .delete_commands_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
