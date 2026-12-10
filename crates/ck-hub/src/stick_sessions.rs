@@ -471,11 +471,11 @@ impl Hub {
                         .recovered_boots
                         .retain(|entry| entry.used || !entry.expired(rotation_time, now));
                     let issued = &mut rotated.recovered_boots;
-                    match issued
-                        .iter_mut()
-                        .find(|entry| entry.boot == request.boot_id)
-                    {
-                        Some(entry) => entry.at = Some(now),
+                    let known = issued
+                        .iter()
+                        .position(|entry| entry.boot == request.boot_id);
+                    match known {
+                        Some(at) => issued[at].at = Some(now),
                         None if issued.len() >= MAX_RECOVERED_BOOTS => {
                             return Err(self.mark_clone(&org, &stick)?);
                         }
