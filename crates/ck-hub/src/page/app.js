@@ -3645,7 +3645,7 @@ function previewContestantData(name) {
   const labels = {
     events: "Other events", self_test_results: "Self-test results", evidence_refs: "Evidence references",
     recording_uploads: "Recorded video upload records", screenshot_uploads: "Screenshot upload records", evidence_logs: "Evidence logs",
-    organizer_notes: "Organiser notes", roster_bindings: "Contest roster bindings",
+    organizer_notes: "Organiser notes", dispute_exports: "Dispute export files", roster_bindings: "Contest roster bindings",
   };
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

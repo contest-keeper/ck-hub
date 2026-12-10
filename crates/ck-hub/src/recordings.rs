@@ -443,10 +443,22 @@ impl Blobs for AzureBlobs {
             .call()
             .map_err(|_| BlobError)?;
         let status = response.status();
-        // A blob that was never committed, or is already gone, is what clean-up wants anyway.
-        (status.is_success() || status.as_u16() == 404)
-            .then_some(())
-            .ok_or(BlobError)
+        if status.as_u16() == 404 {
+            // Nothing committed: uncommitted blocks would stay for 7 days. An empty block list
+            // makes them go; the empty blob is then deleted. Gone for good is what clean-up wants.
+            self.commit(blob, &[], "application/octet-stream")?;
+            let link = self.call_link(blob, "d")?;
+            let response = self
+                .agent
+                .delete(&link)
+                .header("x-ms-version", STORAGE_VERSION)
+                .call()
+                .map_err(|_| BlobError)?;
+            return (response.status().is_success() || response.status().as_u16() == 404)
+                .then_some(())
+                .ok_or(BlobError);
+        }
+        status.is_success().then_some(()).ok_or(BlobError)
     }
 
     fn open(&self, blob: &str) -> Result<Box<dyn Read + Send>, BlobError> {

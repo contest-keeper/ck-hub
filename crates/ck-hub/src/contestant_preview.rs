@@ -179,6 +179,7 @@ pub(crate) fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
         "screenshot_uploads",
         "evidence_logs",
         "organizer_notes",
+        "dispute_exports",
     ] {
         counts.insert(name.to_owned(), 0);
     }

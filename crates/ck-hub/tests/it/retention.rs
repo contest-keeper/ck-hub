@@ -1438,6 +1438,18 @@ async fn an_export_goes_after_24_hours_and_a_failed_delete_is_retried() {
     let blob = export_blob(&data);
     assert!(blob.contains("/dispute_export/"));
     assert!(marker_of(&s, &blob).is_some());
+    // The export is part of the contestant's scope, so a deletion removes it with the rest.
+    let cookie = s.cookie("owner@example.org");
+    let (status, counts) = preview(
+        &s,
+        "rcpc",
+        "Round",
+        Some(&cookie),
+        json!({"handle": "fixture-owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(counts["counts"]["dispute_exports"], 1);
 
     // Relative to the marker, because every sign-in code moves the test clock on.
     let due = marker_of(&s, &blob)

@@ -79,7 +79,7 @@ impl Hub {
         for doc in docs {
             let is_media = matches!(
                 doc.kind,
-                "recording_uploads" | "screenshot_uploads" | "evidence_logs"
+                "recording_uploads" | "screenshot_uploads" | "evidence_logs" | "dispute_exports"
             );
             if is_media {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
