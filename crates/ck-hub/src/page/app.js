@@ -4363,15 +4363,19 @@ function notice(text, good) {
 }
 
 // The owner accepts the current Terms of Service and DPA once; the Hub keeps who, which version and when.
-const termsAsked = new Set();
+const termsDone = new Set(); // organizations known to have accepted
+let termsFor = null; // the organization being asked or shown
 async function checkTerms(slug) {
-  if (termsAsked.has(slug)) return;
-  termsAsked.add(slug);
+  if (termsDone.has(slug) || termsFor === slug) return;
+  // The banner belongs to one organization: drop it before looking at another.
+  document.getElementById("terms-banner")?.remove();
+  termsFor = slug;
   const base = "/api/v1/orgs/" + encodeURIComponent(slug) + "/terms";
   const seen = await call("GET", base);
-  if (!seen.ok || !seen.data) { termsAsked.delete(slug); return; }
+  if (termsFor !== slug) return; // another organization was opened meanwhile
+  if (!seen.ok || !seen.data) { termsFor = null; return; }
   const { tos_version, dpa_version } = seen.data.current;
-  if (seen.data.accepted.some((a) => a.tos_version === tos_version && a.dpa_version === dpa_version)) return;
+  if (seen.data.accepted.some((a) => a.tos_version === tos_version && a.dpa_version === dpa_version)) { termsDone.add(slug); termsFor = null; return; }
   const banner = el("div", "ck-note ck-note--error");
   banner.id = "terms-banner";
   const label = el("label", "");
@@ -4385,7 +4389,7 @@ async function checkTerms(slug) {
   button.addEventListener("click", async () => {
     button.disabled = true;
     const r = await call("POST", base, { tos_version, dpa_version, language: "en" });
-    if (r.ok) banner.remove(); else { button.disabled = false; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
+    if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = false; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
   });
   banner.append(label, " ", button);
   document.getElementById("terms-banner")?.remove();
@@ -4786,7 +4790,7 @@ async function refresh() {
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
-    if (myRole === "owner") checkTerms(org);
+    if (myRole === "owner") checkTerms(org); else { termsFor = null; document.getElementById("terms-banner")?.remove(); }
     myEmail = account.email;
     document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
     const who = account.email + (current ? " · " + capital(current.role) : "");

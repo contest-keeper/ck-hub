@@ -2,6 +2,7 @@
 //! with who and when, and nothing but an owner can add one.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -15,11 +16,16 @@ const PASSWORD: &str = "correct horse battery";
 
 fn setup() -> Option<(Arc<Hub>, String)> {
     let store = Arc::new(TestCosmos::new()?);
+    let tick = AtomicI64::new(0);
     let hub = Hub::new(
         Registry::empty(),
         store as Arc<dyn Store>,
         None,
-        Box::new(|| OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")),
+        // Each reading is a second later, so "newest first" is not a tie.
+        Box::new(move || {
+            OffsetDateTime::from_unix_timestamp(1_800_000_000 + tick.fetch_add(1, Ordering::SeqCst))
+                .expect("time")
+        }),
     )
     .with_password_cost(PasswordCost {
         memory_kib: 8,
@@ -83,5 +89,5 @@ async fn an_owner_accepts_the_current_terms_and_it_is_kept_with_who_and_when() {
     assert_eq!(list[0].language, "en", "newest first");
     assert_eq!(list[0].email, "owner@example.org");
     assert_eq!(list[0].tos_version, TERMS_VERSION);
-    assert_eq!(list[0].at.unix_timestamp(), 1_800_000_000);
+    assert!(list[0].at > list[1].at);
 }
