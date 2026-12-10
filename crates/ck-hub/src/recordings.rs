@@ -1295,7 +1295,7 @@ impl Hub {
     ) -> Result<EvidenceRecord, RecordingError> {
         let existing = self.store.recordings_of(organization, id, 10_000)?;
         if let Some(same) = existing.iter().find(|r| r.file == file) {
-            if same.size != size || same.sha256 != sha256 {
+            if same.size != size || same.sha256 != sha256 || same.kind != kind {
                 return Err(RecordingError::Conflict {
                     message: "this file name was already used for other content",
                     next_chunk: same.next_chunk,
