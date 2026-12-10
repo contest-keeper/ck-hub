@@ -31,9 +31,7 @@ impl Hub {
         if !self.window_is_over(selected.contest_end) {
             return Err(PreviewError::NotOver);
         }
-        let docs = self
-            .store
-            .contestant_docs(organization, &selected.stick, selected.window)?;
+        let docs = self.contestant_docs(organization, &selected.stick, selected.window)?;
         // The entry goes first, with what this run is about to delete: if the entry cannot be kept
         // nothing is deleted, and a run that fails halfway has already recorded its work, so a
         // retry (which only finds what is left) cannot leave a deletion without a record.
@@ -77,7 +75,10 @@ impl Hub {
         counts: &mut Counts,
     ) -> Result<(), StoreError> {
         for doc in docs {
-            let is_media = matches!(doc.kind, "recording_uploads" | "screenshot_uploads");
+            let is_media = matches!(
+                doc.kind,
+                "recording_uploads" | "screenshot_uploads" | "evidence_logs"
+            );
             if is_media {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
                 if let Some(recording) = self.store.recording(organization, id)? {

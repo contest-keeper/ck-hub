@@ -11,8 +11,9 @@ use serde_json::Value;
 
 use crate::accounts::Account;
 use crate::hub::Hub;
+use crate::judge::RoundWindow;
 use crate::recordings::{Kind, LIST_LIMIT, MAX_LOG_BYTES, Recording};
-use crate::store::StoreError;
+use crate::store::{ScopedDoc, StoreError};
 
 /// How much log one view opens: the reply is built in memory.
 const MAX_VIEW_BYTES: u64 = 64 * 1024 * 1024;
@@ -91,6 +92,65 @@ fn open_log(
 }
 
 impl Hub {
+    /// Everything of one contestant that a deletion removes and the preview counts: the store's
+    /// documents plus the evidence logs that lie wholly inside the window.
+    pub(crate) fn contestant_docs(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        window: RoundWindow,
+    ) -> Result<Vec<ScopedDoc>, StoreError> {
+        let mut docs = self.store.contestant_docs(organization, stick, window)?;
+        docs.extend(self.evidence_log_docs(organization, stick, window)?);
+        Ok(docs)
+    }
+
+    /// A log is one boot's, encrypted, so only its own lines say when it was written. It is the
+    /// contestant's only when every line opens and lies inside the window: a log that straddles
+    /// the window, or cannot be opened, is kept, because it may hold another contest's evidence.
+    fn evidence_log_docs(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        window: RoundWindow,
+    ) -> Result<Vec<ScopedDoc>, StoreError> {
+        let Some((blobs, _)) = &self.recordings else {
+            return Ok(Vec::new());
+        };
+        let mut docs = Vec::new();
+        for recording in self
+            .store
+            .evidence_recordings_of(organization, stick, u32::MAX)?
+            .iter()
+            .filter(|r| r.kind == Kind::Log && r.is_complete())
+        {
+            let unreadable =
+                || StoreError("an evidence log cannot be read from storage".to_owned());
+            let mut bytes = Vec::new();
+            blobs
+                .open(&recording.blob(organization))
+                .map_err(|_| unreadable())?
+                .take(MAX_LOG_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| unreadable())?;
+            let identity = self
+                .sessions
+                .organization_identity(self.store.as_ref(), organization)?;
+            let (items, problem) = open_log(&bytes, &identity, &[]);
+            let inside = |item: &EvidenceItem| {
+                serde_json::from_value::<ck_protocol::Timestamp>(item.at.clone())
+                    .is_ok_and(|at| (window.start..window.end).contains(&at.as_offset_date_time()))
+            };
+            if problem.is_none() && !items.is_empty() && items.iter().all(inside) {
+                docs.push(ScopedDoc {
+                    kind: "evidence_logs",
+                    id: format!("rec:{}", recording.id),
+                });
+            }
+        }
+        Ok(docs)
+    }
+
     /// The evidence logs of a stick of the organization, oldest first; `None` for any other stick.
     ///
     /// # Errors
