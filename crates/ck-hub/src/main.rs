@@ -734,6 +734,11 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     }
     if let Some(url) = args.org_data_kek_url {
         hub = hub.with_org_data_kek(&url, org_data_kek_client_id)?;
+    } else {
+        // Without it no stick can open a session, and their heartbeats are refused with no other hint.
+        tracing::warn!(
+            "CK_ORG_DATA_KEK_URL is not set: sticks that announce a session are refused"
+        );
     }
     let secret_key = args
         .secret_key

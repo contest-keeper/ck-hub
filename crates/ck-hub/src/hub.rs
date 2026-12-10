@@ -2284,9 +2284,22 @@ impl Hub {
                 .iter()
                 .filter(|entry| entry.round.judge == kind && entry.round.round_id == id)
                 .collect();
-            let judged = kept
-                .rows(kind, id, &std::cell::Cell::new(false))
-                .unwrap_or_default();
+            let read_failed = std::cell::Cell::new(false);
+            let judged = kept.rows(kind, id, &read_failed).unwrap_or_default();
+            if read_failed.get() {
+                // An unreadable judge must not look like "nothing to flag" (fail open on an anti-cheat signal).
+                for entry in &current {
+                    by_stick
+                        .entry(entry.stick.as_str().to_owned())
+                        .or_default()
+                        .push(flags::Flag {
+                            kind: "judge_unread",
+                            text: "The judge could not be read, so handle checks for this round are missing."
+                                .to_owned(),
+                        });
+                }
+                continue;
+            }
             let events: Vec<_> = events
                 .iter()
                 .filter(|event| event.judge == kind && event.contest_id == id && event.accepted)
