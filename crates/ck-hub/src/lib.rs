@@ -12,6 +12,7 @@ mod boot_report;
 mod codeforces;
 mod commands;
 mod contest;
+mod contestant_preview;
 mod contests;
 /// The Cosmos DB test store of the integration tests, for the unit tests that need a store too.
 #[cfg(test)]

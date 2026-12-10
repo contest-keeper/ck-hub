@@ -527,3 +527,372 @@ async fn the_setting_is_refused_when_wrong_or_not_an_owners() {
         (json!(60), json!(["Spring"]))
     );
 }
+
+async fn preview(
+    s: &Setup,
+    org: &str,
+    contest: &str,
+    cookie: Option<&str>,
+    input: Value,
+) -> (StatusCode, Value) {
+    let path = format!("/api/v1/orgs/{org}/contests/{contest}/contestant-deletion-preview");
+    let mut request = Request::post(path).header("content-type", "application/json");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let response = s
+        .app
+        .clone()
+        .oneshot(
+            request
+                .body(Body::from(input.to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("preview");
+    let status = response.status();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+fn bind_preview(s: &Setup, stick: &StickId, handle: &str, at: OffsetDateTime) {
+    s.store
+        .bound_handle(
+            &s.org,
+            stick,
+            "Round",
+            Round {
+                judge: JudgeKind::Codeforces,
+                round_id: ROUND,
+            },
+            Some(&ck_hub::BoundHandle {
+                handle: handle.to_owned(),
+                at,
+                source: EventKind::Login,
+            }),
+        )
+        .expect("binding");
+}
+
+#[tokio::test]
+async fn contestant_preview_counts_only_the_requested_org_contest_and_stick() {
+    let Some(s) = setup(Some(Arc::new(Ends(now())))) else {
+        return;
+    };
+    s.contest("Round", Some(ROUND));
+    s.contest("Other", Some(ROUND + 1));
+    let target = s.add_stick("target", "Round");
+    let unrelated = s.add_stick("other", "Other");
+    let in_round = now() - Duration::minutes(30);
+    let at_start = now() - Duration::hours(2);
+    bind_preview(&s, &target, "fixture-owner", in_round);
+    s.seed(&unrelated, in_round);
+    for (seq, sent, received, kind) in [
+        (1, in_round, in_round, EventKind::Login),
+        (2, at_start, at_start, EventKind::SelfTest),
+        (
+            3,
+            in_round,
+            now() + Duration::seconds(1),
+            EventKind::Evidence,
+        ),
+        (4, now(), now(), EventKind::Login),
+        (
+            5,
+            at_start - Duration::seconds(1),
+            in_round,
+            EventKind::Login,
+        ),
+    ] {
+        preview_event(&s, &target, seq, sent, received, kind);
+    }
+    preview_media(&s, &target, now());
+    s.store
+        .add_organizer_note(
+            &s.org,
+            &target,
+            &ck_hub::OrganizerNote {
+                id: "fixture-note".into(),
+                at: in_round,
+                author: "fixture-organizer@example.org".into(),
+                text: "private note contents".into(),
+                command_id: None,
+            },
+        )
+        .expect("note");
+    let owner = s.cookie("owner@example.org");
+    let settings = json!({"handle": "FIXTURE-OWNER"});
+    let (status, data) = preview(&s, "rcpc", "Round", Some(&owner), settings).await;
+    assert_eq!(status, StatusCode::OK);
+    let counts = &data["counts"];
+    assert_eq!(counts["events"], 1);
+    assert_eq!(counts["evidence_refs"], 1);
+    assert_eq!(counts["self_test_results"], 1);
+    assert_eq!(counts["organizer_notes"], 1);
+    assert_eq!(counts["recording_uploads"], 1);
+    assert_eq!(counts["screenshot_uploads"], 1);
+    assert_eq!(counts["roster_bindings"], 1);
+    let rendered = data.to_string();
+    for fragment in ["target", "fixture-owner", "private", "fixture-organizer"] {
+        assert!(!rendered.contains(fragment), "{fragment}");
+    }
+    let (status, by_stick) = preview(
+        &s,
+        "rcpc",
+        "Round",
+        Some(&owner),
+        json!({"stick_id": "target"}),
+    )
+    .await;
+    assert_eq!((status, by_stick), (StatusCode::OK, data));
+    assert_eq!(
+        preview(
+            &s,
+            "rcpc",
+            "Round",
+            Some(&owner),
+            json!({"stick_id": "other"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_preview_kept_data(&s, &target, in_round);
+}
+
+fn assert_preview_kept_data(s: &Setup, target: &StickId, in_round: OffsetDateTime) {
+    assert_eq!(
+        s.store.event_count(&s.org, target).expect("still present"),
+        5
+    );
+    assert_eq!(
+        s.store.deletion_records(&s.org, 1).expect("deletions"),
+        Vec::<ck_hub::DeletionRecord>::new()
+    );
+    let bound = s
+        .store
+        .bound_handle(
+            &s.org,
+            target,
+            "Round",
+            Round {
+                judge: JudgeKind::Codeforces,
+                round_id: ROUND,
+            },
+            None,
+        )
+        .expect("read binding")
+        .expect("binding");
+    assert_eq!(bound.handle, "fixture-owner");
+    assert_eq!(bound.at, in_round);
+}
+
+#[tokio::test]
+async fn contestant_preview_refuses_missing_ambiguous_and_foreign_identities() {
+    let Some(s) = setup(Some(Arc::new(Ends(now())))) else {
+        return;
+    };
+    s.contest("Round", Some(ROUND));
+    let target = s.add_stick("target", "Round");
+    let duplicate = s.add_stick("duplicate", "Round");
+    let in_round = now() - Duration::minutes(30);
+    bind_preview(&s, &target, "fixture-owner", in_round);
+    bind_preview(&s, &duplicate, "FIXTURE-owner", in_round);
+    let owner = s.cookie("owner@example.org");
+    let viewer = s.cookie("viewer@example.org");
+    s.hub
+        .add_member("rcpc", "viewer@example.org", ck_hub::Role::Viewer)
+        .expect("viewer");
+    let outsider = s.cookie("outsider@example.org");
+    s.hub
+        .create_organization("foreign", "Foreign", "outsider@example.org")
+        .expect("foreign");
+    let select = json!({"handle": "fixture-owner"});
+    for (org, auth, input, status) in [
+        (
+            "rcpc",
+            Some(owner.as_str()),
+            select.clone(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "rcpc",
+            Some(owner.as_str()),
+            json!({"handle": "unknown"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "rcpc",
+            Some(owner.as_str()),
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rcpc",
+            Some(owner.as_str()),
+            json!({"stick_id": "target", "handle": "fixture-owner"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "rcpc",
+            Some(viewer.as_str()),
+            select.clone(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "rcpc",
+            Some(outsider.as_str()),
+            select.clone(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "foreign",
+            Some(outsider.as_str()),
+            json!({"stick_id": "target"}),
+            StatusCode::NOT_FOUND,
+        ),
+        ("rcpc", None, select, StatusCode::UNAUTHORIZED),
+    ] {
+        assert_eq!(preview(&s, org, "Round", auth, input).await.0, status);
+    }
+}
+
+fn preview_event(
+    s: &Setup,
+    stick: &StickId,
+    seq: u64,
+    sent: OffsetDateTime,
+    received: OffsetDateTime,
+    kind: EventKind,
+) {
+    s.store
+        .append_event(
+            &s.org,
+            Event {
+                stick_id: stick.clone(),
+                boot_id: "preview-boot".into(),
+                seq,
+                prev_hash: FIRST_PREV_HASH.to_owned(),
+                sent_at: sent.into(),
+                kind,
+                payload: json!({"username": "fixture-owner", "fixture": "private event contents"}),
+            },
+            received,
+            None,
+            false,
+        )
+        .expect("event");
+}
+
+fn preview_media(s: &Setup, stick: &StickId, end: OffsetDateTime) {
+    for (id, kind, started, duration_s) in [
+        (
+            "video",
+            ck_hub::Kind::Video,
+            Some(end - Duration::minutes(10)),
+            Some(60),
+        ),
+        (
+            "shot",
+            ck_hub::Kind::Snapshot,
+            Some(end - Duration::minutes(10)),
+            None,
+        ),
+        ("unattributed", ck_hub::Kind::Snapshot, None, None),
+        (
+            "straddles",
+            ck_hub::Kind::Video,
+            Some(end - Duration::seconds(1)),
+            Some(60),
+        ),
+        (
+            "prior-contest",
+            ck_hub::Kind::Snapshot,
+            Some(end - Duration::days(1)),
+            None,
+        ),
+    ] {
+        assert!(
+            s.store
+                .add_recording(
+                    &s.org,
+                    &ck_hub::Recording {
+                        id: id.into(),
+                        stick_id: stick.to_string(),
+                        file: format!("private-{id}"),
+                        kind,
+                        size: 12,
+                        sha256: ck_crypto::sha256_hex(b"fixture"),
+                        started_at: started,
+                        duration_s,
+                        next_chunk: 0,
+                        created_at: end - Duration::minutes(5),
+                        completed_at: None,
+                        expires_at: None,
+                    }
+                )
+                .expect("media")
+        );
+    }
+}
+
+#[tokio::test]
+async fn contestant_preview_preserves_unbound_sightings_and_requires_a_window() {
+    let Some(s) = setup(Some(Arc::new(Ends(now())))) else {
+        return;
+    };
+    s.contest("Round", Some(ROUND));
+    s.contest("NoWindow", None);
+    let target = s.add_stick("target", "Round");
+    s.add_stick("elsewhere", "NoWindow");
+    let in_round = now() - Duration::minutes(5);
+    preview_event(&s, &target, 1, in_round, in_round, EventKind::Login);
+    let owner = s.cookie("owner@example.org");
+    let handle = json!({"handle": "fixture-owner"});
+    assert_eq!(
+        preview(&s, "rcpc", "Round", Some(&owner), handle).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, data) = preview(
+        &s,
+        "rcpc",
+        "Round",
+        Some(&owner),
+        json!({"stick_id": "target"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data["counts"]["roster_bindings"], 0);
+    assert!(
+        s.store
+            .bound_handle(
+                &s.org,
+                &target,
+                "Round",
+                Round {
+                    judge: JudgeKind::Codeforces,
+                    round_id: ROUND
+                },
+                None
+            )
+            .expect("binding")
+            .is_none()
+    );
+    assert_eq!(
+        preview(
+            &s,
+            "rcpc",
+            "NoWindow",
+            Some(&owner),
+            json!({"stick_id": "elsewhere"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}

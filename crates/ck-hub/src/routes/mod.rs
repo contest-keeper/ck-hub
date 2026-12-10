@@ -301,6 +301,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_SITES_BODY_BYTES)),
         )
         // `{contest}` above is a judge's round number; here it is the contest's name.
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/contestant-deletion-preview",
+            post(retention::contestant_preview).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))
         .route(
             "/api/v1/orgs/{slug}/docs",

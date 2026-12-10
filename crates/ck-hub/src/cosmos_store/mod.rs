@@ -1662,6 +1662,15 @@ impl Store for CosmosStore {
         self.x_put_retention(organization, settings)
     }
 
+    fn contestant_counts(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        window: crate::judge::RoundWindow,
+    ) -> Result<Counts, StoreError> {
+        self.x_contestant_counts(organization, stick, window)
+    }
+
     fn delete_stick_data_before(
         &self,
         organization: &str,

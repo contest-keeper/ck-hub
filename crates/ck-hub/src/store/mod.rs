@@ -1262,6 +1262,14 @@ pub trait Store: Send + Sync {
         settings: &RetentionSettings,
     ) -> Result<(), StoreError>;
 
+    /// Counts records attributable to this stick in the contest window.
+    fn contestant_counts(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        window: crate::judge::RoundWindow,
+    ) -> Result<Counts, StoreError>;
+
     /// Deletes up to `limit` documents of `stick` that are older than `before`: events, boots, the
     /// latest heartbeat, holes, closed silences, refusal counts and commands. Counts per kind.
     fn delete_stick_data_before(
