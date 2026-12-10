@@ -1186,7 +1186,9 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
-        let list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
+        let mut list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
+        // Evidence logs are shown by the admin-only evidence view.
+        list.retain(|r| r.kind != Kind::Log);
         let flagged = flagged_recordings(&self.store.events(organization, &id)?, &list);
         let view = |r: &Recording| RecordingView {
             flagged: flagged.contains(&r.id),
@@ -1211,7 +1213,7 @@ impl Hub {
         let Some(recording) = self
             .store
             .recording(organization, id)?
-            .filter(Recording::is_complete)
+            .filter(|r| r.is_complete() && r.kind != Kind::Log)
         else {
             return Ok(None);
         };
@@ -1292,7 +1294,7 @@ impl Hub {
         let list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
         let files = list
             .iter()
-            .filter(|r| r.is_complete())
+            .filter(|r| r.is_complete() && r.kind != Kind::Log)
             .map(|r| ArchiveFile {
                 name: archive_name(r),
                 blob: r.blob(organization),

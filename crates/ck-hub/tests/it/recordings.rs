@@ -1508,6 +1508,12 @@ mod evidence_view {
         );
         assert_ne!(evidence(&s, "default", &other).await.0, StatusCode::OK);
         assert_eq!(evidence(&s, "other", &other).await.0, StatusCode::NOT_FOUND);
+        let request = Request::get("/api/v1/orgs/default/sticks/stick-a/recordings")
+            .header("cookie", &viewer)
+            .body(Body::empty())
+            .expect("request");
+        let (_, listed, _) = call(&s.app, request).await;
+        assert!(!listed.to_string().contains("boot-1.log"), "{listed}");
         let request = Request::get("/api/v1/orgs/default/activity")
             .header("cookie", &owner)
             .body(Body::empty())

@@ -14,6 +14,9 @@ use crate::hub::Hub;
 use crate::recordings::{Kind, LIST_LIMIT, MAX_LOG_BYTES, Recording};
 use crate::store::StoreError;
 
+/// How much log one view opens: the reply is built in memory.
+const MAX_VIEW_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Debug, Serialize)]
 pub struct EvidenceItem {
     pub at: Value,
@@ -105,6 +108,7 @@ impl Hub {
             return Ok(None);
         }
         let mut logs = Vec::new();
+        let mut total = 0;
         if let Some((blobs, _)) = &self.recordings {
             let mut list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
             list.retain(Recording::is_complete);
@@ -115,6 +119,16 @@ impl Hub {
                 .cloned()
                 .collect();
             for recording in list.iter().filter(|r| r.kind == Kind::Log) {
+                total += recording.size;
+                if total > MAX_VIEW_BYTES {
+                    logs.push(EvidenceLog {
+                        file: recording.file.clone(),
+                        chain_ok: false,
+                        problem: Some("Not opened: too many logs for one view.".to_owned()),
+                        items: Vec::new(),
+                    });
+                    continue;
+                }
                 let mut bytes = Vec::new();
                 blobs
                     .open(&recording.blob(organization))

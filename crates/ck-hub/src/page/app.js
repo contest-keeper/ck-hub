@@ -1160,12 +1160,12 @@ function evidencePanel(stick) {
   }
   for (const log of cached && cached.data ? cached.data : []) {
     box.appendChild(el("h4", "", log.file));
-    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "The chain of lines is intact." : log.problem));
+    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "No line is missing or changed between the first and the last." : log.problem));
     if (log.items.length) {
       box.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
     }
     for (const i of log.items) {
-      if (i.picture) box.appendChild(link("Picture " + i.item.file, recordingUrl(i.picture)));
+      if (i.picture) box.appendChild(link("Picture " + (i.item.file || i.picture), recordingUrl(i.picture)));
     }
   }
   return box;
