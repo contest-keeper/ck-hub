@@ -117,6 +117,9 @@ fn setup(after_end: Duration) -> Option<Setup> {
     .with_secret_key(SecretBox::from_base64(&key).expect("key"))
     .with_recordings(blobs.clone(), 30)
     .with_judge(Arc::new(Ends));
+    // The data-recipient route answers only for a Hub that can wrap organization keys.
+    #[cfg(feature = "cosmos-emulator")]
+    let hub = hub.with_emulator_session_key(SecretBox::from_base64(&key).expect("key"));
     for email in [
         "owner@example.org",
         "admin@example.org",
@@ -606,6 +609,7 @@ async fn a_failed_file_deletion_stops_the_run_and_a_retry_finishes_it() {
     assert_eq!(others, snapshot(&s, &sticks));
 }
 
+#[cfg(feature = "cosmos-emulator")]
 /// An evidence log of `stick` as a stick uploads it: one `age` line per item for the
 /// organization's key, chained by hash, stored complete with its file.
 async fn add_log(s: &Setup, org: usize, stick: &StickId, id: &str, at: &[OffsetDateTime]) {
@@ -675,6 +679,7 @@ async fn add_log(s: &Setup, org: usize, stick: &StickId, id: &str, at: &[OffsetD
         .expect("commit");
 }
 
+#[cfg(feature = "cosmos-emulator")]
 #[tokio::test]
 async fn an_evidence_log_wholly_inside_the_contest_goes_with_its_file_and_others_stay() {
     let Some(s) = setup(Duration::hours(25)) else {
