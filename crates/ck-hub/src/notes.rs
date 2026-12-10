@@ -109,7 +109,7 @@ impl Hub {
 
     /// Whether the stick is one of the organization, archived or not yet booted too: unlike
     /// `stick_secret`, which only answers for a stick that can authenticate.
-    fn is_stick_of(&self, organization: &str, id: &StickId) -> Result<bool, StoreError> {
+    pub(crate) fn is_stick_of(&self, organization: &str, id: &StickId) -> Result<bool, StoreError> {
         Ok(self
             .stick_entries(organization)?
             .iter()

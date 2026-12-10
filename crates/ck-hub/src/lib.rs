@@ -28,6 +28,7 @@ mod documentation;
 mod download;
 mod enrol;
 mod evidence;
+mod evidence_log;
 mod fallback;
 mod flags;
 mod follow;
@@ -134,8 +135,8 @@ pub use profiles::{
 };
 pub use recordings::{
     ABANDONED_DAYS, AzureBlobs, BlobError, Blobs, CHUNK_BYTES, DEFAULT_RETENTION_DAYS, Kind,
-    MAX_CHUNKS_PER_MINUTE, MAX_FILE_BYTES, MAX_RETENTION_DAYS, MAX_SNAPSHOT_BYTES, MAX_STICK_BYTES,
-    MemoryBlobs, Recording, RecordingError, RecordingView, UploadStatus, block_id,
+    MAX_CHUNKS_PER_MINUTE, MAX_FILE_BYTES, MAX_LOG_BYTES, MAX_RETENTION_DAYS, MAX_SNAPSHOT_BYTES,
+    MAX_STICK_BYTES, MemoryBlobs, Recording, RecordingError, RecordingView, UploadStatus, block_id,
 };
 pub use register::{NewStick, RegisterError, Registered, register_sticks};
 pub use registry::{Registry, RegistryError};
