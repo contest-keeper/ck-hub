@@ -3599,6 +3599,12 @@ async function editContestDocs(contest) {
 }
 
 
+// Confirmation after a deletion, in English and Romanian. It names only what the deletion removes.
+const DELETION_DONE = [
+  ["en", ["Deletion completed.", "The records of this contestant in this contest \u2014 the events, self-test results, evidence references, recording and screenshot upload records, organiser notes and contest roster binding listed above \u2014 have been permanently removed from active systems. Anything not listed above (for example judge submissions or media without a capture time) is not covered. An anonymized count-only deletion entry has been logged for audit purposes. Isolated ransomware-protection copies expire automatically and permanently within 7 days (database backups) and 14 days (recording storage soft-delete) and cannot be accessed during that period."]],
+  ["ro", ["\u0218tergere finalizat\u0103.", "Datele acestui concurent din acest concurs \u2014 evenimentele, rezultatele auto-testelor, referin\u021bele de dovezi, \u00eenregistr\u0103rile \u0219i capturile de ecran, notele organizatorului \u0219i asocierea cu lista concursului, enumerate mai sus \u2014 au fost eliminate definitiv din sistemele active. Ce nu este enumerat mai sus (de exemplu submisiile juriului sau media f\u0103r\u0103 moment de captur\u0103) nu este acoperit. \u00cen jurnalul de audit s-a p\u0103strat exclusiv o \u00eenregistrare anonimizat\u0103 cu num\u0103rul de elemente \u0219terse. Copiile izolate de protec\u021bie expir\u0103 automat \u0219i definitiv \u00een 7 zile (copiile bazei de date) \u0219i 14 zile (stocarea \u00eenregistr\u0103rilor) \u0219i nu pot fi accesate \u00een acest interval."]],
+];
+
 function previewContestantData(name) {
   const url = contestUrl(name) + "/contestant-deletion-preview";
   const dialog = el("dialog", "ck-dialog");
@@ -3620,6 +3626,22 @@ function previewContestantData(name) {
   const status = el("p", "muted");
   status.setAttribute("role", "status");
   const list = el("ul", "stack");
+  const erase = el("form", "stack");
+  erase.hidden = true;
+  const code = el("input", "input");
+  code.required = true;
+  code.inputMode = "numeric";
+  code.autocomplete = "one-time-code";
+  code.maxLength = 8;
+  code.setAttribute("aria-label", "Authenticator code");
+  code.placeholder = "Authenticator code";
+  const remove = el("button", "btn sm", "Delete this contestant permanently");
+  erase.append(
+    el("p", "", "This removes exactly the records counted above. It cannot be undone. Only the contest owner can do it, with a fresh code from the authenticator app."),
+    code,
+    remove,
+  );
+  let selected = null;
   const labels = {
     events: "Other events", self_test_results: "Self-test results", evidence_refs: "Evidence references",
     recording_uploads: "Recorded video upload records", screenshot_uploads: "Screenshot upload records",
@@ -3637,13 +3659,42 @@ function previewContestantData(name) {
         list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
       }
       status.textContent = "Counts cover Hub records attributed to this contest.";
+      selected = { [mode.value]: value.value.trim() };
+      erase.hidden = false;
     } catch (error) {
       status.textContent = error.message || "Could not load the preview.";
     } finally {
       show.disabled = false;
     }
   });
-  content.append(el("h2", "ck-h2", "Preview contestant data"), form, status, list);
+  erase.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!selected) return;
+    remove.disabled = true;
+    status.textContent = "Deleting…";
+    try {
+      const result = await call("POST", contestUrl(name) + "/contestant-deletion", selected, { "X-CK-TOTP": code.value.trim() });
+      if (!result.ok) throw new Error(result.data?.error || "Could not delete the contestant.");
+      list.replaceChildren();
+      for (const [kind, label] of Object.entries(labels)) {
+        if (kind in result.data.counts) list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
+      }
+      erase.hidden = true;
+      selected = null;
+      code.value = "";
+      status.replaceChildren(...DELETION_DONE.map(([lang, text]) => {
+        const p = el("p", "");
+        p.lang = lang;
+        p.append(el("strong", "", text[0]), " " + text[1]);
+        return p;
+      }));
+    } catch (error) {
+      status.textContent = error.message || "Could not delete the contestant.";
+    } finally {
+      remove.disabled = false;
+    }
+  });
+  content.append(el("h2", "ck-h2", "Preview contestant data"), form, status, list, erase);
   dialog.appendChild(content);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.appendChild(dialog);

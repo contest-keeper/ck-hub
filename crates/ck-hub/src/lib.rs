@@ -12,6 +12,7 @@ mod boot_report;
 mod codeforces;
 mod commands;
 mod contest;
+mod contestant_deletion;
 mod contestant_preview;
 mod contests;
 /// The Cosmos DB test store of the integration tests, for the unit tests that need a store too.
@@ -158,8 +159,8 @@ pub use store::{
     BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member,
     Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome,
     ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal,
-    Role, RoleChange, RosterName, Round, SeenHeartbeat, Stick, StickHardware, Store, StoreError,
-    StoredEvent, TokenPurpose, User, Wallpaper,
+    Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store,
+    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use totp::TotpError;

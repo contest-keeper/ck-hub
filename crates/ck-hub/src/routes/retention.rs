@@ -144,6 +144,10 @@ fn refused(error: crate::contestant_preview::PreviewError) -> Response {
             StatusCode::CONFLICT,
             "This contest has no verified time window for the preview.",
         )),
+        PreviewError::NotOver => denied((
+            StatusCode::CONFLICT,
+            "A contestant can be deleted one day after the contest has ended.",
+        )),
         PreviewError::Store(error) => {
             tracing::error!("{error}");
             unavailable()
@@ -171,6 +175,44 @@ pub(super) async fn contestant_preview(
         hub.contestant_preview(
             &access.organization.id,
             access.organization.slug == "default",
+            &name,
+            &selector,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(counts)) => (
+            [("cache-control", "private, no-store")],
+            Json(json!({ "counts": counts })),
+        )
+            .into_response(),
+        Ok(Err(error)) => refused(error),
+        Err(_) => unavailable(),
+    }
+}
+
+/// Owner only, and a fresh authenticator code: the deletion cannot be undone.
+pub(super) async fn delete_contestant(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_totp_in(&hub, &headers, slug, Role::Owner).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Some(selector) = selector_of(&body) else {
+        return denied((
+            StatusCode::BAD_REQUEST,
+            "Provide one stick ID or bound judge handle.",
+        ));
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        hub.delete_contestant(
+            &access.organization.id,
+            access.organization.slug == "default",
+            &access.account.email,
             &name,
             &selector,
         )

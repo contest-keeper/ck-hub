@@ -7,7 +7,8 @@ use crate::hub::Hub;
 use crate::judge::RoundWindow;
 use crate::retention::Counts;
 use crate::roster::contest_of;
-use crate::store::StoreError;
+use crate::store::{Round, StoreError};
+use crate::submissions::MAX_LATE;
 use crate::submissions::roster_sightings;
 
 pub(crate) enum Selector {
@@ -20,6 +21,8 @@ pub(crate) enum PreviewError {
     Ambiguous,
     MultipleRounds,
     UnknownWindow,
+    /// Reports may still arrive for this contest, so a deletion would not be complete.
+    NotOver,
     Store(StoreError),
 }
 
@@ -35,6 +38,10 @@ pub(crate) struct Scope {
     pub window: RoundWindow,
     /// The judge handle bound to the stick, when there is a stored binding.
     pub handle: Option<String>,
+    /// The round of the stored handle binding, when there is one.
+    pub binding: Option<Round>,
+    /// The end of the contest itself, before a stick's credential scope narrowed the window.
+    pub contest_end: time::OffsetDateTime,
 }
 
 impl Hub {
@@ -46,9 +53,10 @@ impl Hub {
         selector: &Selector,
     ) -> Result<Counts, PreviewError> {
         let scope = self.contestant_scope(organization, include_registry, name, selector)?;
-        let mut counts = self
+        let docs = self
             .store
-            .contestant_counts(organization, &scope.stick, scope.window)?;
+            .contestant_docs(organization, &scope.stick, scope.window)?;
+        let mut counts = count_docs(&docs);
         counts.insert(
             "roster_bindings".to_owned(),
             u64::from(scope.handle.is_some()),
@@ -79,6 +87,7 @@ impl Hub {
             .or_else(|| round.and_then(|round| self.round_of(round.judge, round.round_id)))
             .filter(|window| window.start < window.end && window.start <= (self.clock)())
             .ok_or(PreviewError::UnknownWindow)?;
+        let contest_end = window.end;
         let mut selected = None;
         let mut another_sighting = false;
         for stick in self.stick_entries_with_registry(organization, include_registry)? {
@@ -133,9 +142,15 @@ impl Hub {
             if switched || selected.is_some() {
                 return Err(PreviewError::Ambiguous);
             }
-            selected = Some((stick.stick_id, window, bound.map(|bound| bound.handle)));
+            let binding = bound.is_some().then_some(round).flatten();
+            selected = Some((
+                stick.stick_id,
+                window,
+                bound.map(|bound| bound.handle),
+                binding,
+            ));
         }
-        let (stick, window, handle) = selected.ok_or(PreviewError::NotFound)?;
+        let (stick, window, handle, binding) = selected.ok_or(PreviewError::NotFound)?;
         if another_sighting {
             return Err(PreviewError::Ambiguous);
         }
@@ -143,6 +158,33 @@ impl Hub {
             stick,
             window,
             handle,
+            binding,
+            contest_end,
         })
     }
+
+    /// Whether late reports of a contest that ended at `end` can no longer arrive.
+    pub(crate) fn window_is_over(&self, end: time::OffsetDateTime) -> bool {
+        end.checked_add(MAX_LATE)
+            .is_some_and(|last| last <= (self.clock)())
+    }
+}
+
+/// Documents per preview name; every name is there, also with none.
+fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
+    let mut counts = Counts::new();
+    for name in [
+        "events",
+        "evidence_refs",
+        "self_test_results",
+        "recording_uploads",
+        "screenshot_uploads",
+        "organizer_notes",
+    ] {
+        counts.insert(name.to_owned(), 0);
+    }
+    for doc in docs {
+        *counts.entry(doc.kind.to_owned()).or_insert(0) += 1;
+    }
+    counts
 }

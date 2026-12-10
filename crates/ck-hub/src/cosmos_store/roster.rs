@@ -15,6 +15,25 @@ struct BindingDoc {
 }
 
 impl CosmosStore {
+    fn binding_id(stick: &StickId, contest: &str, round: Round) -> String {
+        let contest = ck_crypto::sha256_hex(contest.as_bytes());
+        format!(
+            "roster:{stick}:{contest}:{}:{}",
+            round.judge.key(),
+            round.round_id
+        )
+    }
+
+    pub(super) fn x_delete_roster_binding(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        contest: &str,
+        round: Round,
+    ) -> Result<bool, StoreError> {
+        self.delete_doc(organization, &Self::binding_id(stick, contest, round))
+    }
+
     pub(super) fn x_bound_handle(
         &self,
         organization: &str,
@@ -23,12 +42,7 @@ impl CosmosStore {
         round: Round,
         first: Option<&BoundHandle>,
     ) -> Result<Option<BoundHandle>, StoreError> {
-        let contest = ck_crypto::sha256_hex(contest.as_bytes());
-        let id = format!(
-            "roster:{stick}:{contest}:{}:{}",
-            round.judge.key(),
-            round.round_id
-        );
+        let id = Self::binding_id(stick, contest, round);
         let read = || {
             Ok(self
                 .read::<BindingDoc>(organization, &id)?
