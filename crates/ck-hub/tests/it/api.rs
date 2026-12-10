@@ -2330,7 +2330,7 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
         .body(Body::empty())
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
-    assert!(script.contains("const ROUTINE = /^(saved|edited) the profile /;"));
+    assert!(script.contains("const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;"));
     assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
     // Both lists read the filtered entries, and the definition is the third mention.
     assert!(script.contains("const entries = worthTelling();"));

@@ -709,6 +709,22 @@ async fn organizers_watch_through_the_hub_and_only_their_own() {
     .body(Body::empty())
     .expect("request");
     assert_eq!(call(&s.app, request).await.0, StatusCode::NOT_FOUND);
+
+    // Who watched is in the log, once for the two opens of the same file, and a miss is not.
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let request = Request::get("/api/v1/orgs/default/activity")
+        .header("cookie", &owner)
+        .body(Body::empty())
+        .expect("request");
+    let log = call(&s.app, request).await.1;
+    let opened: Vec<_> = log
+        .as_array()
+        .expect("list")
+        .iter()
+        .filter(|entry| entry["what"] == format!("opened recording {id}"))
+        .collect();
+    assert_eq!(opened.len(), 1, "{log}");
+    assert_eq!(opened[0]["actor"], "viewer@example.org");
 }
 
 #[tokio::test]

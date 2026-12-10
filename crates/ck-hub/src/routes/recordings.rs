@@ -338,7 +338,13 @@ pub(super) async fn view_recording(
         Err(reason) => return denied(reason),
     };
     let opened = tokio::task::spawn_blocking(move || {
-        hub.open_recording(&access.organization.id, &recording_id)
+        let opened = hub.open_recording(&access.organization.id, &recording_id);
+        // Who watched a contestant's recording is part of the audit log.
+        if matches!(opened, Ok(Some(_))) {
+            let what = format!("opened recording {recording_id}");
+            hub.note_access(&access.organization.id, &access.account.email, what, None);
+        }
+        opened
     })
     .await;
     match opened {
@@ -388,7 +394,12 @@ pub(super) async fn view_screenshot(
         Err(reason) => return denied(reason),
     };
     let opened = tokio::task::spawn_blocking(move || {
-        hub.open_screenshot(&access.organization.id, &command_id)
+        let opened = hub.open_screenshot(&access.organization.id, &command_id);
+        if matches!(opened, Ok(Some(_))) {
+            let what = format!("opened screenshot {command_id}");
+            hub.note_access(&access.organization.id, &access.account.email, what, None);
+        }
+        opened
     })
     .await;
     match opened {
@@ -429,7 +440,17 @@ pub(super) async fn download_recordings(
         Err(reason) => return denied(reason),
     };
     let archive = tokio::task::spawn_blocking(move || {
-        hub.recordings_archive(&access.organization.id, &stick)
+        let archive = hub.recordings_archive(&access.organization.id, &stick);
+        if matches!(&archive, Ok(Some(a)) if !a.is_empty()) {
+            let what = "downloaded all recordings of a stick".to_owned();
+            hub.note(
+                &access.organization.id,
+                &access.account.email,
+                what,
+                Some(&stick),
+            );
+        }
+        archive
     })
     .await;
     match archive {

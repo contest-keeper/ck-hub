@@ -128,11 +128,11 @@ pub struct Accounts {
     dummy_hash: String,
     /// Failed logins, mail and every other count of events in a window.
     pub(crate) limiter: Limiter,
-    /// Codes the forge may trade for a session, see `forge.rs`.
     /// The newest authenticator step accepted for each account, so a code works once.
     /// shortcut: kept in memory, which is right while the Hub runs one replica (ck-infra sets
     /// `max_replicas = 1`); keep it in the store before there are two.
     pub(crate) totp_steps: Mutex<HashMap<String, u64>>,
+    /// Codes the forge may trade for a session, see `forge.rs`.
     pub(crate) forge_codes: Mutex<crate::forge::OpenCodes>,
     /// Pairing codes waiting for an answer in the browser, see `forge.rs`.
     pub(crate) forge_pairings: Mutex<crate::forge::OpenPairings>,

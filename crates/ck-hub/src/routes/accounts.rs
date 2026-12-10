@@ -251,12 +251,16 @@ pub(super) async fn me(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Respo
         let account = hub.account(&token)?;
         let memberships = hub.organizations_of(&account)?;
         let invitations = hub.invitations_for(&account)?;
-        Ok::<_, AccessError>((account, memberships, invitations))
+        let totp = hub
+            .totp_enabled(&account)
+            .map_err(|_| AccessError::Unavailable)?;
+        Ok::<_, AccessError>((account, memberships, invitations, totp))
     })
     .await;
     match result {
-        Ok(Ok((account, memberships, invitations))) => {
+        Ok(Ok((account, memberships, invitations, totp))) => {
             let mut answer = account_json(&account, &memberships);
+            answer["totp"] = json!(totp);
             if !invitations.is_empty() {
                 answer["invitations"] = invitations
                     .iter()

@@ -5,6 +5,7 @@
 //! every session of it is already two-factor. [`Hub::check_totp`] also serves the routes that want
 //! a fresh code for one action (`routes::totp::require_totp_in`).
 
+use argon2::{Argon2, PasswordVerifier};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
@@ -27,6 +28,9 @@ pub enum TotpError {
     /// A wrong, old or already used code.
     WrongCode,
     TooManyAttempts,
+    /// Turning two-factor on needs the account's password too: a stolen session must not be able
+    /// to lock the owner out with an authenticator of its own.
+    WrongPassword,
     /// Two-factor is not on for this account.
     NotEnrolled,
     AlreadyEnrolled,
@@ -137,13 +141,15 @@ impl Hub {
         self.verify_code(&user.id, &secret, code)
     }
 
-    /// The code of the account's authenticator, for a route that wants one per action.
-    pub(crate) fn check_account_totp(
-        &self,
-        account: &Account,
-        code: &str,
-    ) -> Result<(), TotpError> {
+    /// Checks a fresh code of the account's authenticator: the one guard for an action that must
+    /// not run on a session alone (`routes::totp::require_totp_in` reads it from `X-CK-TOTP`).
+    pub fn check_account_totp(&self, account: &Account, code: &str) -> Result<(), TotpError> {
         self.check_totp(&self.user_of(account)?, code)
+    }
+
+    /// Whether the account has two-factor on, for the page's menu.
+    pub fn totp_enabled(&self, account: &Account) -> Result<bool, TotpError> {
+        Ok(self.user_of(account)?.totp.is_some())
     }
 
     pub fn totp_begin(&self, account: &Account) -> Result<TotpEnrolment, TotpError> {
@@ -172,11 +178,26 @@ impl Hub {
     pub fn totp_enable(
         &self,
         account: &Account,
+        password: &str,
         pending: &str,
         code: &str,
     ) -> Result<(), TotpError> {
-        if self.user_of(account)?.totp.is_some() {
+        let user = self.user_of(account)?;
+        if user.totp.is_some() {
             return Err(TotpError::AlreadyEnrolled);
+        }
+        // Wrong passwords count against the same limit as wrong codes.
+        let limiter = self.rate_limiter("totp", MAX_FAILED_CODES, NAME_LOCKOUT_SECONDS);
+        let now = (self.clock)();
+        if limiter.blocked(&account.id, now) {
+            return Err(TotpError::TooManyAttempts);
+        }
+        let right = Argon2::default()
+            .verify_password(password.as_bytes(), user.password_hash.as_str())
+            .is_ok();
+        if !right {
+            limiter.count(&account.id, now);
+            return Err(TotpError::WrongPassword);
         }
         let secret = self
             .totp_secret(&account.id, pending)

@@ -98,6 +98,7 @@
     <div class="ck-menu hub-up" id="acct-menu" role="menu" aria-label="Account" hidden>
       <div class="hub-who"><b id="acct-name"></b><span class="ck-hint" id="acct-email"></span><span class="ck-hint" id="acct-org"></span></div>
       <button class="ck-menu-item" type="button" role="menuitem" id="acct-appearance"><svg class="ck-ico" aria-hidden="true"><use href="#i-palette"/></svg>Appearance</button>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-totp">Two-factor sign-in</button>
       <button class="ck-menu-item" type="button" role="menuitem" id="acct-logout"><svg class="ck-ico" aria-hidden="true"><use href="#i-log-out"/></svg>Log out</button>
     </div></span>
     <span id="org-name" hidden></span><span id="who-name" hidden></span><button id="logout" type="button" hidden>Log out</button>
@@ -140,6 +141,7 @@
       <div class="ck-input-wrap"><input class="ck-input" id="pass" name="password" type="password" autocomplete="current-password" required><button class="ck-btn ck-btn--icon" type="button" id="pw-toggle" aria-pressed="false" aria-controls="pass" aria-label="Show password"><svg class="ck-ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
       <span class="ck-hint" id="pass-help" hidden></span>
     </div>
+    <div class="ck-field" id="code-row" hidden><label class="ck-label" for="code">Code from your authenticator app</label><input class="ck-input" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></div>
     <button class="ck-btn ck-btn--primary" type="submit" id="login-submit">Sign in</button>
     <div class="hub-split">
       <a class="ck-link" href="#" id="to-forgot">Forgot password?</a>

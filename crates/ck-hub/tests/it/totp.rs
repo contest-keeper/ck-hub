@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
-use ck_hub::{Hub, PasswordCost, Registry, Role, SecretBox, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, SecretBox, Store, TotpError, router};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ struct Setup {
     app: Router,
     hub: Arc<Hub>,
     now: Arc<Mutex<OffsetDateTime>>,
+    store: Arc<TestCosmos>,
 }
 
 fn setup(with_key: bool) -> Option<Setup> {
@@ -39,7 +40,7 @@ fn setup(with_key: bool) -> Option<Setup> {
     };
     let mut hub = Hub::new(
         Registry::open(dir.path().join("registry.json")).expect("open"),
-        store,
+        store.clone() as Arc<dyn Store>,
         None,
         clock,
     )
@@ -64,6 +65,7 @@ fn setup(with_key: bool) -> Option<Setup> {
         app: router(Arc::clone(&hub)),
         hub,
         now,
+        store,
     })
 }
 
@@ -145,17 +147,6 @@ async fn login(
     call(app, request).await
 }
 
-async fn wipe(app: &Router, cookie: &str, code: Option<&str>) -> (StatusCode, Value) {
-    let mut request = Request::delete("/api/v1/orgs/default/activity")
-        .header("cookie", cookie)
-        .header("content-type", "application/json");
-    if let Some(code) = code {
-        request = request.header("x-ck-totp", code);
-    }
-    let (status, json, _) = call(app, request.body(Body::empty()).expect("request")).await;
-    (status, json)
-}
-
 /// Turns two-factor on for `email`; returns its secret and a fresh session.
 async fn enrol(s: &Setup, email: &str) -> (String, String) {
     let cookie = login(&s.app, email, None).await.2.expect("cookie");
@@ -163,7 +154,7 @@ async fn enrol(s: &Setup, email: &str) -> (String, String) {
     assert_eq!(status, StatusCode::OK, "{begun}");
     let secret = begun["secret"].as_str().expect("secret").to_owned();
     let first = code(s, &secret, 0);
-    let body = json!({ "pending": begun["pending"], "code": first });
+    let body = json!({ "password": PASSWORD, "pending": begun["pending"], "code": first });
     let (status, answer) = post(&s.app, "/api/v1/totp/enable", &cookie, body).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
     // Enrolling ends the sessions, and its own code cannot be used again.
@@ -192,7 +183,13 @@ async fn enrolment_needs_the_hub_key_and_a_right_first_code() {
         .expect("cookie");
     let (_, begun) = post(&s.app, "/api/v1/totp/begin", &cookie, json!({})).await;
     let wrong = code(&s, begun["secret"].as_str().expect("secret"), 5);
-    let body = json!({ "pending": begun["pending"], "code": wrong });
+    let body = json!({ "password": PASSWORD, "pending": begun["pending"], "code": wrong });
+    let (status, _) = post(&s.app, "/api/v1/totp/enable", &cookie, body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // A right code without the password (a stolen session) turns nothing on.
+    let right = code(&s, begun["secret"].as_str().expect("secret"), 0);
+    let body =
+        json!({ "password": "not the password", "pending": begun["pending"], "code": right });
     let (status, _) = post(&s.app, "/api/v1/totp/enable", &cookie, body).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Nothing was turned on: the account still logs in with the password alone.
@@ -205,7 +202,7 @@ async fn enrolment_needs_the_hub_key_and_a_right_first_code() {
         &s.app,
         "/api/v1/totp/enable",
         &login(&s.app, "owner@example.org", None).await.2.expect("cookie"),
-        json!({ "pending": begun["pending"], "code": code(&s, begun["secret"].as_str().expect("secret"), 0) }),
+        json!({ "password": PASSWORD, "pending": begun["pending"], "code": code(&s, begun["secret"].as_str().expect("secret"), 0) }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -277,65 +274,71 @@ async fn wrong_codes_lock_the_account_even_with_the_right_password() {
     );
 }
 
+/// The guard for one action (`Hub::check_account_totp`, read from `X-CK-TOTP` by the routes).
 #[tokio::test]
-async fn emptying_the_activity_log_needs_two_factor_and_a_fresh_code() {
+async fn the_per_action_guard_needs_two_factor_and_a_fresh_code_each_time() {
+    let Some(s) = setup(true) else { return };
+    let token = |cookie: &str| cookie.trim_start_matches("ck_session=").to_owned();
+    let cookie = login(&s.app, "admin@example.org", None)
+        .await
+        .2
+        .expect("cookie");
+    let account = s.hub.account(&token(&cookie)).expect("account");
+    // Not enrolled: refused, whatever the code says.
+    assert_eq!(
+        s.hub.check_account_totp(&account, "123456"),
+        Err(TotpError::NotEnrolled)
+    );
+
+    let (secret, _) = enrol(&s, "admin@example.org").await;
+    *s.now.lock().expect("clock") += Duration::seconds(30);
+    assert_eq!(
+        s.hub.check_account_totp(&account, ""),
+        Err(TotpError::WrongCode)
+    );
+    assert_eq!(
+        s.hub.check_account_totp(&account, "000000"),
+        Err(TotpError::WrongCode)
+    );
+    let fresh = code(&s, &secret, 0);
+    assert_eq!(s.hub.check_account_totp(&account, &fresh), Ok(()));
+    // The same code is refused a second time.
+    assert_eq!(
+        s.hub.check_account_totp(&account, &fresh),
+        Err(TotpError::WrongCode)
+    );
+}
+
+#[tokio::test]
+async fn staff_must_turn_on_two_factor_before_any_staff_action() {
     let Some(s) = setup(true) else { return };
     let cookie = login(&s.app, "admin@example.org", None)
         .await
         .2
         .expect("cookie");
-    // Not enrolled: refused, whatever the header says.
-    assert_eq!(wipe(&s.app, &cookie, None).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(
-        wipe(&s.app, &cookie, Some("123456")).await.0,
-        StatusCode::FORBIDDEN
-    );
-
+    let account = s
+        .hub
+        .account(cookie.trim_start_matches("ck_session="))
+        .expect("account");
+    s.store.set_staff(&account.id, true).expect("staff");
+    let staff_list = |cookie: String| {
+        let app = s.app.clone();
+        async move {
+            let request = Request::get("/api/v1/staff/organizations")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .expect("request");
+            call(&app, request).await.0
+        }
+    };
+    assert_eq!(staff_list(cookie).await, StatusCode::FORBIDDEN);
     let (secret, _) = enrol(&s, "admin@example.org").await;
     let first = code(&s, &secret, 0);
     let cookie = login(&s.app, "admin@example.org", Some(&first))
         .await
         .2
         .expect("cookie");
-    *s.now.lock().expect("clock") += Duration::seconds(30);
-    assert_eq!(wipe(&s.app, &cookie, None).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(
-        wipe(&s.app, &cookie, Some("000000")).await.0,
-        StatusCode::FORBIDDEN
-    );
-    let owner = login(&s.app, "owner@example.org", None)
-        .await
-        .2
-        .expect("cookie");
-    let log = |app: Router, owner: String| async move {
-        let request = Request::get("/api/v1/orgs/default/activity")
-            .header("cookie", owner)
-            .body(Body::empty())
-            .expect("request");
-        call(&app, request).await.1.to_string()
-    };
-    let text = log(s.app.clone(), owner.clone()).await;
-    assert!(text.contains("turned on two-factor sign-in"), "{text}");
-    let fresh = code(&s, &secret, 0);
-    assert_eq!(
-        wipe(&s.app, &cookie, Some(&fresh)).await.0,
-        StatusCode::NO_CONTENT
-    );
-    // The same code is refused a second time.
-    assert_eq!(
-        wipe(&s.app, &cookie, Some(&fresh)).await.0,
-        StatusCode::FORBIDDEN
-    );
-
-    // The log now says who emptied it.
-    let text = log(s.app.clone(), owner).await;
-    assert!(text.contains("deleted the activity log"), "{text}");
-    // A viewer-level or missing session stays refused before any code is looked at.
-    assert_eq!(
-        wipe(&s.app, "ck_session=nope", Some(&fresh)).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-    let _ = &s.hub;
+    assert_eq!(staff_list(cookie).await, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -13,6 +13,8 @@ const CODE_HEADER: &str = "x-ck-totp";
 /// [`require_in`] and a fresh authenticator code in the `X-CK-TOTP` header: for the actions that
 /// must not run on a session alone, such as deleting people's data. The account must have
 /// two-factor on, so it cannot be skipped by never turning it on.
+// Its first caller is the contestant deletion (W3 7.3), in its own PR.
+#[allow(dead_code)]
 pub(super) async fn require_totp_in(
     hub: &Arc<Hub>,
     headers: &HeaderMap,
@@ -48,6 +50,7 @@ fn refused(error: &TotpError) -> Denied {
             StatusCode::TOO_MANY_REQUESTS,
             "There have been too many incorrect codes. Please wait a few minutes.",
         ),
+        TotpError::WrongPassword => (StatusCode::FORBIDDEN, "That password is not right."),
         TotpError::AlreadyEnrolled => (StatusCode::CONFLICT, "Two-factor sign-in is already on."),
         TotpError::Unavailable => denied_for(&AccessError::Unavailable),
     }
@@ -86,6 +89,7 @@ pub(super) async fn totp_begin(State(hub): State<Arc<Hub>>, headers: HeaderMap) 
 
 #[derive(Deserialize)]
 pub(super) struct EnableBody {
+    password: String,
     pending: String,
     code: String,
 }
@@ -99,8 +103,10 @@ pub(super) async fn totp_enable(
         Ok(account) => account,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || hub.totp_enable(&account, &body.pending, &body.code))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        hub.totp_enable(&account, &body.password, &body.pending, &body.code)
+    })
+    .await
     {
         // Every session ended, this one too: the person logs in again, with a code.
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),

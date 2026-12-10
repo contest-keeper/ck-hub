@@ -51,6 +51,8 @@ pub enum StaffError {
     Unauthorized,
     /// The account is not platform staff.
     Forbidden,
+    /// Staff without two-factor: it must be turned on before any staff action.
+    TotpNeeded,
     NoMail,
     BadEmail,
     BadSlug,
@@ -550,10 +552,14 @@ impl Hub {
             AccessError::Unavailable => StaffError::Unavailable,
             _ => StaffError::Unauthorized,
         })?;
-        if account.staff {
-            Ok(account)
-        } else {
-            Err(StaffError::Forbidden)
+        if !account.staff {
+            return Err(StaffError::Forbidden);
+        }
+        // Every session of an enrolled account passed a code at login, so enrolled is enough.
+        match self.totp_enabled(&account) {
+            Ok(true) => Ok(account),
+            Ok(false) => Err(StaffError::TotpNeeded),
+            Err(_) => Err(StaffError::Unavailable),
         }
     }
 }

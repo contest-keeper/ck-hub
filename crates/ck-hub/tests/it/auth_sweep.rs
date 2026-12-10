@@ -52,7 +52,7 @@ const STICK_SIGNED: &[&str] = &[
 ];
 
 /// Every field any route reads, so a body is never what stops the request before the session check.
-const BODY: &str = r#"{"email":"a@b.example","password":"a long enough password","role":"admin","slug":"x","name":"x","owner_email":"a@b.example","token":"x","code":"x","port":1,"state":"x"}"#;
+const BODY: &str = r#"{"email":"a@b.example","password":"a long enough password","role":"admin","slug":"x","name":"x","owner_email":"a@b.example","token":"x","code":"x","pending":"x","port":1,"state":"x"}"#;
 
 fn concrete(path: &str) -> String {
     let mut out = String::new();

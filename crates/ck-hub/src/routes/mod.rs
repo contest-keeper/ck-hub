@@ -58,7 +58,7 @@ use accounts::{
     login, logout, me, no_mail, pairing_answer, pairing_poll, pairing_start, password_reset,
     password_reset_confirm, sign_up, verify_email,
 };
-use activity::{activity_in, delete_activity_in};
+use activity::activity_in;
 use commands::{
     commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
 };
@@ -95,6 +95,7 @@ use sticks::{
     MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, devices_of,
     network_of, register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
+#[allow(unused_imports)]
 use totp::{require_totp_in, totp_begin, totp_disable, totp_enable};
 
 pub(crate) use recordings::streamed;
@@ -232,10 +233,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/invitations/{id}",
             delete(revoke_invitation),
         )
-        .route(
-            "/api/v1/orgs/{slug}/activity",
-            get(activity_in).delete(delete_activity_in),
-        )
+        .route("/api/v1/orgs/{slug}/activity", get(activity_in))
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/commands",
             get(commands_of).post(send_command_in),
