@@ -122,6 +122,9 @@ fn a_confirmed_account_nobody_approved_is_removed_after_thirty_days() {
 fn a_waiting_account_that_was_given_a_membership_is_not_removed() {
     let Some(s) = setup() else { return };
     s.hub
+        .create_user("owner@example.org", PASSWORD)
+        .expect("owner");
+    s.hub
         .create_organization("club", "Club", "owner@example.org")
         .expect("organization");
     s.hub.register_account(NEW, PASSWORD).expect("registered");
