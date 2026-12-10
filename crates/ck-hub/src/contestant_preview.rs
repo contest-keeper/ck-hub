@@ -40,8 +40,22 @@ pub(crate) struct Scope {
     pub handle: Option<String>,
     /// The round of the stored handle binding, when there is one.
     pub binding: Option<Round>,
+    /// The round of the contest, when it has exactly one.
+    pub round: Option<Round>,
+    /// The handle the contestant is known by: the bound one, or the first one seen.
+    pub person: Option<String>,
     /// The end of the contest itself, before a stick's credential scope narrowed the window.
     pub contest_end: time::OffsetDateTime,
+}
+
+impl Scope {
+    pub(crate) fn key<'a>(&'a self, contest: &'a str) -> crate::store::ContestantKey<'a> {
+        crate::store::ContestantKey {
+            contest,
+            round: self.round,
+            handle: self.person.as_deref(),
+        }
+    }
 }
 
 impl Hub {
@@ -53,7 +67,12 @@ impl Hub {
         selector: &Selector,
     ) -> Result<Counts, PreviewError> {
         let scope = self.contestant_scope(organization, include_registry, name, selector)?;
-        let docs = self.contestant_docs(organization, &scope.stick, scope.window)?;
+        let docs = self.contestant_docs(
+            organization,
+            &scope.stick,
+            scope.window,
+            &scope.key(name),
+        )?;
         let mut counts = count_docs(&docs);
         counts.insert(
             "roster_bindings".to_owned(),
@@ -141,14 +160,16 @@ impl Hub {
                 return Err(PreviewError::Ambiguous);
             }
             let binding = bound.is_some().then_some(round).flatten();
+            let person = bound.iter().chain(&seen).next().map(|b| b.handle.clone());
             selected = Some((
                 stick.stick_id,
                 window,
                 bound.map(|bound| bound.handle),
                 binding,
+                person,
             ));
         }
-        let (stick, window, handle, binding) = selected.ok_or(PreviewError::NotFound)?;
+        let (stick, window, handle, binding, person) = selected.ok_or(PreviewError::NotFound)?;
         if another_sighting {
             return Err(PreviewError::Ambiguous);
         }
@@ -157,6 +178,8 @@ impl Hub {
             window,
             handle,
             binding,
+            round,
+            person,
             contest_end,
         })
     }
@@ -180,6 +203,11 @@ pub(crate) fn count_docs(docs: &[crate::store::ScopedDoc]) -> Counts {
         "evidence_logs",
         "organizer_notes",
         "dispute_exports",
+        "contest_names",
+        "judge_submissions",
+        "heartbeats",
+        "boots",
+        "offline_spans",
     ] {
         counts.insert(name.to_owned(), 0);
     }

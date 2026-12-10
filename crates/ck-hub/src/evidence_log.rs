@@ -99,8 +99,9 @@ impl Hub {
         organization: &str,
         stick: &StickId,
         window: RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError> {
-        let mut docs = self.store.contestant_docs(organization, stick, window)?;
+        let mut docs = self.store.contestant_docs(organization, stick, window, who)?;
         docs.extend(self.evidence_log_docs(organization, stick, window)?);
         Ok(docs)
     }

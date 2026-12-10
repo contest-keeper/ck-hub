@@ -158,7 +158,7 @@ pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use stick_sessions::StickSessions;
 pub use store::{
-    ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState,
+    ApprovedPause, BootSpan, BoundHandle, Contest, ContestantKey, EventCursor, Hardware, Hole, HoleState,
     Invitation, Member, Membership, NewProfile, NewUser, OfflineSpan, Organization,
     ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour,
     RefusalReason, Removal, Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick,
