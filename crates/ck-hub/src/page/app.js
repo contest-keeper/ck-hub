@@ -1656,6 +1656,8 @@ function detailPanel(stick) {
       tab.appendChild(dot);
     }
     tab.addEventListener("click", () => {
+      // One fetch per opening of the Evidence tab: leaving it drops the list.
+      if (detailTab === "evidence" && id !== "evidence") evidenceLists.delete(stick.stick_id);
       detailTab = id;
       render("tab:" + id);
     });
@@ -5207,6 +5209,7 @@ const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
 function openStick(id) {
   if (currentPage() !== "overview") navigate("/sticks");
   detailTab = "overview";
+  evidenceLists.clear();
   selectStick(id);
 }
 

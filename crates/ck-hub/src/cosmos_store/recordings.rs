@@ -150,6 +150,28 @@ impl CosmosStore {
         .collect()
     }
 
+    pub(super) fn x_evidence_recordings_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<Recording>, StoreError> {
+        self.query_docs::<RecordingDoc>(
+            organization,
+            &format!(
+                "SELECT TOP {limit} * FROM c WHERE c.pk = @pk AND c.kind = 'recording' \
+                 AND c.stick = @stick AND c.media IN ('log', 'snapshot') ORDER BY c.ord DESC"
+            ),
+            &[
+                ("@pk", organization.into()),
+                ("@stick", stick.as_str().into()),
+            ],
+        )?
+        .into_iter()
+        .map(from_doc)
+        .collect()
+    }
+
     pub(super) fn x_last_recording_upload(
         &self,
         organization: &str,

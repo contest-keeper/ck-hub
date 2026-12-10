@@ -1571,4 +1571,48 @@ mod evidence_view {
         assert_eq!(foreign["items"].as_array().expect("items").len(), 2);
         assert!(!foreign.to_string().contains("two"));
     }
+
+    #[tokio::test]
+    async fn hostile_log_content_is_reported_and_the_readable_lines_are_kept() {
+        let Some(s) = encrypted_setup() else { return };
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let recipient = recipient_of(&s, &owner).await;
+        let good = lines(&recipient, &[("note", json!({ "text": "kept" }))]);
+        // Not base64, an age blob holding no JSON, and valid JSON of the wrong shape.
+        let blob = |plain: &[u8]| {
+            base64::engine::general_purpose::STANDARD
+                .encode(age::encrypt(&recipient, plain).expect("encrypt"))
+        };
+        let mut mixed = good.clone();
+        mixed.push("!!! not base64 !!!".to_owned());
+        mixed.push(blob(b"\xff\xfe not json"));
+        mixed.push(blob(br#"{"unexpected": true}"#));
+        upload(&s, "log", "hostile.log", &file_of(&mixed)).await;
+        // Bytes that are not UTF-8 at all.
+        upload(&s, "log", "binary.log", &[0xff, 0xfe, 0x00, 0x80, b'\n']).await;
+        let (status, found) = evidence(&s, "default", &owner).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        let by_file = |name: &str| {
+            found
+                .as_array()
+                .expect("logs")
+                .iter()
+                .find(|l| l["file"] == name)
+                .expect("log")
+                .clone()
+        };
+        let hostile = by_file("hostile.log");
+        assert_eq!(hostile["chain_ok"], false);
+        assert_eq!(hostile["items"].as_array().expect("items").len(), 1);
+        assert!(hostile.to_string().contains("kept"));
+        assert!(
+            hostile["problem"]
+                .as_str()
+                .expect("problem")
+                .contains("line 2")
+        );
+        let binary = by_file("binary.log");
+        assert_eq!(binary["chain_ok"], false);
+        assert_eq!(binary["problem"], "The file is not text.");
+    }
 }

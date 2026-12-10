@@ -1619,6 +1619,15 @@ impl Store for CosmosStore {
         self.x_recordings_of(organization, stick, limit)
     }
 
+    fn evidence_recordings_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<Recording>, StoreError> {
+        self.x_evidence_recordings_of(organization, stick, limit)
+    }
+
     fn last_recording_upload(
         &self,
         organization: &str,

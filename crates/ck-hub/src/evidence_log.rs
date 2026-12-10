@@ -111,7 +111,9 @@ impl Hub {
         let mut logs = Vec::new();
         let mut total = 0;
         if let Some((blobs, _)) = &self.recordings {
-            let mut list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
+            let mut list = self
+                .store
+                .evidence_recordings_of(organization, &id, LIST_LIMIT)?;
             list.retain(Recording::is_complete);
             list.sort_by_key(|r| r.created_at);
             let pictures: Vec<_> = list

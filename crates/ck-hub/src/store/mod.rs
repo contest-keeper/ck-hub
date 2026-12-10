@@ -1225,6 +1225,14 @@ pub trait Store: Send + Sync {
         limit: u32,
     ) -> Result<Vec<Recording>, StoreError>;
 
+    /// The newest logs and pictures of a stick, newest first: videos do not use up the limit.
+    fn evidence_recordings_of(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        limit: u32,
+    ) -> Result<Vec<Recording>, StoreError>;
+
     fn last_recording_upload(
         &self,
         organization: &str,

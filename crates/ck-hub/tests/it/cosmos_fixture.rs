@@ -134,6 +134,7 @@ macro_rules! store_methods {
         fn add_recording(&self, organization: &str, recording: &Recording) -> Result<bool, StoreError>;
         fn recording(&self, organization: &str, id: &str) -> Result<Option<Recording>, StoreError>;
         fn recordings_of(&self, organization: &str, stick: &StickId, limit: u32) -> Result<Vec<Recording>, StoreError>;
+        fn evidence_recordings_of(&self, organization: &str, stick: &StickId, limit: u32) -> Result<Vec<Recording>, StoreError>;
         fn last_recording_upload(&self, organization: &str, stick: &StickId) -> Result<Option<OffsetDateTime>, StoreError>;
         fn advance_recording(&self, organization: &str, id: &str, index: u32) -> Result<bool, StoreError>;
         fn complete_recording(&self, organization: &str, id: &str, now: OffsetDateTime, expires_at: OffsetDateTime) -> Result<bool, StoreError>;
