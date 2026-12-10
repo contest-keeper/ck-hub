@@ -92,7 +92,9 @@ fn every_mail_is_english_only_links_only_to_the_configured_addresses_and_loads_n
         assert!(!mail.html.contains("lang=\"ro\""), "{subject}");
         for romanian in ["Aveți", "Ați", "Confidențialitate", "Termeni", " / "] {
             assert!(
-                !mail.subject.contains(romanian) && !mail.body.contains(romanian),
+                !mail.subject.contains(romanian)
+                    && !mail.body.contains(romanian)
+                    && !mail.html.contains(romanian),
                 "{subject}: {romanian}"
             );
         }
