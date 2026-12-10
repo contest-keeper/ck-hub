@@ -5423,7 +5423,7 @@ document.getElementById("act-refresh").addEventListener("click", () => refresh()
 function csvCell(value) {
   const text = String(value ?? "");
   // Spreadsheet apps can discard leading whitespace before interpreting a formula.
-  const prefix = /^[\t\r\n]|^\s*[=+\-@＝＋－＠]/u.test(text) ? "'" : "";
+  const prefix = /^[\t\r\n]|^\s*[=+\-@%|＝＋－＠]/u.test(text) ? "'" : "";
   return '"' + prefix + text.replace(/"/g, '""') + '"';
 }
 
@@ -5433,7 +5433,8 @@ function saveCsv(lines, filename) {
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  // Revoking at once cancels the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 document.getElementById("act-export").addEventListener("click", () => {

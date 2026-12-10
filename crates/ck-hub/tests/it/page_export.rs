@@ -11,7 +11,7 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
         "{}\nconsole.log(JSON.stringify([\
          csvCell('=HYPERLINK(\"x\")'), csvCell('+1'), csvCell('-1'), csvCell('@sum'),\
          csvCell('\\tx'), csvCell('\\rx'), csvCell('\\n=1'), csvCell('  @sum'), \
-         csvCell('Team A'), csvCell('say \"hi\"'), csvCell(7), csvCell(null)]));",
+         csvCell('Team A'), csvCell('say \"hi\"'), csvCell(7), csvCell(null), csvCell('%x'), csvCell('|x')]));",
         function_source("csvCell")
     );
     let output = match Command::new("node").args(["-e", &script]).output() {
@@ -43,6 +43,8 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
             "\"say \"\"hi\"\"\"",
             "\"7\"",
             "\"\"",
+            "\"'%x\"",
+            "\"'|x\"",
         ]
     );
 }
