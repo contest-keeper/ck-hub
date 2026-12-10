@@ -370,6 +370,48 @@ fn what_is_one_microsecond_past_the_cutoff_goes_with_a_record_that_only_counts()
 }
 
 #[test]
+fn a_sticks_disk_record_and_expected_config_go_with_its_old_data() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    let disk = ck_hub::Hardware {
+        fingerprint: "ab".repeat(32),
+        serial_hint: "1234".to_owned(),
+    };
+    let at = cutoff() + PAST;
+    s.store
+        .record_hardware_write(&s.org, &disk, Some(&stick), at)
+        .expect("disk");
+    s.store
+        .record_expected_config(&s.org, &stick, &"cd".repeat(32), at)
+        .expect("config");
+
+    s.hub.run_retention().expect("run");
+
+    assert!(s.store.hardware(&s.org).expect("disks").is_empty());
+    assert!(
+        s.store
+            .expected_configs(&s.org)
+            .expect("configs")
+            .is_empty()
+    );
+    let (_, records) = s.hub.retention_of(&s.org).expect("records");
+    assert_eq!(records[0].counts["device_config"], 1);
+    assert_eq!(records[0].counts["device_hardware"], 1);
+
+    // Inside the retention both stay.
+    let inside = cutoff() + INSIDE;
+    s.store
+        .record_hardware_write(&s.org, &disk, Some(&stick), inside)
+        .expect("disk");
+    s.store
+        .record_expected_config(&s.org, &stick, &"cd".repeat(32), inside)
+        .expect("config");
+    s.hub.run_retention().expect("run");
+    assert_eq!(s.store.hardware(&s.org).expect("disks").len(), 1);
+    assert_eq!(s.store.expected_configs(&s.org).expect("configs").len(), 1);
+}
+
+#[test]
 fn nothing_inside_the_retention_is_deleted() {
     let Some(s) = setup(None) else { return };
     let stick = s.add_stick("stick-a", "");
