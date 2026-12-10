@@ -24,22 +24,23 @@ pub(crate) struct DeviceReading {
     state_mismatch: bool,
 }
 
-fn policy_flags(policy_in_force: bool, state_mismatch: bool) -> impl Iterator<Item = Flag> {
-    [
-            (
-                !policy_in_force,
-                "devices_policy",
-                "The stick reported that its configured device controls were not applied.",
-            ),
-            (
-                state_mismatch,
-                "devices_state",
-                "The stick reported a device whose observed state differs from its configured allowance.",
-            ),
-        ]
-        .into_iter()
-        .filter(|(flag, _, _)| *flag)
-        .map(|(_, kind, text)| Flag { kind, text: text.to_owned() })
+fn policy_flags(policy_in_force: bool, state_mismatch: bool) -> Vec<Flag> {
+    let mut found = Vec::new();
+    if !policy_in_force {
+        found.push(Flag {
+            kind: "devices_policy",
+            text: "The stick reported that its configured device controls were not applied."
+                .to_owned(),
+        });
+    }
+    if state_mismatch {
+        found.push(Flag {
+            kind: "devices_state",
+            text: "The stick reported a device whose observed state differs from its configured allowance."
+                .to_owned(),
+        });
+    }
+    found
 }
 
 #[derive(Debug, PartialEq, Serialize)]

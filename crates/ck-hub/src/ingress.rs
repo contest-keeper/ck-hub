@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::inbox::Inbox;
 use crate::judge::JudgeKind;
-use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, MAX_EVENT_BYTES, event_body_fits, streamed};
+use crate::routes::{EVENTS_PATH, event_body_fits, report_limit, streamed};
 use crate::source::{CLIENT_ADDRESS, INGRESS_SECRET, PUBLIC_HOST, source_of};
 use crate::status::{
     Component, Condition, INCIDENTS_ROUTE, MAX_INCIDENT_BYTES, Outcome, PROBE_HEADER, Status,
@@ -115,6 +115,7 @@ impl Ingress {
                 std::thread::sleep(Duration::from_secs(60));
                 saver.watch();
                 saver.save_status();
+                // Retry only: once the document is loaded this does nothing (the ingress has one replica).
                 saver.status.incidents.load(&saver.queue);
             }
         });
@@ -522,11 +523,7 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
     let events = parts.method == Method::POST && path == EVENTS_PATH;
     let (budget, limit, room_wait, body_wait) = if path == HEARTBEAT_PATH || path == EVENTS_PATH {
         let wait = REPORT_BODY_WAIT;
-        let limit = if events {
-            MAX_EVENT_BYTES
-        } else {
-            MAX_BODY_BYTES
-        };
+        let limit = report_limit(events);
         (&ingress.report_bodies, limit, wait, wait)
     } else if incident_edit {
         (&ingress.bodies, MAX_INCIDENT_BYTES, ROOM_WAIT, BODY_WAIT)

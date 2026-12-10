@@ -22,7 +22,7 @@ use ureq::http::HeaderMap;
 
 use crate::delegation::identity_token;
 use crate::hub::{Hub, Rejection};
-use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, MAX_EVENT_BYTES, event_body_fits};
+use crate::routes::{EVENTS_PATH, event_body_fits, report_limit};
 
 /// The properties the proxy adds to a message, next to the stick's own two headers.
 const PATH_PROPERTY: &str = "ck-path";
@@ -184,11 +184,7 @@ impl Inbox {
             .filter(|address| address.starts_with(&format!("{}/messages/", self.queue)))
             .ok_or("the queue named no usable lock address")?;
         let events = property(&headers, PATH_PROPERTY).as_deref() == Some(EVENTS_PATH);
-        let limit = if events {
-            MAX_EVENT_BYTES
-        } else {
-            MAX_BODY_BYTES
-        };
+        let limit = report_limit(events);
         let body = response
             .body_mut()
             .with_config()
