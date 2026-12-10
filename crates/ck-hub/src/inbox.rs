@@ -813,7 +813,7 @@ mod dead_letter_tests {
             "{logged}"
         );
         assert!(
-            !logged.contains(BODY) && !logged.contains("2026-11"),
+            !logged.contains(BODY) && !logged.contains("2026-10-01"),
             "{logged}"
         );
     }
