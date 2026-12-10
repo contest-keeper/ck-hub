@@ -265,12 +265,9 @@ fn csv_cell(value: &str) -> String {
 #[allow(clippy::too_many_lines)] // One row kind after the other.
 pub(crate) fn csv(report: &ContestReport) -> String {
     let mut out = String::new();
-    let contest = if report.rehearsal {
-        format!("{} (rehearsal)", report.contest)
-    } else {
-        report.contest.clone()
-    };
-    let mut row = |cells: [&str; 15]| {
+    let contest = report.contest.as_str();
+    let rehearsal = if report.rehearsal { "yes" } else { "no" };
+    let mut row = |cells: [&str; 16]| {
         out.push_str(&cells.map(csv_cell).join(","));
         out.push_str("\r\n");
     };
@@ -290,6 +287,7 @@ pub(crate) fn csv(report: &ContestReport) -> String {
         "Evidence weight",
         "Name",
         "Team",
+        "Rehearsal",
     ]);
     let at = |time: OffsetDateTime| time.format(&Rfc3339).unwrap_or_default();
     for person in &report.contestants {
@@ -303,7 +301,7 @@ pub(crate) fn csv(report: &ContestReport) -> String {
             });
             row([
                 "submission",
-                &contest,
+                contest,
                 sub.round.judge.label(),
                 &sub.round.round_id.to_string(),
                 who,
@@ -324,13 +322,14 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                 },
                 name,
                 team,
+                rehearsal,
             ]);
         }
         for stick in &person.sticks {
             let mut evidence = |kind: &str, time: String, detail: &str| {
                 row([
                     kind,
-                    &contest,
+                    contest,
                     "",
                     "",
                     who,
@@ -344,6 +343,7 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                     "",
                     name,
                     team,
+                    rehearsal,
                 ]);
             };
             for flag in &stick.flags {
@@ -856,10 +856,10 @@ mod tests {
             text: "full".to_owned(),
         });
         assert!(!html(&report, "org").contains("rehearsal"));
-        assert!(!csv(&report).contains("rehearsal"));
+        assert!(csv(&report).contains("\"no\""));
         report.rehearsal = true;
         assert!(html(&report, "org").contains("<strong>rehearsal</strong>"));
-        assert!(csv(&report).contains("\"Spring (rehearsal)\""));
+        assert!(csv(&report).contains("\"Spring\"") && csv(&report).contains("\"yes\""));
         assert!(
             serde_json::to_string(&report)
                 .unwrap()
@@ -892,7 +892,7 @@ mod tests {
         assert!(lines[0].starts_with("\"Row\",\"Contest\""));
         assert_eq!(lines.len(), 3, "{csv}");
         assert!(lines[1].starts_with("\"flag\",\"Spring\",\"\",\"\",\"'=cmd|x\",\"stick-a\""));
-        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\",\"\",\"\""));
+        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\",\"\",\"\",\"no\""));
         assert!(lines[2].contains("\"offline\"") && lines[2].contains("still offline"));
     }
 
