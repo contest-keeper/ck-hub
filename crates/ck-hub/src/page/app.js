@@ -3080,7 +3080,7 @@ function namesUpload(name) {
     if (!file) return;
     status.textContent = "Uploading…";
     try {
-      const response = await fetch(contestUrl(name) + "/names", { method: "PUT", body: file });
+      const response = await fetch(contestUrl(name) + "/names", { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file });
       const body = await response.json().catch(() => ({}));
       status.textContent = response.ok ? body.rows + " names saved." : body.error || "Could not save the names (HTTP " + response.status + ").";
     } catch {

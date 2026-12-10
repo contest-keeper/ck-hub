@@ -99,8 +99,9 @@ Handle flags (from the sticks' login and submission events and the judge's list 
 | `bound_handle_submits_elsewhere` | The judge shows submissions by the bound handle with no matching stick report. | That they came from another device. The stick may have been offline or lost the report. |
 | `no_login` | The stick sent heartbeats during the contest but reported no login. | That nobody used it. The login may have happened outside the contest's window or the event was lost. |
 
-The first handle a stick logs in with during the contest window becomes its bound handle and is never changed
-by a later login. A stick that never logged in has no bound handle, so the handle flags cannot be raised for it.
+The first handle a stick logs in with or submits as during the contest window becomes its bound handle and is
+never changed by a later login. A stick that reported neither has no bound handle, so the handle flags that need
+one cannot be raised for it.
 
 Scope notes shown on the contest page:
 
@@ -108,8 +109,11 @@ Scope notes shown on the contest page:
   handles that were seen on a stick in an earlier contest of the organisation. The page says so ("Public round: only
   handles seen on a stick in this or an earlier contest are checked"). Private contests, gyms and VJudge contests
   check every submitter.
-- "The judge refused" means the Hub could not read the participants; no handle flag is raised, which is not the same as
-  nobody being flagged.
+- When two contests of the organisation share one judge round with overlapping windows, the Hub cannot tell whose
+  submitters they are, so unknown handles are listed without a flag.
+- "The judge refused" means the Hub could not read the participants, so the checks that need the judge's list are
+  not made. Flags taken from the sticks' own events (for example `second_handle`) still appear. No flag is not the
+  same as nobody being flagged.
 - Kilonova and other judges the Hub cannot read show only what the sticks saw.
 
 Stick flags (`network_change`, `fingerprint_change`, `lost_events`, `queue_full`, `fallback`, `reboot`,

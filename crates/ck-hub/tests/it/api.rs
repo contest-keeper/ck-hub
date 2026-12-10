@@ -3574,6 +3574,7 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
             .header("host", "hub.example.org")
             .header("origin", "https://hub.example.org")
             .header("cookie", cookie)
+            .header("content-type", "application/octet-stream")
             .body(Body::from(csv.to_owned()))
             .expect("request")
     };

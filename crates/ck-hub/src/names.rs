@@ -16,6 +16,7 @@ const MAX_TEXT: usize = 100;
 pub(crate) fn parse(text: &str) -> Result<Vec<RosterName>, String> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
+    let mut first = true;
     for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let number = index + 1;
         if line.trim().is_empty() {
@@ -30,7 +31,11 @@ pub(crate) fn parse(text: &str) -> Result<Vec<RosterName>, String> {
         if !(2..=3).contains(&cells.len()) {
             return Err(format!("line {number}: expected handle,name[,team]"));
         }
-        if rows.is_empty() && cells[0].eq_ignore_ascii_case("handle") {
+        // Only the first nonblank line can be the header, so a later row is never taken for one.
+        let header = std::mem::take(&mut first)
+            && cells[0].eq_ignore_ascii_case("handle")
+            && cells[1].eq_ignore_ascii_case("name");
+        if header {
             continue;
         }
         if !is_handle(cells[0]) {
@@ -81,6 +86,9 @@ mod tests {
         );
         assert_eq!(rows[1].team, None);
         assert_eq!(parse("").expect("empty clears"), []);
+        let rows = parse("handle,name\nhandle,Alice\nbob,Bob").expect("ok");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].handle, "handle");
     }
 
     #[test]
