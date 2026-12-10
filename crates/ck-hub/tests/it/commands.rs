@@ -2315,3 +2315,26 @@ async fn a_note_goes_to_the_stick_only_with_the_capability_and_is_listed_for_adm
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn a_pause_goes_through_its_own_route_and_not_the_command_one() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    for action in [
+        json!({ "type": "pause", "minutes": 5 }),
+        json!({ "type": "resume" }),
+    ] {
+        let (status, body) = send(&s.app, &admin, "stick-a", &json!({ "action": action })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let request = Request::post("/api/v1/orgs/default/sticks/stick-a/pause")
+        .header("cookie", &admin)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "minutes": 5, "reason": "break" }).to_string(),
+        ))
+        .expect("request");
+    let (status, body) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["stick_id"], "stick-a");
+}

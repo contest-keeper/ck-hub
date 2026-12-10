@@ -714,7 +714,7 @@ function commandPath(stick) {
 function draftOf(stick) {
   let draft = commandDrafts.get(stick.stick_id);
   if (!draft) {
-    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false };
+    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false, minutes: "10", reason: "" };
     commandDrafts.set(stick.stick_id, draft);
   }
   return draft;
@@ -740,12 +740,18 @@ async function sendCommand(stick, draft, type = draft.action) {
   draft.busy = true;
   render();
   const action = type === "message" ? { type, text: draft.text.trim() } : { type };
-  const result = await call("POST", commandPath(stick), { action });
+  // A pause is approved by the Hub, so it has its own path and not the command one.
+  const pausePath = commandPath(stick).replace(/commands$/, "pause");
+  const result = type === "pause" ? await call("POST", pausePath, { minutes: Number(draft.minutes) || 0, reason: draft.reason.trim() || null })
+    : type === "end_pause" ? await call("DELETE", pausePath)
+    : await call("POST", commandPath(stick), { action });
   draft.busy = false;
   if (result.ok) {
     if (type === draft.action) draft.action = null;
     if (type === "message") draft.text = "";
-    draft.note = "The command has been sent. The stick will receive it with its next heartbeat." +
+    draft.note = (type === "pause" || type === "end_pause")
+      ? (result.data?.not_sent ? "Approved, but the stick was not told: " + result.data.not_sent : (type === "pause" ? "Paused. " : "Pause ended. ") + "The stick will receive it with its next heartbeat.")
+      : "The command has been sent. The stick will receive it with its next heartbeat." +
       (action.type === "screenshot" ? " The picture is listed under Commands once it has arrived." : "");
     draft.bad = false;
     commandLists.delete(stick.stick_id);
@@ -983,6 +989,15 @@ function commandPanel(stick) {
     if (!stick.online) test.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(test);
   }
+  // Only a stick that lists the capability; an older agent would discard the whole reply.
+  if (stick.last?.capabilities?.includes("pause")) {
+    const paused = !!stick.paused_until;
+    const pause = act(paused ? "End pause" : "Pause", paused ? "end_pause" : "pause", paused
+      ? () => { draft.note = ""; void sendCommand(stick, draft, "end_pause"); }
+      : () => { draft.action = "pause"; draft.archiving = false; draft.note = ""; render("pause-minutes"); });
+    pause.disabled = draft.busy;
+    bar.appendChild(pause);
+  }
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
   if (!stick.online) {
@@ -1004,7 +1019,20 @@ function commandPanel(stick) {
       });
       ask.appendChild(input);
     }
+    if (draft.action === "pause") {
+      const minutes = el("input");
+      minutes.type = "number"; minutes.min = "1"; minutes.max = "120";
+      minutes.value = draft.minutes; minutes.dataset.key = "pause-minutes";
+      minutes.setAttribute("aria-label", "Minutes of pause for " + name);
+      minutes.addEventListener("input", () => { draft.minutes = minutes.value; });
+      const reason = el("input");
+      reason.type = "text"; reason.maxLength = 200; reason.value = draft.reason; reason.dataset.key = "pause-reason";
+      reason.setAttribute("aria-label", "Reason for the pause (shown on the screen)");
+      reason.addEventListener("input", () => { draft.reason = reason.value; });
+      ask.append(minutes, reason);
+    }
     const what = {
+      pause: "Pause the contest for ",
       message: "Show this message on ",
       lock_screen: "Lock the screen of ",
       unlock_screen: "Unlock the screen of ",
@@ -2099,7 +2127,7 @@ const batchLabel = (type) => BATCH_ACTIONS.find(([t]) => t === type)[1].replace(
 // Ending something: the person confirms the number of sticks first (the Hub checks it too).
 const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
 // `asking` is the action waiting for a confirmation, `writing` the open message box, `ran` the last run.
-const emptyBatch = () => ({ picked: new Set(), query: "", contest: "", show: "all", writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
+const emptyBatch = () => ({ pausing: false, minutes: "10", reason: "", picked: new Set(), query: "", contest: "", show: "all", writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
 const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
@@ -2411,6 +2439,39 @@ function batchPanel(targets, hidden) {
   return panel;
 }
 
+// Every active stick of the chosen contest, as one organiser action.
+async function pauseContest() {
+  batch.busy = true;
+  render();
+  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/pauses", { contest: batch.contest, minutes: Number(batch.minutes) || 0, reason: batch.reason.trim() || null });
+  batch.busy = false;
+  batch.bad = !result.ok;
+  batch.note = result.ok
+    ? "Paused " + result.data.paused + " sticks." + (result.data.failed.length ? " " + result.data.failed.length + " could not be paused: " + result.data.failed.map((f) => f.error).join(" ") : "")
+    : (result.data && result.data.error) || "The pause failed (HTTP " + result.status + ").";
+  if (result.ok) batch.pausing = false;
+  render();
+}
+
+function batchPause() {
+  const box = el("div", "stack");
+  const minutes = el("input", "input");
+  minutes.type = "number"; minutes.min = "1"; minutes.max = "120"; minutes.value = batch.minutes; minutes.dataset.key = "batch-minutes";
+  minutes.setAttribute("aria-label", "Minutes of pause");
+  minutes.addEventListener("input", () => { batch.minutes = minutes.value; });
+  const reason = el("input", "input");
+  reason.type = "text"; reason.maxLength = 200; reason.value = batch.reason; reason.dataset.key = "batch-reason";
+  reason.setAttribute("aria-label", "Reason for the pause (shown on the screens)");
+  reason.addEventListener("input", () => { batch.reason = reason.value; });
+  const go = el("button", "btn pri", "Pause contest " + batch.contest);
+  go.type = "button"; go.dataset.key = "batch-pause-go"; go.disabled = batch.busy;
+  go.addEventListener("click", () => void pauseContest());
+  const bar = el("div", "cmd-bar");
+  bar.append(go, act("Cancel", "batch-pause-close", () => { batch.pausing = false; render("act:batch-pause"); }));
+  box.append(minutes, reason, bar);
+  return box;
+}
+
 function batchMessage(targets) {
   const box = el("div", "stack");
   const text = el("textarea", "input");
@@ -2498,6 +2559,12 @@ function drawActions() {
   const targets = batchTargets();
   if (!targets.length) batch.asking = null;
   box.appendChild(batchPanel(targets, targets.filter((s) => !shown.includes(s)).length));
+  if (batch.contest) {
+    const pause = act("Pause contest…", "batch-pause", () => { batch.note = ""; batch.pausing = true; render("batch-minutes"); });
+    pause.disabled = batch.busy;
+    box.appendChild(pause);
+  }
+  if (batch.pausing && batch.contest) box.appendChild(batchPause());
   if (batch.writing) box.appendChild(batchMessage(targets));
   if (batch.asking) box.appendChild(batchConfirm(targets));
   if (batch.note) box.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
