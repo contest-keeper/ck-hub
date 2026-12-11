@@ -1538,12 +1538,13 @@ impl Hub {
             return Ok(None);
         };
         // The kinds this page reads; a stick's other events (heartbeat-sized noise) stay in the store.
-        // shortcut: a boot's first-seen time comes from these kinds only (the Boot event is one), so a
-        // boot whose first stored event is of another kind and earlier than its Boot event reads later.
         let stored = self
             .store
             .events_of_kinds(organization, &id, SUBMISSION_PAGE_KINDS)?;
-        self.submissions_from(organization, &id, &stored).map(Some)
+        // When each boot was first heard of counts events of every kind (an unexplained reboot).
+        let heard = self.store.boot_first_seen(organization, &id)?;
+        self.submissions_from(organization, &id, &stored, &heard)
+            .map(Some)
     }
 
     fn submissions_from(
@@ -1551,6 +1552,7 @@ impl Hub {
         organization: &str,
         id: &StickId,
         stored: &[StoredEvent],
+        heard: &HashMap<String, OffsetDateTime>,
     ) -> Result<SubmissionsView, StoreError> {
         let now = (self.clock)();
         let live_calls = std::cell::Cell::new(0usize);
@@ -1572,6 +1574,7 @@ impl Hub {
                     organization,
                     entry,
                     stored,
+                    heard,
                     &contests,
                     events.iter().map(|event| (event.judge, event.contest_id)),
                 ),
@@ -1967,6 +1970,7 @@ impl Hub {
                         organization,
                         stick,
                         &stored,
+                        &HashMap::new(),
                         &contests,
                         [(kind, contest_id)],
                     ),
@@ -4519,6 +4523,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One story: events of every kind, then each panel.
     fn stick_page_panels_read_only_their_kinds_and_show_the_same() {
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
         let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
@@ -4556,15 +4561,42 @@ mod tests {
                 t0 + Duration::seconds(i64::try_from(seq).expect("seq")),
             );
         }
+        // A second boot whose first event is a message and whose Boot event is delivered late.
+        for (seq, kind, at) in [(1, EventKind::Message, 100), (0, EventKind::Boot, 221)] {
+            let at = t0 + Duration::seconds(at);
+            store
+                .append_event(
+                    &org,
+                    Event {
+                        stick_id: stick.clone(),
+                        boot_id: "boot-2".to_owned(),
+                        seq,
+                        prev_hash: FIRST_PREV_HASH.to_owned(),
+                        sent_at: at.into(),
+                        kind,
+                        payload: json!({"text": "late"}),
+                    },
+                    at,
+                    None,
+                    false,
+                )
+                .expect("append");
+        }
         let all = store.events(&org, &stick).expect("all");
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 10);
+        let heard = store.boot_first_seen(&org, &stick).expect("heard");
+        assert_eq!(heard["boot-2"], t0 + Duration::seconds(100));
+        let reads = store
+            .hooks
+            .event_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
         let kinds = [EventKind::Network, EventKind::Message];
         let part = store.events_of_kinds(&org, &stick, &kinds).expect("kinds");
         let want: Vec<_> = all
             .iter()
             .filter(|s| kinds.contains(&s.event.kind))
             .collect();
-        assert_eq!(part.len(), 2);
+        assert_eq!(part.len(), 3);
         assert!(part.iter().zip(want).all(|(a, b)| a.event == b.event));
 
         let old_network = serde_json::to_string(&network::view(&all)).expect("json");
@@ -4574,7 +4606,9 @@ mod tests {
             old_network
         );
 
-        let old = hub.submissions_from(&org, &stick, &all).expect("old");
+        let old = hub
+            .submissions_from(&org, &stick, &all, &HashMap::new())
+            .expect("old");
         let new = hub
             .submissions_of(&org, "stick-a")
             .expect("new")
@@ -4587,6 +4621,16 @@ mod tests {
             .thread_of_stick(&org, "stick-a")
             .expect("thread")
             .expect("some");
-        assert_eq!(thread.iter().filter(|item| item.from == "stick").count(), 1);
+        assert_eq!(thread.iter().filter(|item| item.from == "stick").count(), 2);
+        hub.recordings_of_stick(&org, "stick-a")
+            .expect("recordings");
+        // No panel read a stick's whole history.
+        assert_eq!(
+            store
+                .hooks
+                .event_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            reads
+        );
     }
 }

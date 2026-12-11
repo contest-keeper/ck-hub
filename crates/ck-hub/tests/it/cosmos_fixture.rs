@@ -35,6 +35,7 @@ macro_rules! store_methods {
         fn last_event_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<StoredEvent>, StoreError>;
         fn device_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn events_of_kinds(&self, organization: &str, stick: &StickId, kinds: &[EventKind]) -> Result<Vec<StoredEvent>, StoreError>;
+        fn boot_first_seen(&self, organization: &str, stick: &StickId) -> Result<std::collections::HashMap<String, OffsetDateTime>, StoreError>;
         fn roster_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn bound_handle(&self, organization: &str, stick: &StickId, contest: &str, round: Round, first: Option<&BoundHandle>) -> Result<Option<BoundHandle>, StoreError>;
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;

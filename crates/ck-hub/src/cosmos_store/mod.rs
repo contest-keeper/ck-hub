@@ -979,6 +979,30 @@ impl Store for CosmosStore {
         .collect()
     }
 
+    fn boot_first_seen(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<HashMap<String, OffsetDateTime>, StoreError> {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            boot: String,
+            first: i64,
+        }
+        self.query_docs::<Row>(
+            organization,
+            "SELECT c.boot AS boot, MIN(c.received_us) AS first FROM c WHERE c.pk = @pk \
+             AND c.stick = @stick AND STARTSWITH(c.id, 'ev:') GROUP BY c.boot",
+            &[
+                ("@pk", organization.into()),
+                ("@stick", stick.as_str().into()),
+            ],
+        )?
+        .into_iter()
+        .map(|row| Ok((row.boot, from_micros(row.first)?)))
+        .collect()
+    }
+
     fn roster_events(
         &self,
         organization: &str,
