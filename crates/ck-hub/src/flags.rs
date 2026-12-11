@@ -239,7 +239,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
         input
             .approved
             .iter()
-            .any(|(from, end)| *from <= boot.began && boot.began < *end)
+            .any(|(from, end)| *from <= boot.began && boot.began <= *end)
     });
     for (_, boot) in approved.iter().take(MAX_REBOOT_FLAGS) {
         found.push(Flag {

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::bodies::heartbeat_body_with;
 use crate::cosmos_fixture::TestCosmos;
 use ck_hub::{Account, Hub, PasswordCost, PauseError, Registry, Store};
-use ck_protocol::{Action, StickId, Token};
+use ck_protocol::{Action, Event, EventKind, FIRST_PREV_HASH, StickId, Token};
 use tempfile::TempDir;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -99,6 +99,34 @@ impl Setup {
         self.hub
             .accept_heartbeat(Some(stick), Some(&signature), &body)
             .expect("accepted");
+    }
+
+    /// The first event of `boot`: a Boot report.
+    fn boot_event(&self, stick: &str, boot: &str) {
+        let body = Event {
+            stick_id: StickId::parse(stick).expect("id"),
+            boot_id: boot.to_owned(),
+            seq: 1,
+            prev_hash: FIRST_PREV_HASH.to_owned(),
+            sent_at: (*self.now.lock().expect("clock")).into(),
+            kind: EventKind::Boot,
+            payload: serde_json::json!({ "image_version": "1.2.0", "clean_shutdown": false }),
+        }
+        .canonical_bytes();
+        let signature = ck_crypto::sign(&Token::new(format!("token-of-{stick}")), &body);
+        self.hub
+            .accept_event(Some(stick), Some(&signature), &body)
+            .expect("accepted");
+    }
+
+    fn paused_until(&self, stick: &str) -> Option<OffsetDateTime> {
+        self.hub
+            .sticks(&self.org)
+            .expect("sticks")
+            .into_iter()
+            .find(|s| s.stick_id == stick)
+            .expect("stick")
+            .paused_until
     }
 
     fn open_alerts(&self) -> Vec<String> {
@@ -230,4 +258,29 @@ fn a_pause_is_kept_for_a_stick_that_cannot_be_told_and_another_organization_cann
             .len(),
         1
     );
+}
+
+#[test]
+fn a_reboot_ends_the_approved_pause_so_the_silence_after_it_is_alerted() {
+    let Some(setup) = setup() else { return };
+    setup.advance(Duration::minutes(1));
+    setup.beat("stick-a", 1, "boot-1");
+    setup.advance(Duration::seconds(30));
+    setup.beat("stick-a", 2, "boot-1");
+    let outcome = setup
+        .hub
+        .start_pause(&setup.org, &setup.organiser, "stick-a", 10, None)
+        .expect("pause");
+    assert!(setup.paused_until("stick-a").is_some());
+
+    // The stick loses power and boots again: its pause (kept in tmpfs) is gone.
+    setup.advance(Duration::minutes(2));
+    setup.boot_event("stick-a", "boot-2");
+    setup.beat("stick-a", 1, "boot-2");
+    assert_eq!(setup.paused_until("stick-a"), None);
+
+    // Silent again well before the planned end: alerted, as it would be without a pause.
+    setup.advance(Duration::minutes(5));
+    assert!(setup.now.lock().expect("clock").lt(&outcome.until));
+    assert_eq!(setup.open_alerts(), ["stick-a"]);
 }

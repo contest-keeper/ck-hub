@@ -1305,6 +1305,7 @@ impl Hub {
         let last_of_boot = self
             .store
             .last_event_of_boot(&organization, &id, &event.boot_id)?;
+        let new_boot = last_of_boot.is_none();
         let last_of_boot = last_of_boot.as_ref();
         // A repeat is answered as a conflict whatever the budgets say: the stick counts that as sent,
         // while a 429 would keep it queued.
@@ -1376,11 +1377,42 @@ impl Hub {
                 tracing::error!("the holes in the events were not updated: {error}");
             }
             self.follow_event(&organization, &follow);
+            if new_boot && follow.event.kind == EventKind::Boot {
+                self.end_pause_on_reboot(&organization, &id, &follow.event, received_at);
+            }
             if let Some(event) = ack_event {
                 self.apply_ack(&organization, &id, &event, received_at);
             }
         }
         Ok(seq)
+    }
+
+    /// The stick keeps its pause in tmpfs, so a reboot unlocks it and it never reports the end: the
+    /// approved span ends at the boot, and the rest of it is not approved. The boot itself stays
+    /// inside the span (a power cut). A Boot event sent before the pause began is not a reboot of it.
+    /// shortcut: only a Boot event ends it; a stick that sends heartbeats of a new boot but no
+    /// Boot event keeps its span until it ends, and a Pause command still queued for it is not
+    /// cancelled. Act on the heartbeat's new boot id when that shows up.
+    fn end_pause_on_reboot(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        event: &Event,
+        at: OffsetDateTime,
+    ) {
+        let ended = self.store.pauses(organization, at).and_then(|all| {
+            let began = event.sent_at.as_offset_date_time();
+            if all
+                .iter()
+                .any(|p| p.stick_id == *stick && p.covers(at) && p.from <= began)
+            {
+                self.store.end_pause(organization, stick, at)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = ended {
+            tracing::error!("the pause was not ended at the reboot: {error}");
+        }
     }
 
     /// What a kept event changes in the stick's holes: it fills its own place, and a `queue_gap`
