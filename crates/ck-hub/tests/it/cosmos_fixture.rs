@@ -15,7 +15,7 @@
 use ::time::OffsetDateTime;
 use ck_hub::*;
 use ck_hub::{DocFile, DocUpload};
-use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
+use ck_protocol::{CommandAck, Event, EventKind, Heartbeat, StickId, Token};
 
 /// The methods of `Store`, written once: `store_methods!(name)` calls `name! { .. }` with them.
 macro_rules! store_methods {
@@ -34,6 +34,7 @@ macro_rules! store_methods {
         fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>, online_keyed: bool) -> Result<bool, StoreError>;
         fn last_event_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<StoredEvent>, StoreError>;
         fn device_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
+        fn events_of_kinds(&self, organization: &str, stick: &StickId, kinds: &[EventKind]) -> Result<Vec<StoredEvent>, StoreError>;
         fn roster_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn bound_handle(&self, organization: &str, stick: &StickId, contest: &str, round: Round, first: Option<&BoundHandle>) -> Result<Option<BoundHandle>, StoreError>;
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;

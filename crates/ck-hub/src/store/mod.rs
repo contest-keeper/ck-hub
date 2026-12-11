@@ -698,6 +698,14 @@ pub trait Store: Send + Sync {
         stick: &StickId,
     ) -> Result<Vec<StoredEvent>, StoreError>;
 
+    /// The stick's events of these kinds only, in the order `events` gives them (an indexed query).
+    fn events_of_kinds(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        kinds: &[EventKind],
+    ) -> Result<Vec<StoredEvent>, StoreError>;
+
     /// The stick's login and submission reports.
     fn roster_events(
         &self,
