@@ -490,6 +490,12 @@ impl RunOptions {
             Duration::from_secs(number_in(args, "--minutes", 30, 1, 1440)? * 60)
         };
         let heartbeat_s = number_in(args, "--heartbeat-s", 15, 1, 3600)?;
+        // A flag with no value after it must not fall back to its default.
+        for name in ["--offline-every", "--offline-s", "--readers", "--reader-s"] {
+            if args.iter().any(|a| a == name) && option(args, name).is_none() {
+                return Err(format!("{name} needs a number"));
+            }
+        }
         let offline_every = number_in(args, "--offline-every", 0, 0, 86_400)?;
         let offline_s = number_in(args, "--offline-s", 30, 1, 86_400)?;
         if offline_every == 0 && option(args, "--offline-s").is_some() {
@@ -1419,6 +1425,15 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
     // The segment that was not uploaded, to try again under the same name.
     let mut retry: Option<u64> = None;
     let mut segment = 0_u64;
+    // Asked again before each kind of request: a long call can cross the start of an outage.
+    let live = || {
+        !net_down(
+            plan.start.elapsed(),
+            index,
+            options.offline_every,
+            options.offline_s,
+        )
+    };
     let mut was_down = false;
     // With an offline schedule the queue goes out as the agent sends it: once per heartbeat period,
     // at that period's share of 100 events a minute (the Hub refuses a stick above 120 messages a
@@ -1457,7 +1472,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             (next_heartbeat, next_event) = (now, now);
             next_recording = now + recording_every;
         }
-        if !down && now >= next_heartbeat {
+        if live() && now >= next_heartbeat {
             let body = sim.heartbeat(now);
             let reply = stick_call(
                 ctx,
@@ -1499,7 +1514,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             }
         }
         // The pictures asked for, then their acks (with the network, not before).
-        for command in if down {
+        for command in if !live() {
             Vec::new()
         } else {
             std::mem::take(&mut sim.shots)
@@ -1517,13 +1532,13 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
                 }
             }
         }
-        if !down && now >= next_flush {
+        if live() && now >= next_flush {
             flush(&mut sim, ctx, id, &secret, flush_limit);
             if paced {
                 next_flush = now + heartbeat_every;
             }
         }
-        for body in if down {
+        for body in if !live() {
             Vec::new()
         } else {
             std::mem::take(&mut sim.resend_out)
@@ -1541,7 +1556,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             );
             let _ = reply;
         }
-        if !down && options.recording_s > 0 && sim.recording && now >= next_recording {
+        if live() && options.recording_s > 0 && sim.recording && now >= next_recording {
             let number = retry.unwrap_or_else(|| {
                 segment += 1;
                 segment
@@ -1594,7 +1609,11 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
         let cap = Instant::now() + Duration::from_secs(1);
         thread::sleep(wake.min(cap).saturating_duration_since(Instant::now()));
     }
+    // Only with the network: an event held by an outage that is still on is counted as never sent.
     for _ in 0..3 {
+        if !live() {
+            break;
+        }
         flush(&mut sim, ctx, id, &secret, 500);
         if sim.queue.is_empty() {
             break;
@@ -2233,6 +2252,10 @@ mod tests {
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 60",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 0",
             "--hub https://h.example --registry r.json --readers 5",
+            "--hub https://h.example --registry r.json --offline-every",
+            "--hub https://h.example --registry r.json --offline-every 60 --offline-s",
+            "--hub https://h.example --registry r.json --drive org --readers",
+            "--hub https://h.example --registry r.json --drive org --readers 2 --reader-s",
             "--hub https://h.example --registry r.json --reader-s 5",
             "--hub https://h.example --registry r.json --drive org --readers 101",
             "--hub https://h.example --registry r.json --drive org --readers 2 --reader-s 0",
@@ -3131,7 +3154,8 @@ mod tests {
         assert_eq!(flow.upload_failures, 0, "{text}");
         let t = &flow.tally;
         assert!(t.held_ok + t.held_dup > 0, "nothing was replayed: {text}");
-        assert_eq!(t.held_rejected + t.held_full + t.held_unsent, 0, "{text}");
+        // The run can end inside a stick's outage: those events are counted as never sent.
+        assert_eq!(t.held_rejected + t.held_full, 0, "{text}");
         for kind in ["reader_list", "reader_page"] {
             assert!(results.ok.contains_key(kind), "no {kind}: {text}");
         }
