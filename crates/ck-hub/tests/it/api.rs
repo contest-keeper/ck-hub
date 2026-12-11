@@ -3727,3 +3727,78 @@ async fn saving_a_contest_without_the_rehearsal_flag_keeps_it() {
     assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(rehearsal().await, serde_json::json!(false));
 }
+
+/// The page files are kept for a year and sent gzipped on request; the page and the API are never
+/// compressed or kept.
+#[tokio::test]
+async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
+    use std::io::Read;
+    let Some(setup) = setup() else { return };
+    let get = |path: &str, encoding: Option<&str>| {
+        let mut request = Request::get(path);
+        if let Some(encoding) = encoding {
+            request = request.header("accept-encoding", encoding);
+        }
+        setup
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+    };
+    let plain = get("/assets/app.js", None).await.expect("response");
+    assert_eq!(
+        plain.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(plain.headers()["vary"], "Accept-Encoding");
+    assert!(plain.headers().get("content-encoding").is_none());
+    for path in ["/assets/app.js", "/assets/app.css", "/favicon.svg"] {
+        let packed = get(path, Some("br, gzip;q=0.8")).await.expect("response");
+        assert_eq!(packed.headers()["content-encoding"], "gzip", "{path}");
+        assert_eq!(
+            packed.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        let bytes = packed.into_body().collect().await.expect("body").to_bytes();
+        let mut text = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_end(&mut text)
+            .expect("gunzip");
+        let again = get(path, None).await.expect("response");
+        let want = again.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(text, want.to_vec(), "{path}");
+    }
+    let refused = get("/assets/app.js", Some("gzip;q=0"))
+        .await
+        .expect("response");
+    assert!(refused.headers().get("content-encoding").is_none());
+    let cookie = organizer_cookie(&setup.app).await;
+    let api = setup
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/orgs/default/sticks")
+                .header("accept-encoding", "gzip")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(api.status(), StatusCode::OK);
+    assert!(api.headers().get("content-encoding").is_none());
+    assert_eq!(api.headers()["cache-control"], "no-store");
+    let page = get("/", Some("gzip")).await.expect("response");
+    assert!(page.headers().get("content-encoding").is_none());
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    let html = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await
+    .1;
+    assert!(
+        html.contains("<script defer src=\"/assets/app.js?v="),
+        "{html}"
+    );
+    assert!(!html.contains("@v"));
+}
