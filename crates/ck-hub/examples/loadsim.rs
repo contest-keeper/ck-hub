@@ -55,8 +55,19 @@
 //! lost (refused by the Hub, refused by the full queue, or never sent by the end of the run).
 //!
 //! `--readers N` (with `--drive`) adds N simulated dashboard readers that reuse the organiser's
-//! session and fetch the stick list and one stick page every `--reader-s` seconds (default 5),
-//! reported as `reader_list` and `reader_page`.
+//! session and make the four calls the dashboard makes every `--reader-s` seconds (default 5):
+//! `/me`, the activity log, the stick list and the allowed sites, reported as `reader_me`,
+//! `reader_activity`, `reader_list` and `reader_sites`. `--readers 0` (the default) adds none, and
+//! is accepted without `--drive`.
+//!
+//! `--preload-hours H` makes each stick first send `H` hours of its normal traffic (boot, heartbeats,
+//! network events, recording uploads) as fast as the Hub's 120 messages a minute per stick allow
+//! (paced at about 109, at most 16 calls at once), with `sent_at` and the recording `started_at` set
+//! in the past. The Hub stamps its own receipt time, so the history is stored all at once: it has the
+//! volume of `H` hours, not their spread, and the Hub's late-arrival flag will mark these events. The
+//! timed run starts when every stick is done; the preload is reported on its own. Heartbeats and
+//! events alone are about 100 messages a minute, so 5 hours take about 30 minutes.
+//! The Hub sends no request-charge (RU) header, so the report has latency only.
 //!
 //! What cannot be simulated: **judge submissions**. The Hub learns them from its watchers, which
 //! poll the external judge (Codeforces, `VJudge`), so a fake `submission` or `account` event
@@ -102,7 +113,7 @@ fn usage() -> ! {
          [--recording-s S] [--recording-kb K] [--off-s S]\n    \
          [--offline-every S --offline-s L]\n    \
          [--drive ORG [--drive-per-minute N] [--read-s S] [--drain-s S] [--shutdown-every N] \
-         [--readers N [--reader-s S]] [--cleanup]]"
+         [--readers N [--reader-s S]] [--cleanup]]\n    [--preload-hours H]"
     );
     std::process::exit(2);
 }
@@ -421,6 +432,8 @@ struct RunOptions {
     offline_every: u64,
     offline_s: u64,
     drive: Option<DriveOptions>,
+    /// Hours of traffic each stick sends before the timed run; 0 for none.
+    preload: Duration,
     /// After the run the organiser archives and deletes this registry's sticks.
     cleanup: bool,
 }
@@ -443,7 +456,7 @@ struct DriveOptions {
 impl RunOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         // A typo must not be ignored: a 30 minute run would measure something else.
-        const KNOWN: [&str; 21] = [
+        const KNOWN: [&str; 22] = [
             "--hub",
             "--registry",
             "--minutes",
@@ -464,6 +477,7 @@ impl RunOptions {
             "--readers",
             "--reader-s",
             "--cleanup",
+            "--preload-hours",
             "run",
         ];
         if let Some(unknown) = args
@@ -494,7 +508,13 @@ impl RunOptions {
         };
         let heartbeat_s = number_in(args, "--heartbeat-s", 15, 1, 3600)?;
         // A flag with no value after it must not fall back to its default.
-        for name in ["--offline-every", "--offline-s", "--readers", "--reader-s"] {
+        for name in [
+            "--offline-every",
+            "--offline-s",
+            "--readers",
+            "--reader-s",
+            "--preload-hours",
+        ] {
             if args.iter().any(|a| a == name) && option(args, name).is_none() {
                 return Err(format!("{name} needs a number"));
             }
@@ -532,8 +552,10 @@ impl RunOptions {
                 })
             }
         };
+        // `--readers 0` says "none" and needs nothing.
         if drive.is_none()
-            && (option(args, "--readers").is_some() || option(args, "--reader-s").is_some())
+            && (number_in(args, "--readers", 0, 0, 100)? > 0
+                || option(args, "--reader-s").is_some())
         {
             return Err(
                 "--readers and --reader-s need --drive (they reuse its session)".to_owned(),
@@ -565,6 +587,7 @@ impl RunOptions {
             offline_every,
             offline_s,
             drive,
+            preload: Duration::from_secs(number_in(args, "--preload-hours", 0, 0, 24)? * 3600),
             cleanup,
         })
     }
@@ -616,6 +639,9 @@ struct Flow {
     acked: BTreeMap<String, &'static str>,
     /// The Hub's own state of each command sent, read after the run.
     finals: BTreeMap<String, String>,
+    /// The preload's calls that were taken and that were refused.
+    preload_ok: u64,
+    preload_errors: u64,
     screenshots: u64,
     recordings: u64,
     upload_failures: u64,
@@ -852,14 +878,15 @@ struct Sim {
     just_seen: Vec<String>,
     unreadable: u64,
     tally: Tally,
+    /// How far back events and heartbeats are dated: not zero only while preloading history.
+    back: Duration,
+    /// The number of the last recording segment of this boot, the preload's included.
+    segment: u64,
 }
 
-fn stamp() -> Timestamp {
-    now_text().parse().expect("time")
-}
-
-fn now_text() -> String {
-    OffsetDateTime::now_utc()
+/// The time `back` ago.
+fn text_back(back: Duration) -> String {
+    (OffsetDateTime::now_utc() - back)
         .replace_nanosecond(0)
         .expect("zero")
         .format(&Rfc3339)
@@ -869,6 +896,11 @@ fn now_text() -> String {
 impl Sim {
     /// A stick that has just booted. `previous` is the boot before, when there was one.
     fn new(index: usize, stick: StickId, previous: Option<String>) -> Self {
+        Self::new_back(index, stick, previous, Duration::ZERO)
+    }
+
+    /// A stick that booted `back` ago.
+    fn new_back(index: usize, stick: StickId, previous: Option<String>, back: Duration) -> Self {
         let mut sim = Self {
             index,
             stick,
@@ -892,6 +924,8 @@ impl Sim {
             just_seen: Vec::new(),
             unreadable: 0,
             tally: Tally::default(),
+            back,
+            segment: 0,
         };
         sim.boot_up(previous);
         sim
@@ -948,7 +982,7 @@ impl Sim {
             boot_id: self.boot.clone(),
             seq: self.event_seq,
             prev_hash: self.prev_hash.clone(),
-            sent_at: stamp(),
+            sent_at: self.stamp(),
             kind,
             payload,
         };
@@ -969,6 +1003,10 @@ impl Sim {
             ack,
             held: false,
         });
+    }
+
+    fn stamp(&self) -> Timestamp {
+        text_back(self.back).parse().expect("time")
     }
 
     fn self_test(&mut self, trigger: SelfTestTrigger) {
@@ -997,7 +1035,7 @@ impl Sim {
             stick_id: self.stick.clone(),
             boot_id: self.boot.clone(),
             seq: self.heartbeat_seq,
-            sent_at: stamp(),
+            sent_at: self.stamp(),
             uptime_s: now.saturating_duration_since(self.booted).as_secs(),
             hostname: format!("sim-{}", self.index),
             image_version: "ck-os loadsim".to_owned(),
@@ -1288,6 +1326,7 @@ fn upload(
     kind: &str,
     bytes: &[u8],
     duration_s: Option<u64>,
+    started_back: Duration,
 ) -> Result<(), String> {
     let mut start = json!({
         "file": file, "kind": kind, "size": bytes.len(),
@@ -1295,7 +1334,7 @@ fn upload(
     });
     if let Some(seconds) = duration_s {
         start["duration_s"] = json!(seconds);
-        start["started_at"] = json!(now_text());
+        start["started_at"] = json!(text_back(started_back));
     }
     let body = serde_json::to_vec(&start).expect("json");
     let json_type = ("Content-Type", "application/json".to_owned());
@@ -1412,7 +1451,7 @@ struct Plan<'a> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
+fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str, preloaded: Option<Sim>) {
     let options = plan.options;
     let stick_id = StickId::parse(id).expect("id");
     let secret = Token::new(token);
@@ -1420,7 +1459,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
     let offset = Duration::from_millis(index as u64 * 7919 % (options.heartbeat_s * 1000));
     thread::sleep(offset.min(plan.end.saturating_duration_since(Instant::now())));
 
-    let mut sim = Sim::new(index, stick_id, None);
+    let mut sim = preloaded.unwrap_or_else(|| Sim::new(index, stick_id, None));
     let heartbeat_every = Duration::from_secs(options.heartbeat_s);
     let event_every = Duration::from_secs(options.event_s);
     let recording_every = Duration::from_secs(options.recording_s);
@@ -1433,7 +1472,6 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
     );
     // The segment that was not uploaded, to try again under the same name.
     let mut retry: Option<u64> = None;
-    let mut segment = 0_u64;
     // Asked again before each kind of request: a long call can cross the start of an outage.
     let live = || {
         !net_down(
@@ -1530,7 +1568,16 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
         } {
             let file = screenshot_file(&command);
             let picture = synthetic_picture(&file);
-            match upload(ctx, id, &secret, &file, "snapshot", &picture, None) {
+            match upload(
+                ctx,
+                id,
+                &secret,
+                &file,
+                "snapshot",
+                &picture,
+                None,
+                Duration::ZERO,
+            ) {
                 Ok(()) => {
                     ctx.lock().flow.screenshots += 1;
                     sim.ack(&command, AckResult::Ok, None);
@@ -1567,8 +1614,8 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
         }
         if live() && options.recording_s > 0 && sim.recording && now >= next_recording {
             let number = retry.unwrap_or_else(|| {
-                segment += 1;
-                segment
+                sim.segment += 1;
+                sim.segment
             });
             let file = format!("rec-{}-{number:04}.mkv", sim.boot);
             let bytes = filler(&file, size);
@@ -1580,6 +1627,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
                 "video",
                 &bytes,
                 Some(options.recording_s),
+                Duration::ZERO,
             ) {
                 Ok(()) => {
                     ctx.lock().flow.recordings += 1;
@@ -1676,7 +1724,7 @@ fn read_dashboard(
     org: &str,
     bearer: &[(&str, String)],
     stick: &str,
-    kinds: (&'static str, &'static str),
+    list_kind: &'static str,
 ) {
     request(
         ctx,
@@ -1684,15 +1732,15 @@ fn read_dashboard(
         &format!("/api/v1/orgs/{org}/sticks"),
         bearer,
         b"",
-        kinds.0,
+        list_kind,
     );
-    for what in [
-        "commands",
-        "notes",
-        "messages",
-        "network",
-        "recordings",
-        "submissions",
+    for (what, kind) in [
+        ("commands", "page_commands"),
+        ("notes", "page_notes"),
+        ("messages", "page_messages"),
+        ("network", "page_network"),
+        ("recordings", "page_recordings"),
+        ("submissions", "page_submissions"),
     ] {
         request(
             ctx,
@@ -1700,35 +1748,31 @@ fn read_dashboard(
             &format!("/api/v1/orgs/{org}/sticks/{stick}/{what}"),
             bearer,
             b"",
-            kinds.1,
+            kind,
         );
     }
 }
 
-/// One simulated dashboard reader: the same reads as the organiser's own, on the same session.
-fn reader(
-    ctx: &Ctx,
-    options: &DriveOptions,
-    session: &str,
-    ids: &[String],
-    end: Instant,
-    number: usize,
-) {
+/// One simulated dashboard reader, on the organiser's session.
+fn reader(ctx: &Ctx, options: &DriveOptions, session: &str, end: Instant, number: usize) {
     let bearer = vec![("Authorization", format!("Bearer {session}"))];
     let every = Duration::from_secs(options.reader_s);
-    // Spread the readers over one period, and start each on a different stick.
+    // Spread the readers over one period.
     let first = every.mul_f64(number as f64 / options.readers.max(1) as f64);
     thread::sleep(first.min(end.saturating_duration_since(Instant::now())));
-    let (mut next, mut page) = (Instant::now(), number);
+    let mut next = Instant::now();
     while Instant::now() < end {
-        read_dashboard(
-            ctx,
-            &options.org,
-            &bearer,
-            &ids[page % ids.len()],
-            ("reader_list", "reader_page"),
-        );
-        page += 1;
+        // What the dashboard asks every tick: the account, the activity log, the list, the sites.
+        // A tab on a stick page only adds reads of that stick that the dashboard caches by age.
+        let org = &options.org;
+        for (path, kind) in [
+            ("/api/v1/me".to_owned(), "reader_me"),
+            (format!("/api/v1/orgs/{org}/activity"), "reader_activity"),
+            (format!("/api/v1/orgs/{org}/sticks"), "reader_list"),
+            (format!("/api/v1/orgs/{org}/allowed-sites"), "reader_sites"),
+        ] {
+            request(ctx, "GET", &path, &bearer, b"", kind);
+        }
         next += every;
         thread::sleep(next.min(end).saturating_duration_since(Instant::now()));
     }
@@ -1811,7 +1855,7 @@ fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: 
         }
         if now >= next_read {
             next_read += read_every;
-            read_dashboard(ctx, org, &bearer, &ids[page % ids.len()], ("list", "page"));
+            read_dashboard(ctx, org, &bearer, &ids[page % ids.len()], "list");
             page += 1;
         }
         // Past the last send the timer for it is not waited for, or the loop would spin.
@@ -1955,6 +1999,181 @@ fn cleanup(hub: &str, org: &str, session: &str, ids: &[&str]) -> String {
 
 /// Runs the sticks (and the organiser, when `session` is given and the options ask for it) and
 /// returns what was measured.
+/// At most this many calls at once while preloading.
+const PRELOAD_CALLS: usize = 16;
+/// The gap between two messages of one stick while preloading: about 109 a minute, under the
+/// Hub's 120.
+const PRELOAD_PACE: Duration = Duration::from_millis(550);
+
+/// A counting semaphore: `run` waits for a free place.
+struct Gate {
+    free: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Gate {
+    fn run<T>(&self, call: impl FnOnce() -> T) -> T {
+        let mut free = self.free.lock().expect("gate");
+        while *free == 0 {
+            free = self.freed.wait(free).expect("gate");
+        }
+        *free -= 1;
+        drop(free);
+        let answer = call();
+        *self.free.lock().expect("gate") += 1;
+        self.freed.notify_one();
+        answer
+    }
+}
+
+/// Waits so that `last` is at least `PRELOAD_PACE` ago, then sets it to now.
+fn pace(last: &mut Instant) {
+    thread::sleep(PRELOAD_PACE.saturating_sub(last.elapsed()));
+    *last = Instant::now();
+}
+
+/// One stick sends `options.preload` of its normal traffic (boot, heartbeats, network events,
+/// recordings), dated across that span, one simulated second per step, and is handed on to the
+/// timed run with its chains and counters where the preload left them.
+fn preload(
+    ctx: &Ctx,
+    gate: &Gate,
+    options: &RunOptions,
+    index: usize,
+    id: &str,
+    token: &str,
+) -> Sim {
+    let secret = Token::new(token);
+    let span = options.preload.as_secs();
+    let mut sim = Sim::new_back(
+        index,
+        StickId::parse(id).expect("id"),
+        None,
+        options.preload,
+    );
+    let size = usize::try_from(options.recording_kb * 1024).unwrap_or(1024);
+    let mut last = Instant::now();
+    let send_queue = |sim: &mut Sim, last: &mut Instant| {
+        // A refusal (429) keeps the event queued: wait and send it again.
+        for _ in 0..30 {
+            if sim.queue.is_empty() {
+                return;
+            }
+            pace(last);
+            gate.run(|| flush(sim, ctx, id, &secret, 1));
+            if !sim.queue.is_empty() {
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    };
+    send_queue(&mut sim, &mut last);
+    for t in 1..=span {
+        sim.back = Duration::from_secs(span - t);
+        if t % options.event_s == 0 {
+            let seq = sim.event_seq + 1;
+            sim.push(
+                EventKind::Network,
+                network_payload(options.entries, index, seq),
+                None,
+            );
+            send_queue(&mut sim, &mut last);
+        }
+        if t % options.heartbeat_s == 0 {
+            let body = sim.heartbeat(Instant::now());
+            pace(&mut last);
+            let reply = gate.run(|| {
+                stick_call(
+                    ctx,
+                    "POST",
+                    "/api/v1/heartbeat",
+                    id,
+                    &secret,
+                    &body,
+                    &[],
+                    &body,
+                    "heartbeat",
+                )
+            });
+            if (200..300).contains(&reply.status) {
+                ctx.lock().flow.ready.insert(id.to_owned());
+            }
+        }
+        if options.recording_s > 0 && t % options.recording_s == 0 {
+            sim.segment += 1;
+            let file = format!("rec-{}-{:04}.mkv", sim.boot, sim.segment);
+            let bytes = filler(&file, size);
+            pace(&mut last);
+            let done = gate.run(|| {
+                upload(
+                    ctx,
+                    id,
+                    &secret,
+                    &file,
+                    "video",
+                    &bytes,
+                    Some(options.recording_s),
+                    sim.back,
+                )
+            });
+            if done.is_ok() {
+                ctx.lock().flow.recordings += 1;
+            } else {
+                ctx.lock().flow.upload_failures += 1;
+            }
+        }
+    }
+    sim.back = Duration::ZERO;
+    sim
+}
+
+/// Every stick preloads at once, then the numbers of the preload are printed and cleared so the
+/// timed run reports only itself (the sticks that are ready stay ready).
+fn preload_all(
+    ctx: &Ctx,
+    options: &RunOptions,
+    sticks: &[(String, String)],
+) -> Result<Vec<Option<Sim>>, String> {
+    println!(
+        "preloading {} h of history per stick",
+        options.preload.as_secs() / 3600
+    );
+    let gate = Gate {
+        free: Mutex::new(PRELOAD_CALLS),
+        freed: std::sync::Condvar::new(),
+    };
+    let began = Instant::now();
+    let sims = thread::scope(|scope| -> Result<Vec<Option<Sim>>, String> {
+        let mut handles = Vec::new();
+        for (index, (id, token)) in sticks.iter().enumerate() {
+            let gate = &gate;
+            handles.push(
+                thread::Builder::new()
+                    .stack_size(512 * 1024)
+                    .spawn_scoped(scope, move || preload(ctx, gate, options, index, id, token))
+                    .map_err(|error| format!("a thread: {error}"))?,
+            );
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map(Some)
+                    .map_err(|_| "a preload thread failed".to_owned())
+            })
+            .collect()
+    })?;
+    let seconds = began.elapsed().as_secs_f64();
+    let done = std::mem::take(&mut *ctx.lock());
+    println!("preload took {seconds:.0} s");
+    println!("{}", report(&done, seconds).0);
+    let mut now = ctx.lock();
+    now.flow.ready = done.flow.ready;
+    now.flow.preload_ok = done.ok.values().map(|v| v.len() as u64).sum();
+    now.flow.preload_errors = done.errors.values().flat_map(BTreeMap::values).sum();
+    Ok(sims)
+}
+
 fn run_with(
     options: &RunOptions,
     sticks: &[(String, String)],
@@ -1976,6 +2195,10 @@ fn run_with(
         )),
     );
     let ctx = Ctx::new(&options.hub);
+    let mut preloaded: Vec<Option<Sim>> = sticks.iter().map(|_| None).collect();
+    if !options.preload.is_zero() {
+        preloaded = preload_all(&ctx, options, sticks)?;
+    }
     let end = Instant::now() + options.duration;
     let plan = Plan {
         options,
@@ -1985,23 +2208,23 @@ fn run_with(
     let ids: Vec<String> = sticks.iter().map(|(id, _)| id.clone()).collect();
     thread::scope(|scope| -> Result<(), String> {
         let mut handles = Vec::new();
-        for (index, (id, token)) in sticks.iter().enumerate() {
+        for ((index, (id, token)), sim) in sticks.iter().enumerate().zip(preloaded) {
             let (ctx, plan) = (&ctx, &plan);
             handles.push(
                 thread::Builder::new()
                     .stack_size(512 * 1024)
-                    .spawn_scoped(scope, move || stick(ctx, plan, index, id, token))
+                    .spawn_scoped(scope, move || stick(ctx, plan, index, id, token, sim))
                     .map_err(|error| format!("a thread: {error}"))?,
             );
         }
         if let (Some(drive_options), Some(session)) = (&options.drive, session) {
             for number in 0..usize::try_from(drive_options.readers).unwrap_or(0) {
-                let (ctx, ids) = (&ctx, &ids);
+                let ctx = &ctx;
                 handles.push(
                     thread::Builder::new()
                         .stack_size(512 * 1024)
                         .spawn_scoped(scope, move || {
-                            reader(ctx, drive_options, session, ids, end, number);
+                            reader(ctx, drive_options, session, end, number);
                         })
                         .map_err(|error| format!("a thread: {error}"))?,
                 );
@@ -2031,7 +2254,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[at]
 }
 
-const KINDS: [&str; 13] = [
+const KINDS: [&str; 20] = [
     "heartbeat",
     "event",
     "event_dup",
@@ -2040,11 +2263,18 @@ const KINDS: [&str; 13] = [
     "upload_done",
     "command",
     "list",
-    "page",
+    "page_commands",
+    "page_notes",
+    "page_messages",
+    "page_network",
+    "page_recordings",
+    "page_submissions",
     "check",
     "picture",
+    "reader_me",
+    "reader_activity",
     "reader_list",
-    "reader_page",
+    "reader_sites",
 ];
 
 /// The report, and the ids of the commands the Hub never saw answered.
@@ -2312,6 +2542,8 @@ mod tests {
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 60",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 0",
             "--hub https://h.example --registry r.json --readers 5",
+            "--hub https://h.example --registry r.json --preload-hours 25",
+            "--hub https://h.example --registry r.json --preload-hours",
             "--hub https://h.example --registry r.json --offline-every",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s",
             "--hub https://h.example --registry r.json --cleanup",
@@ -2343,6 +2575,45 @@ mod tests {
         let cleaning =
             RunOptions::parse(&words(&format!("{base} --drive o --cleanup"))).expect("cleanup");
         assert!(cleaning.cleanup);
+        assert!(ok.preload.is_zero());
+        let zero = RunOptions::parse(&words(&format!("{base} --readers 0 --preload-hours 5")))
+            .expect("no readers and a preload need no drive");
+        assert_eq!(zero.preload, Duration::from_secs(5 * 3600));
+    }
+
+    #[test]
+    fn a_preloaded_stick_dates_its_events_in_the_past_and_ends_in_the_present() {
+        let (url, seen) = fake_hub();
+        let ctx = Ctx::new(&url);
+        let mut options = RunOptions::parse(&words(
+            "--hub http://127.0.0.1:1 --registry r.json --heartbeat-s 4 --event-s 2 --recording-s 4 --recording-kb 1",
+        ))
+        .expect("options");
+        options.preload = Duration::from_secs(4);
+        let gate = Gate {
+            free: Mutex::new(2),
+            freed: std::sync::Condvar::new(),
+        };
+        let sim = preload(&ctx, &gate, &options, 0, "sim-aaaaaa-0001", "secret");
+        assert_eq!(sim.back, Duration::ZERO);
+        // The boot event, its self-test and the network events at 2 s and 4 s, in order.
+        let seqs = seen.lock().expect("seen").clone();
+        assert_eq!(seqs.first(), Some(&1));
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1] || w[1] == 0),
+            "{seqs:?}"
+        );
+        assert_eq!(sim.event_seq, 4);
+        let age = |seq: u64| {
+            let event: Event = serde_json::from_slice(&sim.kept[&seq]).expect("event");
+            (OffsetDateTime::now_utc() - event.sent_at.as_offset_date_time()).whole_seconds()
+        };
+        assert!(age(1) - age(4) >= 3, "the span is spread over the events");
+        assert!(age(4) <= 3, "the last event is dated about now");
+        assert_eq!(
+            sim.segment, 1,
+            "the timed run goes on from the preload's last segment"
+        );
     }
 
     /// A Hub that answers every archive with `archive` and every DELETE with `delete`. Returns its
@@ -3262,6 +3533,7 @@ mod tests {
         let mut options = RunOptions::parse(&args).expect("options");
         // Faster than the command line allows (15 a minute), under the Hub's 20 in a minute.
         options.drive.as_mut().expect("drive").interval = Duration::from_millis(2500);
+        options.preload = Duration::from_secs(20);
         let session = pair(&new_agent(), &url, Duration::from_millis(200), |code, _| {
             assert!(hub.answer_pairing(&session, code, true).is_ok());
         })
@@ -3293,6 +3565,10 @@ mod tests {
             flow.screenshots >= 1 && flow.pictures_ok == flow.screenshots && flow.pictures_bad == 0,
             "{text}"
         );
+        assert!(
+            flow.preload_ok > 5 && flow.preload_errors == 0,
+            "preload: {text}"
+        );
         assert!(flow.recordings >= 2, "{text}");
         assert!(flow.tally.boots >= 2, "{text}");
         assert_eq!(flow.upload_failures, 0, "{text}");
@@ -3300,7 +3576,12 @@ mod tests {
         assert!(t.held_ok + t.held_dup > 0, "nothing was replayed: {text}");
         // The run can end inside a stick's outage: those events are counted as never sent.
         assert_eq!(t.held_rejected + t.held_full, 0, "{text}");
-        for kind in ["reader_list", "reader_page"] {
+        for kind in [
+            "reader_me",
+            "reader_activity",
+            "reader_list",
+            "reader_sites",
+        ] {
             assert!(results.ok.contains_key(kind), "no {kind}: {text}");
         }
         for kind in [
@@ -3310,11 +3591,18 @@ mod tests {
             "upload_done",
             "command",
             "list",
-            "page",
+            "page_commands",
+            "page_notes",
+            "page_messages",
+            "page_network",
+            "page_recordings",
+            "page_submissions",
             "check",
             "picture",
+            "reader_me",
+            "reader_activity",
             "reader_list",
-            "reader_page",
+            "reader_sites",
         ] {
             assert!(
                 !results.errors.contains_key(kind),
