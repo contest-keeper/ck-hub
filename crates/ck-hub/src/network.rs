@@ -397,6 +397,44 @@ mod tests {
         assert_eq!(counts(&stored), (seen.requests, seen.blocked));
     }
 
+    /// The stick sends the payload, so its fields may be missing, of another type or long text cut
+    /// inside a multibyte character: the counts never panic and agree with the page.
+    #[test]
+    fn hostile_entries_are_counted_like_the_page() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let event = |payload: Value| StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq: 1,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload,
+            },
+        };
+        let long = "é".repeat(250);
+        let stored = [
+            event(json!({"entries": "not a list"})),
+            event(json!("not an object")),
+            event(json!({"entries": [
+                1, null, "text", [],
+                {},
+                {"method": 7, "host": ["x"], "path": {}, "status": "403", "result": false, "type": 1},
+                {"method": "GET", "host": long, "path": long, "result": "TCP_DENIED", "status": 403},
+                {"method": "CONNECT", "host": format!("{long}:443"), "result": "TCP_DENIED", "status": 403},
+                {"method": "GET", "host": "ÉCOLE.example", "path": "/", "status": 200, "type": "text/html"},
+            ]})),
+        ];
+        let seen = view(&stored);
+        // The long refused page counts (its tunnel repeats it) and so does the school's page.
+        assert_eq!((seen.requests, seen.blocked), (2, 1));
+        assert_eq!(counts(&stored), (seen.requests, seen.blocked));
+    }
+
     /// A kept stick adds its events as they come, a queued one possibly before older ones: a
     /// refused tunnel seen before the refused request to its site must still not be counted.
     #[test]
