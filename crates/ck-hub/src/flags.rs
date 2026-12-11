@@ -527,6 +527,17 @@ mod tests {
     }
 
     #[test]
+    fn the_reboot_that_ends_a_pause_stays_approved() {
+        let kept = boots(&[0, 150, 250, 300]);
+        let pause = [(at(140), at(150))];
+        let flags = window_flags(&Input {
+            approved: &pause,
+            ..input(&kept)
+        });
+        assert_eq!(kinds(&flags), ["approved_reboot", "reboot", "reboot"]);
+    }
+
+    #[test]
     fn every_reboot_inside_the_window_is_flagged_and_the_first_boot_is_not() {
         // b0 before the window, b1 to b3 inside it, b4 after it.
         let kept = boots(&[0, 150, 200, 300, 500]);
