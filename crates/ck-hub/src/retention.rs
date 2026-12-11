@@ -264,8 +264,9 @@ impl Hub {
             let removed =
                 self.store
                     .delete_stick_data_before(organization, &stick.stick_id, before, left);
-            pace();
+            // Forget first: the pause must not keep a cached count at the cap, even after an error.
             self.forget_event_total(&stick.stick_id);
+            pace();
             add(counts, &removed?);
             let recordings = self.delete_old_recordings(
                 organization,
@@ -346,5 +347,25 @@ impl Hub {
             }
         }
         deleted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration as Wait, Instant};
+
+    /// The pause is a process-wide setting, so one test sets it and puts it back.
+    #[test]
+    fn pace_waits_the_set_pause_and_not_at_all_when_it_is_zero() {
+        let pause = Wait::from_millis(300);
+        set_cleanup_pause(pause);
+        let began = Instant::now();
+        pace();
+        assert!(began.elapsed() >= pause);
+        set_cleanup_pause(Wait::ZERO);
+        let began = Instant::now();
+        pace();
+        assert!(began.elapsed() < pause);
     }
 }

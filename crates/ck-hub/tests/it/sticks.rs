@@ -1170,6 +1170,8 @@ async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it(
     assert!(status.is_success(), "{answer}");
     let sites = json!({"contest": "Spring", "add": ["b.example.org"]});
     let before_sites = hub.sticks_cached(&default_id).expect("sticks");
+    // The contest write alone replaced the view: the allowed-sites write below must not get the credit.
+    assert!(!Arc::ptr_eq(&after_command, &before_sites));
     let (status, answer) = send(
         &app,
         "POST",
@@ -1179,8 +1181,30 @@ async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it(
     )
     .await;
     assert!(status.is_success(), "{answer}");
+    let after_sites = hub.sticks_cached(&default_id).expect("sticks");
+    assert!(!Arc::ptr_eq(&before_sites, &after_sites));
+
+    // A heartbeat that reports another list than the contest's makes the Hub queue its own command,
+    // and that shows at once too.
+    let mut beat = heartbeat_body("stick-1");
+    beat["seq"] = json!(2);
+    beat["allowed_sites_sha256"] = json!(ck_protocol::allowed_sites_sha256(&[]));
+    assert_eq!(
+        signed_report(&app, "/api/v1/heartbeat", "stick-1", TOKEN, &beat).await,
+        StatusCode::OK
+    );
+    let queued = hub
+        .commands_of_stick(&default_id, "stick-1")
+        .expect("history")
+        .expect("a stick");
+    assert!(
+        queued
+            .iter()
+            .any(|c| matches!(c.action, ck_protocol::Action::SetAllowedSites { .. })),
+        "the Hub queued its own list command"
+    );
     assert!(!Arc::ptr_eq(
-        &before_sites,
+        &after_sites,
         &hub.sticks_cached(&default_id).expect("sticks")
     ));
 }

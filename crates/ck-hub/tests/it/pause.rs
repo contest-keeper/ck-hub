@@ -301,3 +301,38 @@ fn a_pause_of_two_hours_is_approved() {
         .expect("pause");
     assert_eq!(outcome.until - outcome.from, Duration::minutes(120));
 }
+
+#[test]
+fn a_pause_is_kept_and_an_ended_pause_stays_ended_when_the_command_cannot_be_stored() {
+    let Some(setup) = setup() else { return };
+    setup.advance(Duration::minutes(1));
+    setup.beat("stick-a", 1, "boot-1");
+    // Nothing fits in the command store: the stick can pause, but the command cannot be kept.
+    *setup.store.hooks.command_room.lock().expect("room") = Some(0);
+    let started = setup
+        .hub
+        .start_pause(&setup.org, &setup.organiser, "stick-a", 10, None)
+        .expect("a store failure of the command is an answer, not an error");
+    assert!(started.command.is_none());
+    // The store's own words: a refusal for any other reason would not say this.
+    let full = "the test store is full";
+    assert!(
+        started
+            .not_sent
+            .as_deref()
+            .is_some_and(|t| t.contains(full)),
+        "{started:?}"
+    );
+    assert!(setup.paused_until("stick-a").is_some(), "the pause stays");
+
+    let ended = setup
+        .hub
+        .end_pause(&setup.org, &setup.organiser, "stick-a")
+        .expect("the same on the way out");
+    assert!(ended.command.is_none());
+    assert!(
+        ended.not_sent.as_deref().is_some_and(|t| t.contains(full)),
+        "{ended:?}"
+    );
+    assert!(setup.paused_until("stick-a").is_none(), "the pause is over");
+}
