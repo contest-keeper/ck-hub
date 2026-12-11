@@ -436,13 +436,14 @@ fn two_organizations() -> Option<Router> {
 /// The same, with the Hub kept to read it directly, and optionally with the view cache on.
 fn two_organizations_with(cached: bool) -> Option<(Router, Arc<Hub>, [String; 2])> {
     let store = Arc::new(TestCosmos::new()?);
-    let hub = Hub::new(
-        Registry::empty(),
-        store,
-        None,
-        Box::new(OffsetDateTime::now_utc),
-    )
-    .with_password_cost(PasswordCost {
+    // A cached view never expires by time here, so a view that changes was changed by a write.
+    let frozen = OffsetDateTime::now_utc();
+    let clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync> = if cached {
+        Box::new(move || frozen)
+    } else {
+        Box::new(OffsetDateTime::now_utc)
+    };
+    let hub = Hub::new(Registry::empty(), store, None, clock).with_password_cost(PasswordCost {
         memory_kib: 8,
         passes: 1,
     });

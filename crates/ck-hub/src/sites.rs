@@ -459,7 +459,6 @@ impl Hub {
             tracing::error!("the allowed sites of stick {stick} cannot be sent: {refusal}");
             return Ok(());
         }
-        self.views_changed(organization);
         self.store.queue_command(
             organization,
             StoredCommand {
@@ -472,7 +471,9 @@ impl Hub {
                 delivered_at: None,
                 finished_at: None,
             },
-        )
+        )?;
+        self.views_changed(organization);
+        Ok(())
     }
 }
 
