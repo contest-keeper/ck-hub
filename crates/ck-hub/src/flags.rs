@@ -239,7 +239,7 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
         input
             .approved
             .iter()
-            .any(|(from, end)| *from <= boot.began && boot.began < *end)
+            .any(|(from, end)| *from <= boot.began && boot.began <= *end)
     });
     for (_, boot) in approved.iter().take(MAX_REBOOT_FLAGS) {
         found.push(Flag {
@@ -524,6 +524,17 @@ mod tests {
         });
         assert_eq!(kinds(&flags), ["approved_reboot", "reboot", "reboot"]);
         assert!(flags[0].text.contains("approved pause"));
+    }
+
+    #[test]
+    fn the_reboot_that_ends_a_pause_stays_approved() {
+        let kept = boots(&[0, 150, 250, 300]);
+        let pause = [(at(140), at(150))];
+        let flags = window_flags(&Input {
+            approved: &pause,
+            ..input(&kept)
+        });
+        assert_eq!(kinds(&flags), ["approved_reboot", "reboot", "reboot"]);
     }
 
     #[test]
