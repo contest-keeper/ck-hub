@@ -331,6 +331,7 @@ async fn only_authorized_incidents_are_persisted_and_public_html_escapes_their_t
             .expect("CSP")
             .contains("default-src 'none'")
     );
+    assert_eq!(headers["x-robots-tag"], "noindex, nofollow");
     let html = std::str::from_utf8(&body).expect("html");
     assert!(html.contains("&lt;script&gt;Outage&lt;/script&gt;"));
     assert!(!html.contains("<script>"));

@@ -3746,6 +3746,13 @@ async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
     };
     let stale = get("/assets/app.js", None).await.expect("response");
     assert_eq!(stale.headers()["cache-control"], "no-cache");
+    // A wrong or look-alike version is not this build's: it must be asked again.
+    for query in ["?v=wrong", "?v=", "?x=1&v=wrong", "?vv=1"] {
+        let other = get(&format!("/assets/app.js{query}"), None)
+            .await
+            .expect("response");
+        assert_eq!(other.headers()["cache-control"], "no-cache", "{query}");
+    }
     let html = call(
         &setup.app,
         Request::get("/").body(Body::empty()).expect("request"),
