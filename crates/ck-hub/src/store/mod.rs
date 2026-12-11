@@ -482,6 +482,14 @@ pub struct EventCursor {
     pub last: Option<(String, u64, i128)>,
 }
 
+/// A stored event with its place in the stick's order (`ord`) and when the Hub stored it.
+#[derive(Debug, Clone)]
+pub struct KeptEvent {
+    pub ord: String,
+    pub stored_us: Option<i64>,
+    pub event: StoredEvent,
+}
+
 /// An event as the Hub received it, with what was wrong with its place in the chain, if anything.
 #[derive(Debug, Clone)]
 pub struct StoredEvent {
@@ -616,11 +624,13 @@ pub trait Store: Send + Sync {
         organization: &str,
     ) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
 
-    /// [`Store::event_cursor`] of every stick of the organization that has events, in one read.
-    fn event_cursors(
+    /// The sticks of the organization that stored an event after `stored_after` (microseconds), each
+    /// with the latest such time, in one read bounded by the new events, not by the history.
+    fn sticks_with_events_since(
         &self,
         organization: &str,
-    ) -> Result<std::collections::HashMap<StickId, EventCursor>, StoreError>;
+        stored_after: i64,
+    ) -> Result<std::collections::HashMap<StickId, i64>, StoreError>;
 
     /// [`Store::holes`] (all states) of every stick of the organization that has any, in one read.
     fn holes_of_sticks(
@@ -700,6 +710,16 @@ pub trait Store: Send + Sync {
 
     /// How many events the stick has stored.
     fn event_count(&self, organization: &str, stick: &StickId) -> Result<u64, StoreError>;
+
+    /// The events of `stick` in the order [`Store::events`] has them; with `stored_after` only those the
+    /// Hub stored after that time (microseconds). An event stored before the Hub recorded that time has
+    /// none and is only in a read of everything.
+    fn events_since(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        stored_after: Option<i64>,
+    ) -> Result<Vec<KeptEvent>, StoreError>;
 
     /// Returns the stored event count and a marker for the latest event of `stick`.
     fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;

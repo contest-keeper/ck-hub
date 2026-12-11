@@ -437,7 +437,8 @@ fn two_organizations() -> Option<Router> {
 fn two_organizations_with(cached: bool) -> Option<(Router, Arc<Hub>, [String; 2])> {
     let store = Arc::new(TestCosmos::new()?);
     // A cached view never expires by time here, so a view that changes was changed by a write.
-    let frozen = OffsetDateTime::now_utc();
+    // A fixed time, 30 s after the `sent_at` of the reports below, so no run depends on the date.
+    let frozen = OffsetDateTime::from_unix_timestamp(1_794_564_030).expect("a time");
     let clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync> = if cached {
         Box::new(move || frozen)
     } else {

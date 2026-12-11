@@ -27,7 +27,7 @@ macro_rules! store_methods {
         fn heartbeat_networks(&self, organization: &str, stick: &StickId, start: OffsetDateTime, end: OffsetDateTime) -> Result<Vec<std::net::IpAddr>, StoreError>;
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;
         fn last_heartbeats(&self, organization: &str) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
-        fn event_cursors(&self, organization: &str) -> Result<std::collections::HashMap<StickId, EventCursor>, StoreError>;
+        fn sticks_with_events_since(&self, organization: &str, stored_after: i64) -> Result<std::collections::HashMap<StickId, i64>, StoreError>;
         fn holes_of_sticks(&self, organization: &str) -> Result<std::collections::HashMap<StickId, Vec<Hole>>, StoreError>;
         fn boot_spans_of_sticks(&self, organization: &str, heard_since: OffsetDateTime) -> Result<std::collections::HashMap<StickId, Vec<BootSpan>>, StoreError>;
         fn boot_spans(&self, organization: &str, stick: &StickId, heard_since: OffsetDateTime) -> Result<Vec<BootSpan>, StoreError>;
@@ -184,6 +184,8 @@ pub struct Hooks {
     pub store_calls: std::sync::atomic::AtomicUsize,
     /// How many times `events` was called.
     pub event_reads: std::sync::atomic::AtomicUsize,
+    /// How many event documents `events` and `events_since` returned.
+    pub event_docs: std::sync::atomic::AtomicUsize,
     /// While set, `judge_submissions` fails.
     pub fail_judge_reads: std::sync::atomic::AtomicBool,
     /// `Some(n)`: `queue_command` fails once `n` commands have been queued through this store.
@@ -447,7 +449,25 @@ mod emulator {
             stick: &StickId,
         ) -> Result<Vec<StoredEvent>, StoreError> {
             self.hooks.event_reads.fetch_add(1, Ordering::Relaxed);
-            self.call(|store| store.events(organization, stick))
+            let found = self.call(|store| store.events(organization, stick))?;
+            self.hooks
+                .event_docs
+                .fetch_add(found.len(), Ordering::Relaxed);
+            Ok(found)
+        }
+
+        fn events_since(
+            &self,
+            organization: &str,
+            stick: &StickId,
+            stored_after: Option<i64>,
+        ) -> Result<Vec<KeptEvent>, StoreError> {
+            self.hooks.event_reads.fetch_add(1, Ordering::Relaxed);
+            let found = self.call(|store| store.events_since(organization, stick, stored_after))?;
+            self.hooks
+                .event_docs
+                .fetch_add(found.len(), Ordering::Relaxed);
+            Ok(found)
         }
 
         fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
@@ -571,6 +591,15 @@ impl Store for TestCosmos {
         _organization: &str,
         _stick: &StickId,
     ) -> Result<Vec<StoredEvent>, StoreError> {
+        match self.never {}
+    }
+
+    fn events_since(
+        &self,
+        _organization: &str,
+        _stick: &StickId,
+        _stored_after: Option<i64>,
+    ) -> Result<Vec<KeptEvent>, StoreError> {
         match self.never {}
     }
 
