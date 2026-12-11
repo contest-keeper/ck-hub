@@ -276,7 +276,9 @@ pub(crate) fn roster_sightings(
 
 /// Who logged in on the stick, with when they first did, and the contests it was used in, the most
 /// recent last.
-fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
+fn who_and_where<'a>(
+    stored: impl IntoIterator<Item = &'a StoredEvent>,
+) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
     let mut handles: Vec<(String, OffsetDateTime)> = Vec::new();
     let mut submission_contests: Vec<u64> = Vec::new();
     let mut network_contests: Vec<u64> = Vec::new();
@@ -358,15 +360,15 @@ type Covered = HashMap<(u64, String), Coverage>;
 
 /// The submissions the stick reported, one per submit. `asked` is what the judge was asked and
 /// answered for; a submit is "not on the judge" only inside it.
-fn stick_submissions(
-    stored: &[StoredEvent],
+fn stick_submissions<'a>(
+    stored: impl IntoIterator<Item = &'a StoredEvent>,
     events: &[SubmitEvent],
     explained: &HashMap<EventKey, Option<u64>>,
     asked: Option<Asked>,
 ) -> Vec<StickSubmission> {
     let mut submissions = Vec::new();
     for item in stored
-        .iter()
+        .into_iter()
         .filter(|s| s.event.kind == EventKind::Submission)
     {
         let key = (
@@ -515,19 +517,20 @@ fn view(stored: &[StoredEvent], ask: Option<&Ask>, now: OffsetDateTime) -> Submi
 }
 
 /// The events of a stick that say something about `kind`.
-fn of_judge(kind: JudgeKind, all: &[StoredEvent]) -> Vec<StoredEvent> {
+fn of_judge(kind: JudgeKind, all: &[StoredEvent]) -> Vec<&StoredEvent> {
     all.iter()
         .filter(|item| match item.event.kind {
             // What the proxy carried is the pages of codeforces.com.
             EventKind::Network => kind == JudgeKind::Codeforces,
             _ => JudgeKind::of_payload(&item.event.payload) == Some(kind),
         })
-        .cloned()
         .collect()
 }
 
 /// The people and contests a stick is compared on: the latest few, newest first.
-fn compared(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
+fn compared<'a>(
+    stored: impl IntoIterator<Item = &'a StoredEvent>,
+) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
     let (mut handles, mut contests) = who_and_where(stored);
     handles.reverse();
     handles.truncate(MAX_HANDLES);
@@ -538,7 +541,7 @@ fn compared(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>)
 
 /// Everyone who signed in, or submitted, on a stick with these events on this judge, in lower case.
 pub(crate) fn people_of(kind: JudgeKind, all: &[StoredEvent]) -> impl Iterator<Item = String> {
-    who_and_where(&of_judge(kind, all))
+    who_and_where(of_judge(kind, all))
         .0
         .into_iter()
         .map(|(handle, _)| handle.to_lowercase())
@@ -547,7 +550,7 @@ pub(crate) fn people_of(kind: JudgeKind, all: &[StoredEvent]) -> impl Iterator<I
 /// Every (handle, contest) of `kind` the comparison of this stick asks a judge about, so the
 /// follower asks about the same ones.
 pub(crate) fn pairs_of(kind: JudgeKind, all: &[StoredEvent]) -> Vec<(String, u64)> {
-    let (handles, contests) = compared(&of_judge(kind, all));
+    let (handles, contests) = compared(of_judge(kind, all));
     handles
         .iter()
         .flat_map(|(handle, _)| contests.iter().map(|contest| (handle.clone(), *contest)))
@@ -573,11 +576,10 @@ pub(crate) fn view_with_grace(
     now: OffsetDateTime,
     evidence: &Evidence,
 ) -> (SubmissionsView, Option<OffsetDateTime>, usize) {
-    let mine = of_judge(kind, all);
-    let stored = &mine[..];
-    let (handles, contests) = compared(stored);
+    let stored = of_judge(kind, all);
+    let (handles, contests) = compared(stored.iter().copied());
 
-    let all_events: Vec<SubmitEvent> = stored.iter().filter_map(submit_event).collect();
+    let all_events: Vec<SubmitEvent> = stored.iter().copied().filter_map(submit_event).collect();
     // A submission the stick saw refused cannot explain one on the judge.
     let events: Vec<SubmitEvent> = all_events
         .iter()
@@ -629,7 +631,7 @@ pub(crate) fn view_with_grace(
     rows.truncate(MAX_ROWS);
 
     let mut submissions = stick_submissions(
-        stored,
+        stored.iter().copied(),
         &all_events,
         &explained,
         ask.is_some().then_some(Asked {

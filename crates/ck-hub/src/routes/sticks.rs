@@ -21,7 +21,9 @@ pub(super) async fn sticks_of(
 }
 
 pub(super) async fn list_sticks(hub: Arc<Hub>, access: Access) -> Response {
-    match tokio::task::spawn_blocking(move || hub.sticks_cached(&access.organization.id)).await {
+    match tokio::task::spawn_blocking(move || hub.sticks_cached_ahead(&access.organization.id))
+        .await
+    {
         Ok(Ok(sticks)) => Json(&*sticks).into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");

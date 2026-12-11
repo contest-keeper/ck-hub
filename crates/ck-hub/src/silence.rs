@@ -95,16 +95,15 @@ impl Hub {
         // Three hours back: a pause lasts at most two, and one that ended while the stick was silent
         // still moves the start of its alert.
         let pauses = self.store.pauses(organization, now - Duration::hours(3))?;
+        // One read for every stick, not one per stick.
+        let heartbeats = self.store.last_heartbeats(organization)?;
         for stick in self.stick_entries(organization)? {
             let open_span = open.iter().find(|span| span.stick_id == stick.stick_id);
             let usable = stick.activated()
                 && stick.retired_at.is_none()
                 && stick.archived_at.is_none()
                 && stick.deleted_at.is_none();
-            let last = self
-                .store
-                .last_heartbeat(organization, &stick.stick_id)?
-                .map(|seen| seen.received_at);
+            let last = heartbeats.get(&stick.stick_id).map(|seen| seen.received_at);
             if let Some(span) = open_span {
                 if let Some(heard) = last.filter(|heard| *heard > span.from) {
                     // The stick is back: the span ends at the heartbeat that ended it.

@@ -2141,6 +2141,24 @@ impl Hub {
         })
     }
 
+    /// [`Hub::sticks_cached`] for readers that must not wait: a list aged past the TTL is served
+    /// at once while a thread refreshes it (one at a time, the cache sees to that).
+    pub fn sticks_cached_ahead(
+        self: &Arc<Self>,
+        organization: &str,
+    ) -> Result<Arc<Vec<StickView>>, StoreError> {
+        let Some(old) = self.stick_list.stale(organization, None, (self.clock)()) else {
+            return self.sticks_cached(organization);
+        };
+        let (hub, organization) = (Arc::clone(self), organization.to_owned());
+        std::thread::spawn(move || {
+            if let Err(error) = hub.sticks_cached(&organization) {
+                tracing::warn!(%error, "the stick list could not be refreshed");
+            }
+        });
+        Ok(old)
+    }
+
     /// `submissions_of`, served from the cache for a few seconds.
     pub fn submissions_cached(
         &self,
@@ -2737,7 +2755,12 @@ impl Hub {
             Err(Rejection::TooManyRequests) => ("too many messages from this stick", None),
             Err(Rejection::Unavailable) => ("the store failed", None),
         };
-        tracing::info!(outcome, stick, seq, "heartbeat");
+        // An accepted message is one line per message per stick (~7/s at 50 sticks): debug.
+        if result.is_ok() {
+            tracing::debug!(outcome, stick, seq, "heartbeat");
+        } else {
+            tracing::info!(outcome, stick, seq, "heartbeat");
+        }
         let Some(log) = &self.log else { return };
         let line = json!({
             "at": (self.clock)(),
@@ -3640,6 +3663,31 @@ mod tests {
         assert_eq!(second[0].current_user.as_deref(), Some("ana"));
     }
 
+    #[test]
+    fn a_list_aged_past_the_ttl_is_served_at_once_and_refreshed_on_a_thread() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, _store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let hub = Arc::new(hub.with_view_cache());
+        let first = hub.sticks_cached_ahead(&org).expect("list");
+        *now.locked() = t0 + Duration::seconds(6);
+        let served = hub.sticks_cached_ahead(&org).expect("list");
+        assert!(Arc::ptr_eq(&first, &served), "the old list, at once");
+        // `held` never computes: it changes only once the thread stored a fresh list.
+        for _ in 0..500 {
+            if !hub
+                .stick_list
+                .held(&org)
+                .is_some_and(|held| Arc::ptr_eq(&first, &held))
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the list was never refreshed");
+    }
+
     /// One stick event per second and one list read per second for 20 s: with the invalidation an
     /// accepted event used to cause, every read recomputes the list; without it, one per TTL.
     #[test]
@@ -3684,9 +3732,9 @@ mod tests {
         eprintln!(
             "20 events and reads: before {before:?}, after {after:?} (event reads, summaries)"
         );
-        // Refreshes at t = 22, 25, 28, 31, 34, 37; each changed stick is read and summarised once.
+        // Refreshes at t = 24, 29, 34, 39; each changed stick is read and summarised once.
         assert_eq!(before, (20, 20));
-        assert_eq!(after, (6, 6));
+        assert_eq!(after, (4, 4));
     }
 
     #[test]

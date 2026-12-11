@@ -153,8 +153,9 @@ fn useful(entry: &EntryView) -> bool {
         || ((300..400).contains(&entry.status) && entry.status != 304)
 }
 
-/// Everything the stick's network events say, in the order they were received.
-pub fn view(stored: &[StoredEvent]) -> NetworkView {
+/// The entries the page counts (useful ones, a refused tunnel that a refused request repeats left
+/// out), oldest first, and how many entries there were before that.
+fn counted(stored: &[StoredEvent]) -> (Vec<EntryView>, usize) {
     let mut all: Vec<EntryView> = Vec::new();
     for item in stored.iter().filter(|s| s.event.kind == EventKind::Network) {
         let Some(entries) = item.event.payload.get("entries").and_then(Value::as_array) else {
@@ -174,6 +175,12 @@ pub fn view(stored: &[StoredEvent]) -> NetworkView {
     all.retain(|e| {
         useful(e) && !(e.blocked && e.method == "CONNECT" && refused_sites.contains(&e.host))
     });
+    (all, total)
+}
+
+/// Everything the stick's network events say, in the order they were received.
+pub fn view(stored: &[StoredEvent]) -> NetworkView {
+    let (all, total) = counted(stored);
     let requests = all.len();
 
     let mut sites: HashMap<&str, HostView> = HashMap::new();
@@ -233,6 +240,50 @@ pub fn view(stored: &[StoredEvent]) -> NetworkView {
 
 /// How many requests the stick's proxy carried and how many it refused, for the list of sticks.
 pub fn counts(stored: &[StoredEvent]) -> (usize, usize) {
-    let seen = view(stored);
-    (seen.requests, seen.blocked)
+    // Only the two numbers: no hosts, sorting or merging of repeats.
+    let (all, _) = counted(stored);
+    (all.len(), all.iter().filter(|e| e.blocked).count())
+}
+
+#[cfg(test)]
+mod tests {
+    use ck_protocol::{Event, StickId};
+    use serde_json::json;
+    use time::OffsetDateTime;
+
+    use super::*;
+
+    #[test]
+    fn counts_agree_with_the_view() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let entry = |method: &str, host: &str, result: &str, status: u64, mime: &str| {
+            json!({"method": method, "host": host, "path": "/", "result": result,
+                   "status": status, "type": mime})
+        };
+        let entries = json!({"entries": [
+            entry("GET", "codeforces.com", "TCP_MISS", 200, "text/html"),
+            entry("GET", "codeforces.com", "TCP_MISS", 200, "text/html"),
+            entry("GET", "codeforces.com", "TCP_MISS", 200, "image/png"),
+            entry("GET", "bad.example", "TCP_DENIED", 403, "text/html"),
+            entry("CONNECT", "bad.example", "TCP_DENIED", 403, ""),
+            entry("CONNECT", "other.example", "TCP_DENIED", 403, ""),
+        ]});
+        let stored = [StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq: 1,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload: entries,
+            },
+        }];
+        let seen = view(&stored);
+        assert!(seen.requests > 0 && seen.blocked > 0);
+        assert_eq!(counts(&stored), (seen.requests, seen.blocked));
+    }
 }
