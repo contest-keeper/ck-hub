@@ -110,7 +110,12 @@ impl Setup {
             prev_hash: FIRST_PREV_HASH.to_owned(),
             sent_at: (*self.now.lock().expect("clock")).into(),
             kind: EventKind::Boot,
-            payload: serde_json::json!({ "image_version": "1.2.0", "clean_shutdown": false }),
+            payload: serde_json::json!({
+                "image_version": "1.2.0",
+                "protection": { "secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi" },
+                "fingerprint_sha256": "a".repeat(64),
+                "clean_shutdown": false
+            }),
         }
         .canonical_bytes();
         let signature = ck_crypto::sign(&Token::new(format!("token-of-{stick}")), &body);
