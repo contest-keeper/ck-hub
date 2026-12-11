@@ -581,9 +581,21 @@ fn is_document_completion(path: &str) -> bool {
 
 /// Every request goes to the Hub, except the status page and its data.
 pub fn ingress_router(ingress: Arc<Ingress>) -> Router {
-    Router::new()
+    // The status page is answered here, not by the Hub, so it needs the Hub's noindex itself.
+    let status = Router::new()
         .route("/status", get(crate::status::page))
         .route("/status.json", get(crate::status::data))
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async {
+                response.headers_mut().insert(
+                    "x-robots-tag",
+                    header::HeaderValue::from_static("noindex, nofollow"),
+                );
+                response
+            },
+        ));
+    Router::new()
+        .merge(status)
         .route(INCIDENTS_ROUTE, put(forward))
         .fallback(forward)
         .with_state(ingress)

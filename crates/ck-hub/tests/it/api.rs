@@ -3284,7 +3284,7 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
             if suffix == "report" {
                 assert!(body.contains("Spring &lt;img src=x&gt;"));
                 assert!(!body.contains("<img"));
-                assert!(body.contains(&format!(r#"href="{style_path}""#)));
+                assert!(body.contains(&format!(r#"href="{style_path}?v="#)));
             } else if suffix == "report.csv" {
                 assert!(body.starts_with("\"Row\",\"Contest\""));
             } else {
@@ -3726,4 +3726,137 @@ async fn saving_a_contest_without_the_rehearsal_flag_keeps_it() {
     let body = r#"{"default_profile_id":null,"rounds":[],"rehearsal":false}"#;
     assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(rehearsal().await, serde_json::json!(false));
+}
+
+/// The page files are kept for a year and sent gzipped on request; the page and the API are never
+/// compressed or kept.
+#[tokio::test]
+async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
+    use std::io::Read;
+    let Some(setup) = setup() else { return };
+    let get = |path: &str, encoding: Option<&str>| {
+        let mut request = Request::get(path);
+        if let Some(encoding) = encoding {
+            request = request.header("accept-encoding", encoding);
+        }
+        setup
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+    };
+    let stale = get("/assets/app.js", None).await.expect("response");
+    assert_eq!(stale.headers()["cache-control"], "no-cache");
+    // A wrong or look-alike version is not this build's: it must be asked again.
+    for query in ["?v=wrong", "?v=", "?x=1&v=wrong", "?vv=1"] {
+        let other = get(&format!("/assets/app.js{query}"), None)
+            .await
+            .expect("response");
+        assert_eq!(other.headers()["cache-control"], "no-cache", "{query}");
+    }
+    let html = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await
+    .1;
+    let start = html.find("/assets/app.js?v=").expect("versioned link");
+    let app_js = &html[start..start + html[start..].find('"').expect("end")];
+    let plain = get(app_js, None).await.expect("response");
+    assert_eq!(
+        plain.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(plain.headers()["vary"], "Accept-Encoding");
+    assert!(plain.headers().get("content-encoding").is_none());
+    let version = app_js.split_once('?').expect("query").1;
+    for path in ["/assets/app.js", "/assets/app.css", "/favicon.svg"] {
+        let path = &format!("{path}?{version}");
+        let packed = get(path, Some("br, gzip;q=0.8")).await.expect("response");
+        assert_eq!(packed.headers()["content-encoding"], "gzip", "{path}");
+        assert_eq!(
+            packed.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        let bytes = packed.into_body().collect().await.expect("body").to_bytes();
+        let mut text = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_end(&mut text)
+            .expect("gunzip");
+        let again = get(path, None).await.expect("response");
+        let want = again.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(text, want.to_vec(), "{path}");
+    }
+    let refused = get("/assets/app.js", Some("gzip;q=0"))
+        .await
+        .expect("response");
+    assert!(refused.headers().get("content-encoding").is_none());
+    let cookie = organizer_cookie(&setup.app).await;
+    let api = setup
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/orgs/default/contests")
+                .header("accept-encoding", "gzip")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(api.status(), StatusCode::OK);
+    assert!(api.headers().get("content-encoding").is_none());
+    assert!(
+        api.headers()["cache-control"]
+            .to_str()
+            .expect("text")
+            .contains("no-store")
+    );
+    let page = get("/", Some("gzip")).await.expect("response");
+    assert!(page.headers().get("content-encoding").is_none());
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    let html = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await
+    .1;
+    assert!(
+        html.contains("<script defer src=\"/assets/app.js?v="),
+        "{html}"
+    );
+    assert!(!html.contains("@v"));
+}
+
+/// The Hub is a signed-in dashboard: no search engine may list it.
+#[tokio::test]
+async fn search_engines_are_told_not_to_index_the_hub() {
+    let Some(setup) = setup() else { return };
+    for path in ["/", "/healthz", "/robots.txt", "/api/v1/nothing"] {
+        let response = setup
+            .app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(
+            response.headers()["x-robots-tag"],
+            "noindex, nofollow",
+            "{path}"
+        );
+    }
+    let (status, robots) = call(
+        &setup.app,
+        Request::get("/robots.txt")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(robots, "User-agent: *\nDisallow: /\n");
+    let (_, html) = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await;
+    assert!(html.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
 }

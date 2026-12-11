@@ -1,20 +1,25 @@
 //! The HTTP side: turns requests into calls on the [`Hub`] and the Hub's answers into responses.
 
-use std::sync::Arc;
+use std::io::Write;
+use std::sync::{Arc, OnceLock};
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
+    ACCEPT_ENCODING, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING,
+    CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, VARY,
 };
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use ck_protocol::{HEARTBEAT_PATH, SIGNATURE_HEADER, STICK_HEADER};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::accounts::{
     Access, AccessError, Account, LoginError, MIN_PASSWORD_LENGTH, SESSION_LIFETIME_HOURS,
@@ -114,6 +119,7 @@ const APP_JS: &str = include_str!("../page/app.js");
 const APP_CSS: &str = include_str!("../page/app.css");
 /// The Contest Keeper icon, the same file as the favicon of the website.
 const LOGO_SVG: &str = include_str!("../page/logo.svg");
+const JURY_REPORT_CSS: &str = include_str!("../page/jury-report.css");
 /// The design handoff's tokens and components, and the fonts it names.
 const CK_CSS: &str = include_str!("../page/ck.css");
 const FONTS: [(&str, &[u8]); 4] = [
@@ -184,6 +190,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/assets/app.css", get(app_css))
         .route("/assets/ck.css", get(ck_css))
         .route("/favicon.svg", get(logo_svg))
+        .route("/robots.txt", get(robots_txt))
         .route("/assets/fonts/{name}", get(font))
         .route("/forge/connect", get(page))
         .route("/code", get(page))
@@ -478,6 +485,8 @@ async fn security_headers(mut response: Response) -> Response {
                 .expect("a valid header"),
         );
     }
+    // An organiser dashboard behind a sign-in: no search engine should list it.
+    headers.insert("x-robots-tag", "noindex, nofollow".parse().expect("valid"));
     headers.insert("x-content-type-options", "nosniff".parse().expect("valid"));
     headers.insert("x-frame-options", "DENY".parse().expect("valid"));
     // A browser that has seen the Hub once never asks it over plain HTTP again, where the first
@@ -493,7 +502,7 @@ async fn page(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
     let legal = legal_nav(hub.legal_url.as_deref());
     (
         [(CACHE_CONTROL, "no-store")],
-        Html(PAGE.replace("<!--legal-links-->", &legal)),
+        Html(versioned(PAGE).replace("<!--legal-links-->", &legal)),
     )
 }
 
@@ -531,13 +540,9 @@ fn not_found_page() -> Response {
     (
         StatusCode::NOT_FOUND,
         [(CACHE_CONTROL, "no-store")],
-        Html(NOT_FOUND_PAGE),
+        Html(versioned(NOT_FOUND_PAGE)),
     )
         .into_response()
-}
-
-async fn theme_js() -> impl IntoResponse {
-    asset("text/javascript; charset=utf-8", THEME_JS)
 }
 
 /// For the readiness probe only: whether the database answers. Liveness stays on `/`, so a
@@ -557,27 +562,74 @@ async fn healthz(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
     (status, [(CACHE_CONTROL, "no-store")], text)
 }
 
-async fn app_js() -> impl IntoResponse {
-    asset("text/javascript; charset=utf-8", APP_JS)
-}
-
-async fn jury_report_css() -> impl IntoResponse {
+async fn theme_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
     asset(
-        "text/css; charset=utf-8",
-        include_str!("../page/jury-report.css"),
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        THEME_JS,
+        &GZ,
     )
 }
 
-async fn app_css() -> impl IntoResponse {
-    asset("text/css; charset=utf-8", APP_CSS)
+async fn app_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        APP_JS,
+        &GZ,
+    )
 }
 
-async fn logo_svg() -> impl IntoResponse {
-    asset("image/svg+xml", LOGO_SVG)
+async fn robots_txt() -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        "User-agent: *\nDisallow: /\n",
+    )
 }
 
-async fn ck_css() -> impl IntoResponse {
-    asset("text/css; charset=utf-8", CK_CSS)
+async fn jury_report_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        JURY_REPORT_CSS,
+        &GZ,
+    )
+}
+
+async fn app_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        APP_CSS,
+        &GZ,
+    )
+}
+
+async fn ck_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        CK_CSS,
+        &GZ,
+    )
+}
+
+async fn logo_svg(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(&headers, query.as_deref(), "image/svg+xml", LOGO_SVG, &GZ)
 }
 
 /// One of the four font files the stylesheet names; any other name is not found.
@@ -595,11 +647,79 @@ async fn font(Path(name): Path<String>) -> Response {
     }
 }
 
-fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
-    (
-        [(CONTENT_TYPE, content_type), (CACHE_CONTROL, "no-store")],
-        body,
-    )
+/// Fingerprint of the page files. The page names its files with it (`?v=`), so a file can be kept
+/// for a year and a new build still gets fresh ones.
+pub(crate) fn asset_version() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| {
+        let mut hash = Sha256::new();
+        for file in [THEME_JS, APP_JS, APP_CSS, CK_CSS, LOGO_SVG, JURY_REPORT_CSS] {
+            hash.update(file.as_bytes());
+        }
+        let digest = hash.finalize();
+        format!(
+            "{:016x}",
+            u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"))
+        )
+    })
+}
+
+fn versioned(html: &str) -> String {
+    html.replace("?v=@v", &format!("?v={}", asset_version()))
+}
+
+/// A file of the page: kept by the browser for a year, and sent gzipped to a browser that accepts
+/// it. Compressed once, on first use. Only these files are compressed, never the page or an API
+/// answer, which can carry tokens next to text a visitor chose (BREACH).
+fn asset(
+    request: &HeaderMap,
+    query: Option<&str>,
+    content_type: &'static str,
+    body: &'static str,
+    gzipped: &'static OnceLock<Bytes>,
+) -> Response {
+    let accepts = request
+        .get_all(ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';');
+            parts
+                .next()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("gzip"))
+                && parts.all(|param| {
+                    let param = param.trim().to_ascii_lowercase();
+                    param
+                        .strip_prefix("q=")
+                        .is_none_or(|q| q.parse::<f32>().is_ok_and(|q| q > 0.0))
+                })
+        });
+    // Only a request that names this build's files is kept for a year; an old or missing `?v=`
+    // (a stale page, a rolling deploy, the browser's own favicon request) must be asked again.
+    let current = query.is_some_and(|q| {
+        q.split('&')
+            .any(|pair| pair == format!("v={}", asset_version()))
+    });
+    let cache = if current {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let headers = [
+        (CONTENT_TYPE, content_type),
+        (CACHE_CONTROL, cache),
+        (VARY, "Accept-Encoding"),
+    ];
+    if !accepts {
+        return (headers, body).into_response();
+    }
+    let packed = gzipped.get_or_init(|| {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(body.as_bytes()).expect("write to memory");
+        Bytes::from(gz.finish().expect("finish in memory"))
+    });
+    (headers, [(CONTENT_ENCODING, "gzip")], packed.clone()).into_response()
 }
 
 /// The stick keeps what it could not send and tries again later.
