@@ -2602,10 +2602,10 @@ impl Hub {
         state: &mut StickEvents,
         after: i64,
     ) -> Result<Option<Vec<StoredEvent>>, StoreError> {
-        let batch = self.store.events_since(organization, stick, Some(after))?;
         let Some(history) = state.history.as_mut() else {
             return self.read_all(organization, stick, state);
         };
+        let batch = self.store.events_since(organization, stick, Some(after))?;
         let before = history.bytes();
         let added = history.add(batch);
         let seen = state.seen.get_or_insert_default();
@@ -2646,8 +2646,11 @@ impl Hub {
         };
         let mut loaded = match read {
             Read::Nothing => None,
-            Read::Since(after) => self.read_since(organization, stick, &mut state, after)?,
-            Read::All => self.read_all(organization, stick, &mut state)?,
+            // Only kept events can take in the new ones; a stick not kept reads all, as before.
+            Read::Since(after) if state.history.is_some() => {
+                self.read_since(organization, stick, &mut state, after)?
+            }
+            Read::Since(_) | Read::All => self.read_all(organization, stick, &mut state)?,
         };
         let key_of = |seen: Option<&SeenEvents>| StickSummaryKey {
             org_id: organization.to_owned(),
