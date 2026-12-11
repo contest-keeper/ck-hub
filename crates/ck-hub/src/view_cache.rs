@@ -66,10 +66,11 @@ impl<V> ViewCache<V> {
         &self,
         organization: &str,
         stick: Option<&str>,
-        now: OffsetDateTime,
+        clock: impl Fn() -> OffsetDateTime,
         compute: impl FnOnce() -> Result<V, E>,
     ) -> Result<Arc<V>, E> {
         let ttl = self.ttl;
+        let now = clock();
         let key = (organization.to_owned(), stick.map(str::to_owned));
         let slot = {
             let mut slots = self.slots.locked();
@@ -89,6 +90,8 @@ impl<V> ViewCache<V> {
             Arc::clone(slots.entry(key).or_default())
         };
         let mut held = slot.locked();
+        // After the wait, so a reader that waited sees the age of what it waited for.
+        let now = clock();
         // Read before computing: a write during the computation leaves the result outdated.
         let generation = self
             .generations
@@ -98,7 +101,7 @@ impl<V> ViewCache<V> {
             .unwrap_or(0);
         if let Some((at, made, view)) = held.as_ref()
             && *made == generation
-            && now - *at < ttl
+            && (Duration::ZERO..ttl).contains(&(now - *at))
         {
             return Ok(Arc::clone(view));
         }
@@ -119,10 +122,15 @@ mod tests {
 
     fn read(cache: &ViewCache<u32>, org: &str, ms: i64, runs: &AtomicUsize, value: u32) -> u32 {
         *cache
-            .get::<()>(org, None, at(ms), || {
-                runs.fetch_add(1, Ordering::SeqCst);
-                Ok(value)
-            })
+            .get::<()>(
+                org,
+                None,
+                || at(ms),
+                || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(value)
+                },
+            )
             .expect("view")
     }
 
@@ -150,11 +158,11 @@ mod tests {
     #[test]
     fn errors_are_not_cached_and_the_entries_per_organization_are_bounded() {
         let cache = ViewCache::<u32>::with_ttl(TTL);
-        assert!(cache.get("a", None, at(0), || Err("down")).is_err());
-        assert_eq!(*cache.get::<()>("a", None, at(1), || Ok(9)).unwrap(), 9);
+        assert!(cache.get("a", None, || at(0), || Err("down")).is_err());
+        assert_eq!(*cache.get::<()>("a", None, || at(1), || Ok(9)).unwrap(), 9);
         for n in 0..(MAX_PER_ORGANIZATION + 10) {
             cache
-                .get::<()>("a", Some(&n.to_string()), at(2), || Ok(1))
+                .get::<()>("a", Some(&n.to_string()), || at(2), || Ok(1))
                 .unwrap();
         }
         assert!(cache.slots.locked().len() <= MAX_PER_ORGANIZATION);

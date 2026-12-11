@@ -1140,12 +1140,12 @@ impl Hub {
         let _no_flush = self.refusals.io.locked();
         let deleted = self.store.delete_stick(organization, &id, (self.clock)())?;
         if deleted {
-            self.views_changed(organization);
             self.sessions.forget_stick(&id);
             self.forget_refusals(organization, &id);
             self.stick_summaries
                 .locked()
                 .remove(&(organization.to_owned(), id));
+            self.views_changed(organization);
         }
         Ok(deleted)
     }
@@ -1382,11 +1382,11 @@ impl Hub {
         };
         // A copy the database dropped (another process won the race) changes nothing.
         if stored {
-            self.views_changed(&organization);
             self.metrics.count(crate::metrics::Metric::Events);
             if let Some(total) = self.event_totals.locked().get_mut(&id) {
                 *total += 1;
             }
+            self.views_changed(&organization);
             if !older {
                 self.note_hole(
                     &organization,
@@ -2063,7 +2063,7 @@ impl Hub {
     /// `sticks`, served from the cache for a few seconds. The view does not depend on who asks
     /// (every role that may read it reads all of it), so only the organization is in the key.
     pub fn sticks_cached(&self, organization: &str) -> Result<Arc<Vec<StickView>>, StoreError> {
-        self.stick_list.get(organization, None, (self.clock)(), || {
+        self.stick_list.get(organization, None, &self.clock, || {
             self.sticks(organization)
         })
     }
@@ -2074,8 +2074,12 @@ impl Hub {
         organization: &str,
         stick: &str,
     ) -> Result<Arc<Option<SubmissionsView>>, StoreError> {
+        // An id that is no stick's is no key: the entries are for sticks, not for what a reader types.
+        if StickId::parse(stick).is_err() {
+            return Ok(Arc::new(None));
+        }
         self.stick_page
-            .get(organization, Some(stick), (self.clock)(), || {
+            .get(organization, Some(stick), &self.clock, || {
                 self.submissions_of(organization, stick)
             })
     }

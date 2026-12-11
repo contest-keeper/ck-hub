@@ -145,7 +145,6 @@ impl Hub {
                 "This stick is paused already. End that pause first.".to_owned(),
             ));
         }
-        self.views_changed(organization);
         // Kept first: a stick that cannot be told is still paused as far as the Hub is concerned.
         // The command dies with the pause, so a stick that wakes up late is not locked after it.
         let lifetime = i64::from(minutes)

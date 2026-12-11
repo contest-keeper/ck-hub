@@ -229,7 +229,6 @@ impl Hub {
         self.store
             .put_site_list(organization, &SiteScope::Contest(name.to_owned()), None)?;
         let deleted = self.store.delete_contest(organization, name)?;
-        self.views_changed(organization);
         // Last: this list may block more than a profile does, so a contest that stays keeps it.
         // Deleting again removes one a failure left behind.
         self.store.put_site_list(
@@ -240,6 +239,7 @@ impl Hub {
         if let Some(watchers) = &self.watchers {
             watchers.sync(organization)?;
         }
+        self.views_changed(organization);
         Ok(deleted)
     }
 }
