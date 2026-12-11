@@ -10,11 +10,13 @@ WORKDIR /src
 # Prebuild dependencies in a separate layer so BuildKit type=gha caches them across source edits.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ck-hub/Cargo.toml crates/ck-hub/Cargo.toml
-RUN mkdir -p crates/ck-hub/src \
+# The manifest names the loadsim example, so a stub must exist for cargo to read it.
+RUN mkdir -p crates/ck-hub/src crates/ck-hub/examples \
  && printf 'fn main() {}\n' > crates/ck-hub/src/main.rs \
  && touch crates/ck-hub/src/lib.rs \
+ && printf 'fn main() {}\n' > crates/ck-hub/examples/loadsim.rs \
  && cargo build --release --locked -p ck-hub \
- && rm -rf crates/ck-hub/src target/release/ck-hub target/release/deps/ck_hub* target/release/deps/libck_hub* target/release/.fingerprint/ck-hub-*
+ && rm -rf crates/ck-hub/src crates/ck-hub/examples target/release/ck-hub target/release/deps/ck_hub* target/release/deps/libck_hub* target/release/.fingerprint/ck-hub-*
 COPY . .
 RUN cargo build --release --locked -p ck-hub \
  && cp target/release/ck-hub /ck-hub
