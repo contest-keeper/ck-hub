@@ -4,6 +4,7 @@
 
 use std::mem::size_of;
 
+use ck_protocol::EventKind;
 use serde_json::Value;
 
 use crate::store::{KeptEvent, NewEvents, StoredEvent};
@@ -93,7 +94,18 @@ pub struct StickHistory {
     bytes: usize,
     /// The network counts of `events`, kept as they come so a list does not go over them again.
     pub(crate) network: crate::network::Tally,
+    /// The canonical hash of each network event whose payload was cut, by boot and seq: the next
+    /// event's `prev_hash` is checked against it. Computed here from the event as sent, so the
+    /// stick cannot set it (a key in the payload could be sent).
+    pub(crate) hashes: Hashes,
 }
+
+/// See [`StickHistory::hashes`].
+pub(crate) type Hashes =
+    std::collections::HashMap<String, std::collections::HashMap<u64, [u8; 64]>>;
+
+/// What a cut network event adds to the history: its entry in `hashes`, counted high.
+const HASH_BYTES: usize = 2 * (size_of::<u64>() + 64);
 
 impl StickHistory {
     /// Takes in events, in any order: one already kept (same `ord`) is skipped, and a queued event
@@ -104,9 +116,22 @@ impl StickHistory {
         let mut added = Vec::new();
         for kept in batch {
             if let Err(at) = self.ords.binary_search(&kept.ord) {
-                self.bytes += kept_event_bytes(&kept);
+                let mut kept = kept;
                 added.extend(kept.stored_us);
                 self.network.add(&kept.event);
+                if kept.event.event.kind == EventKind::Network {
+                    // Readers of the kept events want only what `slim_network` keeps (the tally
+                    // above has taken the rest): a full one costs 40 KB, 50 sticks would not fit.
+                    let event = &mut kept.event.event;
+                    let hash = ck_crypto::sha256_hex(&event.canonical_bytes());
+                    // Fails closed: a zero hash matches no `prev_hash`.
+                    let hash = hash.as_bytes().try_into().unwrap_or([0; 64]);
+                    let boot = self.hashes.entry(event.boot_id.clone()).or_default();
+                    boot.insert(event.seq, hash);
+                    event.payload = crate::submissions::slim_network(&event.payload);
+                    self.bytes += HASH_BYTES;
+                }
+                self.bytes += kept_event_bytes(&kept);
                 self.ords.insert(at, kept.ord);
                 self.events.insert(at, kept.event);
             }
@@ -245,7 +270,7 @@ mod tests {
                     seq,
                     prev_hash: ck_protocol::FIRST_PREV_HASH.to_owned(),
                     sent_at: time::OffsetDateTime::UNIX_EPOCH.into(),
-                    kind: ck_protocol::EventKind::Login,
+                    kind: EventKind::Login,
                     payload: serde_json::json!({"username": "ana"}),
                 },
                 integrity: None,
@@ -293,7 +318,7 @@ mod tests {
                         seq: 1,
                         prev_hash: "a".repeat(64),
                         sent_at: time::OffsetDateTime::UNIX_EPOCH.into(),
-                        kind: ck_protocol::EventKind::Login,
+                        kind: EventKind::Login,
                         payload,
                     },
                     integrity: None,
