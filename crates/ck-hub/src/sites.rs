@@ -294,7 +294,9 @@ impl Hub {
         sites: &[String],
     ) -> Result<(), StoreError> {
         let kept = (!sites.is_empty()).then_some(sites);
-        self.store.put_site_list(organization, scope, kept)
+        self.store.put_site_list(organization, scope, kept)?;
+        self.views_changed(organization);
+        Ok(())
     }
 
     /// The default profile of a contest: its name and the sites it starts a stick with, in the
@@ -469,7 +471,9 @@ impl Hub {
                 delivered_at: None,
                 finished_at: None,
             },
-        )
+        )?;
+        self.views_changed(organization);
+        Ok(())
     }
 }
 

@@ -111,13 +111,18 @@ impl Hub {
             minutes,
             reason: reason.clone(),
         };
+        // The command's own lifetime, which the stick caps: a pause of two hours is one command of
+        // an hour, so the approval's length is not what is checked.
+        let lifetime = i64::from(minutes)
+            .saturating_mul(60)
+            .clamp(MIN_LIFETIME_SECONDS, MAX_LIFETIME_S);
         // The checks the stick makes, before anything is kept: a pause it would refuse is not
         // approved either.
         Command {
             id: new_command_id(),
             stick_id: id.clone(),
             issued_at: Timestamp::from(from),
-            expires_at: Timestamp::from(until),
+            expires_at: Timestamp::from(from + Duration::seconds(lifetime)),
             action: action.clone(),
         }
         .check(&id, Timestamp::from(now))
@@ -147,9 +152,6 @@ impl Hub {
         }
         // Kept first: a stick that cannot be told is still paused as far as the Hub is concerned.
         // The command dies with the pause, so a stick that wakes up late is not locked after it.
-        let lifetime = i64::from(minutes)
-            .saturating_mul(60)
-            .clamp(MIN_LIFETIME_SECONDS, MAX_LIFETIME_S);
         let sent =
             self.queue_command_for(organization, sender, stick, action, Some(lifetime), limited);
         self.note(
@@ -169,7 +171,6 @@ impl Hub {
                 command: Some(command),
                 not_sent: None,
             },
-            Err(CommandError::Store(error)) => return Err(error.into()),
             Err(error) => PauseOutcome {
                 stick_id: id,
                 from,
@@ -271,7 +272,6 @@ impl Hub {
                 command: Some(command),
                 not_sent: None,
             },
-            Err(CommandError::Store(error)) => return Err(error.into()),
             Err(error) => PauseOutcome {
                 stick_id: id,
                 from: pause.from,

@@ -3,6 +3,7 @@
 //! content.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ck_protocol::StickId;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,27 @@ const MAX_HOLD_CHARS: usize = 200;
 /// The most documents one organization loses in one run, so a wrong setting or a first run on a
 /// large store is spread over several hours instead of happening at once.
 pub const RUN_LIMIT: usize = 5000;
+
+/// The pause, in milliseconds, between the sticks and organizations of the hourly clean-up. Zero
+/// (no pause) until the Hub's `main` sets it, so tests and tools run at full speed.
+static PAUSE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Sets the pause [`pace`] takes. The clean-up runs about eleven queries per stick; unpaced it
+/// spent a few thousand request units in seconds and the database answered 429.
+pub fn set_cleanup_pause(pause: std::time::Duration) {
+    PAUSE_MS.store(
+        u64::try_from(pause.as_millis()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+/// Waits between two units of clean-up work, so the queries spread over time instead of bursting.
+pub(crate) fn pace() {
+    let ms = PAUSE_MS.load(Ordering::Relaxed);
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
 
 /// Documents deleted, by kind.
 pub type Counts = BTreeMap<String, u64>;
@@ -180,6 +202,7 @@ impl Hub {
     pub fn run_retention(&self) -> Result<usize, StoreError> {
         let mut total = 0;
         for organization in self.store.organizations()? {
+            pace();
             match self.retain(&organization.id) {
                 Ok(done) => total += done,
                 Err(error) => {
@@ -241,7 +264,9 @@ impl Hub {
             let removed =
                 self.store
                     .delete_stick_data_before(organization, &stick.stick_id, before, left);
+            // Forget first: the pause must not keep a cached count at the cap, even after an error.
             self.forget_event_total(&stick.stick_id);
+            pace();
             add(counts, &removed?);
             let recordings = self.delete_old_recordings(
                 organization,
@@ -273,6 +298,7 @@ impl Hub {
             let Some(before) = before.filter(|_| left > 0) else {
                 continue;
             };
+            pace();
             add(
                 counts,
                 &self.store.delete_judge_data_before(
@@ -321,5 +347,25 @@ impl Hub {
             }
         }
         deleted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration as Wait, Instant};
+
+    /// The pause is a process-wide setting, so one test sets it and puts it back.
+    #[test]
+    fn pace_waits_the_set_pause_and_not_at_all_when_it_is_zero() {
+        let pause = Wait::from_millis(300);
+        set_cleanup_pause(pause);
+        let began = Instant::now();
+        pace();
+        assert!(began.elapsed() >= pause);
+        set_cleanup_pause(Wait::ZERO);
+        let began = Instant::now();
+        pace();
+        assert!(began.elapsed() < pause);
     }
 }

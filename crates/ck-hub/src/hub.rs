@@ -49,6 +49,7 @@ use crate::store::{
     StoredEvent,
 };
 use crate::submissions::{self, SubmissionsView};
+use crate::view_cache::ViewCache;
 
 /// A stick that has sent nothing for longer than this is shown as offline.
 pub const ONLINE_WINDOW_SECONDS: i64 = 60;
@@ -413,6 +414,10 @@ pub struct Hub {
     pub(crate) queued_marks: Mutex<QueuedMarks>,
     /// When the database was last asked whether it answers, and what it said.
     pub(crate) health: Mutex<Option<(OffsetDateTime, bool)>>,
+    /// The stick list and the page of a stick, kept for a few seconds per organization. Only the
+    /// organizer's read routes use them; the offline alert, silence and flags read the store.
+    stick_list: ViewCache<Vec<StickView>>,
+    stick_page: ViewCache<Option<SubmissionsView>>,
     #[cfg(test)]
     summary_recomputes: std::sync::atomic::AtomicUsize,
 }
@@ -501,12 +506,23 @@ impl Hub {
             started_at,
             queued_marks: Mutex::new(QueuedMarks::new()),
             health: Mutex::new(None),
+            stick_list: ViewCache::default(),
+            stick_page: ViewCache::default(),
             #[cfg(test)]
             summary_recomputes: std::sync::atomic::AtomicUsize::new(0),
             config_key: None,
             secrets: None,
             sessions: crate::stick_sessions::Sessions::default(),
         }
+    }
+
+    /// Serves the stick list and a stick's page from a cache for a few seconds. Off by default, so
+    /// a test reads what it just wrote.
+    #[must_use]
+    pub fn with_view_cache(mut self) -> Self {
+        self.stick_list = ViewCache::with_ttl(crate::view_cache::TTL);
+        self.stick_page = ViewCache::with_ttl(crate::view_cache::TTL);
+        self
     }
 
     /// Lets the Hub keep the Wi-Fi password of a profile, encrypted with this key.
@@ -1009,8 +1025,11 @@ impl Hub {
             return Ok(false);
         };
         let file = self.registry_entry(organization, &id)?;
-        self.store
-            .retire_stick(organization, &id, file.as_ref(), (self.clock)())
+        let retired = self
+            .store
+            .retire_stick(organization, &id, file.as_ref(), (self.clock)())?;
+        self.views_changed(organization);
+        Ok(retired)
     }
 
     /// The registry file's entry for the stick, when the organization is the one the file belongs to.
@@ -1073,13 +1092,15 @@ impl Hub {
         };
         let file = self.registry_entry(organization, &id)?;
         let now = (self.clock)();
-        self.store.archive_stick(
+        let archived = self.store.archive_stick(
             organization,
             &id,
             file.as_ref(),
             now,
             now + Duration::days(days),
-        )
+        )?;
+        self.views_changed(organization);
+        Ok(archived)
     }
 
     /// Brings an archived stick back. Returns false when it is not archived.
@@ -1087,7 +1108,9 @@ impl Hub {
         let Ok(id) = StickId::parse(id) else {
             return Ok(false);
         };
-        self.store.restore_stick(organization, &id)
+        let restored = self.store.restore_stick(organization, &id)?;
+        self.views_changed(organization);
+        Ok(restored)
     }
 
     /// Deletes an archived stick and everything kept about it, the recording files included. Only
@@ -1122,6 +1145,7 @@ impl Hub {
             self.stick_summaries
                 .locked()
                 .remove(&(organization.to_owned(), id));
+            self.views_changed(organization);
         }
         Ok(deleted)
     }
@@ -1134,7 +1158,9 @@ impl Hub {
         let now = (self.clock)();
         let mut removed = 0;
         for organization in self.store.organizations()? {
+            crate::retention::pace();
             for id in self.store.sticks_due_for_deletion(&organization.id, now)? {
+                crate::retention::pace();
                 let name = self.stick_name(&organization.id, id.as_str());
                 match self.delete_stick(&organization.id, id.as_str()) {
                     Ok(true) => {
@@ -1167,6 +1193,7 @@ impl Hub {
         self.store
             .delete_stale_pending_users_before(now - Duration::days(PENDING_LIFETIME_DAYS), now)?;
         for organization in self.store.organizations()? {
+            crate::retention::pace();
             self.store
                 .delete_commands_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
             self.store
@@ -1314,9 +1341,8 @@ impl Hub {
         // when it links to both neighbours, so nothing can be slipped into a kept chain.
         let fills = older && queued_at.is_none() && self.fits_hole(&organization, &event)?;
         if older && queued_at.is_none() && !fills {
-            return Err(Rejection::Conflict(format!(
-                "event {} was already received",
-                event.seq
+            return Err(Rejection::Conflict(ck_protocol::duplicate_event_body(
+                event.seq,
             )));
         }
         if event.seq > MAX_EVENTS_PER_BOOT
@@ -1363,6 +1389,7 @@ impl Hub {
             if let Some(total) = self.event_totals.locked().get_mut(&id) {
                 *total += 1;
             }
+            self.views_changed(&organization);
             if !older {
                 self.note_hole(
                     &organization,
@@ -2058,6 +2085,37 @@ impl Hub {
             ))
         });
         Ok(entries)
+    }
+
+    /// A write changed what the organization's sticks show: the next read of the list and of each
+    /// stick's page is computed afresh. Heartbeats do not call this; they show after the TTL.
+    pub(crate) fn views_changed(&self, organization: &str) {
+        self.stick_list.invalidate(organization);
+        self.stick_page.invalidate(organization);
+    }
+
+    /// `sticks`, served from the cache for a few seconds. The view does not depend on who asks
+    /// (every role that may read it reads all of it), so only the organization is in the key.
+    pub fn sticks_cached(&self, organization: &str) -> Result<Arc<Vec<StickView>>, StoreError> {
+        self.stick_list.get(organization, None, &self.clock, || {
+            self.sticks(organization)
+        })
+    }
+
+    /// `submissions_of`, served from the cache for a few seconds.
+    pub fn submissions_cached(
+        &self,
+        organization: &str,
+        stick: &str,
+    ) -> Result<Arc<Option<SubmissionsView>>, StoreError> {
+        // An id that is no stick's is no key: the entries are for sticks, not for what a reader types.
+        if StickId::parse(stick).is_err() {
+            return Ok(Arc::new(None));
+        }
+        self.stick_page
+            .get(organization, Some(stick), &self.clock, || {
+                self.submissions_of(organization, stick)
+            })
     }
 
     /// Every stick of the organization, with its last heartbeat when it has sent one.

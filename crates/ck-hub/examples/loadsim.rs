@@ -102,7 +102,7 @@ fn usage() -> ! {
          [--recording-s S] [--recording-kb K] [--off-s S]\n    \
          [--offline-every S --offline-s L]\n    \
          [--drive ORG [--drive-per-minute N] [--read-s S] [--drain-s S] [--shutdown-every N] \
-         [--readers N [--reader-s S]]]"
+         [--readers N [--reader-s S]] [--cleanup]]"
     );
     std::process::exit(2);
 }
@@ -421,6 +421,8 @@ struct RunOptions {
     offline_every: u64,
     offline_s: u64,
     drive: Option<DriveOptions>,
+    /// After the run the organiser archives and deletes this registry's sticks.
+    cleanup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -441,7 +443,7 @@ struct DriveOptions {
 impl RunOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         // A typo must not be ignored: a 30 minute run would measure something else.
-        const KNOWN: [&str; 20] = [
+        const KNOWN: [&str; 21] = [
             "--hub",
             "--registry",
             "--minutes",
@@ -461,6 +463,7 @@ impl RunOptions {
             "--offline-s",
             "--readers",
             "--reader-s",
+            "--cleanup",
             "run",
         ];
         if let Some(unknown) = args
@@ -544,6 +547,11 @@ impl RunOptions {
                 "--drain-s must be shorter than the run, or no command is ever sent".to_owned(),
             );
         }
+        let cleanup = args.iter().any(|a| a == "--cleanup");
+        // Cleanup archives and deletes as the organiser: without --drive there is no session to do it with.
+        if cleanup && drive.is_none() {
+            return Err("--cleanup needs --drive (it uses the organiser's session)".to_owned());
+        }
         Ok(Self {
             hub,
             registry,
@@ -557,6 +565,7 @@ impl RunOptions {
             offline_every,
             offline_s,
             drive,
+            cleanup,
         })
     }
 }
@@ -1866,6 +1875,9 @@ fn verify(ctx: &Ctx, options: &DriveOptions, session: &str) {
 // ---------------------------------------------------------------------------------------------
 // The run.
 
+/// A paired session is valid for 12 hours; one hour less, so it is never used at its edge.
+const SESSION_LIFE: Duration = Duration::from_secs(11 * 3600);
+
 fn run(args: &[String]) {
     let options = RunOptions::parse(args).unwrap_or_else(|why| {
         eprintln!("{why}");
@@ -1873,7 +1885,7 @@ fn run(args: &[String]) {
     });
     let sticks = read_sticks(&options.registry).unwrap_or_else(|why| die(&why));
     // The pairing comes first: the run clock starts after the person approved.
-    let session = options.drive.as_ref().map(|drive| {
+    let pair_organiser = |drive: &DriveOptions| {
         pair(
             &new_agent(),
             &options.hub,
@@ -1883,14 +1895,62 @@ fn run(args: &[String]) {
             },
         )
         .unwrap_or_else(|why| die(&why))
-    });
+    };
+    let session = options.drive.as_ref().map(pair_organiser);
+    let paired_at = Instant::now();
     let results = run_with(&options, &sticks, session.as_deref()).unwrap_or_else(|why| die(&why));
     let (text, unanswered) = report(&results, options.duration.as_secs_f64());
     println!("{text}");
+    if let (true, Some(drive), Some(session)) = (options.cleanup, &options.drive, &session) {
+        let ids: Vec<&str> = sticks.iter().map(|(id, _)| id.as_str()).collect();
+        // A paired session lasts 12 hours and a long run can outlive it: every archive would be refused.
+        let fresh;
+        let session = if paired_at.elapsed() > SESSION_LIFE {
+            fresh = pair_organiser(drive);
+            &fresh
+        } else {
+            session
+        };
+        println!("{}", cleanup(&options.hub, &drive.org, session, &ids));
+    }
     if !unanswered.is_empty() {
         eprintln!("FAIL: {} commands were never answered", unanswered.len());
         std::process::exit(1);
     }
+}
+
+/// Archives, then deletes, every stick of the run, the way the Hub page does. The Hub takes an
+/// online stick too, and neither route counts against the command rate. Returns the summary line
+/// and one line per failure.
+fn cleanup(hub: &str, org: &str, session: &str, ids: &[&str]) -> String {
+    let ctx = Ctx::new(hub);
+    let headers = vec![
+        ("Authorization", format!("Bearer {session}")),
+        ("Content-Type", "application/json".to_owned()),
+    ];
+    let (mut archived, mut deleted, mut failures) = (0, 0, Vec::new());
+    for id in ids {
+        let path = format!("/api/v1/orgs/{org}/sticks/{id}");
+        let step = |method, path: &str, body: &[u8]| {
+            let reply = request(&ctx, method, path, &headers, body, "cleanup");
+            (reply.status == 204)
+                .then_some(())
+                .ok_or(format!("{method} {path}: HTTP {}", reply.status))
+        };
+        match step("POST", &format!("{path}/archive"), br#"{"days":7}"#).and_then(|()| {
+            archived += 1;
+            step("DELETE", &path, b"")
+        }) {
+            Ok(()) => deleted += 1,
+            Err(why) => failures.push(why),
+        }
+    }
+    let mut lines = vec![format!(
+        "cleanup: archived {archived}, deleted {deleted}, failed {}",
+        failures.len()
+    )];
+    lines.extend(failures.iter().map(|why| format!("  failed: {why}")));
+    lines.join("\n")
 }
 
 /// Runs the sticks (and the organiser, when `session` is given and the options ask for it) and
@@ -2254,6 +2314,7 @@ mod tests {
             "--hub https://h.example --registry r.json --readers 5",
             "--hub https://h.example --registry r.json --offline-every",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s",
+            "--hub https://h.example --registry r.json --cleanup",
             "--hub https://h.example --registry r.json --drive org --readers",
             "--hub https://h.example --registry r.json --drive org --readers 2 --reader-s",
             "--hub https://h.example --registry r.json --reader-s 5",
@@ -2279,6 +2340,89 @@ mod tests {
         assert_eq!((both.offline_every, both.offline_s), (120, 20));
         let drive = both.drive.expect("drive options");
         assert_eq!((drive.readers, drive.reader_s), (5, 3));
+        let cleaning =
+            RunOptions::parse(&words(&format!("{base} --drive o --cleanup"))).expect("cleanup");
+        assert!(cleaning.cleanup);
+    }
+
+    /// A Hub that answers every archive with `archive` and every DELETE with `delete`. Returns its
+    /// address and the "METHOD path" of each request it saw.
+    fn status_hub(archive: u16, delete: u16) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::Read;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut data = Vec::new();
+                let mut buf = [0_u8; 4096];
+                // Read the body too: closing with it unread can reset the client's connection.
+                loop {
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    if let Some(at) = text.find("\r\n\r\n") {
+                        let length = text
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if data.len() >= at + 4 + length {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&data).into_owned();
+                let line = text.lines().next().unwrap_or_default();
+                let mut words = line.split(' ');
+                let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                log.lock().expect("log").push(format!("{method} {path}"));
+                let status = if method == "DELETE" { delete } else { archive };
+                let _ = conn.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn cleanup_deletes_only_what_it_archived_and_reports_what_failed() {
+        // Archive refused: no DELETE, one failure.
+        let (url, seen) = status_hub(404, 204);
+        let text = cleanup(&url, "org", "s", &["stick-1"]);
+        assert!(
+            text.starts_with("cleanup: archived 0, deleted 0, failed 1"),
+            "{text}"
+        );
+        assert!(text.contains("HTTP 404"), "{text}");
+        assert_eq!(
+            *seen.lock().expect("log"),
+            ["POST /api/v1/orgs/org/sticks/stick-1/archive"]
+        );
+        // Archived but not deleted.
+        let (url, seen) = status_hub(204, 500);
+        let text = cleanup(&url, "org", "s", &["stick-1"]);
+        assert!(
+            text.starts_with("cleanup: archived 1, deleted 0, failed 1"),
+            "{text}"
+        );
+        assert_eq!(seen.lock().expect("log").len(), 2);
+        // Both done.
+        let (url, _) = status_hub(204, 204);
+        let text = cleanup(&url, "org", "s", &["stick-1", "stick-2"]);
+        assert_eq!(text, "cleanup: archived 2, deleted 2, failed 0");
     }
 
     #[test]

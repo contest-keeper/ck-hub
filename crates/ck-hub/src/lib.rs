@@ -81,6 +81,7 @@ mod store;
 mod submissions;
 mod terms;
 mod totp;
+mod view_cache;
 mod vjudge;
 mod watcher;
 
@@ -145,7 +146,7 @@ pub use recordings::{
 };
 pub use register::{NewStick, RegisterError, Registered, register_sticks};
 pub use registry::{Registry, RegistryError};
-pub use retention::{Counts, DeletionRecord, RetentionError, RetentionSettings};
+pub use retention::{Counts, DeletionRecord, RetentionError, RetentionSettings, set_cleanup_pause};
 pub use roster::StickFlags;
 pub use rounds::{ClientFactory, Watchers};
 pub use routes::router;
