@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
 use axum::http::header::{
     ACCEPT_ENCODING, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING,
     CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, VARY,
@@ -119,8 +119,8 @@ const APP_JS: &str = include_str!("../page/app.js");
 const APP_CSS: &str = include_str!("../page/app.css");
 /// The Contest Keeper icon, the same file as the favicon of the website.
 const LOGO_SVG: &str = include_str!("../page/logo.svg");
-/// The design handoff's tokens and components, and the fonts it names.
 const JURY_REPORT_CSS: &str = include_str!("../page/jury-report.css");
+/// The design handoff's tokens and components, and the fonts it names.
 const CK_CSS: &str = include_str!("../page/ck.css");
 const FONTS: [(&str, &[u8]); 4] = [
     (
@@ -559,34 +559,64 @@ async fn healthz(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
     (status, [(CACHE_CONTROL, "no-store")], text)
 }
 
-async fn theme_js(headers: HeaderMap) -> Response {
+async fn theme_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
-    asset(&headers, "text/javascript; charset=utf-8", THEME_JS, &GZ)
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        THEME_JS,
+        &GZ,
+    )
 }
 
-async fn app_js(headers: HeaderMap) -> Response {
+async fn app_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
-    asset(&headers, "text/javascript; charset=utf-8", APP_JS, &GZ)
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        APP_JS,
+        &GZ,
+    )
 }
 
-async fn jury_report_css(headers: HeaderMap) -> Response {
+async fn jury_report_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
-    asset(&headers, "text/css; charset=utf-8", JURY_REPORT_CSS, &GZ)
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        JURY_REPORT_CSS,
+        &GZ,
+    )
 }
 
-async fn app_css(headers: HeaderMap) -> Response {
+async fn app_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
-    asset(&headers, "text/css; charset=utf-8", APP_CSS, &GZ)
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        APP_CSS,
+        &GZ,
+    )
 }
 
-async fn ck_css(headers: HeaderMap) -> Response {
+async fn ck_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
-    asset(&headers, "text/css; charset=utf-8", CK_CSS, &GZ)
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        CK_CSS,
+        &GZ,
+    )
 }
 
-async fn logo_svg(headers: HeaderMap) -> Response {
+async fn logo_svg(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
-    asset(&headers, "image/svg+xml", LOGO_SVG, &GZ)
+    asset(&headers, query.as_deref(), "image/svg+xml", LOGO_SVG, &GZ)
 }
 
 /// One of the four font files the stylesheet names; any other name is not found.
@@ -622,7 +652,7 @@ pub(crate) fn asset_version() -> &'static str {
 }
 
 fn versioned(html: &str) -> String {
-    html.replace("@v", asset_version())
+    html.replace("?v=@v", &format!("?v={}", asset_version()))
 }
 
 /// A file of the page: kept by the browser for a year, and sent gzipped to a browser that accepts
@@ -630,6 +660,7 @@ fn versioned(html: &str) -> String {
 /// answer, which can carry tokens next to text a visitor chose (BREACH).
 fn asset(
     request: &HeaderMap,
+    query: Option<&str>,
     content_type: &'static str,
     body: &'static str,
     gzipped: &'static OnceLock<Bytes>,
@@ -651,16 +682,27 @@ fn asset(
                         .is_none_or(|q| q.parse::<f32>().is_ok_and(|q| q > 0.0))
                 })
         });
+    // Only a request that names this build's files is kept for a year; an old or missing `?v=`
+    // (a stale page, a rolling deploy, the browser's own favicon request) must be asked again.
+    let current = query.is_some_and(|q| {
+        q.split('&')
+            .any(|pair| pair == format!("v={}", asset_version()))
+    });
+    let cache = if current {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     let headers = [
         (CONTENT_TYPE, content_type),
-        (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        (CACHE_CONTROL, cache),
         (VARY, "Accept-Encoding"),
     ];
     if !accepts {
         return (headers, body).into_response();
     }
     let packed = gzipped.get_or_init(|| {
-        let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         gz.write_all(body.as_bytes()).expect("write to memory");
         Bytes::from(gz.finish().expect("finish in memory"))
     });

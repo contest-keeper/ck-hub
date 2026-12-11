@@ -3744,14 +3744,26 @@ async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
             .clone()
             .oneshot(request.body(Body::empty()).expect("request"))
     };
-    let plain = get("/assets/app.js", None).await.expect("response");
+    let stale = get("/assets/app.js", None).await.expect("response");
+    assert_eq!(stale.headers()["cache-control"], "no-cache");
+    let html = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await
+    .1;
+    let start = html.find("/assets/app.js?v=").expect("versioned link");
+    let app_js = &html[start..start + html[start..].find('"').expect("end")];
+    let plain = get(app_js, None).await.expect("response");
     assert_eq!(
         plain.headers()["cache-control"],
         "public, max-age=31536000, immutable"
     );
     assert_eq!(plain.headers()["vary"], "Accept-Encoding");
     assert!(plain.headers().get("content-encoding").is_none());
+    let version = app_js.split_once('?').expect("query").1;
     for path in ["/assets/app.js", "/assets/app.css", "/favicon.svg"] {
+        let path = &format!("{path}?{version}");
         let packed = get(path, Some("br, gzip;q=0.8")).await.expect("response");
         assert_eq!(packed.headers()["content-encoding"], "gzip", "{path}");
         assert_eq!(
