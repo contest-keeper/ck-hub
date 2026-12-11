@@ -513,42 +513,6 @@ fn hostile_ids_contract(store: &dyn Store) {
     hostile_boot_and_lookup_ids_contract(store, &id);
 }
 
-/// The new events of the organization, and of the stick, are found by the time they were stored.
-fn events_since_contract(store: &dyn Store, org: &str, stick: &StickId) {
-    let all = store.events_since(org, stick, None).expect("read");
-    assert_eq!(all.len(), 6);
-    assert!(all.windows(2).all(|pair| pair[0].ord < pair[1].ord));
-    let newest = all
-        .iter()
-        .filter_map(|kept| kept.stored_us)
-        .max()
-        .expect("a time");
-    assert_eq!(
-        store
-            .sticks_with_events_since(org, 0)
-            .expect("read")
-            .get(stick),
-        Some(&newest)
-    );
-    assert!(
-        store
-            .sticks_with_events_since(org, newest)
-            .expect("read")
-            .is_empty()
-    );
-    assert!(
-        store
-            .events_since(org, stick, Some(newest))
-            .expect("read")
-            .is_empty()
-    );
-    let last = all.last().expect("an event");
-    let from_before = store
-        .events_since(org, stick, Some(newest - 1))
-        .expect("read");
-    assert!(from_before.iter().any(|kept| kept.ord == last.ord));
-}
-
 /// A boot id comes from the stick, and a command, recording or profile name from a request: all may
 /// hold the characters Cosmos refuses in an id.
 fn hostile_boot_and_lookup_ids_contract(store: &dyn Store, id: &str) {
@@ -602,7 +566,10 @@ fn hostile_boot_and_lookup_ids_contract(store: &dyn Store, id: &str) {
     one.sort_by(|a, b| a.boot_id.cmp(&b.boot_id));
     all.sort_by(|a, b| a.boot_id.cmp(&b.boot_id));
     assert_eq!(one, all);
-    events_since_contract(store, &org.id, &stick);
+    assert_eq!(
+        store.event_cursors(&org.id).expect("read").get(&stick),
+        Some(&store.event_cursor(&org.id, &stick).expect("read"))
+    );
     assert_eq!(
         store
             .last_heartbeats(&org.id)

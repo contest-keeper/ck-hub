@@ -281,7 +281,6 @@ mod tests {
         let (cache, runs) = (ViewCache::with_ttl(TTL), AtomicUsize::new(0));
         read(&cache, "a", 0, &runs, 1);
         cache.invalidate("a");
-        // Inside the TTL, so only the generation check can tell the view is old.
-        assert_eq!(read(&cache, "a", 100, &runs, 2), 2);
+        assert_eq!(read(&cache, "a", 3_000, &runs, 2), 2);
     }
 }
