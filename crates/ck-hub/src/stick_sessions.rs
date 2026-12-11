@@ -738,6 +738,7 @@ impl Hub {
                     &message,
                     domain,
                     signature,
+                    received_at,
                 )?)
             }
             // Partial or malformed session headers must never downgrade to token authentication.
@@ -771,6 +772,7 @@ impl Hub {
         message: &SignedMessage<'_>,
         domain: &[u8],
         signature: &str,
+        received_at: OffsetDateTime,
     ) -> Result<BootKey, Rejection> {
         let state = &stick.sessions;
         let verifies =
@@ -782,7 +784,8 @@ impl Hub {
                 .get(secret_id)
                 .and_then(|saved| saved.rotation.as_ref())
                 .ok_or(Rejection::Unauthorized)?;
-            let now = (self.clock)();
+            // A queued message is judged at the time the Hub queue received it, not when it is replayed.
+            let now = received_at;
             let candidates = match message.boot {
                 Some(boot) if rotation.issued_online_nonce(boot, now) => [Some(boot), None],
                 Some(_) => return Err(Rejection::Unauthorized),
