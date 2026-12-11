@@ -256,4 +256,52 @@ mod tests {
         assert_eq!(history.ords().len(), 3);
         assert!(history.bytes() > bytes && history.bytes() < 2 * bytes);
     }
+
+    /// The estimate stays above the size measured with a counting allocator (2000 events per kind,
+    /// +16 B per allocation: login 1230 B, submission 1350 B, network with 10 entries 10900 B each).
+    #[test]
+    fn the_estimate_stays_above_the_measured_size() {
+        let entry = serde_json::json!({"host": "codeforces.com", "method": "GET", "path": "/problemset/problem/2285/A",
+            "verdict": "allowed", "bytes": 51234, "at": "2026-12-11T10:00:00Z"});
+        let cases = [
+            (
+                serde_json::json!({"platform": "codeforces", "username": "ana"}),
+                1_230,
+            ),
+            (
+                serde_json::json!({"platform": "codeforces", "username": "ana", "contest_id": 2285,
+                "problem": "A", "accepted": true, "submission_id": 312_345_678}),
+                1_350,
+            ),
+            (serde_json::json!({"entries": vec![entry; 10]}), 10_900),
+        ];
+        for (payload, measured) in cases {
+            let kept = KeptEvent {
+                ord: format!(
+                    "{:020}:ev:stick-a:0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:{:020}",
+                    1, 1
+                ),
+                stored_us: Some(1),
+                event: StoredEvent {
+                    received_at: time::OffsetDateTime::UNIX_EPOCH,
+                    event: ck_protocol::Event {
+                        stick_id: ck_protocol::StickId::parse("stick-a").expect("id"),
+                        boot_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".to_owned(),
+                        seq: 1,
+                        prev_hash: "a".repeat(64),
+                        sent_at: time::OffsetDateTime::UNIX_EPOCH.into(),
+                        kind: ck_protocol::EventKind::Login,
+                        payload,
+                    },
+                    integrity: None,
+                    online_keyed: true,
+                },
+            };
+            assert!(
+                kept_event_bytes(&kept) >= measured,
+                "{} < {measured}",
+                kept_event_bytes(&kept)
+            );
+        }
+    }
 }
