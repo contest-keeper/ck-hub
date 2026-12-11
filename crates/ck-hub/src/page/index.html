@@ -127,7 +127,7 @@
   <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
   <div id="my-invitations" class="ck-stack" aria-live="polite"></div>
   <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub could not be reached. The list below is the last one received.</div>
-  <p id="booting" class="ck-muted" role="status">Loading&hellip;</p>
+  <div id="booting" class="skel" role="status" aria-busy="true"><span class="ck-sr">Loading</span><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div></div>
   <div class="ck-center hub-narrow" id="login-center" hidden>
   <form id="login" class="ck-panel" autocomplete="on" novalidate>
     <div class="ck-stack ck-auth-heading">
@@ -164,7 +164,7 @@
   </section>
   </div>
   <section id="view-overview" class="ck-stack" hidden>
-    <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="ck-muted" id="hero-note"></p></div>
+    <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online"></span> <small id="n-of"></small></div><p class="ck-muted" id="hero-note"></p></div>
     <section class="ck-stack" id="attn-list" aria-label="Needs a look" hidden></section>
     <div class="ck-tiles" id="overview-tiles"></div>
     <div class="ck-stack" id="overview-contests"></div>

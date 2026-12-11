@@ -313,7 +313,7 @@ fn the_devices_tab_refreshes_on_a_new_sequence_and_ignores_a_stale_response() {
         let deviceDetailsCache = null;
         const fetches = [];
         const fetch = () => new Promise(resolve => fetches.push(resolve));
-        const el = (tag, cls, text) => ({{ text }});
+        const el = (tag, cls, text) => ({{ text }}), skeleton = () => ({{}});
         const showDevices = (stick, status, data) => ({{ data, appendChild() {{}} }});
         const render = () => {{}};
         {}
@@ -360,4 +360,17 @@ fn run_devices_script(script: &str) -> Option<std::process::Output> {
             None
         }
     }
+}
+
+#[test]
+fn waiting_states_are_skeletons_not_loading_text() {
+    for (name, text) in [
+        ("app.js", PAGE),
+        ("index.html", include_str!("../../src/page/index.html")),
+    ] {
+        for old in ["\"Loading…\"", "\"Loading sticks…\"", "Loading&hellip;"] {
+            assert!(!text.contains(old), "{name} still shows {old}");
+        }
+    }
+    assert!(PAGE.contains("function skeleton("));
 }
