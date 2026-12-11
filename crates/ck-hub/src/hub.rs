@@ -32,6 +32,7 @@ use crate::flags;
 use crate::follow::Follows;
 use crate::images::ImageSource;
 use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
+use crate::kept_events::{EventMarker, Read, SeenEvents, StickHistory, event_marker};
 use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
@@ -45,7 +46,7 @@ use crate::stick_sessions::{
     SessionHeaders, SignedMessage, Verified, chain_integrity, event_integrity,
 };
 use crate::store::{
-    ApprovedPause, BootSpan, Contest, EventCursor, Hole, RefusalCounts, Stick, Store, StoreError,
+    ApprovedPause, BootSpan, Contest, Hole, NewEvents, RefusalCounts, Stick, Store, StoreError,
     StoredEvent,
 };
 use crate::submissions::{self, SubmissionsView};
@@ -285,7 +286,31 @@ const ROUND_FOR: Duration = Duration::minutes(10);
 /// Upper bound on cached per-stick event summaries kept in memory.
 const MAX_STICK_SUMMARY_ENTRIES: usize = 10_000;
 
-type EventMarker = (String, u64, i128);
+type KeptStates = HashMap<(String, StickId), Arc<Mutex<StickEvents>>>;
+
+/// The bytes the kept events of all sticks may take, well under the Hub's 0.5 GiB, and of one
+/// stick; a stick that does not fit reads all its events again when they change, as before. The
+/// sizes are counted high ([`crate::kept_events::kept_event_bytes`]). An append whose write lands more than the overlap
+/// after its `stored_us` was set is not seen until the stick's events are read in full again.
+const MAX_KEPT_BYTES: usize = 64 << 20;
+const MAX_KEPT_STICK_BYTES: usize = 8 << 20;
+/// An append that was still in flight when a list read is found by looking this far back (microseconds).
+const STORED_OVERLAP_US: i64 = 60_000_000;
+
+/// What the list keeps of one stick: what it has seen of its events, and the events when they fit.
+#[derive(Default)]
+struct StickEvents {
+    seen: Option<SeenEvents>,
+    history: Option<StickHistory>,
+    /// Forgotten (deleted stick or events): a read still holding it must not take budget for it.
+    gone: bool,
+}
+
+/// What the organization's query found: the sticks with events stored after `after`.
+struct NewSince {
+    after: i64,
+    by_stick: HashMap<StickId, NewEvents>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StickSummaryKey {
@@ -326,14 +351,6 @@ struct StickEventSummary {
     notes: Vec<String>,
     warnings: Vec<String>,
     next_grace_at: Option<OffsetDateTime>,
-}
-
-fn event_marker(item: &StoredEvent) -> EventMarker {
-    (
-        item.event.boot_id.clone(),
-        item.event.seq,
-        item.received_at.unix_timestamp_nanos(),
-    )
 }
 
 /// A heartbeat that was taken in.
@@ -404,6 +421,17 @@ pub struct Hub {
     /// Memoized per-stick event summaries so 5s `/sticks` polls avoid re-reading stored events
     /// and recomputing SHA-256 chains when nothing changed.
     stick_summaries: Mutex<HashMap<(String, StickId), (StickSummaryKey, StickEventSummary)>>,
+    /// What the list has read of each stick's events: an unchanged stick reads nothing, and a stick
+    /// whose events are kept reads only its new ones. Dropped for a stick whose events were deleted.
+    stick_events: Mutex<KeptStates>,
+    /// The estimated bytes of all kept events, and the most they may take ([`MAX_KEPT_BYTES`]; a
+    /// test narrows it).
+    kept_bytes: Mutex<usize>,
+    kept_budget: usize,
+    /// Per organization: the newest `stored_us` any list read has seen.
+    event_marks: Mutex<HashMap<String, i64>>,
+    /// [`STORED_OVERLAP_US`]; a test of the read counts narrows it.
+    stored_overlap_us: i64,
     /// The bodies refused per stick and hour, until they are written to the store.
     pub(crate) refusals: RefusalBook,
     pub(crate) metrics: Arc<crate::Metrics>,
@@ -500,6 +528,11 @@ impl Hub {
             watchers: None,
             site_changes: Mutex::new(()),
             stick_summaries: Mutex::new(HashMap::new()),
+            stick_events: Mutex::new(HashMap::new()),
+            kept_bytes: Mutex::new(0),
+            kept_budget: MAX_KEPT_BYTES,
+            event_marks: Mutex::new(HashMap::new()),
+            stored_overlap_us: STORED_OVERLAP_US,
             refusals: RefusalBook::default(),
             metrics: Arc::default(),
             queue_probe: None,
@@ -1138,13 +1171,16 @@ impl Hub {
         }
         // No refusal flush runs meanwhile, so none writes this stick's counts back.
         let _no_flush = self.refusals.io.locked();
-        let deleted = self.store.delete_stick(organization, &id, (self.clock)())?;
+        let deleted = self.store.delete_stick(organization, &id, (self.clock)());
+        // Forget first: a delete that failed part way may have removed events, and the list only
+        // notices events that were added.
+        let key = (organization.to_owned(), id.clone());
+        self.stick_summaries.locked().remove(&key);
+        self.forget_kept(|kept| *kept == key);
+        let deleted = deleted?;
         if deleted {
             self.sessions.forget_stick(&id);
             self.forget_refusals(organization, &id);
-            self.stick_summaries
-                .locked()
-                .remove(&(organization.to_owned(), id));
             self.views_changed(organization);
         }
         Ok(deleted)
@@ -2037,6 +2073,7 @@ impl Hub {
     /// Drops the cached event count of a stick, after retention deleted some of its events.
     pub(crate) fn forget_event_total(&self, stick: &StickId) {
         self.event_totals.locked().remove(stick);
+        self.forget_kept(|(_, kept)| kept == stick);
     }
 
     pub(crate) fn known_round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
@@ -2136,7 +2173,12 @@ impl Hub {
         let pauses = self.all_pauses(organization)?;
         // One read of each kind for the whole organization, not one per stick.
         let heartbeats = self.store.last_heartbeats(organization)?;
-        let cursors = self.store.event_cursors(organization)?;
+        // Needs `/stored_us/?` in the container's index (ck-infra); without it the query scans the
+        // organization's partition at each list read.
+        let news = self
+            .sticks_with_new_events(organization)
+            .inspect_err(|error| tracing::warn!(%error, "the new events could not be asked for"))
+            .ok();
         let spans = self.store.boot_spans_of_sticks(
             organization,
             now - Duration::seconds(TWO_PLACES_WINDOW_SECONDS),
@@ -2162,10 +2204,7 @@ impl Hub {
             let summary = self.stick_summary(
                 organization,
                 &entry.stick_id,
-                cursors
-                    .get(&entry.stick_id)
-                    .cloned()
-                    .unwrap_or(EventCursor { len: 0, last: None }),
+                news.as_ref(),
                 boot.as_deref(),
                 &marked,
                 &kept,
@@ -2372,6 +2411,7 @@ impl Hub {
             });
             views.push(view);
         }
+        self.took_in(organization, news.as_ref());
         Ok(views)
     }
 
@@ -2481,92 +2521,167 @@ impl Hub {
         Ok(by_stick)
     }
 
+    /// The stick's kept state, made the first time. The map is bounded like the summaries.
+    fn kept_state(&self, key: &(String, StickId)) -> Arc<Mutex<StickEvents>> {
+        let mut states = self.stick_events.locked();
+        if !states.contains_key(key) && states.len() >= MAX_STICK_SUMMARY_ENTRIES {
+            for (_, state) in states.drain() {
+                self.release(&mut state.locked());
+            }
+        }
+        Arc::clone(states.entry(key.clone()).or_default())
+    }
+
+    /// Forgets what the list kept of the sticks `gone` picks, after their events were deleted.
+    fn forget_kept(&self, gone: impl Fn(&(String, StickId)) -> bool) {
+        let mut states = self.stick_events.locked();
+        let keys: Vec<_> = states.keys().filter(|key| gone(key)).cloned().collect();
+        for key in keys {
+            if let Some(state) = states.remove(&key) {
+                self.release(&mut state.locked());
+            }
+        }
+    }
+
+    fn release(&self, state: &mut StickEvents) {
+        state.gone = true;
+        state.seen = None;
+        if let Some(history) = state.history.take() {
+            self.free_room(history.bytes());
+        }
+    }
+
+    /// Takes `more` bytes of the budget for a stick that would then hold `stick_bytes`, if both fit.
+    fn take_room(&self, more: usize, stick_bytes: usize) -> bool {
+        let mut used = self.kept_bytes.locked();
+        let fits = stick_bytes <= MAX_KEPT_STICK_BYTES && *used + more <= self.kept_budget;
+        if fits {
+            *used += more;
+        }
+        fits
+    }
+
+    fn free_room(&self, bytes: usize) {
+        let mut used = self.kept_bytes.locked();
+        *used = used.saturating_sub(bytes);
+    }
+
+    /// Reads all events of the stick and keeps them if they fit. Returns them when they do not.
+    fn read_all(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        state: &mut StickEvents,
+    ) -> Result<Option<Vec<StoredEvent>>, StoreError> {
+        let batch = self.store.events_since(organization, stick, None)?;
+        state.seen = Some(SeenEvents::of(&batch, self.stored_overlap_us));
+        if let Some(old) = state.history.take() {
+            self.free_room(old.bytes());
+        }
+        let mut history = StickHistory::default();
+        history.add(batch);
+        if !state.gone && self.take_room(history.bytes(), history.bytes()) {
+            state.history = Some(history);
+            Ok(None)
+        } else {
+            Ok(Some(history.events))
+        }
+    }
+
+    /// Folds the events stored after `after` into the kept ones; a repeat of a kept event is
+    /// skipped. Returns the events when they no longer fit, for this read only.
+    fn read_since(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        state: &mut StickEvents,
+        after: i64,
+    ) -> Result<Option<Vec<StoredEvent>>, StoreError> {
+        let Some(history) = state.history.as_mut() else {
+            return self.read_all(organization, stick, state);
+        };
+        let batch = self.store.events_since(organization, stick, Some(after))?;
+        let before = history.bytes();
+        let added = history.add(batch);
+        let seen = state.seen.get_or_insert_default();
+        seen.absorb(
+            added.into_iter(),
+            history.events.len(),
+            history.events.last().map(event_marker),
+            self.stored_overlap_us,
+        );
+        if self.take_room(history.bytes() - before, history.bytes()) {
+            return Ok(None);
+        }
+        self.free_room(before);
+        Ok(state.history.take().map(|history| history.events))
+    }
+
+    /// What the list shows of a stick's events. An unchanged stick reads nothing; a changed one reads
+    /// its new events when its events are kept, else all of them (as before they were kept).
     #[allow(clippy::too_many_arguments)] // The reads of one stick, each from its batch.
     fn stick_summary(
         &self,
         organization: &str,
         stick: &StickId,
-        cursor: EventCursor,
+        news: Option<&NewSince>,
         boot: Option<&str>,
         marked: &[(JudgeKind, u64)],
         kept: &KeptJudge<'_>,
         now: OffsetDateTime,
     ) -> Result<StickEventSummary, StoreError> {
         let map_key = (organization.to_owned(), stick.clone());
-        let cache_key = StickSummaryKey {
+        let handle = self.kept_state(&map_key);
+        let mut state = handle.locked();
+        // Without the organization's answer (`None`, logged) a stick seen before keeps what it has:
+        // reading every stick in full then would add load just when the store is struggling.
+        let read = match (&state.seen, news) {
+            (Some(seen), Some(news)) => seen.read_for(news.after, news.by_stick.get(stick)),
+            (Some(_), None) => Read::Nothing,
+            (None, _) => Read::All,
+        };
+        let mut loaded = match read {
+            Read::Nothing => None,
+            // Only kept events can take in the new ones; a stick not kept reads all, as before.
+            Read::Since(after) if state.history.is_some() => {
+                self.read_since(organization, stick, &mut state, after)?
+            }
+            Read::Since(_) | Read::All => self.read_all(organization, stick, &mut state)?,
+        };
+        let key_of = |seen: Option<&SeenEvents>| StickSummaryKey {
             org_id: organization.to_owned(),
             stick_id: stick.clone(),
-            event_len: cursor.len,
-            last_event_marker: cursor.last,
+            event_len: seen.map_or(0, |seen| seen.len),
+            last_event_marker: seen.and_then(|seen| seen.last.clone()),
             judge_revision: kept.revision,
             boot_id: boot.map(str::to_owned),
             marked: marked.to_vec(),
         };
+        let mut cache_key = key_of(state.seen.as_ref());
         if let Some((stored_key, summary)) = self.stick_summaries.locked().get(&map_key)
             && stored_key == &cache_key
             && summary.next_grace_at.is_none_or(|deadline| now <= deadline)
         {
             return Ok(summary.clone());
         }
-        // shortcut: a changed stick reloads and rescans its whole history (about 15 scans, several
-        // stateful across boots), and event_cursors counts every event doc of the organization; an
-        // incremental summary and a kept per-stick count need a schema change. Upgrade when a stick's
-        // history makes a recompute slow even one per TTL.
-        let stored = self.store.events(organization, stick)?;
-        // Derive event length/marker from the loaded slice so a concurrent append between
-        // `event_cursor` and `events` cannot be cached under the stale cursor.
-        let actual_key = StickSummaryKey {
-            event_len: stored.len() as u64,
-            last_event_marker: stored.last().map(event_marker),
-            ..cache_key
+        if loaded.is_none() && state.history.is_none() {
+            // Not kept and nothing read yet: the summary needs the events. Something may have come
+            // since the organization's query, so the key is taken from this read.
+            loaded = self.read_all(organization, stick, &mut state)?;
+            cache_key = key_of(state.seen.as_ref());
+        }
+        let events: &[StoredEvent] = match (&loaded, &state.history) {
+            (Some(events), _) => events,
+            (None, Some(history)) => &history.events,
+            (None, None) => &[],
         };
         let (submission_problems, next_grace_at, read_failed) =
-            kept.problems_with_grace(&stored, now);
-        let (network_requests, blocked_requests) = network::counts(&stored);
-        let review = account_watch::review(&stored, marked);
-        let fallback_windows = fallback::windows(&stored, boot);
-        let mut found_warnings = warnings(&stored, boot);
-        // Only while it is open on this boot: a past window is history, not something to act on.
-        found_warnings.extend(fallback::open_warning(&fallback_windows));
-        found_warnings.extend(problem_warning(submission_problems));
-        found_warnings.extend(review.warnings);
-        let summary = StickEventSummary {
-            events: stored.len(),
-            last_event_at: stored.last().map(|s| s.received_at),
-            current_user: users_of_boot(&stored, boot).pop(),
-            reported_team: reported_team(&stored),
-            reported_person: reported_person(&stored),
-            last_message_at: last_message_at(&stored),
-            network_requests,
-            blocked_requests,
-            submissions: stored.iter().filter(|s| taken(s)).count(),
-            last_submission: last_submission(&stored),
-            submission_problems,
-            alert_events: stored
-                .iter()
-                .filter(|s| s.event.kind == EventKind::NetworkAlert)
-                .cloned()
-                .collect(),
-            protection: boot_report::of_boot(&stored, boot),
-            self_test: self_test::latest(&stored, boot),
-            latest_devices: crate::device_inventory::latest(stored.iter(), boot)
-                .map(|latest| latest.reading()),
-            device_reports: stored
-                .iter()
-                .filter(|s| s.event.kind == EventKind::Devices)
-                .count(),
-            fallback: fallback_windows,
-            boots: flags::boot_starts(&stored),
-            accounts: review.accounts,
-            account_switched: review.switched,
-            network_flag: review.network_flag,
-            notes: outage_note(&stored)
-                .into_iter()
-                .chain(late_note(&stored))
-                .collect(),
-            warnings: found_warnings,
-            next_grace_at,
-        };
+            kept.problems_with_grace(events, now);
+        let summary = summarise(events, boot, marked, (submission_problems, next_grace_at));
+        // shortcut: the scans over the events run again at each change (they follow boots and hash
+        // chains, so they cannot be folded one event at a time); only the store read is
+        // incremental. Fold them when a stick's memory scan shows in the list's time.
+        drop(state);
         #[cfg(test)]
         self.summary_recomputes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2575,9 +2690,34 @@ impl Hub {
             if !cache.contains_key(&map_key) && cache.len() >= MAX_STICK_SUMMARY_ENTRIES {
                 cache.clear();
             }
-            cache.insert(map_key, (actual_key, summary.clone()));
+            cache.insert(map_key, (cache_key, summary.clone()));
         }
         Ok(summary)
+    }
+
+    /// The sticks with events stored since a little before the newest this query found last time,
+    /// bounded by the new events. The mark comes from this answer ([`Hub::took_in`]), not from the
+    /// per-stick reads after it: a slow list read would otherwise move it past an event stored
+    /// meanwhile.
+    fn sticks_with_new_events(&self, organization: &str) -> Result<NewSince, StoreError> {
+        let after = self
+            .event_marks
+            .locked()
+            .get(organization)
+            .map_or(0, |mark| mark - self.stored_overlap_us);
+        let by_stick = self.store.sticks_with_events_since(organization, after)?;
+        Ok(NewSince { after, by_stick })
+    }
+
+    /// Moves the organization's mark to the newest time `news` found, once every stick has taken
+    /// that answer in: a list read that failed part way leaves it, so the next one asks again.
+    fn took_in(&self, organization: &str, news: Option<&NewSince>) {
+        let newest = news.and_then(|news| news.by_stick.values().map(|news| news.newest).max());
+        if let Some(newest) = newest {
+            let mut marks = self.event_marks.locked();
+            let mark = marks.entry(organization.to_owned()).or_insert(newest);
+            *mark = (*mark).max(newest);
+        }
     }
 
     /// One line per message in the log file: what happened and to which stick, never the secret,
@@ -2627,6 +2767,60 @@ fn storable(body: &[u8], seq: u64) -> Result<(), Rejection> {
         return Err(Rejection::BadRequest("a value cannot be stored"));
     }
     Ok(())
+}
+
+/// Everything the list shows of a stick's events, from the events in the store's order.
+fn summarise(
+    stored: &[StoredEvent],
+    boot: Option<&str>,
+    marked: &[(JudgeKind, u64)],
+    (submission_problems, next_grace_at): (usize, Option<OffsetDateTime>),
+) -> StickEventSummary {
+    let (network_requests, blocked_requests) = network::counts(stored);
+    let review = account_watch::review(stored, marked);
+    let fallback_windows = fallback::windows(stored, boot);
+    let mut found_warnings = warnings(stored, boot);
+    // Only while it is open on this boot: a past window is history, not something to act on.
+    found_warnings.extend(fallback::open_warning(&fallback_windows));
+    found_warnings.extend(problem_warning(submission_problems));
+    found_warnings.extend(review.warnings);
+    StickEventSummary {
+        events: stored.len(),
+        last_event_at: stored.last().map(|s| s.received_at),
+        current_user: users_of_boot(stored, boot).pop(),
+        reported_team: reported_team(stored),
+        reported_person: reported_person(stored),
+        last_message_at: last_message_at(stored),
+        network_requests,
+        blocked_requests,
+        submissions: stored.iter().filter(|s| taken(s)).count(),
+        last_submission: last_submission(stored),
+        submission_problems,
+        alert_events: stored
+            .iter()
+            .filter(|s| s.event.kind == EventKind::NetworkAlert)
+            .cloned()
+            .collect(),
+        protection: boot_report::of_boot(stored, boot),
+        self_test: self_test::latest(stored, boot),
+        latest_devices: crate::device_inventory::latest(stored.iter(), boot)
+            .map(|latest| latest.reading()),
+        device_reports: stored
+            .iter()
+            .filter(|s| s.event.kind == EventKind::Devices)
+            .count(),
+        fallback: fallback_windows,
+        boots: flags::boot_starts(stored),
+        accounts: review.accounts,
+        account_switched: review.switched,
+        network_flag: review.network_flag,
+        notes: outage_note(stored)
+            .into_iter()
+            .chain(late_note(stored))
+            .collect(),
+        warnings: found_warnings,
+        next_grace_at,
+    }
 }
 
 /// The user names of the logins in `boot` (the boot of the last heartbeat, or of the last event
@@ -3138,6 +3332,7 @@ fn minute_of(at: &OffsetDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::KeptEvent;
 
     struct CountingJudge(std::sync::atomic::AtomicUsize);
 
@@ -3570,13 +3765,14 @@ mod tests {
             )
             .expect("seed");
         let after_judge = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 3);
+        // Recomputed from the kept events: nothing is read again.
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
         assert_eq!(after_judge[0].submission_problems, 1);
 
         // 3. Reboot heartbeat invalidates via boot_id.
         record_test_heartbeat(&store, &org, &stick, "boot-2", 1, t1 + Duration::seconds(5));
         let after_boot = hub.sticks(&org).expect("sticks");
-        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 4);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
         assert_eq!(after_boot[0].current_user, None);
 
         // 4. Advancing past WINDOW + GRACE invalidates pending unconfirmed submit.
@@ -3596,7 +3792,7 @@ mod tests {
         let after_grace = hub.sticks(&org).expect("sticks");
         assert_eq!(
             store.hooks.event_reads.load(Ordering::Relaxed),
-            reads_before_grace + 1
+            reads_before_grace
         );
         assert_eq!(after_grace[0].submission_problems, 2);
     }
@@ -3673,7 +3869,7 @@ mod tests {
         hub.stick_summary(
             &org,
             &stick_a,
-            store.event_cursor(&org, &stick_a).expect("cursor"),
+            Some(&hub.sticks_with_new_events(&org).expect("changed")),
             None,
             &[],
             &kept,
@@ -3704,7 +3900,7 @@ mod tests {
             .stick_summary(
                 &org,
                 &stick_b,
-                store.event_cursor(&org, &stick_b).expect("cursor"),
+                Some(&hub.sticks_with_new_events(&org).expect("changed")),
                 None,
                 &[],
                 &kept,
@@ -3721,7 +3917,7 @@ mod tests {
             .stick_summary(
                 &org,
                 &stick_b,
-                store.event_cursor(&org, &stick_b).expect("cursor"),
+                Some(&hub.sticks_with_new_events(&org).expect("changed")),
                 None,
                 &[],
                 &fresh_kept,
@@ -3812,13 +4008,13 @@ mod tests {
         // Next unchanged poll retries after recovery because the failed read was not cached.
         store.hooks.fail_judge_reads.store(false, Ordering::Relaxed);
         let recovered = hub.sticks(&org).expect("sticks after recovery");
-        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 1);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
         assert_eq!(recovered[0].submission_problems, 2);
 
         // Subsequent unchanged poll hits the cache populated by the successful read.
         let cached = hub.sticks(&org).expect("sticks cached");
-        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 1);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
         assert_eq!(cached[0].submission_problems, 2);
     }
@@ -3887,5 +4083,364 @@ mod tests {
             "warm reads grew with the sticks (cold was {cold})"
         );
         assert_eq!(ten, 12, "warm reads of the list (cold was {cold})");
+    }
+
+    fn kept_event(
+        seq: u64,
+        kind: EventKind,
+        payload: serde_json::Value,
+        received_at: OffsetDateTime,
+        integrity: Option<&str>,
+        stored_us: i64,
+    ) -> KeptEvent {
+        let micros = i64::try_from(received_at.unix_timestamp_nanos() / 1000).expect("micros");
+        KeptEvent {
+            ord: format!("{micros:020}:ev:stick-a:b1:{seq:020}"),
+            stored_us: Some(stored_us),
+            event: StoredEvent {
+                received_at,
+                event: Event {
+                    stick_id: StickId::parse("stick-a").expect("id"),
+                    boot_id: "b1".to_owned(),
+                    seq,
+                    prev_hash: FIRST_PREV_HASH.to_owned(),
+                    sent_at: received_at.into(),
+                    kind,
+                    payload,
+                },
+                integrity: integrity.map(str::to_owned),
+                online_keyed: true,
+            },
+        }
+    }
+
+    /// What the list shows of a summary, for a comparison.
+    fn shown(summary: &StickEventSummary) -> String {
+        format!(
+            "{} {:?} {:?} {:?} {:?} {} {} {} {:?} {} {:?} {:?} {:?} {:?} {}",
+            summary.events,
+            summary.last_event_at,
+            summary.current_user,
+            summary.reported_team,
+            summary.last_message_at,
+            summary.network_requests,
+            summary.blocked_requests,
+            summary.submissions,
+            summary.last_submission.as_ref().map(|s| s.received_at),
+            summary.alert_events.len(),
+            summary.warnings,
+            summary.notes,
+            summary.next_grace_at,
+            summary.boots.len(),
+            summary.device_reports,
+        )
+    }
+
+    /// Events folded in several batches, with a queued one that is older than the newest kept, a gap
+    /// that a later queued event fills, a login on the current boot and a repeated read of an event,
+    /// give the summary of one full read of the same events.
+    #[test]
+    fn a_summary_of_events_read_in_batches_is_the_summary_of_a_full_read() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let at = |s: i64| t0 + Duration::seconds(s);
+        let login = json!({"platform": "codeforces", "username": "ana"});
+        let submit = json!({"platform": "codeforces", "contest_id": 2285, "problem": "A",
+                            "accepted": true});
+        let events = |from: u64, to: u64| -> Vec<KeptEvent> {
+            let all = [
+                (1, EventKind::Login, login.clone(), at(0), None),
+                (2, EventKind::Submission, submit.clone(), at(10), None),
+                // 3 is missing for now: 4 arrives after it, with the chain problem that says so.
+                (
+                    4,
+                    EventKind::Team,
+                    json!({"team": "Alpha"}),
+                    at(20),
+                    Some("gap"),
+                ),
+                (5, EventKind::Login, json!({"username": "bo"}), at(30), None),
+                (
+                    6,
+                    EventKind::NetworkAlert,
+                    json!({"what": "wifi"}),
+                    at(40),
+                    None,
+                ),
+                // The queued 3 was made at 15 but the Hub stored it last: older than the newest.
+                (
+                    3,
+                    EventKind::Submission,
+                    submit.clone(),
+                    at(15),
+                    Some(QUEUED),
+                ),
+                (7, EventKind::Submission, submit.clone(), at(50), None),
+            ];
+            all.into_iter()
+                .enumerate()
+                .filter(|(n, (seq, ..))| {
+                    (from..=to).contains(seq) || (*seq == 3 && *n == 5 && to >= 6)
+                })
+                .map(|(n, (seq, kind, payload, received, integrity))| {
+                    kept_event(
+                        seq,
+                        kind,
+                        payload,
+                        received,
+                        integrity,
+                        i64::try_from(n).expect("n"),
+                    )
+                })
+                .collect()
+        };
+        let problems = (0, None);
+        let summarise_of =
+            |history: &StickHistory| summarise(&history.events, Some("b1"), &[], problems);
+        let mut batches = StickHistory::default();
+        batches.add(events(1, 2));
+        batches.add(events(4, 5));
+        // The read after it overlaps: 5 comes again, 6 and the queued 3 are new.
+        let mut third = events(5, 6);
+        third.extend(events(7, 7));
+        batches.add(third);
+        let mut full = StickHistory::default();
+        // One read, in the order the store gives: by `ord`.
+        let mut every = events(1, 7);
+        every.sort_by(|a, b| a.ord.cmp(&b.ord));
+        full.add(every);
+        assert_eq!(batches.ords(), full.ords());
+        assert_eq!(batches.events.len(), 7);
+        assert_eq!(shown(&summarise_of(&batches)), shown(&summarise_of(&full)));
+        // It is not the empty summary: the pieces the test is about are in it.
+        let summary = summarise_of(&batches);
+        assert_eq!(summary.current_user.as_deref(), Some("bo"));
+        assert_eq!(summary.alert_events.len(), 1);
+        assert!(!summary.notes.is_empty(), "the queued event is told");
+        assert!(!summary.warnings.is_empty(), "the gap is told");
+    }
+
+    /// A stick with 2000 stored events: its first list reads them all, and a list after one more
+    /// event reads about that one, where it used to read all 2001 again.
+    #[test]
+    fn a_long_history_is_read_once_and_then_only_its_news() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, mut hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        // Nothing is appended while the list is read here, so a microsecond of overlap is enough; with
+        // the default the events of the last minute (all of them, here) would be read again.
+        hub.stored_overlap_us = 1;
+        let stick = StickId::parse("stick-a").expect("id");
+        for seq in 1..=2000u64 {
+            append_test_event(
+                &store,
+                &org,
+                &stick,
+                seq,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "ana"}),
+                t0 + Duration::seconds(i64::try_from(seq).expect("seq")),
+            );
+        }
+        let docs = || store.hooks.event_docs.load(Ordering::Relaxed);
+        let calls = || store.hooks.store_calls.load(Ordering::Relaxed);
+        *now.locked() = t0 + Duration::seconds(3000);
+        let (docs0, calls0) = (docs(), calls());
+        assert_eq!(hub.sticks(&org).expect("first")[0].events, 2000);
+        let first = (docs() - docs0, calls() - calls0);
+        let (docs1, calls1) = (docs(), calls());
+        let steady = hub.sticks(&org).expect("steady");
+        let steady = (steady[0].events, docs() - docs1, calls() - calls1);
+        append_test_event(
+            &store,
+            &org,
+            &stick,
+            2001,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": "bo"}),
+            t0 + Duration::seconds(3001),
+        );
+        *now.locked() = t0 + Duration::seconds(3002);
+        let (docs2, calls2) = (docs(), calls());
+        let one_more = hub.sticks(&org).expect("one more");
+        let after = (one_more[0].events, docs() - docs2, calls() - calls2);
+        assert_eq!(one_more[0].current_user.as_deref(), Some("bo"));
+        // What a full read of the stick gives (what each change used to cost).
+        let before = store.events(&org, &stick).expect("events").len();
+        eprintln!(
+            "2000 events: first list {first:?} (docs, store calls); unchanged {steady:?}; \
+             one more event {after:?}; the old way read {before} docs"
+        );
+        assert_eq!(first.0, 2000);
+        assert_eq!(steady.1, 0);
+        assert_eq!(after.0, 2001);
+        assert!(after.1 <= 2, "{after:?}");
+    }
+
+    /// Adds sticks `ids` to the organization, each with a heartbeat and `events` logins.
+    fn add_test_sticks(
+        store: &crate::cosmos_fixture::TestCosmos,
+        org: &str,
+        ids: std::ops::Range<u32>,
+        events: u64,
+        t0: OffsetDateTime,
+    ) {
+        for n in ids {
+            let id = StickId::parse(&format!("stick-{n}")).expect("id");
+            store
+                .add_stick(
+                    org,
+                    Stick {
+                        stick_id: id.clone(),
+                        token: Token::new(format!("token-of-stick-{n:03}-padded-out-long")),
+                        sessions: crate::StickSessions::default(),
+                        credential_scope: None,
+                        retired_at: None,
+                        archived_at: None,
+                        delete_after: None,
+                        deleted_at: None,
+                        team: format!("T{n}"),
+                        site: "Lab".to_owned(),
+                        contest: "Spring".to_owned(),
+                        machine_number: Some(n),
+                    },
+                )
+                .expect("add");
+            record_test_heartbeat(store, org, &id, "boot-1", 1, t0);
+            for seq in 1..=events {
+                append_test_event(
+                    store,
+                    org,
+                    &id,
+                    seq,
+                    EventKind::Login,
+                    json!({"platform": "codeforces", "username": format!("u{n}")}),
+                    t0,
+                );
+            }
+        }
+    }
+
+    /// More sticks than the kept events' budget holds (the old limit was 64 sticks): an unchanged
+    /// list reads no events, and a new event reads only its stick, once, kept or not.
+    #[test]
+    fn an_unchanged_stick_reads_nothing_with_more_sticks_than_fit() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, mut hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        hub.kept_budget = 40_000;
+        add_test_sticks(&store, &org, 0..70, 3, t0);
+        *now.locked() = t0 + Duration::seconds(5);
+        let reads = || store.hooks.event_reads.load(Ordering::Relaxed);
+        assert_eq!(hub.sticks(&org).expect("first").len(), 71);
+        let kept_of = |n: u32| {
+            let key = (
+                org.clone(),
+                StickId::parse(&format!("stick-{n}")).expect("id"),
+            );
+            hub.stick_events.locked()[&key].locked().history.is_some()
+        };
+        let kept: Vec<u32> = (0..70).filter(|n| kept_of(*n)).collect();
+        assert!(!kept.is_empty() && kept.len() < 70, "kept {}", kept.len());
+        assert!(*hub.kept_bytes.locked() <= hub.kept_budget);
+        let not_kept = (0..70).find(|n| !kept_of(*n)).expect("a stick not kept");
+
+        let before = reads();
+        let unchanged = hub.sticks(&org).expect("unchanged");
+        assert_eq!(reads(), before, "an unchanged list reads no events");
+        assert_eq!(unchanged.len(), 71);
+
+        for (n, label) in [(not_kept, "not kept"), (kept[0], "kept")] {
+            let id = StickId::parse(&format!("stick-{n}")).expect("id");
+            append_test_event(
+                &store,
+                &org,
+                &id,
+                4,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "late"}),
+                t0 + Duration::seconds(1),
+            );
+            let before = reads();
+            let list = hub.sticks(&org).expect("after one event");
+            assert_eq!(reads(), before + 1, "one event on a stick {label}");
+            let view = list
+                .iter()
+                .find(|view| view.stick_id == id.as_str())
+                .expect("the stick");
+            assert_eq!(view.events, 4, "{label}");
+            assert_eq!(view.current_user.as_deref(), Some("late"), "{label}");
+        }
+    }
+
+    /// When the query for new events fails, a stick the list has seen keeps what it has (no read),
+    /// and a stick it has never seen is still read in full.
+    #[test]
+    fn a_failed_query_for_new_events_reads_only_sticks_never_seen() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        add_test_sticks(&store, &org, 0..3, 2, t0);
+        *now.locked() = t0 + Duration::seconds(5);
+        assert_eq!(hub.sticks(&org).expect("first").len(), 4);
+        store.hooks.fail_new_events.store(true, Ordering::Relaxed);
+        add_test_sticks(&store, &org, 3..4, 2, t0);
+        let reads = store.hooks.event_reads.load(Ordering::Relaxed);
+        let list = hub.sticks(&org).expect("the list without the query");
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), reads + 1);
+        assert_eq!(list.len(), 5);
+        assert!(
+            list.iter()
+                .filter(|view| view.stick_id != "stick-a")
+                .all(|view| view.events == 2)
+        );
+    }
+
+    /// A list read that fails part way does not move the organization's mark: an event stored
+    /// before a newer one of another stick is still found by the next read.
+    #[test]
+    fn a_failed_list_read_leaves_the_mark() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, mut hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        // An overlap shorter than the time between the two appends below.
+        hub.stored_overlap_us = 1;
+        add_test_sticks(&store, &org, 0..2, 1, t0);
+        *now.locked() = t0 + Duration::seconds(5);
+        hub.sticks(&org).expect("first");
+        for n in 0..2 {
+            let id = StickId::parse(&format!("stick-{n}")).expect("id");
+            append_test_event(
+                &store,
+                &org,
+                &id,
+                2,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "next"}),
+                t0 + Duration::seconds(1),
+            );
+        }
+        store.hooks.fail_event_reads.store(true, Ordering::Relaxed);
+        assert!(hub.sticks(&org).is_err());
+        store.hooks.fail_event_reads.store(false, Ordering::Relaxed);
+        let list = hub.sticks(&org).expect("after the failure");
+        for n in 0..2 {
+            let view = list
+                .iter()
+                .find(|view| view.stick_id == format!("stick-{n}"))
+                .expect("the stick");
+            assert_eq!(view.events, 2, "stick-{n}");
+        }
     }
 }

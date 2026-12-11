@@ -52,11 +52,11 @@ use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 use crate::store::{
-    ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member,
-    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile,
-    ProfileSummary, RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round,
-    ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose,
-    User, Wallpaper,
+    ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation,
+    KeptEvent, Member, Membership, NewEvents, NewProfile, NewUser, OfflineSpan, Organization,
+    ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal, Role,
+    RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store,
+    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 use crate::terms::TermsAcceptance;
 
@@ -383,6 +383,10 @@ struct EventDoc {
     /// Absent in an event stored before the Hub recorded it: unknown, which is not weak.
     #[serde(default)]
     online_keyed: Option<bool>,
+    /// When the Hub stored it (a queued event keeps its older `received_us`), so a reader can ask for
+    /// what is new. Absent in an event stored before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stored_us: Option<i64>,
     event: serde_json::Value,
 }
 
@@ -503,6 +507,37 @@ impl CosmosStore {
         if let Some(boot) = boot {
             query = query.with_parameter("@boot", boot).map_err(failed)?;
         }
+        self.runtime.block_on(async {
+            let mut pages = self
+                .container
+                .query_items::<EventDoc>(query, FeedScope::partition(organization.to_owned()), None)
+                .await
+                .map_err(failed)?;
+            let mut found = Vec::new();
+            while let Some(doc) = pages.try_next().await.map_err(failed)? {
+                found.push(doc);
+            }
+            Ok(found)
+        })
+    }
+}
+
+impl CosmosStore {
+    /// The events the Hub stored after `after` (microseconds), in the order of `events_of`.
+    fn events_after(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        after: i64,
+    ) -> Result<Vec<EventDoc>, StoreError> {
+        let query = Query::from(
+            "SELECT * FROM c WHERE c.pk = @pk AND c.stick = @stick AND STARTSWITH(c.id, 'ev:') \
+             AND c.stored_us > @after ORDER BY c.ord ASC",
+        )
+        .with_parameter("@pk", organization)
+        .and_then(|q| q.with_parameter("@stick", stick.as_str()))
+        .and_then(|q| q.with_parameter("@after", after))
+        .map_err(failed)?;
         self.runtime.block_on(async {
             let mut pages = self
                 .container
@@ -712,11 +747,40 @@ impl Store for CosmosStore {
         self.x_last_heartbeats(organization)
     }
 
-    fn event_cursors(
+    fn sticks_with_events_since(
         &self,
         organization: &str,
-    ) -> Result<HashMap<StickId, EventCursor>, StoreError> {
-        self.x_event_cursors(organization)
+        stored_after: i64,
+    ) -> Result<HashMap<StickId, NewEvents>, StoreError> {
+        self.x_sticks_with_events_since(organization, stored_after)
+    }
+
+    fn events_since(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        stored_after: Option<i64>,
+    ) -> Result<Vec<KeptEvent>, StoreError> {
+        let docs = match stored_after {
+            None => self.events_of(
+                organization,
+                stick,
+                " AND STARTSWITH(c.id, 'ev:')",
+                None,
+                None,
+            )?,
+            Some(after) => self.events_after(organization, stick, after)?,
+        };
+        docs.into_iter()
+            .map(|doc| {
+                let (ord, stored_us) = (doc.ord.clone(), doc.stored_us);
+                Ok(KeptEvent {
+                    ord,
+                    stored_us,
+                    event: stored_event(doc)?,
+                })
+            })
+            .collect()
     }
 
     fn holes_of_sticks(
@@ -802,6 +866,7 @@ impl Store for CosmosStore {
             received_us: at,
             integrity,
             online_keyed: Some(online_keyed),
+            stored_us: Some(micros(OffsetDateTime::now_utc())),
             event: serde_json::to_value(&event).map_err(failed)?,
         };
         let created = self.runtime.block_on(self.container.create_item(

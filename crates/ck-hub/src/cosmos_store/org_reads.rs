@@ -8,22 +8,13 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use super::{BootDoc, CosmosStore, LatestDoc, failed, from_micros, micros, seen_heartbeat};
-use crate::store::{BootSpan, EventCursor, SeenHeartbeat, StoreError};
+use crate::store::{BootSpan, NewEvents, SeenHeartbeat, StoreError};
 
 #[derive(Deserialize)]
-struct Count {
+struct WindowRow {
     stick: String,
+    newest: i64,
     n: u64,
-    ord: String,
-}
-
-#[derive(Deserialize)]
-struct Last {
-    stick: String,
-    ord: String,
-    boot: String,
-    seq: u64,
-    received_us: i64,
 }
 
 impl CosmosStore {
@@ -72,50 +63,32 @@ impl CosmosStore {
         Ok(by_stick)
     }
 
-    /// The count of events of every stick and its newest one, in two queries: the count and the
-    /// highest `ord` of each stick, then those events.
-    pub(super) fn x_event_cursors(
+    /// The sticks that stored an event after `stored_after`, with how many and the latest time: one
+    /// query over the new events only (it needs `/stored_us/?` and `/stick/?` in the index).
+    pub(super) fn x_sticks_with_events_since(
         &self,
         organization: &str,
-    ) -> Result<HashMap<StickId, EventCursor>, StoreError> {
-        let counts = self.query_docs::<Count>(
+        stored_after: i64,
+    ) -> Result<HashMap<StickId, NewEvents>, StoreError> {
+        self.query_docs::<WindowRow>(
             organization,
-            "SELECT c.stick, COUNT(1) AS n, MAX(c.ord) AS ord FROM c WHERE c.pk = @pk \
-             AND STARTSWITH(c.id, 'ev:') GROUP BY c.stick",
-            &[("@pk", organization.into())],
-        )?;
-        if counts.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let ords: Vec<&str> = counts.iter().map(|count| count.ord.as_str()).collect();
-        let last: HashMap<(String, String), Last> = self
-            .query_docs::<Last>(
-                organization,
-                "SELECT c.stick, c.ord, c.boot, c.seq, c.received_us FROM c WHERE c.pk = @pk \
-                 AND STARTSWITH(c.id, 'ev:') AND ARRAY_CONTAINS(@ords, c.ord)",
-                &[("@pk", organization.into()), ("@ords", ords.into())],
-            )?
-            .into_iter()
-            .map(|doc| ((doc.stick.clone(), doc.ord.clone()), doc))
-            .collect();
-        counts
-            .into_iter()
-            .map(|count| {
-                let last = last
-                    .get(&(count.stick.clone(), count.ord))
-                    .map(|doc| -> Result<_, StoreError> {
-                        Ok((
-                            doc.boot.clone(),
-                            doc.seq,
-                            from_micros(doc.received_us)?.unix_timestamp_nanos(),
-                        ))
-                    })
-                    .transpose()?;
-                Ok((
-                    StickId::parse(&count.stick).map_err(failed)?,
-                    EventCursor { len: count.n, last },
-                ))
-            })
-            .collect()
+            "SELECT c.stick, MAX(c.stored_us) AS newest, COUNT(1) AS n FROM c WHERE c.pk = @pk \
+             AND STARTSWITH(c.id, 'ev:') AND c.stored_us > @after GROUP BY c.stick",
+            &[
+                ("@pk", organization.into()),
+                ("@after", stored_after.into()),
+            ],
+        )?
+        .into_iter()
+        .map(|doc| {
+            Ok((
+                StickId::parse(&doc.stick).map_err(failed)?,
+                NewEvents {
+                    newest: doc.newest,
+                    count: doc.n,
+                },
+            ))
+        })
+        .collect()
     }
 }
