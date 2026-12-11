@@ -527,6 +527,12 @@ impl RunOptions {
         if offline_every > 0 && offline_s >= offline_every {
             return Err("--offline-s must be shorter than --offline-every".to_owned());
         }
+        // The Hub refuses event number 50,000 of a boot for good; leave the timed run some room.
+        let preload = Duration::from_secs(number_in(args, "--preload-hours", 0, 0, 24)? * 3600);
+        let event_s = number_in(args, "--event-s", 10, 1, 3600)?;
+        if preload.as_secs() / event_s > 40_000 {
+            return Err("--preload-hours with this --event-s makes more than 40000 events in one boot, which the Hub refuses".to_owned());
+        }
         let drive = match option(args, "--drive") {
             None if args.iter().any(|a| a == "--drive") => {
                 return Err("--drive needs an organisation slug".to_owned());
@@ -579,7 +585,7 @@ impl RunOptions {
             registry,
             duration,
             heartbeat_s,
-            event_s: number_in(args, "--event-s", 10, 1, 3600)?,
+            event_s,
             entries: number_in(args, "--entries", 20, 0, 1000)?,
             recording_s: number_in(args, "--recording-s", 120, 0, 3600)?,
             recording_kb: number_in(args, "--recording-kb", 256, 1, 8192)?,
@@ -587,7 +593,7 @@ impl RunOptions {
             offline_every,
             offline_s,
             drive,
-            preload: Duration::from_secs(number_in(args, "--preload-hours", 0, 0, 24)? * 3600),
+            preload,
             cleanup,
         })
     }
@@ -2116,6 +2122,9 @@ fn preload(
             if done.is_ok() {
                 ctx.lock().flow.recordings += 1;
             } else {
+                // The same segment is sent again at the next step, as the agent does: new names
+                // would leave open uploads behind, and the Hub keeps only 3 per stick.
+                sim.segment -= 1;
                 ctx.lock().flow.upload_failures += 1;
             }
         }
@@ -2140,7 +2149,7 @@ fn preload_all(
         freed: std::sync::Condvar::new(),
     };
     let began = Instant::now();
-    let sims = thread::scope(|scope| -> Result<Vec<Option<Sim>>, String> {
+    let mut sims = thread::scope(|scope| -> Result<Vec<Option<Sim>>, String> {
         let mut handles = Vec::new();
         for (index, (id, token)) in sticks.iter().enumerate() {
             let gate = &gate;
@@ -2162,7 +2171,11 @@ fn preload_all(
             .collect()
     })?;
     let seconds = began.elapsed().as_secs_f64();
-    let done = std::mem::take(&mut *ctx.lock());
+    let mut done = std::mem::take(&mut *ctx.lock());
+    // What the sticks did in the preload is the preload's, not the timed run's.
+    for sim in sims.iter_mut().flatten() {
+        done.flow.tally.add(std::mem::take(&mut sim.tally));
+    }
     println!("preload took {seconds:.0} s");
     println!("{}", report(&done, seconds).0);
     let mut now = ctx.lock();
@@ -2543,6 +2556,7 @@ mod tests {
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 0",
             "--hub https://h.example --registry r.json --readers 5",
             "--hub https://h.example --registry r.json --preload-hours 25",
+            "--hub https://h.example --registry r.json --preload-hours 24 --event-s 1",
             "--hub https://h.example --registry r.json --preload-hours",
             "--hub https://h.example --registry r.json --offline-every",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s",
@@ -3570,7 +3584,7 @@ mod tests {
             "preload: {text}"
         );
         assert!(flow.recordings >= 2, "{text}");
-        assert!(flow.tally.boots >= 2, "{text}");
+        assert!(flow.tally.boots >= 1, "{text}");
         assert_eq!(flow.upload_failures, 0, "{text}");
         let t = &flow.tally;
         assert!(t.held_ok + t.held_dup > 0, "nothing was replayed: {text}");
