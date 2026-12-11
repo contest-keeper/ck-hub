@@ -4,6 +4,10 @@
 //! shortcut: in-process, for a single Hub replica. With more replicas each one keeps its own copy,
 //! so a write seen by one replica shows on the others after at most `TTL`; move this to a shared
 //! cache if that staleness is not acceptable.
+//!
+//! shortcut: the reader that finds a view aged past the TTL refreshes it itself while the others
+//! get the old view; a background task would need an `Arc` of the cache in every caller. Move it
+//! there if that one slow read per TTL shows in the p95.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,14 +23,34 @@ pub(crate) const TTL: Duration = Duration::milliseconds(2_500);
 /// is cached for that organization until entries expire.
 const MAX_PER_ORGANIZATION: usize = 64;
 
+/// A view older than this is dropped instead of served stale.
+const STALE_MAX: Duration = Duration::seconds(60);
+
 type Held<V> = Option<(OffsetDateTime, u64, Arc<V>)>;
-type Slots<V> = HashMap<(String, Option<String>), Arc<Mutex<Held<V>>>>;
+
+struct Slot<V> {
+    held: Mutex<Held<V>>,
+    /// Held while a view is computed: one computation per key at a time.
+    computing: Mutex<()>,
+}
+
+impl<V> Default for Slot<V> {
+    fn default() -> Self {
+        Self {
+            held: Mutex::default(),
+            computing: Mutex::default(),
+        }
+    }
+}
+
+type Slots<V> = HashMap<(String, Option<String>), Arc<Slot<V>>>;
 
 pub(crate) struct ViewCache<V> {
     /// Zero (the default) keeps nothing: every read computes. Tests of other parts rely on that.
     ttl: Duration,
-    /// Per (organization, stick) a slot. A reader holds the slot while computing, so concurrent
-    /// readers of one key wait for that one computation.
+    /// Per (organization, stick) a slot. A view that only aged past the TTL is served stale while
+    /// one reader refreshes it; after a write, or with no view yet, readers wait for the one
+    /// computation.
     slots: Mutex<Slots<V>>,
     /// Per organization: bumped by every write that changes the view. A value computed under an
     /// older number is never served, even when the write landed during its computation.
@@ -75,11 +99,16 @@ impl<V> ViewCache<V> {
         let slot = {
             let mut slots = self.slots.locked();
             if !slots.contains_key(&key) {
-                // Expired entries go when a new one is wanted; a slot being computed is kept.
+                // Views too old to serve go when a new one is wanted; one being computed is kept.
                 slots.retain(|_, slot| {
-                    slot.try_lock().map_or(true, |held| {
-                        held.as_ref().is_some_and(|(at, ..)| now - *at < ttl)
-                    })
+                    matches!(
+                        slot.computing.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ) || slot
+                        .held
+                        .locked()
+                        .as_ref()
+                        .is_some_and(|(at, ..)| now - *at < STALE_MAX.max(ttl))
                 });
                 if slots.keys().filter(|(org, _)| org == organization).count()
                     >= MAX_PER_ORGANIZATION
@@ -89,8 +118,48 @@ impl<V> ViewCache<V> {
             }
             Arc::clone(slots.entry(key).or_default())
         };
-        let mut held = slot.locked();
-        // After the wait, so a reader that waited sees the age of what it waited for.
+        let generation = |this: &Self| {
+            this.generations
+                .locked()
+                .get(organization)
+                .copied()
+                .unwrap_or(0)
+        };
+        // Fresh: made under the current generation and younger than the TTL. Stale: only aged.
+        let look = |now: OffsetDateTime, wanted: u64| {
+            slot.held.locked().clone().map(|(at, made, view)| {
+                let fresh = made == wanted && (Duration::ZERO..ttl).contains(&(now - at));
+                let aged_only = !ttl.is_zero() && made == wanted && now - at < STALE_MAX;
+                (view, fresh, aged_only)
+            })
+        };
+        match look(now, generation(self)) {
+            Some((view, true, _)) => return Ok(view),
+            Some((view, false, true)) => {
+                // Stale-while-revalidate: one reader refreshes, the others do not wait.
+                // Only a busy lock means someone else refreshes; a poisoned one is still ours.
+                let _computing = match slot.computing.try_lock() {
+                    Ok(guard) => guard,
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return Ok(view),
+                };
+                return self.refresh(&slot, organization, &clock, compute);
+            }
+            _ => {}
+        }
+        // Nothing usable: wait for the one computation, then use its result if it is fresh.
+        let _computing = slot.computing.locked();
+        self.refresh(&slot, organization, &clock, compute)
+    }
+
+    /// With the slot's `computing` lock held: serves what a reader before us made, else computes.
+    fn refresh<E>(
+        &self,
+        slot: &Slot<V>,
+        organization: &str,
+        clock: &impl Fn() -> OffsetDateTime,
+        compute: impl FnOnce() -> Result<V, E>,
+    ) -> Result<Arc<V>, E> {
         let now = clock();
         // Read before computing: a write during the computation leaves the result outdated.
         let generation = self
@@ -99,14 +168,14 @@ impl<V> ViewCache<V> {
             .get(organization)
             .copied()
             .unwrap_or(0);
-        if let Some((at, made, view)) = held.as_ref()
+        if let Some((at, made, view)) = slot.held.locked().as_ref()
             && *made == generation
-            && (Duration::ZERO..ttl).contains(&(now - *at))
+            && (Duration::ZERO..self.ttl).contains(&(now - *at))
         {
             return Ok(Arc::clone(view));
         }
         let view = Arc::new(compute()?);
-        *held = Some((now, generation, Arc::clone(&view)));
+        *slot.held.locked() = Some((now, generation, Arc::clone(&view)));
         Ok(view)
     }
 }
@@ -166,5 +235,52 @@ mod tests {
                 .unwrap();
         }
         assert!(cache.slots.locked().len() <= MAX_PER_ORGANIZATION);
+    }
+
+    #[test]
+    fn readers_during_a_refresh_get_the_old_view_without_waiting() {
+        let cache = Arc::new(ViewCache::<u32>::with_ttl(TTL));
+        cache.get::<()>("a", None, || at(0), || Ok(1)).unwrap();
+        let (started, started_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let refresher = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                *cache
+                    .get::<()>(
+                        "a",
+                        None,
+                        || at(3_000),
+                        || {
+                            started.send(()).unwrap();
+                            release_rx.recv().unwrap();
+                            Ok(2)
+                        },
+                    )
+                    .unwrap()
+            })
+        };
+        started_rx.recv().unwrap();
+        // Expired, refresh running: served at once, never computed here.
+        let old = cache
+            .get::<()>("a", None, || at(3_100), || panic!("second refresh"))
+            .unwrap();
+        assert_eq!(*old, 1);
+        release.send(()).unwrap();
+        assert_eq!(refresher.join().unwrap(), 2);
+        assert_eq!(
+            *cache
+                .get::<()>("a", None, || at(3_200), || panic!("fresh"))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_write_is_never_answered_with_the_old_view() {
+        let (cache, runs) = (ViewCache::with_ttl(TTL), AtomicUsize::new(0));
+        read(&cache, "a", 0, &runs, 1);
+        cache.invalidate("a");
+        assert_eq!(read(&cache, "a", 3_000, &runs, 2), 2);
     }
 }
