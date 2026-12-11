@@ -960,12 +960,26 @@ fn start_every_ten_seconds(
     }
 }
 
+/// The wait before the first clean-up: 2 to 5 minutes from `random`, so it does not land on the start-up
+/// and the sticks' catch-up after a restart or deploy.
+fn first_cleanup_delay(random: u64) -> Duration {
+    Duration::from_secs(120 + random % 181)
+}
+
+/// The pause between two sticks or organizations in the clean-up: 500 sticks add 125 s to an hour.
+const CLEANUP_PAUSE: Duration = Duration::from_millis(250);
+
 /// Deletes archived sticks whose time is up and other expired data, every hour, on a thread of its own.
 fn start_archive_purge(hub: &Arc<Hub>) {
     let hub = Arc::clone(hub);
+    ck_hub::set_cleanup_pause(CLEANUP_PAUSE);
     let started = std::thread::Builder::new()
         .name("archive-purge".into())
         .spawn(move || {
+            let mut random = [0_u8; 8];
+            // Without random bytes the wait is the shortest one.
+            let _ = getrandom::fill(&mut random);
+            std::thread::sleep(first_cleanup_delay(u64::from_le_bytes(random)));
             loop {
                 if let Err(error) = hub.purge_activity() {
                     tracing::error!("{error}");
@@ -1137,6 +1151,17 @@ fn storage_containers(args: &DownloadArgs, account: &str) -> Result<(Download, D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_cleanup_waits_two_to_five_minutes() {
+        for random in [0, 180, 181, 12345, u64::MAX] {
+            let delay = first_cleanup_delay(random);
+            assert!(delay >= Duration::from_secs(120) && delay <= Duration::from_secs(300));
+        }
+        assert_eq!(first_cleanup_delay(0), Duration::from_secs(120));
+        assert_eq!(first_cleanup_delay(180), Duration::from_secs(300));
+        assert_eq!(first_cleanup_delay(181), Duration::from_secs(120));
+    }
 
     fn settings(endpoint: Option<&str>, region: Option<&str>) -> DatabaseArgs {
         DatabaseArgs {
