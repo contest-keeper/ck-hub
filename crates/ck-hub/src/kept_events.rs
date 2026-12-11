@@ -71,17 +71,15 @@ impl SeenEvents {
 
     /// What to read, given the store's answer for the events stored after `after`. The newest time
     /// alone misses an append that landed after a newer one of the same stick, so the counts are
-    /// compared too. Reads nothing only when the store has exactly the events this has seen there.
+    /// compared too. A lower count is not a deletion (a deletion forgets the stick): it is an answer
+    /// older than what another list read already took in.
     pub(crate) fn read_for(&self, after: i64, answer: Option<&NewEvents>) -> Read {
         let known = self.recent.iter().filter(|at| **at > after).count() as u64;
         let (count, newest) = answer.map_or((0, None), |news| (news.count, Some(news.newest)));
-        if count == known && newest <= self.newest_stored {
-            Read::Nothing
-        } else if count < known {
-            // Events this has seen are gone: start again rather than guess which.
-            Read::All
-        } else {
+        if count > known || newest > self.newest_stored {
             Read::Since(after)
+        } else {
+            Read::Nothing
         }
     }
 }
@@ -212,15 +210,15 @@ mod tests {
         );
     }
 
-    /// A newer event is read; an event that is gone makes the stick read everything again.
+    /// A newer event is read; an answer older than what was taken in reads nothing.
     #[test]
-    fn news_and_deletions() {
-        let seen = seen(&[1_000]);
+    fn news_and_old_answers() {
+        let seen = seen(&[1_000, 1_001]);
         assert_eq!(
-            seen.read_for(950, Some(&answer(1_005, 2))),
+            seen.read_for(950, Some(&answer(1_005, 3))),
             Read::Since(950)
         );
-        assert_eq!(seen.read_for(950, None), Read::All);
+        assert_eq!(seen.read_for(950, Some(&answer(1_000, 1))), Read::Nothing);
     }
 
     /// Only times within the overlap of the newest are remembered.

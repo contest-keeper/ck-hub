@@ -1171,13 +1171,16 @@ impl Hub {
         }
         // No refusal flush runs meanwhile, so none writes this stick's counts back.
         let _no_flush = self.refusals.io.locked();
-        let deleted = self.store.delete_stick(organization, &id, (self.clock)())?;
+        let deleted = self.store.delete_stick(organization, &id, (self.clock)());
+        // Forget first: a delete that failed part way may have removed events, and the list only
+        // notices events that were added.
+        let key = (organization.to_owned(), id.clone());
+        self.stick_summaries.locked().remove(&key);
+        self.forget_kept(|kept| *kept == key);
+        let deleted = deleted?;
         if deleted {
             self.sessions.forget_stick(&id);
             self.forget_refusals(organization, &id);
-            let key = (organization.to_owned(), id);
-            self.stick_summaries.locked().remove(&key);
-            self.forget_kept(|kept| *kept == key);
             self.views_changed(organization);
         }
         Ok(deleted)
@@ -2170,7 +2173,8 @@ impl Hub {
         let pauses = self.all_pauses(organization)?;
         // One read of each kind for the whole organization, not one per stick.
         let heartbeats = self.store.last_heartbeats(organization)?;
-        // Needs `/stored_us/?` in the container's index; without it every stick is read in full.
+        // Needs `/stored_us/?` in the container's index (ck-infra); without it the query scans the
+        // organization's partition at each list read.
         let news = self
             .sticks_with_new_events(organization)
             .inspect_err(|error| tracing::warn!(%error, "the new events could not be asked for"))
@@ -2561,14 +2565,6 @@ impl Hub {
         *used = used.saturating_sub(bytes);
     }
 
-    fn mark_seen(&self, organization: &str, newest: Option<i64>) {
-        if let Some(newest) = newest {
-            let mut marks = self.event_marks.locked();
-            let mark = marks.entry(organization.to_owned()).or_insert(newest);
-            *mark = (*mark).max(newest);
-        }
-    }
-
     /// Reads all events of the stick and keeps them if they fit. Returns them when they do not.
     fn read_all(
         &self,
@@ -2577,9 +2573,7 @@ impl Hub {
         state: &mut StickEvents,
     ) -> Result<Option<Vec<StoredEvent>>, StoreError> {
         let batch = self.store.events_since(organization, stick, None)?;
-        let seen = SeenEvents::of(&batch, self.stored_overlap_us);
-        self.mark_seen(organization, seen.newest_stored);
-        state.seen = Some(seen);
+        state.seen = Some(SeenEvents::of(&batch, self.stored_overlap_us));
         if let Some(old) = state.history.take() {
             self.free_room(old.bytes());
         }
@@ -2615,7 +2609,6 @@ impl Hub {
             history.events.last().map(event_marker),
             self.stored_overlap_us,
         );
-        self.mark_seen(organization, seen.newest_stored);
         if self.take_room(history.bytes() - before, history.bytes()) {
             return Ok(None);
         }
@@ -2639,10 +2632,12 @@ impl Hub {
         let map_key = (organization.to_owned(), stick.clone());
         let handle = self.kept_state(&map_key);
         let mut state = handle.locked();
-        // Without the organization's answer (`None`) everything is read again.
+        // Without the organization's answer (`None`, logged) a stick seen before keeps what it has:
+        // reading every stick in full then would add load just when the store is struggling.
         let read = match (&state.seen, news) {
             (Some(seen), Some(news)) => seen.read_for(news.after, news.by_stick.get(stick)),
-            _ => Read::All,
+            (Some(_), None) => Read::Nothing,
+            (None, _) => Read::All,
         };
         let mut loaded = match read {
             Read::Nothing => None,
@@ -2699,18 +2694,22 @@ impl Hub {
         Ok(summary)
     }
 
-    /// The sticks with events stored since a little before the newest the list has seen, bounded
-    /// by the new events.
+    /// The sticks with events stored since a little before the newest this query found last time,
+    /// bounded by the new events. The mark comes from this answer, not from the per-stick reads
+    /// after it: a slow list read would otherwise move it past an event stored meanwhile.
     fn sticks_with_new_events(&self, organization: &str) -> Result<NewSince, StoreError> {
         let after = self
             .event_marks
             .locked()
             .get(organization)
             .map_or(0, |mark| mark - self.stored_overlap_us);
-        Ok(NewSince {
-            after,
-            by_stick: self.store.sticks_with_events_since(organization, after)?,
-        })
+        let by_stick = self.store.sticks_with_events_since(organization, after)?;
+        if let Some(newest) = by_stick.values().map(|news| news.newest).max() {
+            let mut marks = self.event_marks.locked();
+            let mark = marks.entry(organization.to_owned()).or_insert(newest);
+            *mark = (*mark).max(newest);
+        }
+        Ok(NewSince { after, by_stick })
     }
 
     /// One line per message in the log file: what happened and to which stick, never the secret,
