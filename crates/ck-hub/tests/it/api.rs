@@ -3284,7 +3284,7 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
             if suffix == "report" {
                 assert!(body.contains("Spring &lt;img src=x&gt;"));
                 assert!(!body.contains("<img"));
-                assert!(body.contains(&format!(r#"href="{style_path}""#)));
+                assert!(body.contains(&format!(r#"href="{style_path}?v="#)));
             } else if suffix == "report.csv" {
                 assert!(body.starts_with("\"Row\",\"Contest\""));
             } else {
