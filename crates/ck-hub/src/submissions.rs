@@ -274,6 +274,34 @@ pub(crate) fn roster_sightings(
         .collect()
 }
 
+/// The contest of a network entry for a page of a Codeforces contest or gym.
+fn codeforces_contest(entry: &Value) -> Option<u64> {
+    let host = entry.get("host").and_then(Value::as_str).unwrap_or("");
+    let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
+    host.starts_with("codeforces.com")
+        .then(|| contest_of_path(path))
+        .flatten()
+}
+
+/// A network payload cut to what [`who_and_where`] reads: the host and path of the entries that
+/// name a Codeforces contest, in order.
+pub(crate) fn slim_network(payload: &Value) -> Value {
+    let entries: Vec<Value> = payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| codeforces_contest(entry).is_some())
+        .map(|entry| serde_json::json!({ "host": entry["host"], "path": entry["path"] }))
+        .collect();
+    // Nothing to keep is no payload at all: the common case costs no allocation.
+    if entries.is_empty() {
+        Value::Null
+    } else {
+        serde_json::json!({ "entries": entries })
+    }
+}
+
 /// Who logged in on the stick, with when they first did, and the contests it was used in, the most
 /// recent last.
 fn who_and_where<'a>(
@@ -316,10 +344,7 @@ fn who_and_where<'a>(
                     continue;
                 };
                 for entry in entries {
-                    let host = entry.get("host").and_then(Value::as_str).unwrap_or("");
-                    let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
-                    if host.starts_with("codeforces.com")
-                        && let Some(contest) = contest_of_path(path)
+                    if let Some(contest) = codeforces_contest(entry)
                         && !submission_contests.contains(&contest)
                     {
                         network_contests.retain(|known| *known != contest);

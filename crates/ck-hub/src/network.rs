@@ -292,6 +292,7 @@ pub fn view(stored: &[StoredEvent]) -> NetworkView {
 }
 
 /// How many requests the stick's proxy carried and how many it refused, for the list of sticks.
+#[cfg(test)]
 pub fn counts(stored: &[StoredEvent]) -> (usize, usize) {
     let mut tally = Tally::default();
     for item in stored {

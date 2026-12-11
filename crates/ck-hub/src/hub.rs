@@ -32,7 +32,7 @@ use crate::flags;
 use crate::follow::Follows;
 use crate::images::ImageSource;
 use crate::judge::{JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent};
-use crate::kept_events::{EventMarker, Read, SeenEvents, StickHistory, event_marker};
+use crate::kept_events::{EventMarker, Hashes, Read, SeenEvents, StickHistory, event_marker};
 use crate::mail::Mailer;
 use crate::network::{self, NetworkView};
 use crate::recordings::Blobs;
@@ -1402,7 +1402,7 @@ impl Hub {
         } else if queued_at.is_some() {
             Some(QUEUED)
         } else {
-            chain_problem(&event, last_of_boot.map(|last| &last.event))
+            chain_problem(&event, last_of_boot.map(|last| &last.event), &Hashes::new())
         };
         let seq = event.seq;
         let boot = event.boot_id.clone();
@@ -2620,7 +2620,7 @@ impl Hub {
         organization: &str,
         stick: &StickId,
         state: &mut StickEvents,
-    ) -> Result<Option<Vec<StoredEvent>>, StoreError> {
+    ) -> Result<Option<StickHistory>, StoreError> {
         let batch = self.store.events_since(organization, stick, None)?;
         state.seen = Some(SeenEvents::of(&batch, self.stored_overlap_us));
         if let Some(old) = state.history.take() {
@@ -2632,7 +2632,7 @@ impl Hub {
             state.history = Some(history);
             Ok(None)
         } else {
-            Ok(Some(history.events))
+            Ok(Some(history))
         }
     }
 
@@ -2644,7 +2644,7 @@ impl Hub {
         stick: &StickId,
         state: &mut StickEvents,
         after: i64,
-    ) -> Result<Option<Vec<StoredEvent>>, StoreError> {
+    ) -> Result<Option<StickHistory>, StoreError> {
         let Some(history) = state.history.as_mut() else {
             return self.read_all(organization, stick, state);
         };
@@ -2662,7 +2662,7 @@ impl Hub {
             return Ok(None);
         }
         self.free_room(before);
-        Ok(state.history.take().map(|history| history.events))
+        Ok(state.history.take())
     }
 
     /// What the list shows of a stick's events. An unchanged stick reads nothing; a changed one reads
@@ -2718,11 +2718,12 @@ impl Hub {
             loaded = self.read_all(organization, stick, &mut state)?;
             cache_key = key_of(state.seen.as_ref());
         }
-        let (events, network): (&[StoredEvent], _) = match (&loaded, &state.history) {
-            (Some(events), _) => (events, network::counts(events)),
-            (None, Some(history)) => (&history.events, history.network.counts()),
-            (None, None) => (&[], (0, 0)),
-        };
+        let none = Hashes::new();
+        let (events, network, hashes): (&[StoredEvent], _, _) =
+            match loaded.as_ref().or(state.history.as_ref()) {
+                Some(history) => (&history.events, history.network.counts(), &history.hashes),
+                None => (&[], (0, 0), &none),
+            };
         let (submission_problems, next_grace_at, read_failed) =
             kept.problems_with_grace(events, now);
         let summary = summarise(
@@ -2731,6 +2732,7 @@ impl Hub {
             marked,
             network,
             (submission_problems, next_grace_at),
+            hashes,
         );
         // shortcut: the scans over the events run again at each change (they follow boots and hash
         // chains, so they cannot be folded one event at a time); only the store read is
@@ -2835,10 +2837,11 @@ fn summarise(
     marked: &[(JudgeKind, u64)],
     (network_requests, blocked_requests): (usize, usize),
     (submission_problems, next_grace_at): (usize, Option<OffsetDateTime>),
+    hashes: &Hashes,
 ) -> StickEventSummary {
     let review = account_watch::review(stored, marked);
     let fallback_windows = fallback::windows(stored, boot);
-    let mut found_warnings = warnings(stored, boot);
+    let mut found_warnings = warnings(stored, boot, hashes);
     // Only while it is open on this boot: a past window is history, not something to act on.
     found_warnings.extend(fallback::open_warning(&fallback_windows));
     found_warnings.extend(problem_warning(submission_problems));
@@ -3236,7 +3239,7 @@ fn two_places_warning(spans: &[BootSpan]) -> Option<String> {
     })
 }
 
-fn warnings(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
+fn warnings(stored: &[StoredEvent], boot: Option<&str>, hashes: &Hashes) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut distinct: Vec<String> = users_of_boot(stored, boot);
     distinct.sort();
@@ -3248,7 +3251,7 @@ fn warnings(stored: &[StoredEvent], boot: Option<&str>) -> Vec<String> {
             distinct.join(", ")
         ));
     }
-    found.extend(chain_warnings(stored));
+    found.extend(chain_warnings(stored, hashes));
     found
 }
 
@@ -3280,11 +3283,22 @@ fn time_span(seconds: u64) -> String {
     }
 }
 
+/// Whether `prev_hash` is the canonical hash of `previous`: the one kept when its payload was cut.
+fn follows(prev_hash: &str, previous: &Event, hashes: &Hashes) -> bool {
+    match hashes
+        .get(&previous.boot_id)
+        .and_then(|boot| boot.get(&previous.seq))
+    {
+        Some(kept) => kept.as_slice() == prev_hash.as_bytes(),
+        None => prev_hash == ck_crypto::sha256_hex(&previous.canonical_bytes()),
+    }
+}
+
 /// What is wrong with `event` when `previous` is the closest earlier event kept of its boot.
-fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str> {
+fn chain_problem(event: &Event, previous: Option<&Event>, hashes: &Hashes) -> Option<&'static str> {
     match previous {
         Some(last) if event.seq > last.seq + 1 => Some("An event is missing before this one."),
-        Some(last) if event.prev_hash != ck_crypto::sha256_hex(&last.canonical_bytes()) => {
+        Some(last) if !follows(&event.prev_hash, last, hashes) => {
             Some("This event does not follow the previous one.")
         }
         // The first event of a boot, or the first the Hub has seen after it restarted.
@@ -3301,7 +3315,7 @@ fn chain_problem(event: &Event, previous: Option<&Event>) -> Option<&'static str
 ///
 /// shortcut: hashes every noted event at each list; keep the outcome when long outages make the
 /// list slow.
-fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
+fn chain_warnings(stored: &[StoredEvent], hashes: &Hashes) -> Vec<String> {
     let mut found = Vec::new();
     if stored.iter().all(|item| item.integrity.is_none()) {
         return found;
@@ -3324,7 +3338,7 @@ fn chain_warnings(stored: &[StoredEvent]) -> Vec<String> {
             first_gap.get_or_insert((boot, event.seq));
         }
         // A gap after an earlier event is told once for the whole stick, below.
-        if let Some(problem) = chain_problem(event, previous)
+        if let Some(problem) = chain_problem(event, previous, hashes)
             && !(gap > 0 && previous.is_some())
         {
             found.push(format!("event {} of boot {boot}: {problem}", event.seq));
@@ -3391,7 +3405,9 @@ fn minute_of(at: &OffsetDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kept_events::kept_event_bytes;
     use crate::store::KeptEvent;
+    use std::cell::RefCell;
 
     struct CountingJudge(std::sync::atomic::AtomicUsize);
 
@@ -4285,6 +4301,7 @@ mod tests {
                 &[],
                 history.network.counts(),
                 problems,
+                &history.hashes,
             )
         };
         let mut batches = StickHistory::default();
@@ -4308,6 +4325,206 @@ mod tests {
         assert_eq!(summary.alert_events.len(), 1);
         assert!(!summary.notes.is_empty(), "the queued event is told");
         assert!(!summary.warnings.is_empty(), "the gap is told");
+    }
+
+    /// A real chain: each event's `prev_hash` is the hash of the one before, as the stick sent it.
+    /// The events after a network event are noted, so the chain check looks at them.
+    fn chained_events() -> Vec<KeptEvent> {
+        let cf = |path: &str| json!({"host": "codeforces.com:443", "path": path, "method": "GET", "blocked": false});
+        let other = json!({"host": "site.example.org", "path": "/contest/9", "method": "GET", "blocked": false});
+        let blocked =
+            json!({"host": "chat.example.net", "path": "/", "method": "GET", "blocked": true});
+        let plan = vec![
+            (1, EventKind::Boot, json!({}), None),
+            (
+                2,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "alice"}),
+                None,
+            ),
+            (
+                3,
+                EventKind::Network,
+                json!({"entries": [cf("/contest/77/problem/A"), other.clone(), blocked.clone()]}),
+                None,
+            ),
+            (
+                4,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "bob"}),
+                Some(QUEUED),
+            ),
+            (
+                5,
+                EventKind::Network,
+                json!({"entries": [other.clone(), blocked.clone()], "extra": "x".repeat(300)}),
+                None,
+            ),
+            (
+                6,
+                EventKind::Submission,
+                json!({"platform": "codeforces", "handle": "alice", "contest_id": 77, "accepted": true}),
+                Some(QUEUED),
+            ),
+            (
+                7,
+                EventKind::Network,
+                json!({"entries": [cf("/gym/105/problem/B"), cf("/contest/77/x"), cf("/profile/alice")]}),
+                None,
+            ),
+            (
+                8,
+                EventKind::NetworkAlert,
+                json!({"kind": "x"}),
+                Some(QUEUED),
+            ),
+            // 9 and 10 are lost: 11 is checked for the gap, 12 for its link to network event 11.
+            (
+                11,
+                EventKind::Network,
+                json!({"entries": [cf("/contest/12")]}),
+                Some(QUEUED),
+            ),
+            (12, EventKind::Message, json!({"text": "hi"}), Some(QUEUED)),
+        ];
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let mut prev: Option<Event> = None;
+        let mut out = Vec::new();
+        for (seq, kind, payload, integrity) in plan {
+            let mut kept = kept_event(
+                seq,
+                kind,
+                payload,
+                t0 + Duration::seconds(seq.cast_signed()),
+                integrity,
+                seq.cast_signed(),
+            );
+            if let Some(last) = &prev {
+                kept.event.event.prev_hash = ck_crypto::sha256_hex(&last.canonical_bytes());
+            }
+            if seq == 12 {
+                kept.event.event.prev_hash = "0".repeat(64); // a wrong link after network event 11
+            }
+            prev = Some(kept.event.event.clone());
+            out.push(kept);
+        }
+        out
+    }
+
+    /// A network event is kept slim, and everything read of the history is the same as over the full
+    /// events, in any order the events arrive.
+    #[test]
+    fn slim_network_events_read_like_full_ones() {
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000 + 100_000).expect("time");
+        let all = chained_events();
+        let mut full: Vec<KeptEvent> = all.clone();
+        full.sort_by(|a, b| a.ord.cmp(&b.ord));
+        let full: Vec<StoredEvent> = full.into_iter().map(|kept| kept.event).collect();
+        let read = |events: &[StoredEvent], hashes: &Hashes, tally: (usize, usize)| {
+            let asked = RefCell::new(Vec::new());
+            let ask = |contest, handle: &str| {
+                asked.borrow_mut().push((contest, handle.to_owned()));
+                Ok(Vec::new())
+            };
+            let views = submissions::view_with_grace(
+                JudgeKind::Codeforces,
+                events,
+                Some(&ask),
+                now,
+                &Evidence::new(),
+            );
+            let summary = summarise(events, Some("b1"), &[], tally, (0, None), hashes);
+            (
+                shown(&summary),
+                summary.warnings,
+                format!("{views:?}"),
+                asked.into_inner(),
+                chain_warnings(events, hashes),
+            )
+        };
+        let none = Hashes::new();
+        let expected = read(&full, &none, network::counts(&full));
+        assert!(
+            expected.1.iter().any(|w| w.contains("does not follow")),
+            "{:?}",
+            expected.1
+        );
+        assert!(
+            expected.1.iter().any(|w| w.contains("lost")),
+            "{:?}",
+            expected.1
+        );
+        assert!(!expected.3.is_empty(), "the contests are asked for");
+        for seed in 0..8_usize {
+            let mut order = all.clone();
+            // A fixed shuffle per seed: a step through the events that is coprime with their count.
+            let n = order.len();
+            let step = [1, 3, 7, 9, 11][seed % 5];
+            let shuffled: Vec<KeptEvent> = (0..n)
+                .map(|i| order[(i * step + seed) % n].clone())
+                .collect();
+            order = shuffled;
+            let mut history = StickHistory::default();
+            for chunk in order.chunks(3) {
+                history.add(chunk.to_vec());
+            }
+            assert_eq!(history.events.len(), full.len());
+            let slim = history
+                .events
+                .iter()
+                .filter(|item| item.event.kind == EventKind::Network)
+                .all(|item| {
+                    item.event.payload.is_null()
+                        || item.event.payload["entries"]
+                            .as_array()
+                            .is_some_and(|entries| {
+                                entries
+                                    .iter()
+                                    .all(|entry| entry.as_object().is_some_and(|o| o.len() == 2))
+                            })
+                            && item.event.payload.as_object().is_some_and(|o| o.len() == 1)
+                });
+            assert!(slim, "seed {seed}");
+            let got = read(&history.events, &history.hashes, history.network.counts());
+            assert_eq!(got, expected, "seed {seed}");
+        }
+    }
+
+    /// The load shape of 50 sticks over 5 hours (1,800 network events of 20 entries each per stick)
+    /// fits the budget that a full network event overflowed after about 200 events.
+    #[test]
+    fn five_hours_of_network_events_for_fifty_sticks_fit_the_budget() {
+        let entry = |seq: u64, i: u64| {
+            json!({
+                "t": 1_800_000_000_u64 + seq * 10 + i, "method": "GET",
+                "host": format!("site{}.example.org:443", i % 9),
+                "path": format!("/problems/{}/{}", seq % 40, i), "status": 200,
+                "result": "TCP_MISS/200", "bytes": 800 + i * 37, "ms": 20 + i * 3, "type": "text/html",
+            })
+        };
+        let events = |from: u64, to: u64| -> Vec<KeptEvent> {
+            (from..=to)
+                .map(|seq| {
+                    let entries: Vec<_> = (0..20).map(|i| entry(seq, i)).collect();
+                    kept_event(
+                        seq,
+                        EventKind::Network,
+                        json!({ "entries": entries }),
+                        OffsetDateTime::UNIX_EPOCH + Duration::seconds(seq.cast_signed()),
+                        None,
+                        seq.cast_signed(),
+                    )
+                })
+                .collect()
+        };
+        let full_bytes = kept_event_bytes(&events(1, 1)[0]);
+        let mut history = StickHistory::default();
+        history.add(events(1, 1800));
+        let slim_bytes = history.bytes() / 1800;
+        eprintln!("kept bytes per network event: {full_bytes} full, {slim_bytes} slim");
+        assert!(history.bytes() <= MAX_KEPT_STICK_BYTES);
+        assert!(50 * history.bytes() <= MAX_KEPT_BYTES);
+        assert_eq!(history.network.counts().0, 1800 * 20);
     }
 
     /// A stick with 2000 stored events: its first list reads them all, and a list after one more
