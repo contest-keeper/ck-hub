@@ -556,6 +556,31 @@ fn hostile_boot_and_lookup_ids_contract(store: &dyn Store, id: &str) {
         );
     }
     assert_eq!(store.events(&org.id, &stick).expect("read").len(), 6);
+    // The reads of the whole organization agree with the reads of the stick.
+    let mut one = store.boot_spans(&org.id, &stick, time(0)).expect("read");
+    let mut all = store
+        .boot_spans_of_sticks(&org.id, time(0))
+        .expect("read")
+        .remove(&stick)
+        .expect("the stick's boots");
+    one.sort_by(|a, b| a.boot_id.cmp(&b.boot_id));
+    all.sort_by(|a, b| a.boot_id.cmp(&b.boot_id));
+    assert_eq!(one, all);
+    assert_eq!(
+        store.event_cursors(&org.id).expect("read").get(&stick),
+        Some(&store.event_cursor(&org.id, &stick).expect("read"))
+    );
+    assert_eq!(
+        store
+            .last_heartbeats(&org.id)
+            .expect("read")
+            .get(&stick)
+            .map(|seen| seen.count),
+        store
+            .last_heartbeat(&org.id, &stick)
+            .expect("read")
+            .map(|seen| seen.count)
+    );
 
     // A name taken from a request or a stick's report is looked up without an error.
     for name in ["a/b", "a\\b", "a?b", "a#b", "a%2Fb"] {
