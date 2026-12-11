@@ -1314,9 +1314,8 @@ impl Hub {
         // when it links to both neighbours, so nothing can be slipped into a kept chain.
         let fills = older && queued_at.is_none() && self.fits_hole(&organization, &event)?;
         if older && queued_at.is_none() && !fills {
-            return Err(Rejection::Conflict(format!(
-                "event {} was already received",
-                event.seq
+            return Err(Rejection::Conflict(ck_protocol::duplicate_event_body(
+                event.seq,
             )));
         }
         if event.seq > MAX_EVENTS_PER_BOOT

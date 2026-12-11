@@ -289,3 +289,15 @@ fn a_reboot_ends_the_approved_pause_so_the_silence_after_it_is_alerted() {
     assert!(setup.now.lock().expect("clock").lt(&outcome.until));
     assert_eq!(setup.open_alerts(), ["stick-a"]);
 }
+
+#[test]
+fn a_pause_of_two_hours_is_approved() {
+    let Some(setup) = setup() else { return };
+    setup.advance(Duration::minutes(1));
+    setup.beat("stick-a", 1, "boot-1");
+    let outcome = setup
+        .hub
+        .start_pause(&setup.org, &setup.organiser, "stick-a", 120, None)
+        .expect("pause");
+    assert_eq!(outcome.until - outcome.from, Duration::minutes(120));
+}
