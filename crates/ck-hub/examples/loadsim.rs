@@ -47,6 +47,17 @@
 //! else uses that account, so the rate is capped at 15. When the sticks stop, the Hub's own state
 //! of every command sent is read back, and a screenshot that is done is fetched.
 //!
+//! `--offline-every S --offline-s L` makes every stick lose the network for `L` seconds out of
+//! every `S` (staggered per stick): no heartbeat, no upload and no send, while its network events
+//! keep queuing as the real agent's do (heartbeats are not queued: the agent sends the current one
+//! only, and the queue refuses new network events at 8000 waiting). On return the queue goes out
+//! in order; the summary counts those events as accepted, duplicate (a 409 counts as sent) and
+//! lost (refused by the Hub, refused by the full queue, or never sent by the end of the run).
+//!
+//! `--readers N` (with `--drive`) adds N simulated dashboard readers that reuse the organiser's
+//! session and fetch the stick list and one stick page every `--reader-s` seconds (default 5),
+//! reported as `reader_list` and `reader_page`.
+//!
 //! What cannot be simulated: **judge submissions**. The Hub learns them from its watchers, which
 //! poll the external judge (Codeforces, `VJudge`), so a fake `submission` or `account` event
 //! would only make the Hub call the real judges. This tool never sends one.
@@ -89,7 +100,9 @@ fn usage() -> ! {
          [--sticks N] --out FILE\n  loadsim run --hub URL --registry FILE \
          [--minutes M | --seconds S] [--heartbeat-s S] [--event-s S] [--entries N] \
          [--recording-s S] [--recording-kb K] [--off-s S]\n    \
-         [--drive ORG [--drive-per-minute N] [--read-s S] [--drain-s S] [--shutdown-every N]]"
+         [--offline-every S --offline-s L]\n    \
+         [--drive ORG [--drive-per-minute N] [--read-s S] [--drain-s S] [--shutdown-every N] \
+         [--readers N [--reader-s S]]]"
     );
     std::process::exit(2);
 }
@@ -404,6 +417,9 @@ struct RunOptions {
     recording_s: u64,
     recording_kb: u64,
     off_s: u64,
+    /// The network is lost for `offline_s` seconds out of every this many; 0 for never.
+    offline_every: u64,
+    offline_s: u64,
     drive: Option<DriveOptions>,
 }
 
@@ -417,12 +433,15 @@ struct DriveOptions {
     drain_s: u64,
     /// Every this many commands one is a shutdown; 0 for never.
     shutdown_every: u64,
+    /// Simulated dashboard readers, each reading every `reader_s` seconds.
+    readers: u64,
+    reader_s: u64,
 }
 
 impl RunOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         // A typo must not be ignored: a 30 minute run would measure something else.
-        const KNOWN: [&str; 16] = [
+        const KNOWN: [&str; 20] = [
             "--hub",
             "--registry",
             "--minutes",
@@ -438,6 +457,10 @@ impl RunOptions {
             "--read-s",
             "--drain-s",
             "--shutdown-every",
+            "--offline-every",
+            "--offline-s",
+            "--readers",
+            "--reader-s",
             "run",
         ];
         if let Some(unknown) = args
@@ -467,6 +490,14 @@ impl RunOptions {
             Duration::from_secs(number_in(args, "--minutes", 30, 1, 1440)? * 60)
         };
         let heartbeat_s = number_in(args, "--heartbeat-s", 15, 1, 3600)?;
+        let offline_every = number_in(args, "--offline-every", 0, 0, 86_400)?;
+        let offline_s = number_in(args, "--offline-s", 30, 1, 86_400)?;
+        if offline_every == 0 && option(args, "--offline-s").is_some() {
+            return Err("--offline-s needs --offline-every".to_owned());
+        }
+        if offline_every > 0 && offline_s >= offline_every {
+            return Err("--offline-s must be shorter than --offline-every".to_owned());
+        }
         let drive = match option(args, "--drive") {
             None if args.iter().any(|a| a == "--drive") => {
                 return Err("--drive needs an organisation slug".to_owned());
@@ -487,9 +518,18 @@ impl RunOptions {
                     read_s: number_in(args, "--read-s", 5, 1, 300)?,
                     drain_s: number_in(args, "--drain-s", 60.max(4 * heartbeat_s), 0, 3600)?,
                     shutdown_every: number_in(args, "--shutdown-every", 12, 0, 1000)?,
+                    readers: number_in(args, "--readers", 0, 0, 100)?,
+                    reader_s: number_in(args, "--reader-s", 5, 1, 300)?,
                 })
             }
         };
+        if drive.is_none()
+            && (option(args, "--readers").is_some() || option(args, "--reader-s").is_some())
+        {
+            return Err(
+                "--readers and --reader-s need --drive (they reuse its session)".to_owned(),
+            );
+        }
         if drive
             .as_ref()
             .is_some_and(|d| d.drain_s >= duration.as_secs())
@@ -508,6 +548,8 @@ impl RunOptions {
             recording_s: number_in(args, "--recording-s", 120, 0, 3600)?,
             recording_kb: number_in(args, "--recording-kb", 256, 1, 8192)?,
             off_s: number_in(args, "--off-s", 20, 1, 600)?,
+            offline_every,
+            offline_s,
             drive,
         })
     }
@@ -575,6 +617,13 @@ struct Tally {
     self_tests: u64,
     resent: u64,
     gaps: u64,
+    /// Events held back by a lost network: replayed and taken, taken as duplicates (409),
+    /// refused by the Hub for good (400), refused by the full queue, and still unsent at the end.
+    held_ok: u64,
+    held_dup: u64,
+    held_rejected: u64,
+    held_full: u64,
+    held_unsent: u64,
 }
 
 impl Tally {
@@ -583,6 +632,11 @@ impl Tally {
         self.self_tests += other.self_tests;
         self.resent += other.resent;
         self.gaps += other.gaps;
+        self.held_ok += other.held_ok;
+        self.held_dup += other.held_dup;
+        self.held_rejected += other.held_rejected;
+        self.held_full += other.held_full;
+        self.held_unsent += other.held_unsent;
     }
 }
 
@@ -731,6 +785,23 @@ struct Queued {
     body: Vec<u8>,
     /// Set for a `command_ack`: the command it answers and the result.
     ack: Option<(String, &'static str)>,
+    /// Made or still waiting while the network was lost.
+    held: bool,
+}
+
+/// Network events are refused at this many waiting, as the agent's queue keeps room for evidence.
+const NETWORK_ROOM: usize = 8000;
+
+/// Whether the network of stick `index` is lost `elapsed` into the run: down for the last
+/// `down_s` seconds of every `every_s` seconds, the cycle shifted per stick so they do not all
+/// drop together. `every_s == 0` is never.
+fn net_down(elapsed: Duration, index: usize, every_s: u64, down_s: u64) -> bool {
+    if every_s == 0 {
+        return false;
+    }
+    let cycle = every_s * 1000;
+    let phase = (elapsed.as_millis() as u64 + index as u64 * 7919) % cycle;
+    phase >= cycle - down_s.min(every_s) * 1000
 }
 
 /// The events of this boot kept so a `resend` can send them again.
@@ -881,6 +952,7 @@ impl Sim {
             seq: event.seq,
             body,
             ack,
+            held: false,
         });
     }
 
@@ -1298,11 +1370,19 @@ fn flush(sim: &mut Sim, ctx: &Ctx, id: &str, secret: &Token, limit: usize) {
         );
         match reply.status {
             200..=299 | 409 | 400 => {
-                if let Some(sent) = sim.queue.pop_front()
-                    && let Some((command, result)) = sent.ack
-                    && reply.status != 400
-                {
-                    ctx.lock().flow.acked.insert(command, result);
+                if let Some(sent) = sim.queue.pop_front() {
+                    if sent.held {
+                        match reply.status {
+                            409 => sim.tally.held_dup += 1,
+                            400 => sim.tally.held_rejected += 1,
+                            _ => sim.tally.held_ok += 1,
+                        }
+                    }
+                    if let Some((command, result)) = sent.ack
+                        && reply.status != 400
+                    {
+                        ctx.lock().flow.acked.insert(command, result);
+                    }
                 }
             }
             _ => return,
@@ -1312,6 +1392,7 @@ fn flush(sim: &mut Sim, ctx: &Ctx, id: &str, secret: &Token, limit: usize) {
 
 struct Plan<'a> {
     options: &'a RunOptions,
+    start: Instant,
     end: Instant,
 }
 
@@ -1338,8 +1419,30 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
     // The segment that was not uploaded, to try again under the same name.
     let mut retry: Option<u64> = None;
     let mut segment = 0_u64;
+    let mut was_down = false;
+    // With an offline schedule the queue goes out as the agent sends it: once per heartbeat period,
+    // at that period's share of 100 events a minute (the Hub refuses a stick above 120 messages a
+    // minute, heartbeats included).
+    let paced = options.offline_every > 0;
+    let flush_limit = if paced {
+        usize::try_from(options.heartbeat_s * 100 / 60).map_or(100, |n| n.clamp(1, 100))
+    } else {
+        20
+    };
+    let mut next_flush = Instant::now();
     while Instant::now() < plan.end {
         let now = Instant::now();
+        let down = net_down(
+            now.saturating_duration_since(plan.start),
+            index,
+            options.offline_every,
+            options.offline_s,
+        );
+        if was_down && !down {
+            // Back: one heartbeat now, not the ones missed.
+            next_heartbeat = now;
+        }
+        was_down = down;
         if let Some(until) = offline_until {
             if now < until {
                 thread::sleep(
@@ -1354,7 +1457,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             (next_heartbeat, next_event) = (now, now);
             next_recording = now + recording_every;
         }
-        if now >= next_heartbeat {
+        if !down && now >= next_heartbeat {
             let body = sim.heartbeat(now);
             let reply = stick_call(
                 ctx,
@@ -1377,16 +1480,30 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
         }
         if now >= next_event {
             let seq = sim.event_seq + 1;
-            sim.push(
-                EventKind::Network,
-                network_payload(options.entries, index, seq),
-                None,
-            );
+            if sim.queue.len() >= NETWORK_ROOM {
+                // The agent refuses a network event when the queue is full.
+                sim.tally.held_full += 1;
+            } else {
+                sim.push(
+                    EventKind::Network,
+                    network_payload(options.entries, index, seq),
+                    None,
+                );
+            }
             next_event += event_every;
         }
         sim.tick(now);
-        // The pictures asked for, then their acks.
-        for command in std::mem::take(&mut sim.shots) {
+        if down {
+            for queued in &mut sim.queue {
+                queued.held = true;
+            }
+        }
+        // The pictures asked for, then their acks (with the network, not before).
+        for command in if down {
+            Vec::new()
+        } else {
+            std::mem::take(&mut sim.shots)
+        } {
             let file = screenshot_file(&command);
             let picture = synthetic_picture(&file);
             match upload(ctx, id, &secret, &file, "snapshot", &picture, None) {
@@ -1400,8 +1517,17 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
                 }
             }
         }
-        flush(&mut sim, ctx, id, &secret, 20);
-        for body in std::mem::take(&mut sim.resend_out) {
+        if !down && now >= next_flush {
+            flush(&mut sim, ctx, id, &secret, flush_limit);
+            if paced {
+                next_flush = now + heartbeat_every;
+            }
+        }
+        for body in if down {
+            Vec::new()
+        } else {
+            std::mem::take(&mut sim.resend_out)
+        } {
             let reply = stick_call(
                 ctx,
                 "POST",
@@ -1415,7 +1541,7 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             );
             let _ = reply;
         }
-        if options.recording_s > 0 && sim.recording && now >= next_recording {
+        if !down && options.recording_s > 0 && sim.recording && now >= next_recording {
             let number = retry.unwrap_or_else(|| {
                 segment += 1;
                 segment
@@ -1456,20 +1582,26 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             offline_until = Some(Instant::now() + Duration::from_secs(options.off_s));
             continue;
         }
-        let mut wake = next_heartbeat.min(next_event).min(plan.end);
-        if options.recording_s > 0 && sim.recording {
+        let mut wake = if down {
+            next_event
+        } else {
+            next_heartbeat.min(next_event)
+        }
+        .min(plan.end);
+        if !down && options.recording_s > 0 && sim.recording {
             wake = wake.min(next_recording);
         }
         let cap = Instant::now() + Duration::from_secs(1);
         thread::sleep(wake.min(cap).saturating_duration_since(Instant::now()));
     }
     for _ in 0..3 {
-        flush(&mut sim, ctx, id, &secret, 50);
+        flush(&mut sim, ctx, id, &secret, 500);
         if sim.queue.is_empty() {
             break;
         }
         thread::sleep(Duration::from_millis(500));
     }
+    sim.tally.held_unsent += sim.queue.iter().filter(|q| q.held).count() as u64;
     let mut results = ctx.lock();
     results.flow.tally.add(sim.tally);
     results.flow.unreadable_replies += sim.unreadable;
@@ -1508,6 +1640,70 @@ fn action_name(action: &Action) -> String {
         .ok()
         .and_then(|v| v["type"].as_str().map(str::to_owned))
         .unwrap_or_else(|| "other".to_owned())
+}
+
+/// What the dashboard fetches: the stick list and one stick's page, timed under `kinds`.
+fn read_dashboard(
+    ctx: &Ctx,
+    org: &str,
+    bearer: &[(&str, String)],
+    stick: &str,
+    kinds: (&'static str, &'static str),
+) {
+    request(
+        ctx,
+        "GET",
+        &format!("/api/v1/orgs/{org}/sticks"),
+        bearer,
+        b"",
+        kinds.0,
+    );
+    for what in [
+        "commands",
+        "notes",
+        "messages",
+        "network",
+        "recordings",
+        "submissions",
+    ] {
+        request(
+            ctx,
+            "GET",
+            &format!("/api/v1/orgs/{org}/sticks/{stick}/{what}"),
+            bearer,
+            b"",
+            kinds.1,
+        );
+    }
+}
+
+/// One simulated dashboard reader: the same reads as the organiser's own, on the same session.
+fn reader(
+    ctx: &Ctx,
+    options: &DriveOptions,
+    session: &str,
+    ids: &[String],
+    end: Instant,
+    number: usize,
+) {
+    let bearer = vec![("Authorization", format!("Bearer {session}"))];
+    let every = Duration::from_secs(options.reader_s);
+    // Spread the readers over one period, and start each on a different stick.
+    let first = every.mul_f64(number as f64 / options.readers.max(1) as f64);
+    thread::sleep(first.min(end.saturating_duration_since(Instant::now())));
+    let (mut next, mut page) = (Instant::now(), number);
+    while Instant::now() < end {
+        read_dashboard(
+            ctx,
+            &options.org,
+            &bearer,
+            &ids[page % ids.len()],
+            ("reader_list", "reader_page"),
+        );
+        page += 1;
+        next += every;
+        thread::sleep(next.min(end).saturating_duration_since(Instant::now()));
+    }
 }
 
 fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: Instant) {
@@ -1587,33 +1783,8 @@ fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: 
         }
         if now >= next_read {
             next_read += read_every;
-            request(
-                ctx,
-                "GET",
-                &format!("/api/v1/orgs/{org}/sticks"),
-                &bearer,
-                b"",
-                "list",
-            );
-            let stick = &ids[page % ids.len()];
+            read_dashboard(ctx, org, &bearer, &ids[page % ids.len()], ("list", "page"));
             page += 1;
-            for what in [
-                "commands",
-                "notes",
-                "messages",
-                "network",
-                "recordings",
-                "submissions",
-            ] {
-                request(
-                    ctx,
-                    "GET",
-                    &format!("/api/v1/orgs/{org}/sticks/{stick}/{what}"),
-                    &bearer,
-                    b"",
-                    "page",
-                );
-            }
         }
         // Past the last send the timer for it is not waited for, or the loop would spin.
         let wake = if now >= stop_sending {
@@ -1727,7 +1898,11 @@ fn run_with(
     );
     let ctx = Ctx::new(&options.hub);
     let end = Instant::now() + options.duration;
-    let plan = Plan { options, end };
+    let plan = Plan {
+        options,
+        start: Instant::now(),
+        end,
+    };
     let ids: Vec<String> = sticks.iter().map(|(id, _)| id.clone()).collect();
     thread::scope(|scope| -> Result<(), String> {
         let mut handles = Vec::new();
@@ -1741,6 +1916,17 @@ fn run_with(
             );
         }
         if let (Some(drive_options), Some(session)) = (&options.drive, session) {
+            for number in 0..usize::try_from(drive_options.readers).unwrap_or(0) {
+                let (ctx, ids) = (&ctx, &ids);
+                handles.push(
+                    thread::Builder::new()
+                        .stack_size(512 * 1024)
+                        .spawn_scoped(scope, move || {
+                            reader(ctx, drive_options, session, ids, end, number);
+                        })
+                        .map_err(|error| format!("a thread: {error}"))?,
+                );
+            }
             drive(&ctx, drive_options, session, &ids, end);
         }
         for handle in handles {
@@ -1766,7 +1952,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[at]
 }
 
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 13] = [
     "heartbeat",
     "event",
     "event_dup",
@@ -1778,6 +1964,8 @@ const KINDS: [&str; 11] = [
     "page",
     "check",
     "picture",
+    "reader_list",
+    "reader_page",
 ];
 
 /// The report, and the ids of the commands the Hub never saw answered.
@@ -1822,6 +2010,18 @@ fn report(results: &Results, seconds: f64) -> (String, Vec<String>) {
         "uploaded: screenshots {}, recordings {}, failed uploads (tried again or acked failed) {}",
         flow.screenshots, flow.recordings, flow.upload_failures
     ));
+    let t = &flow.tally;
+    if t.held_ok + t.held_dup + t.held_rejected + t.held_full + t.held_unsent > 0 {
+        line(format!(
+            "offline queue: replayed and accepted {}, duplicate (409, counted as sent) {}, lost {} (refused by the Hub {}, refused by the full queue {}, never sent {})",
+            t.held_ok,
+            t.held_dup,
+            t.held_rejected + t.held_full + t.held_unsent,
+            t.held_rejected,
+            t.held_full,
+            t.held_unsent,
+        ));
+    }
     if flow.unreadable_replies > 0 {
         line(format!(
             "heartbeat replies this tool could not read: {}",
@@ -2029,6 +2229,14 @@ mod tests {
             "--hub https://h.example --registry r.json --drive org --drive-per-minute 16",
             "--hub https://h.example --registry r.json --drive org --read-s 0",
             "--hub https://h.example --registry r.json --drive org --shutdown-every 1001",
+            "--hub https://h.example --registry r.json --offline-every 60",
+            "--hub https://h.example --registry r.json --offline-s 10",
+            "--hub https://h.example --registry r.json --offline-every 60 --offline-s 60",
+            "--hub https://h.example --registry r.json --offline-every 60 --offline-s 0",
+            "--hub https://h.example --registry r.json --readers 5",
+            "--hub https://h.example --registry r.json --reader-s 5",
+            "--hub https://h.example --registry r.json --drive org --readers 101",
+            "--hub https://h.example --registry r.json --drive org --readers 2 --reader-s 0",
         ] {
             assert!(RunOptions::parse(&words(bad)).is_err(), "{bad}");
         }
@@ -2040,6 +2248,101 @@ mod tests {
         assert_eq!(drive.interval, Duration::from_secs(4));
         assert_eq!(driven.duration, Duration::from_secs(90));
         assert_eq!(drive.drain_s, 60);
+        assert_eq!((drive.readers, drive.reader_s), (0, 5));
+        assert_eq!((driven.offline_every, driven.offline_s), (0, 30));
+        let both = RunOptions::parse(&words(&format!(
+            "{base} --offline-every 120 --offline-s 20 --drive o --readers 5 --reader-s 3"
+        )))
+        .expect("offline and readers");
+        assert_eq!((both.offline_every, both.offline_s), (120, 20));
+        let drive = both.drive.expect("drive options");
+        assert_eq!((drive.readers, drive.reader_s), (5, 3));
+    }
+
+    #[test]
+    fn the_network_is_down_for_the_end_of_each_cycle_and_sticks_are_staggered() {
+        let at = |s: u64, index: usize| net_down(Duration::from_secs(s), index, 100, 30);
+        assert!(!at(0, 0) && !at(69, 0) && at(70, 0) && at(99, 0) && !at(100, 0) && at(170, 0));
+        assert!((0..1000).all(|s| !net_down(Duration::from_secs(s), 3, 0, 30)));
+        // Over a cycle every stick is down for exactly the stated share, and not all at once.
+        for index in [0_usize, 1, 7] {
+            let down = (0..100).filter(|s| at(*s, index)).count();
+            assert_eq!(down, 30, "stick {index}");
+        }
+        assert!((0..100).any(|s| at(s, 0) != at(s, 1)));
+    }
+
+    /// A Hub that takes events in order: 409 for every third, 400 for the second, 200 for the
+    /// rest. Returns its address and the sequence numbers it saw, in order.
+    fn fake_hub() -> (String, std::sync::Arc<Mutex<Vec<u64>>>) {
+        use std::io::Read;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut data = Vec::new();
+                let mut buf = [0_u8; 4096];
+                let body = loop {
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    if let Some(at) = text.find("\r\n\r\n") {
+                        let length = text
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if data.len() >= at + 4 + length {
+                            break data[at + 4..at + 4 + length].to_vec();
+                        }
+                    }
+                    if n == 0 {
+                        break Vec::new();
+                    }
+                };
+                let seq = serde_json::from_slice::<Event>(&body).map_or(0, |e| e.seq);
+                log.lock().expect("log").push(seq);
+                let status = match seq {
+                    2 => "400 Bad Request",
+                    n if n % 3 == 0 => "409 Conflict",
+                    _ => "200 OK",
+                };
+                let _ = conn.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn events_held_by_a_lost_network_are_replayed_in_order_and_counted() {
+        let (url, seen) = fake_hub();
+        let ctx = Ctx::new(&url);
+        let (mut sim, secret) = sim();
+        for q in &mut sim.queue {
+            q.held = true;
+        }
+        for i in 0..6 {
+            sim.push(EventKind::Network, network_payload(1, 0, i), None);
+            sim.queue.back_mut().expect("event").held = true;
+        }
+        let total = sim.queue.len() as u64;
+        flush(&mut sim, &ctx, "sim-aaaaaa-0001", &secret, 100);
+        assert!(sim.queue.is_empty());
+        let seen = seen.lock().expect("log").clone();
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+        let t = sim.tally;
+        assert_eq!(t.held_rejected, 1, "seq 2 is refused");
+        assert!(t.held_dup >= 2);
+        assert_eq!(t.held_ok + t.held_dup + t.held_rejected, total);
     }
 
     #[test]
@@ -2779,6 +3082,14 @@ mod tests {
             "20",
             "--shutdown-every",
             "9",
+            "--offline-every",
+            "20",
+            "--offline-s",
+            "5",
+            "--readers",
+            "2",
+            "--reader-s",
+            "3",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -2819,6 +3130,12 @@ mod tests {
         assert!(flow.recordings >= 2, "{text}");
         assert!(flow.tally.boots >= 2, "{text}");
         assert_eq!(flow.upload_failures, 0, "{text}");
+        let t = &flow.tally;
+        assert!(t.held_ok + t.held_dup > 0, "nothing was replayed: {text}");
+        assert_eq!(t.held_rejected + t.held_full + t.held_unsent, 0, "{text}");
+        for kind in ["reader_list", "reader_page"] {
+            assert!(results.ok.contains_key(kind), "no {kind}: {text}");
+        }
         for kind in [
             "heartbeat",
             "upload_start",
@@ -2829,6 +3146,8 @@ mod tests {
             "page",
             "check",
             "picture",
+            "reader_list",
+            "reader_page",
         ] {
             assert!(
                 !results.errors.contains_key(kind),
