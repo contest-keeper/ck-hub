@@ -2624,10 +2624,8 @@ mod tests {
         };
         assert!(age(1) - age(4) >= 3, "the span is spread over the events");
         assert!(age(4) <= 6, "the last event is dated about now");
-        assert_eq!(
-            sim.segment, 1,
-            "the timed run goes on from the preload's last segment"
-        );
+        // The fake Hub refuses every upload: the segment number is not used up.
+        assert_eq!(sim.segment, 0);
     }
 
     /// A Hub that answers every archive with `archive` and every DELETE with `delete`. Returns its
