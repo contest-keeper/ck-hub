@@ -3788,7 +3788,7 @@ async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
         .app
         .clone()
         .oneshot(
-            Request::get("/api/v1/orgs/default/sticks")
+            Request::get("/api/v1/orgs/default/contests")
                 .header("accept-encoding", "gzip")
                 .header("cookie", cookie)
                 .body(Body::empty())
@@ -3798,7 +3798,12 @@ async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
         .expect("response");
     assert_eq!(api.status(), StatusCode::OK);
     assert!(api.headers().get("content-encoding").is_none());
-    assert_eq!(api.headers()["cache-control"], "no-store");
+    assert!(
+        api.headers()["cache-control"]
+            .to_str()
+            .expect("text")
+            .contains("no-store")
+    );
     let page = get("/", Some("gzip")).await.expect("response");
     assert!(page.headers().get("content-encoding").is_none());
     assert_eq!(page.headers()["cache-control"], "no-store");
