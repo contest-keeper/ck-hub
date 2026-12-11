@@ -18,8 +18,12 @@ RUN mkdir -p crates/ck-hub/src crates/ck-hub/examples \
  && cargo build --release --locked -p ck-hub \
  && rm -rf crates/ck-hub/src crates/ck-hub/examples target/release/ck-hub target/release/deps/ck_hub* target/release/deps/libck_hub* target/release/.fingerprint/ck-hub-*
 COPY . .
-RUN cargo build --release --locked -p ck-hub \
- && cp target/release/ck-hub /ck-hub
+# Touch the sources: their copied times can be older than the stub build, and cargo would ship the stub.
+# The help check fails the build if the binary is still the empty stub.
+RUN touch crates/ck-hub/src/main.rs crates/ck-hub/src/lib.rs \
+ && cargo build --release --locked -p ck-hub \
+ && cp target/release/ck-hub /ck-hub \
+ && /ck-hub --help | grep -q -- --listen
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /ck-hub /ck-hub
