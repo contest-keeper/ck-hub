@@ -139,6 +139,7 @@ impl Hub {
         self.store
             .put_contest(organization, &contest)
             .map_err(|e| unavailable(&e))?;
+        self.views_changed(organization);
         self.admin_password(organization, name)
             .map_err(|e| unavailable(&e))?;
         self.follow_rounds(organization)
@@ -238,6 +239,7 @@ impl Hub {
         if let Some(watchers) = &self.watchers {
             watchers.sync(organization)?;
         }
+        self.views_changed(organization);
         Ok(deleted)
     }
 }

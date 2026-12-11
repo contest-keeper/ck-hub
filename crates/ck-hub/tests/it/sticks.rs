@@ -430,14 +430,20 @@ async fn a_bad_registration_names_the_wrong_field() {
 
 /// Two organizations with an owner each: ana owns "default", bo owns "other".
 fn two_organizations() -> Option<Router> {
+    two_organizations_with(false).map(|(app, ..)| app)
+}
+
+/// The same, with the Hub kept to read it directly, and optionally with the view cache on.
+fn two_organizations_with(cached: bool) -> Option<(Router, Arc<Hub>, [String; 2])> {
     let store = Arc::new(TestCosmos::new()?);
-    let hub = Hub::new(
-        Registry::empty(),
-        store,
-        None,
-        Box::new(OffsetDateTime::now_utc),
-    )
-    .with_password_cost(PasswordCost {
+    // A cached view never expires by time here, so a view that changes was changed by a write.
+    let frozen = OffsetDateTime::now_utc();
+    let clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync> = if cached {
+        Box::new(move || frozen)
+    } else {
+        Box::new(OffsetDateTime::now_utc)
+    };
+    let hub = Hub::new(Registry::empty(), store, None, clock).with_password_cost(PasswordCost {
         memory_kib: 8,
         passes: 1,
     });
@@ -449,9 +455,11 @@ fn two_organizations() -> Option<Router> {
     ] {
         hub.create_user(email, PASSWORD).expect("an account");
     }
-    hub.create_organization("default", "Default", "ana@example.org")
+    let default = hub
+        .create_organization("default", "Default", "ana@example.org")
         .expect("default");
-    hub.create_organization("other", "Other", "bo@example.org")
+    let other = hub
+        .create_organization("other", "Other", "bo@example.org")
         .expect("other");
     for slug in ["default", "other"] {
         hub.add_member(slug, "carla@example.org", Role::Admin)
@@ -459,7 +467,8 @@ fn two_organizations() -> Option<Router> {
     }
     hub.add_member("default", "dan@example.org", Role::Viewer)
         .expect("dan views the operator organization");
-    Some(router(Arc::new(hub)))
+    let hub = Arc::new(if cached { hub.with_view_cache() } else { hub });
+    Some((router(Arc::clone(&hub)), hub, [default.id, other.id]))
 }
 
 async fn send(
@@ -1090,4 +1099,88 @@ async fn public_incidents_are_editable_only_by_an_operator_admin() {
         call(&app, edit("default", &ana)).await.0,
         StatusCode::NO_CONTENT
     );
+}
+
+/// The cache serves a view for a few seconds per organization. A heartbeat shows after that, but
+/// an event, a command, a setting or a registration shows at once, and never across organizations.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One story, in order.
+async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it() {
+    let Some((app, hub, [default_id, other_id])) = two_organizations_with(true) else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let (mine, theirs) = ("/api/v1/orgs/default/sticks", "/api/v1/orgs/other/sticks");
+    let (status, _) = send(&app, "POST", mine, &ana, Some(&stick("stick-1", TOKEN))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&app, "POST", theirs, &bo, Some(&stick("stick-2", TOKEN))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let first = hub.sticks_cached(&default_id).expect("sticks");
+    assert!(Arc::ptr_eq(
+        &first,
+        &hub.sticks_cached(&default_id).expect("sticks")
+    ));
+    // A heartbeat only expires the view by time: it is not on the list yet.
+    assert_eq!(
+        heartbeat_status(&app, "stick-1", TOKEN).await,
+        StatusCode::OK
+    );
+    let (_, list) = send(&app, "GET", mine, &ana, None).await;
+    assert!(list[0]["last"].is_null(), "{list}");
+    // One organization never sees the other's view, cached or not.
+    let (_, other) = send(&app, "GET", theirs, &bo, None).await;
+    assert_eq!(other.as_array().map(Vec::len), Some(1));
+    assert_eq!(other[0]["stick_id"], "stick-2");
+    assert!(!Arc::ptr_eq(
+        &first,
+        &hub.sticks_cached(&other_id).expect("sticks")
+    ));
+
+    // An event shows at once.
+    let event = json!({"stick_id": "stick-1", "boot_id": "b", "seq": 1, "prev_hash": "",
+        "sent_at": "2026-11-13T10:00:00Z", "kind": "submission",
+        "payload": {"platform": "codeforces", "contest_id": "2042"}});
+    assert_eq!(
+        signed_report(&app, "/api/v1/events", "stick-1", TOKEN, &event).await,
+        StatusCode::OK
+    );
+    let (_, list) = send(&app, "GET", mine, &ana, None).await;
+    assert_eq!(list[0]["events"], 1, "{list}");
+    assert!(list[0]["last"].is_object(), "{list}");
+
+    // A command, and a setting, each leave a view behind that the next read replaces.
+    let held = hub.sticks_cached(&default_id).expect("sticks");
+    let command = json!({"action": {"type": "message", "text": "hello"}});
+    let path = "/api/v1/orgs/default/sticks/stick-1/commands";
+    let (status, answer) = send(&app, "POST", path, &ana, Some(&command)).await;
+    assert!(status.is_success(), "{answer}");
+    let after_command = hub.sticks_cached(&default_id).expect("sticks");
+    assert!(!Arc::ptr_eq(&held, &after_command));
+    let contest = json!({"default_profile_id": null, "rounds": []});
+    let (status, answer) = send(
+        &app,
+        "PUT",
+        "/api/v1/orgs/default/contests/Spring",
+        &ana,
+        Some(&contest),
+    )
+    .await;
+    assert!(status.is_success(), "{answer}");
+    let sites = json!({"contest": "Spring", "add": ["b.example.org"]});
+    let before_sites = hub.sticks_cached(&default_id).expect("sticks");
+    let (status, answer) = send(
+        &app,
+        "POST",
+        "/api/v1/orgs/default/allowed-sites",
+        &ana,
+        Some(&sites),
+    )
+    .await;
+    assert!(status.is_success(), "{answer}");
+    assert!(!Arc::ptr_eq(
+        &before_sites,
+        &hub.sticks_cached(&default_id).expect("sticks")
+    ));
 }

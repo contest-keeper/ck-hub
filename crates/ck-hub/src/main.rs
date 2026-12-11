@@ -715,7 +715,8 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     start_contest_watchers(&watchers, &store, &args.codeforces, &args.vjudge).await?;
     let mut hub = Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc))
         .with_metrics(metrics)
-        .with_watchers(watchers);
+        .with_watchers(watchers)
+        .with_view_cache();
     if let Some(account) = &args.download.download_account {
         let (download, recordings) = storage_containers(&args.download, account)?;
         hub = hub

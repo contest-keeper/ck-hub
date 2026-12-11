@@ -389,6 +389,7 @@ impl Hub {
             finished_at: None,
         };
         self.store.queue_command(organization, stored.clone())?;
+        self.views_changed(organization);
         // Old history goes when a new command comes, so no job has to run for it.
         // The command is queued by now, so a failed clean-up must not report it as not sent.
         if let Err(error) = self

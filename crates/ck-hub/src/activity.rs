@@ -68,7 +68,10 @@ impl Hub {
             what,
             stick_id: stick.map(str::to_owned),
         };
-        self.store.add_activity(organization, entry)
+        // Organizer actions are logged here, and each changes what the sticks show.
+        let logged = self.store.add_activity(organization, entry);
+        self.views_changed(organization);
+        logged
     }
 
     /// The newest entries of the organization that are not too old, newest first.

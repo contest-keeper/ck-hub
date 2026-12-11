@@ -81,6 +81,7 @@ mod store;
 mod submissions;
 mod terms;
 mod totp;
+mod view_cache;
 mod vjudge;
 mod watcher;
 
