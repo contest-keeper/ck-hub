@@ -1,13 +1,14 @@
 <!doctype html>
 <html lang="en" data-look="modern" data-mode="light">
 <head>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=@v">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
 <title>Keeper Hub</title>
-<script src="/assets/theme.js"></script>
-<link rel="stylesheet" href="/assets/ck.css">
-<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/theme.js?v=@v"></script>
+<link rel="stylesheet" href="/assets/ck.css?v=@v">
+<link rel="stylesheet" href="/assets/app.css?v=@v">
 </head>
 <body>
 <svg class="hub-sprite" aria-hidden="true" focusable="false">
@@ -51,7 +52,7 @@
 <div class="ck-sidebar" id="side" hidden>
   <header class="ck-chrome">
     <div class="ck-sidebar-top">
-      <a class="ck-brand ck-chrome-btn" href="/"><img class="logo" src="/favicon.svg" alt="" width="22" height="22"><span class="ck-sidebar-brand-label">Keeper Hub</span></a>
+      <a class="ck-brand ck-chrome-btn" href="/"><img class="logo" src="/favicon.svg?v=@v" alt="" width="22" height="22"><span class="ck-sidebar-brand-label">Keeper Hub</span></a>
       <span class="ck-menu-wrap"><button class="ck-sidebar-tool" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu" aria-label="Notifications"><span class="hub-anchor"><svg class="ck-ico" aria-hidden="true"><use href="#i-bell"/></svg><span class="ck-chrome-badge" id="notif-count" hidden>0</span></span></button><div class="ck-menu" id="notif-menu" role="menu" aria-label="Notifications" hidden></div></span>
       <button class="ck-sidebar-tool ck-sidebar-collapse" id="rail-toggle" type="button" aria-pressed="false" aria-controls="side" aria-expanded="true" aria-label="Collapse navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
       <button class="ck-sidebar-tool ck-sidebar-close" id="nav-close" type="button" aria-label="Close navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -126,11 +127,11 @@
   <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
   <div id="my-invitations" class="ck-stack" aria-live="polite"></div>
   <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub could not be reached. The list below is the last one received.</div>
-  <p id="booting" class="ck-muted" role="status">Loading&hellip;</p>
+  <div id="booting" class="skel" role="status" aria-busy="true"><span class="ck-sr">Loading</span><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div></div>
   <div class="ck-center hub-narrow" id="login-center" hidden>
   <form id="login" class="ck-panel" autocomplete="on" novalidate>
     <div class="ck-stack ck-auth-heading">
-      <span class="ck-brand ck-auth-brand"><img class="logo" src="/favicon.svg" alt="" width="22" height="22">Keeper Hub</span>
+      <span class="ck-brand ck-auth-brand"><img class="logo" src="/favicon.svg?v=@v" alt="" width="22" height="22">Keeper Hub</span>
       <h1 class="ck-h1" id="login-title">Welcome back</h1>
       <p class="ck-muted" id="login-intro"></p>
     </div>
@@ -163,7 +164,7 @@
   </section>
   </div>
   <section id="view-overview" class="ck-stack" hidden>
-    <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online">0</span> <small id="n-of">of 0 online</small></div><p class="ck-muted" id="hero-note"></p></div>
+    <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online"></span> <small id="n-of"></small></div><p class="ck-muted" id="hero-note"></p></div>
     <section class="ck-stack" id="attn-list" aria-label="Needs a look" hidden></section>
     <div class="ck-tiles" id="overview-tiles"></div>
     <div class="ck-stack" id="overview-contests"></div>
@@ -288,6 +289,6 @@
   <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="help-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title">Help</h2><div id="help-body" class="ck-stack"></div></div></dialog>
 </div>
 </div>
-<script src="/assets/app.js"></script>
+<script defer src="/assets/app.js?v=@v"></script>
 </body>
 </html>

@@ -54,7 +54,7 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null) {
   const cached = contestViews.get(key);
   if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind, organizerContest);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The contest could not be loaded. Please try again.") : skeleton());
     return box;
   }
   const data = cached.data;
@@ -171,6 +171,20 @@ function el(tag, className, text) {
   if (className) node.className = ck(className);
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+// A grey placeholder shaped like rows of content; the caller replaces it when the data comes or fails.
+function skeleton(rows = 3) {
+  const box = el("div", "skel");
+  box.setAttribute("role", "status");
+  box.setAttribute("aria-busy", "true");
+  box.appendChild(el("span", "sr", "Loading"));
+  for (let i = 0; i < rows; i++) {
+    const line = el("div", "skel-line");
+    line.setAttribute("aria-hidden", "true");
+    box.appendChild(line);
+  }
+  return box;
 }
 
 function cell(row, text, className) {
@@ -514,7 +528,7 @@ function proofPanel(stick) {
   const version = stick.submissions + ":" + stick.network_requests;
   if (!cached || cached.version !== version || Date.now() - cached.at > 30000) void fetchProof(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The submissions could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The submissions could not be loaded. Please try again.") : skeleton());
     return box;
   }
   const data = cached.data;
@@ -576,7 +590,7 @@ function networkPanel(stick) {
   const cached = histories.get(stick.stick_id);
   if (!cached || cached.requests !== stick.network_requests) void fetchHistory(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The history could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The history could not be loaded. Please try again.") : skeleton());
     return box;
   }
   const data = cached.data;
@@ -1167,7 +1181,7 @@ function notesPanel(target) {
   const cached = noteLists.get(target.key);
   if (!cached || Date.now() - cached.at > 30000) void fetchNotes(target);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The notes could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The notes could not be loaded. Please try again.") : skeleton());
   } else if (!cached.data.length) {
     box.appendChild(el("p", "muted", "No notes."));
   } else {
@@ -1205,7 +1219,7 @@ function evidencePanel(stick) {
   const reload = act("Reload", "evidence-reload", () => { evidenceLists.delete(stick.stick_id); render(); }, "btn sm");
   box.appendChild(reload);
   if (!cached || (!cached.data && !cached.failed)) {
-    box.appendChild(el("p", "muted", "Loading…"));
+    box.appendChild(skeleton());
   } else if (cached.failed) {
     box.appendChild(el("p", "bad", "The evidence could not be loaded. Please try again."));
   } else if (!cached.data.length) {
@@ -1231,7 +1245,7 @@ function commandHistory(stick) {
   const open = cached && cached.data && cached.data.some((c) => c.state === "queued" || c.state === "delivered");
   if (!cached || Date.now() - cached.at > (open ? 4000 : 30000)) void fetchCommands(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The commands could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The commands could not be loaded. Please try again.") : skeleton());
     return box;
   }
   if (!cached.data.length) {
@@ -1365,7 +1379,7 @@ function recordingPanel(stick) {
   const cached = recordingLists.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > 30000) void fetchRecordings(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The recordings could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The recordings could not be loaded. Please try again.") : skeleton());
     return box;
   }
   if (!cached.data.length) {
@@ -1649,7 +1663,7 @@ function devicesPanel(stick) {
   const cached = deviceDetailsCache?.version === version ? deviceDetailsCache : null;
   const panel = showDevices(stick, status, cached?.data);
   if (status.reports && !cached?.data) {
-    panel.appendChild(el("p", "muted", cached?.failed ? "The inventory could not be loaded. Retrying…" : "Loading inventory…"));
+    panel.appendChild(cached?.failed ? el("p", "muted", "The inventory could not be loaded. Retrying…") : skeleton(2));
   }
   return panel;
 }
@@ -1897,7 +1911,7 @@ function threadLog(stick, surface) {
   log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
-    log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
+    log.appendChild(cached && cached.failed ? el("p", "muted", "The messages could not be loaded.") : skeleton());
   } else if (!cached.data.length) {
     log.appendChild(el("p", "muted", "No messages yet."));
   }
@@ -2103,7 +2117,7 @@ function drawMessages() {
   const list = el("div", "msg-list");
   list.dataset.scroll = "msg-list";
   for (const s of shown) list.appendChild(messageRow(s, msg.picked.has(s.stick_id)));
-  if (!shown.length) list.appendChild(el("p", "muted", !sticksLoaded ? "Loading…" : msg.unread ? "Nothing unread." : "No sticks."));
+  if (!shown.length) list.appendChild(!sticksLoaded ? skeleton(5) : el("p", "muted", msg.unread ? "Nothing unread." : "No sticks."));
   side.appendChild(list);
   if (isAdmin()) side.appendChild(el("p", "hint", "Tick teams to write them all one message."));
   box.appendChild(side);
@@ -2420,7 +2434,7 @@ function batchTable(shown) {
     }
   }
   wrap.appendChild(table);
-  if (!shown.length) wrap.appendChild(el("p", "muted hub-pad", sticksLoaded ? "No sticks match." : "Loading…"));
+  if (!shown.length) wrap.appendChild(sticksLoaded ? el("p", "muted hub-pad", "No sticks match.") : skeleton(5));
   return wrap;
 }
 
@@ -2821,7 +2835,7 @@ function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
   }
   const close = () => { editors.delete(key); render("wall-open:" + key); };
   if (editor.loading || editor.failed) {
-    box.appendChild(el("p", "muted", editor.failed || "Loading the list…"));
+    box.appendChild(editor.failed ? el("p", "muted", editor.failed) : skeleton(2));
     box.appendChild(wallButton("Cancel", "wall-cancel:" + key, "btn sm", close));
     return box;
   }
@@ -3273,7 +3287,7 @@ function drawRoom() {
   document.getElementById("room-updated").textContent = listedAt ? "Last updated " + listedAt.toLocaleTimeString() : "";
   board.replaceChildren();
   if (!groups.length) {
-    board.appendChild(el("p", "muted", !sticksLoaded ? "Loading sticks…" : "No sticks match this view."));
+    board.appendChild(!sticksLoaded ? skeleton(5) : el("p", "muted", "No sticks match this view."));
     return;
   }
   let contest;
@@ -3321,7 +3335,7 @@ let healthRequest = null;
 
 function clearHealth() {
   healthRequest = null;
-  healthData.replaceChildren(el("p", "muted", "Loading health…"));
+  healthData.replaceChildren(skeleton(4));
   healthIncidents.replaceChildren();
   healthIncidents.hidden = true;
 }
@@ -3579,8 +3593,9 @@ async function editContestDocs(contest) {
   dialog.setAttribute("aria-label", "Documents for contestants");
   const content = el("div", "ck-dialog-body ck-stack");
   const title = el("h2", "ck-h2", "Documents for contestants");
-  const status = el("p", "muted", "Loading…");
+  const status = el("div", "muted");
   status.setAttribute("role", "status");
+  status.appendChild(skeleton(2));
   const choices = el("div", "stack");
   const row = el("div", "row");
   const close = el("button", "btn sm", "Close");
@@ -4085,7 +4100,7 @@ function drawSticks() {
   }
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
   document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
-  document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
+  document.getElementById("hero-note").textContent = !sticksLoaded ? "" : counts.all === 0
     ? "No sticks yet. Create them in Keeper Forge."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
@@ -4169,7 +4184,7 @@ function drawSticks() {
   drawBulk(shown, visible);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
+  if (!sticksLoaded) { if (!empty.firstElementChild) empty.replaceChildren(skeleton(5)); } else empty.textContent = sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -4253,7 +4268,7 @@ function imageItem(image) {
 
 async function loadImageDownloads() {
   imageRetry.hidden = true;
-  imageStatus.textContent = "Loading images…";
+  imageStatus.replaceChildren(skeleton(2));
   try {
     const result = await call("GET", "/api/v1/images");
     if (result.status === 401) { downloadsLoaded = false; location.reload(); return; }
@@ -5763,7 +5778,7 @@ function drawBoard(shown) {
   board.replaceChildren();
   if (shownView !== "board") return;
   if (!sticksLoaded) {
-    board.appendChild(el("p", "ck-muted", "Loading sticks…"));
+    board.appendChild(skeleton(5));
     return;
   }
   const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];

@@ -369,9 +369,11 @@ pub(crate) fn csv(report: &ContestReport) -> String {
     out
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
-    let mut out = String::from(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jury report</title><link rel="stylesheet" href="/assets/jury-report.css"><main>"#,
+    let mut out = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jury report</title><link rel="stylesheet" href="/assets/jury-report.css?v={}"><main>"#,
+        crate::routes::asset_version(),
     );
     let _ = write!(
         out,

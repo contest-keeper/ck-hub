@@ -630,10 +630,10 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 :root[data-look="modern"] .ck-sidebar-footer { border-top: 1px solid var(--k-line-soft); }
 
 /* Loading and empty text: a quiet centred block, not a stray line */
-#booting, #contests-empty, #profiles-empty, #empty, #image-download-status:not(:empty) {
+#contests-empty, #profiles-empty, #empty, #image-download-status:not(:empty) {
   padding: var(--k-s-5) var(--k-s-4); text-align: center; color: var(--k-muted);
 }
-#booting, #contests-empty, #profiles-empty {
+#contests-empty, #profiles-empty {
   border: 1px dashed var(--k-line-strong); border-radius: var(--k-radius-lg); background: var(--k-face);
 }
 #no-invitations { padding-top: var(--k-s-3); }
@@ -787,3 +787,17 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .health-panel { padding: 1rem; }
 .health-panel fieldset { display: flex; flex-wrap: wrap; gap: .75rem; }
 .health-panel[open] > summary { margin-block-end: 1rem; }
+
+/* Skeleton loading: grey bars the size of the content to come; the shimmer stops under reduced motion (rule above) */
+.skel { display: grid; gap: var(--k-s-3); padding: var(--k-s-3) 0; }
+.skel-line, #n-online:empty, #n-of:empty, #hero-note:empty {
+  display: block; height: 1.1em; border-radius: var(--k-radius); background-color: var(--k-line-soft);
+  background-image: linear-gradient(90deg, transparent, var(--k-face-hi), transparent);
+  background-size: 200% 100%; background-repeat: no-repeat; animation: skel-shimmer 1.4s linear infinite;
+}
+.skel-line { height: 2.6em; }
+.skel-line:nth-child(odd) { width: 100%; }
+.skel-line:nth-child(even) { width: 85%; }
+#n-online:empty { width: 2ch; } #n-of:empty { width: 10ch; } #hero-note:empty { width: 24ch; }
+@keyframes skel-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel-line, #n-online:empty, #n-of:empty, #hero-note:empty { background-image: none; } }
