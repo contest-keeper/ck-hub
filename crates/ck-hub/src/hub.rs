@@ -3741,5 +3741,6 @@ mod tests {
             ten, two,
             "warm reads grew with the sticks (cold was {cold})"
         );
+        assert_eq!(ten, 16, "warm reads of the list (cold was {cold})");
     }
 }
