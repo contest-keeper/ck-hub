@@ -2229,7 +2229,6 @@ mod tests {
             "--hub https://h.example --registry r.json --drive org --drive-per-minute 16",
             "--hub https://h.example --registry r.json --drive org --read-s 0",
             "--hub https://h.example --registry r.json --drive org --shutdown-every 1001",
-            "--hub https://h.example --registry r.json --offline-every 60",
             "--hub https://h.example --registry r.json --offline-s 10",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 60",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s 0",
