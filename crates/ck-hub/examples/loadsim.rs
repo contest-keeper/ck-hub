@@ -102,7 +102,7 @@ fn usage() -> ! {
          [--recording-s S] [--recording-kb K] [--off-s S]\n    \
          [--offline-every S --offline-s L]\n    \
          [--drive ORG [--drive-per-minute N] [--read-s S] [--drain-s S] [--shutdown-every N] \
-         [--readers N [--reader-s S]]]"
+         [--readers N [--reader-s S]] [--cleanup]]"
     );
     std::process::exit(2);
 }
@@ -421,6 +421,8 @@ struct RunOptions {
     offline_every: u64,
     offline_s: u64,
     drive: Option<DriveOptions>,
+    /// After the run the organiser archives and deletes this registry's sticks.
+    cleanup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -441,7 +443,7 @@ struct DriveOptions {
 impl RunOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         // A typo must not be ignored: a 30 minute run would measure something else.
-        const KNOWN: [&str; 20] = [
+        const KNOWN: [&str; 21] = [
             "--hub",
             "--registry",
             "--minutes",
@@ -461,6 +463,7 @@ impl RunOptions {
             "--offline-s",
             "--readers",
             "--reader-s",
+            "--cleanup",
             "run",
         ];
         if let Some(unknown) = args
@@ -544,6 +547,10 @@ impl RunOptions {
                 "--drain-s must be shorter than the run, or no command is ever sent".to_owned(),
             );
         }
+        let cleanup = args.iter().any(|a| a == "--cleanup");
+        if cleanup && drive.is_none() {
+            return Err("--cleanup needs --drive (it uses the organiser's session)".to_owned());
+        }
         Ok(Self {
             hub,
             registry,
@@ -557,6 +564,7 @@ impl RunOptions {
             offline_every,
             offline_s,
             drive,
+            cleanup,
         })
     }
 }
@@ -1887,10 +1895,48 @@ fn run(args: &[String]) {
     let results = run_with(&options, &sticks, session.as_deref()).unwrap_or_else(|why| die(&why));
     let (text, unanswered) = report(&results, options.duration.as_secs_f64());
     println!("{text}");
+    if let (true, Some(drive), Some(session)) = (options.cleanup, &options.drive, &session) {
+        let ids: Vec<&str> = sticks.iter().map(|(id, _)| id.as_str()).collect();
+        println!("{}", cleanup(&options.hub, &drive.org, session, &ids));
+    }
     if !unanswered.is_empty() {
         eprintln!("FAIL: {} commands were never answered", unanswered.len());
         std::process::exit(1);
     }
+}
+
+/// Archives, then deletes, every stick of the run, the way the Hub page does. The Hub takes an
+/// online stick too, and neither route counts against the command rate. Returns the summary line
+/// and one line per failure.
+fn cleanup(hub: &str, org: &str, session: &str, ids: &[&str]) -> String {
+    let ctx = Ctx::new(hub);
+    let headers = vec![
+        ("Authorization", format!("Bearer {session}")),
+        ("Content-Type", "application/json".to_owned()),
+    ];
+    let (mut archived, mut deleted, mut failures) = (0, 0, Vec::new());
+    for id in ids {
+        let path = format!("/api/v1/orgs/{org}/sticks/{id}");
+        let step = |method, path: &str, body: &[u8]| {
+            let reply = request(&ctx, method, path, &headers, body, "cleanup");
+            (reply.status == 204)
+                .then_some(())
+                .ok_or(format!("{method} {path}: HTTP {}", reply.status))
+        };
+        match step("POST", &format!("{path}/archive"), br#"{"days":7}"#).and_then(|()| {
+            archived += 1;
+            step("DELETE", &path, b"")
+        }) {
+            Ok(()) => deleted += 1,
+            Err(why) => failures.push(why),
+        }
+    }
+    let mut lines = vec![format!(
+        "cleanup: archived {archived}, deleted {deleted}, failed {}",
+        failures.len()
+    )];
+    lines.extend(failures.iter().map(|why| format!("  failed: {why}")));
+    lines.join("\n")
 }
 
 /// Runs the sticks (and the organiser, when `session` is given and the options ask for it) and
@@ -2254,6 +2300,7 @@ mod tests {
             "--hub https://h.example --registry r.json --readers 5",
             "--hub https://h.example --registry r.json --offline-every",
             "--hub https://h.example --registry r.json --offline-every 60 --offline-s",
+            "--hub https://h.example --registry r.json --cleanup",
             "--hub https://h.example --registry r.json --drive org --readers",
             "--hub https://h.example --registry r.json --drive org --readers 2 --reader-s",
             "--hub https://h.example --registry r.json --reader-s 5",
