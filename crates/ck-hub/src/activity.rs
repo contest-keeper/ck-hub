@@ -68,6 +68,8 @@ impl Hub {
             what,
             stick_id: stick.map(str::to_owned),
         };
+        // Organizer actions are logged here, and each changes what the sticks show.
+        self.views_changed(organization);
         self.store.add_activity(organization, entry)
     }
 

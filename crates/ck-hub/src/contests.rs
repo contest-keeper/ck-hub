@@ -139,6 +139,7 @@ impl Hub {
         self.store
             .put_contest(organization, &contest)
             .map_err(|e| unavailable(&e))?;
+        self.views_changed(organization);
         self.admin_password(organization, name)
             .map_err(|e| unavailable(&e))?;
         self.follow_rounds(organization)
@@ -228,6 +229,7 @@ impl Hub {
         self.store
             .put_site_list(organization, &SiteScope::Contest(name.to_owned()), None)?;
         let deleted = self.store.delete_contest(organization, name)?;
+        self.views_changed(organization);
         // Last: this list may block more than a profile does, so a contest that stays keeps it.
         // Deleting again removes one a failure left behind.
         self.store.put_site_list(

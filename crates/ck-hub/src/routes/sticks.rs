@@ -21,8 +21,8 @@ pub(super) async fn sticks_of(
 }
 
 pub(super) async fn list_sticks(hub: Arc<Hub>, access: Access) -> Response {
-    match tokio::task::spawn_blocking(move || hub.sticks(&access.organization.id)).await {
-        Ok(Ok(sticks)) => Json(sticks).into_response(),
+    match tokio::task::spawn_blocking(move || hub.sticks_cached(&access.organization.id)).await {
+        Ok(Ok(sticks)) => Json(&*sticks).into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -277,11 +277,11 @@ pub(super) async fn contest_submissions_of(
 }
 
 pub(super) async fn show_submissions(hub: Arc<Hub>, access: Access, id: String) -> Response {
-    match tokio::task::spawn_blocking(move || hub.submissions_of(&access.organization.id, &id))
+    match tokio::task::spawn_blocking(move || hub.submissions_cached(&access.organization.id, &id))
         .await
     {
-        Ok(Ok(Some(view))) => Json(view).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
+        Ok(Ok(view)) if view.is_some() => Json(&*view).into_response(),
+        Ok(Ok(_)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
