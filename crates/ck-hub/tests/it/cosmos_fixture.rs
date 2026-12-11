@@ -27,7 +27,6 @@ macro_rules! store_methods {
         fn heartbeat_networks(&self, organization: &str, stick: &StickId, start: OffsetDateTime, end: OffsetDateTime) -> Result<Vec<std::net::IpAddr>, StoreError>;
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;
         fn last_heartbeats(&self, organization: &str) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
-        fn sticks_with_events_since(&self, organization: &str, stored_after: i64) -> Result<std::collections::HashMap<StickId, NewEvents>, StoreError>;
         fn holes_of_sticks(&self, organization: &str) -> Result<std::collections::HashMap<StickId, Vec<Hole>>, StoreError>;
         fn boot_spans_of_sticks(&self, organization: &str, heard_since: OffsetDateTime) -> Result<std::collections::HashMap<StickId, Vec<BootSpan>>, StoreError>;
         fn boot_spans(&self, organization: &str, stick: &StickId, heard_since: OffsetDateTime) -> Result<Vec<BootSpan>, StoreError>;
@@ -188,6 +187,10 @@ pub struct Hooks {
     pub event_docs: std::sync::atomic::AtomicUsize,
     /// While set, `judge_submissions` fails.
     pub fail_judge_reads: std::sync::atomic::AtomicBool,
+    /// While set, `sticks_with_events_since` fails.
+    pub fail_new_events: std::sync::atomic::AtomicBool,
+    /// While set, `events_since` fails.
+    pub fail_event_reads: std::sync::atomic::AtomicBool,
     /// `Some(n)`: `queue_command` fails once `n` commands have been queued through this store.
     pub command_room: std::sync::Mutex<Option<usize>>,
     /// While set, `add_organizer_note` fails.
@@ -462,12 +465,26 @@ mod emulator {
             stick: &StickId,
             stored_after: Option<i64>,
         ) -> Result<Vec<KeptEvent>, StoreError> {
+            if self.hooks.fail_event_reads.load(Ordering::Relaxed) {
+                return Err(StoreError("event read failed".to_owned()));
+            }
             self.hooks.event_reads.fetch_add(1, Ordering::Relaxed);
             let found = self.call(|store| store.events_since(organization, stick, stored_after))?;
             self.hooks
                 .event_docs
                 .fetch_add(found.len(), Ordering::Relaxed);
             Ok(found)
+        }
+
+        fn sticks_with_events_since(
+            &self,
+            organization: &str,
+            stored_after: i64,
+        ) -> Result<std::collections::HashMap<StickId, NewEvents>, StoreError> {
+            if self.hooks.fail_new_events.load(Ordering::Relaxed) {
+                return Err(StoreError("new events query failed".to_owned()));
+            }
+            self.call(|store| store.sticks_with_events_since(organization, stored_after))
         }
 
         fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
@@ -600,6 +617,14 @@ impl Store for TestCosmos {
         _stick: &StickId,
         _stored_after: Option<i64>,
     ) -> Result<Vec<KeptEvent>, StoreError> {
+        match self.never {}
+    }
+
+    fn sticks_with_events_since(
+        &self,
+        _organization: &str,
+        _stored_after: i64,
+    ) -> Result<std::collections::HashMap<StickId, NewEvents>, StoreError> {
         match self.never {}
     }
 

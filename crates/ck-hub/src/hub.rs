@@ -2411,6 +2411,7 @@ impl Hub {
             });
             views.push(view);
         }
+        self.took_in(organization, news.as_ref());
         Ok(views)
     }
 
@@ -2695,8 +2696,9 @@ impl Hub {
     }
 
     /// The sticks with events stored since a little before the newest this query found last time,
-    /// bounded by the new events. The mark comes from this answer, not from the per-stick reads
-    /// after it: a slow list read would otherwise move it past an event stored meanwhile.
+    /// bounded by the new events. The mark comes from this answer ([`Hub::took_in`]), not from the
+    /// per-stick reads after it: a slow list read would otherwise move it past an event stored
+    /// meanwhile.
     fn sticks_with_new_events(&self, organization: &str) -> Result<NewSince, StoreError> {
         let after = self
             .event_marks
@@ -2704,12 +2706,18 @@ impl Hub {
             .get(organization)
             .map_or(0, |mark| mark - self.stored_overlap_us);
         let by_stick = self.store.sticks_with_events_since(organization, after)?;
-        if let Some(newest) = by_stick.values().map(|news| news.newest).max() {
+        Ok(NewSince { after, by_stick })
+    }
+
+    /// Moves the organization's mark to the newest time `news` found, once every stick has taken
+    /// that answer in: a list read that failed part way leaves it, so the next one asks again.
+    fn took_in(&self, organization: &str, news: Option<&NewSince>) {
+        let newest = news.and_then(|news| news.by_stick.values().map(|news| news.newest).max());
+        if let Some(newest) = newest {
             let mut marks = self.event_marks.locked();
             let mark = marks.entry(organization.to_owned()).or_insert(newest);
             *mark = (*mark).max(newest);
         }
-        Ok(NewSince { after, by_stick })
     }
 
     /// One line per message in the log file: what happened and to which stick, never the secret,
@@ -4367,6 +4375,72 @@ mod tests {
                 .expect("the stick");
             assert_eq!(view.events, 4, "{label}");
             assert_eq!(view.current_user.as_deref(), Some("late"), "{label}");
+        }
+    }
+
+    /// When the query for new events fails, a stick the list has seen keeps what it has (no read),
+    /// and a stick it has never seen is still read in full.
+    #[test]
+    fn a_failed_query_for_new_events_reads_only_sticks_never_seen() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        add_test_sticks(&store, &org, 0..3, 2, t0);
+        *now.locked() = t0 + Duration::seconds(5);
+        assert_eq!(hub.sticks(&org).expect("first").len(), 4);
+        store.hooks.fail_new_events.store(true, Ordering::Relaxed);
+        add_test_sticks(&store, &org, 3..4, 2, t0);
+        let reads = store.hooks.event_reads.load(Ordering::Relaxed);
+        let list = hub.sticks(&org).expect("the list without the query");
+        assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), reads + 1);
+        assert_eq!(list.len(), 5);
+        assert!(
+            list.iter()
+                .filter(|view| view.stick_id != "stick-a")
+                .all(|view| view.events == 2)
+        );
+    }
+
+    /// A list read that fails part way does not move the organization's mark: an event stored
+    /// before a newer one of another stick is still found by the next read.
+    #[test]
+    fn a_failed_list_read_leaves_the_mark() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, mut hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        // An overlap shorter than the time between the two appends below.
+        hub.stored_overlap_us = 1;
+        add_test_sticks(&store, &org, 0..2, 1, t0);
+        *now.locked() = t0 + Duration::seconds(5);
+        hub.sticks(&org).expect("first");
+        for n in 0..2 {
+            let id = StickId::parse(&format!("stick-{n}")).expect("id");
+            append_test_event(
+                &store,
+                &org,
+                &id,
+                2,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "next"}),
+                t0 + Duration::seconds(1),
+            );
+        }
+        store.hooks.fail_event_reads.store(true, Ordering::Relaxed);
+        assert!(hub.sticks(&org).is_err());
+        store.hooks.fail_event_reads.store(false, Ordering::Relaxed);
+        let list = hub.sticks(&org).expect("after the failure");
+        for n in 0..2 {
+            let view = list
+                .iter()
+                .find(|view| view.stick_id == format!("stick-{n}"))
+                .expect("the stick");
+            assert_eq!(view.events, 2, "stick-{n}");
         }
     }
 }
