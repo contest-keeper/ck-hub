@@ -3663,10 +3663,6 @@ mod tests {
         assert_eq!(second[0].current_user.as_deref(), Some("ana"));
     }
 
-    /// One stick event per second and one list read per second for 20 s: with the invalidation an
-    /// accepted event used to cause, every read recomputes the list; without it, one per TTL.
-    /// One stick event per second and one list read per second for 20 s: with the invalidation an
-    /// accepted event used to cause, every read recomputes the list; without it, one per TTL.
     #[test]
     fn a_list_aged_past_the_ttl_is_served_at_once_and_refreshed_on_a_thread() {
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
@@ -3696,6 +3692,8 @@ mod tests {
         panic!("the list was never refreshed");
     }
 
+    /// One stick event per second and one list read per second for 20 s: with the invalidation an
+    /// accepted event used to cause, every read recomputes the list; without it, one per TTL.
     #[test]
     fn steady_events_do_not_recompute_the_list_every_read() {
         use std::sync::atomic::Ordering;
