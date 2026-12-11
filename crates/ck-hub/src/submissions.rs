@@ -746,6 +746,47 @@ mod tests {
 
     use super::*;
 
+    /// The stick sends the network payload: slimming any shape of it never panics and keeps exactly
+    /// the Codeforces contests the full payload names, in order.
+    #[test]
+    fn slimming_hostile_network_payloads_keeps_their_contests() {
+        let contests = |payload: &Value| -> Vec<u64> {
+            payload
+                .get("entries")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(codeforces_contest)
+                .collect()
+        };
+        let long = "é".repeat(300);
+        let payloads = [
+            json!(null),
+            json!("text"),
+            json!(7),
+            json!([1, 2]),
+            json!({}),
+            json!({"entries": "not a list"}),
+            json!({"entries": {"host": "codeforces.com", "path": "/contest/1"}}),
+            json!({"entries": [1, null, "x", [], {}]}),
+            json!({"entries": [
+                {"host": 5, "path": "/contest/2"},
+                {"host": "codeforces.com", "path": 3},
+                {"host": "codeforces.com"},
+                {"host": "codeforces.com", "path": "/contest/99999999999999999999999"},
+                {"host": long, "path": long},
+                {"host": format!("codeforces.com{long}"), "path": format!("/gym/104{long}")},
+                {"host": "codeforces.com", "path": "/contest/1900/problem/A"},
+                {"host": "codeforces.com:443", "path": "/contest/1901"},
+            ]}),
+        ];
+        for payload in &payloads {
+            let slim = slim_network(payload);
+            assert_eq!(contests(&slim), contests(payload), "{payload}");
+        }
+        assert_eq!(contests(&slim_network(&payloads[8])), [104, 1900, 1901]);
+    }
+
     fn at(seconds: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).expect("time")
     }
