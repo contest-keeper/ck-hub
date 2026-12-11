@@ -91,6 +91,8 @@ pub struct StickHistory {
     ords: Vec<String>,
     pub(crate) events: Vec<StoredEvent>,
     bytes: usize,
+    /// The network counts of `events`, kept as they come so a list does not go over them again.
+    pub(crate) network: crate::network::Tally,
 }
 
 impl StickHistory {
@@ -104,6 +106,7 @@ impl StickHistory {
             if let Err(at) = self.ords.binary_search(&kept.ord) {
                 self.bytes += kept_event_bytes(&kept);
                 added.extend(kept.stored_us);
+                self.network.add(&kept.event);
                 self.ords.insert(at, kept.ord);
                 self.events.insert(at, kept.event);
             }
