@@ -542,7 +542,10 @@ fn events_since_contract(store: &dyn Store, org: &str, stick: &StickId) {
             .expect("read")
             .is_empty()
     );
-    let last = all.last().expect("an event");
+    let last = all
+        .iter()
+        .find(|kept| kept.stored_us == Some(newest))
+        .expect("an event");
     let from_before = store
         .events_since(org, stick, Some(newest - 1))
         .expect("read");
