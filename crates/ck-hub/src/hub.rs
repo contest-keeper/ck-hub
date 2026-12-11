@@ -1389,7 +1389,8 @@ impl Hub {
             if let Some(total) = self.event_totals.locked().get_mut(&id) {
                 *total += 1;
             }
-            self.views_changed(&organization);
+            // No views_changed: a stick's events and heartbeats show in the list after the cache
+            // TTL. Invalidating here made every read a miss under steady traffic.
             if !older {
                 self.note_hole(
                     &organization,
@@ -2088,7 +2089,8 @@ impl Hub {
     }
 
     /// A write changed what the organization's sticks show: the next read of the list and of each
-    /// stick's page is computed afresh. Heartbeats do not call this; they show after the TTL.
+    /// stick's page is computed afresh. Organizer-visible writes call this; stick events and
+    /// heartbeats do not, they show after the TTL.
     pub(crate) fn views_changed(&self, organization: &str) {
         self.stick_list.invalidate(organization);
         self.stick_page.invalidate(organization);
@@ -2506,6 +2508,10 @@ impl Hub {
         {
             return Ok(summary.clone());
         }
+        // shortcut: a changed stick reloads and rescans its whole history (about 15 scans, several
+        // stateful across boots), and event_cursors counts every event doc of the organization; an
+        // incremental summary and a kept per-stick count need a schema change. Upgrade when a stick's
+        // history makes a recompute slow even one per TTL.
         let stored = self.store.events(organization, stick)?;
         // Derive event length/marker from the loaded slice so a concurrent append between
         // `event_cursor` and `events` cannot be cached under the stale cursor.
@@ -3437,6 +3443,55 @@ mod tests {
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 1);
         assert_eq!(second[0].events, 2);
         assert_eq!(second[0].current_user.as_deref(), Some("ana"));
+    }
+
+    /// One stick event per second and one list read per second for 20 s: with the invalidation an
+    /// accepted event used to cause, every read recomputes the list; without it, one per TTL.
+    #[test]
+    fn steady_events_do_not_recompute_the_list_every_read() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let hub = hub.with_view_cache();
+        let stick = StickId::parse("stick-a").expect("id");
+        let run = |invalidate: bool, from: i64| {
+            let (reads, summaries) = (
+                store.hooks.event_reads.load(Ordering::Relaxed),
+                hub.summary_recomputes.load(Ordering::Relaxed),
+            );
+            for n in 0..20i64 {
+                let at = t0 + Duration::seconds(from + n);
+                *now.locked() = at;
+                append_test_event(
+                    &store,
+                    &org,
+                    &stick,
+                    (from + n + 1).cast_unsigned(),
+                    EventKind::Login,
+                    json!({"platform": "codeforces", "username": "ana"}),
+                    at,
+                );
+                if invalidate {
+                    hub.views_changed(&org); // what accepting an event used to do
+                }
+                hub.sticks_cached(&org).expect("list");
+            }
+            (
+                store.hooks.event_reads.load(Ordering::Relaxed) - reads,
+                hub.summary_recomputes.load(Ordering::Relaxed) - summaries,
+            )
+        };
+        let before = run(true, 0);
+        let after = run(false, 20);
+        eprintln!(
+            "20 events and reads: before {before:?}, after {after:?} (event reads, summaries)"
+        );
+        // Refreshes at t = 22, 25, 28, 31, 34, 37; each changed stick is read and summarised once.
+        assert_eq!(before, (20, 20));
+        assert_eq!(after, (6, 6));
     }
 
     #[test]

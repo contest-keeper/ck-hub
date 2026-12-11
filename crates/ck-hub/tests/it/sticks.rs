@@ -1101,8 +1101,8 @@ async fn public_incidents_are_editable_only_by_an_operator_admin() {
     );
 }
 
-/// The cache serves a view for a few seconds per organization. A heartbeat shows after that, but
-/// an event, a command, a setting or a registration shows at once, and never across organizations.
+/// The cache serves a view for a few seconds per organization. A heartbeat or an event shows after
+/// that, but a command, a setting or a registration shows at once, and never across organizations.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One story, in order.
 async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it() {
@@ -1138,7 +1138,8 @@ async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it(
         &hub.sticks_cached(&other_id).expect("sticks")
     ));
 
-    // An event shows at once.
+    // An event only expires the view by time too, so steady stick traffic does not defeat the cache.
+    let before_event = hub.sticks_cached(&default_id).expect("sticks");
     let event = json!({"stick_id": "stick-1", "boot_id": "b", "seq": 1, "prev_hash": "",
         "sent_at": "2026-11-13T10:00:00Z", "kind": "submission",
         "payload": {"platform": "codeforces", "contest_id": "2042"}});
@@ -1146,9 +1147,10 @@ async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it(
         signed_report(&app, "/api/v1/events", "stick-1", TOKEN, &event).await,
         StatusCode::OK
     );
-    let (_, list) = send(&app, "GET", mine, &ana, None).await;
-    assert_eq!(list[0]["events"], 1, "{list}");
-    assert!(list[0]["last"].is_object(), "{list}");
+    assert!(Arc::ptr_eq(
+        &before_event,
+        &hub.sticks_cached(&default_id).expect("sticks")
+    ));
 
     // A command, and a setting, each leave a view behind that the next read replaces.
     let held = hub.sticks_cached(&default_id).expect("sticks");
