@@ -3814,3 +3814,37 @@ async fn page_files_are_cacheable_and_gzipped_but_the_page_and_api_are_not() {
     );
     assert!(!html.contains("@v"));
 }
+
+/// The Hub is a signed-in dashboard: no search engine may list it.
+#[tokio::test]
+async fn search_engines_are_told_not_to_index_the_hub() {
+    let Some(setup) = setup() else { return };
+    for path in ["/", "/healthz", "/robots.txt", "/api/v1/nothing"] {
+        let response = setup
+            .app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(
+            response.headers()["x-robots-tag"],
+            "noindex, nofollow",
+            "{path}"
+        );
+    }
+    let (status, robots) = call(
+        &setup.app,
+        Request::get("/robots.txt")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(robots, "User-agent: *\nDisallow: /\n");
+    let (_, html) = call(
+        &setup.app,
+        Request::get("/").body(Body::empty()).expect("request"),
+    )
+    .await;
+    assert!(html.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
+}
