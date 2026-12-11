@@ -26,6 +26,10 @@ macro_rules! store_methods {
         fn record_heartbeat_from(&self, organization: &str, heartbeat: Heartbeat, received_at: OffsetDateTime, network: Option<std::net::IpAddr>, queued: bool) -> Result<Option<u64>, StoreError>;
         fn heartbeat_networks(&self, organization: &str, stick: &StickId, start: OffsetDateTime, end: OffsetDateTime) -> Result<Vec<std::net::IpAddr>, StoreError>;
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;
+        fn last_heartbeats(&self, organization: &str) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
+        fn event_cursors(&self, organization: &str) -> Result<std::collections::HashMap<StickId, EventCursor>, StoreError>;
+        fn holes_of_sticks(&self, organization: &str) -> Result<std::collections::HashMap<StickId, Vec<Hole>>, StoreError>;
+        fn boot_spans_of_sticks(&self, organization: &str, heard_since: OffsetDateTime) -> Result<std::collections::HashMap<StickId, Vec<BootSpan>>, StoreError>;
         fn boot_spans(&self, organization: &str, stick: &StickId, heard_since: OffsetDateTime) -> Result<Vec<BootSpan>, StoreError>;
         fn heartbeat_seq_of_boot(&self, organization: &str, stick: &StickId, boot: &str) -> Result<Option<u64>, StoreError>;
         fn append_event(&self, organization: &str, event: Event, received_at: OffsetDateTime, integrity: Option<String>, online_keyed: bool) -> Result<bool, StoreError>;
@@ -176,6 +180,8 @@ macro_rules! store_methods {
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct Hooks {
+    /// How many calls reached the store (each is one or more Cosmos requests).
+    pub store_calls: std::sync::atomic::AtomicUsize,
     /// How many times `events` was called.
     pub event_reads: std::sync::atomic::AtomicUsize,
     /// While set, `judge_submissions` fails.
@@ -389,6 +395,7 @@ mod emulator {
 
         fn call<R: Send>(&self, work: impl FnOnce(&CosmosStore) -> R + Send) -> R {
             let store = self.store.as_ref().expect("the store");
+            self.hooks.store_calls.fetch_add(1, Ordering::Relaxed);
             on_a_thread(|| work(store))
         }
     }

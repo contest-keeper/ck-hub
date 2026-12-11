@@ -45,7 +45,8 @@ use crate::stick_sessions::{
     SessionHeaders, SignedMessage, Verified, chain_integrity, event_integrity,
 };
 use crate::store::{
-    ApprovedPause, BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent,
+    ApprovedPause, BootSpan, Contest, EventCursor, Hole, RefusalCounts, Stick, Store, StoreError,
+    StoredEvent,
 };
 use crate::submissions::{self, SubmissionsView};
 
@@ -2041,9 +2042,23 @@ impl Hub {
         let roster_flags = self.stick_roster_flags(organization, &roster, &kept)?;
         let offline = self.offline_by_stick(organization)?;
         let pauses = self.all_pauses(organization)?;
+        // One read of each kind for the whole organization, not one per stick.
+        let heartbeats = self.store.last_heartbeats(organization)?;
+        let cursors = self.store.event_cursors(organization)?;
+        let spans = self.store.boot_spans_of_sticks(
+            organization,
+            now - Duration::seconds(TWO_PLACES_WINDOW_SECONDS),
+        )?;
+        let all_holes = self
+            .store
+            .holes_of_sticks(organization)
+            .unwrap_or_else(|error| {
+                tracing::warn!("the holes of the sticks could not be read: {error}");
+                HashMap::new()
+            });
         let mut readiness_windows = HashMap::new();
         for entry in &entries {
-            let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
+            let seen = heartbeats.get(&entry.stick_id).cloned();
             let boot = seen.as_ref().map(|s| s.heartbeat.boot_id.clone());
             let reported = seen.as_ref().map(|s| s.heartbeat.config_sha256.clone());
             let trust = seen.as_ref().and_then(|s| s.heartbeat.config_trust);
@@ -2055,6 +2070,10 @@ impl Hub {
             let summary = self.stick_summary(
                 organization,
                 &entry.stick_id,
+                cursors
+                    .get(&entry.stick_id)
+                    .cloned()
+                    .unwrap_or(EventCursor { len: 0, last: None }),
                 boot.as_deref(),
                 &marked,
                 &kept,
@@ -2103,6 +2122,7 @@ impl Hub {
                 entry,
                 &contests,
                 &summary,
+                all_holes.get(&entry.stick_id).map_or(&[], Vec::as_slice),
                 (
                     queue_full_since,
                     roster_flags
@@ -2240,7 +2260,11 @@ impl Hub {
                     );
                     found.extend(clock_warning(clock_offset_ms));
                     found.extend(refusal_warning(&refused));
-                    found.extend(self.two_places(organization, &entry.stick_id, now)?);
+                    found.extend(
+                        spans
+                            .get(&entry.stick_id)
+                            .and_then(|s| two_places_warning(s)),
+                    );
                     found.extend(config_warning(wrote, reported.as_deref()));
                     found.extend(trust_warning(trust));
                     found
@@ -2261,15 +2285,14 @@ impl Hub {
 
     /// The flags of the stick's contest window (W1 1.7). Not part of the cached summary: the window
     /// and the queue change without a new event.
-    ///
-    /// shortcut: reads the stick's holes from the store on every list; keep the answer in the
-    /// summary's cache when that is slow.
+    #[allow(clippy::too_many_arguments)] // The reads of one stick, each from its batch.
     fn window_flags_of(
         &self,
         organization: &str,
         stick: &Stick,
         contests: &[Contest],
         summary: &StickEventSummary,
+        holes: &[Hole],
         (queue_full_since, roster, approved): (
             Option<OffsetDateTime>,
             &[flags::Flag],
@@ -2293,13 +2316,6 @@ impl Hub {
             })
             .copied();
         // Always: a hole the stick gave up on is flagged with or without a window.
-        let holes = self
-            .store
-            .holes(organization, &stick.stick_id, false)
-            .unwrap_or_else(|error| {
-                tracing::warn!("the holes of a stick could not be read: {error}");
-                Vec::new()
-            });
         let network_changed = window.is_some_and(|(start, end)| {
             self.store
                 .heartbeat_network_changed(organization, &stick.stick_id, start, end)
@@ -2312,7 +2328,7 @@ impl Hub {
             window,
             network_changed,
             boots: &summary.boots,
-            holes: &holes,
+            holes,
             queue_full_since,
             fallback: &summary.fallback,
             roster,
@@ -2373,16 +2389,17 @@ impl Hub {
         Ok(by_stick)
     }
 
+    #[allow(clippy::too_many_arguments)] // The reads of one stick, each from its batch.
     fn stick_summary(
         &self,
         organization: &str,
         stick: &StickId,
+        cursor: EventCursor,
         boot: Option<&str>,
         marked: &[(JudgeKind, u64)],
         kept: &KeptJudge<'_>,
         now: OffsetDateTime,
     ) -> Result<StickEventSummary, StoreError> {
-        let cursor = self.store.event_cursor(organization, stick)?;
         let map_key = (organization.to_owned(), stick.clone());
         let cache_key = StickSummaryKey {
             org_id: organization.to_owned(),
@@ -2854,22 +2871,6 @@ fn config_warning(wrote: Option<&str>, reported: Option<&str>) -> Option<String>
 /// How long after the last heartbeat of a boot the Hub still counts it as live when it looks for a
 /// second machine using the same stick credential.
 const TWO_PLACES_WINDOW_SECONDS: i64 = 300;
-
-impl Hub {
-    fn two_places(
-        &self,
-        organization: &str,
-        stick: &StickId,
-        now: OffsetDateTime,
-    ) -> Result<Option<String>, StoreError> {
-        let since = now - Duration::seconds(TWO_PLACES_WINDOW_SECONDS);
-        Ok(two_places_warning(&self.store.boot_spans(
-            organization,
-            stick,
-            since,
-        )?))
-    }
-}
 
 /// A stick is on one machine at a time: a reboot ends the old boot before the new one starts. Two
 /// boots that were both heard from, with their first-to-last times overlapping, mean the credential
@@ -3456,6 +3457,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn stick_summary_snapshot_revision_prevents_stale_kept_rows() {
         use std::sync::atomic::Ordering;
 
@@ -3523,8 +3525,16 @@ mod tests {
         let rev0 = store.judge_revision(&org).expect("rev0");
         let kept = KeptJudge::for_hub(&hub, &org).expect("kept");
         assert_eq!(kept.revision, rev0);
-        hub.stick_summary(&org, &stick_a, None, &[], &kept, t_poll)
-            .expect("summary a");
+        hub.stick_summary(
+            &org,
+            &stick_a,
+            store.event_cursor(&org, &stick_a).expect("cursor"),
+            None,
+            &[],
+            &kept,
+            t_poll,
+        )
+        .expect("summary a");
 
         // Concurrent judge write happens after `kept` memoized contest 2285 for stick A.
         store
@@ -3546,7 +3556,15 @@ mod tests {
 
         // Using the snapshot `kept` (rev0) records stick B under `rev0`, never `rev1`.
         let b_snapshot = hub
-            .stick_summary(&org, &stick_b, None, &[], &kept, t_poll)
+            .stick_summary(
+                &org,
+                &stick_b,
+                store.event_cursor(&org, &stick_b).expect("cursor"),
+                None,
+                &[],
+                &kept,
+                t_poll,
+            )
             .expect("summary b snapshot");
         assert_eq!(b_snapshot.submission_problems, 0);
         let recomputes = hub.summary_recomputes.load(Ordering::Relaxed);
@@ -3555,7 +3573,15 @@ mod tests {
         let fresh_kept = KeptJudge::for_hub(&hub, &org).expect("fresh kept");
         assert_eq!(fresh_kept.revision, rev1);
         let b_updated = hub
-            .stick_summary(&org, &stick_b, None, &[], &fresh_kept, t_poll)
+            .stick_summary(
+                &org,
+                &stick_b,
+                store.event_cursor(&org, &stick_b).expect("cursor"),
+                None,
+                &[],
+                &fresh_kept,
+                t_poll,
+            )
             .expect("summary b updated");
         assert_eq!(
             hub.summary_recomputes.load(Ordering::Relaxed),
@@ -3650,5 +3676,71 @@ mod tests {
         assert_eq!(store.hooks.event_reads.load(Ordering::Relaxed), 2);
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
         assert_eq!(cached[0].submission_problems, 2);
+    }
+
+    /// The organiser's stick list reads the store a fixed number of times, whatever the number
+    /// of sticks: the reads are per organization, not per stick.
+    #[test]
+    fn stick_list_reads_do_not_grow_with_the_sticks() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let calls = || store.hooks.store_calls.load(Ordering::Relaxed);
+        let measure = |label: &str| {
+            let before = calls();
+            hub.sticks(&org).expect("sticks");
+            let used = calls() - before;
+            eprintln!("store calls for sticks() with {label}: {used}");
+            used
+        };
+        let added = |ids: std::ops::Range<u32>| {
+            for n in ids {
+                let id = StickId::parse(&format!("stick-{n}")).expect("id");
+                store
+                    .add_stick(
+                        &org,
+                        Stick {
+                            stick_id: id.clone(),
+                            token: Token::new(format!("token-of-stick-{n:03}-padded-out-long")),
+                            sessions: crate::StickSessions::default(),
+                            credential_scope: None,
+                            retired_at: None,
+                            archived_at: None,
+                            delete_after: None,
+                            deleted_at: None,
+                            team: format!("T{n}"),
+                            site: "Lab".to_owned(),
+                            contest: "Spring".to_owned(),
+                            machine_number: Some(n),
+                        },
+                    )
+                    .expect("add");
+                record_test_heartbeat(&store, &org, &id, "boot-1", 1, t0);
+                append_test_event(
+                    &store,
+                    &org,
+                    &id,
+                    1,
+                    EventKind::Login,
+                    json!({"platform": "codeforces", "username": format!("u{n}")}),
+                    t0,
+                );
+            }
+        };
+        added(0..2);
+        measure("2 sticks, cold");
+        let two = measure("2 sticks, warm");
+        added(2..10);
+        let cold = measure("10 sticks, cold");
+        let ten = measure("10 sticks, warm");
+        assert_eq!(hub.sticks(&org).expect("sticks").len(), 11);
+        assert_eq!(
+            ten, two,
+            "warm reads grew with the sticks (cold was {cold})"
+        );
+        assert_eq!(ten, 12, "warm reads of the list (cold was {cold})");
     }
 }

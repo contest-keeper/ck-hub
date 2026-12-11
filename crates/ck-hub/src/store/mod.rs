@@ -610,6 +610,31 @@ pub trait Store: Send + Sync {
         stick: &StickId,
     ) -> Result<Option<SeenHeartbeat>, StoreError>;
 
+    /// [`Store::last_heartbeat`] of every stick of the organization that has sent one, in one read.
+    fn last_heartbeats(
+        &self,
+        organization: &str,
+    ) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
+
+    /// [`Store::event_cursor`] of every stick of the organization that has events, in one read.
+    fn event_cursors(
+        &self,
+        organization: &str,
+    ) -> Result<std::collections::HashMap<StickId, EventCursor>, StoreError>;
+
+    /// [`Store::holes`] (all states) of every stick of the organization that has any, in one read.
+    fn holes_of_sticks(
+        &self,
+        organization: &str,
+    ) -> Result<std::collections::HashMap<StickId, Vec<Hole>>, StoreError>;
+
+    /// [`Store::boot_spans`] of every stick of the organization that has any, in one read.
+    fn boot_spans_of_sticks(
+        &self,
+        organization: &str,
+        heard_since: OffsetDateTime,
+    ) -> Result<std::collections::HashMap<StickId, Vec<BootSpan>>, StoreError>;
+
     /// The boots of `stick` last heard from at or after `heard_since`, with the times they were
     /// first and last heard from. Boots recorded before the times were kept are left out.
     fn boot_spans(
