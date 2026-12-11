@@ -36,7 +36,7 @@ use azure_data_cosmos::{
     AccountEndpoint, AccountReference, CosmosClient, FeedScope, Query, RoutingStrategy,
     TransactionalBatch,
 };
-use ck_protocol::{CommandAck, Event, Heartbeat, StickId, Token};
+use ck_protocol::{CommandAck, Event, EventKind, Heartbeat, StickId, Token};
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -952,6 +952,55 @@ impl Store for CosmosStore {
             })
             .transpose()?;
         Ok(EventCursor { len, last })
+    }
+
+    fn events_of_kinds(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        kinds: &[EventKind],
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        // The names come from the enum, never from a request, so they are safe to put in the text.
+        let names = kinds
+            .iter()
+            .filter_map(|kind| serde_json::to_value(kind).ok())
+            .filter_map(|name| name.as_str().map(|name| format!("'{name}'")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.events_of(
+            organization,
+            stick,
+            &format!(" AND STARTSWITH(c.id, 'ev:') AND c.event.kind IN ({names})"),
+            None,
+            None,
+        )?
+        .into_iter()
+        .map(stored_event)
+        .collect()
+    }
+
+    fn boot_first_seen(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<HashMap<String, OffsetDateTime>, StoreError> {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            boot: String,
+            first: i64,
+        }
+        self.query_docs::<Row>(
+            organization,
+            "SELECT c.boot AS boot, MIN(c.received_us) AS first FROM c WHERE c.pk = @pk \
+             AND c.stick = @stick AND STARTSWITH(c.id, 'ev:') GROUP BY c.boot",
+            &[
+                ("@pk", organization.into()),
+                ("@stick", stick.as_str().into()),
+            ],
+        )?
+        .into_iter()
+        .map(|row| Ok((row.boot, from_micros(row.first)?)))
+        .collect()
     }
 
     fn roster_events(

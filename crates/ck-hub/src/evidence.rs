@@ -100,11 +100,12 @@ impl crate::Hub {
         organization: &str,
         stick: &crate::Stick,
         stored: &[crate::StoredEvent],
+        heard: &HashMap<String, time::OffsetDateTime>,
         contests: &[crate::store::Contest],
         rounds: impl IntoIterator<Item = (JudgeKind, u64)>,
     ) -> StickEvidence {
         let mut evidence = StickEvidence {
-            boots: crate::flags::boot_starts(stored),
+            boots: crate::flags::boot_starts_with(stored, heard),
             cloned: stick.sessions.cloned_at.is_some(),
             rounds: HashMap::new(),
         };

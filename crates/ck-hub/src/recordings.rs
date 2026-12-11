@@ -11,7 +11,7 @@ use std::time::Duration as StdDuration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ck_protocol::{Action, StickId, screenshot_file};
+use ck_protocol::{Action, EventKind, StickId, screenshot_file};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
@@ -1369,7 +1369,10 @@ impl Hub {
         let mut list = self.store.recordings_of(organization, &id, LIST_LIMIT)?;
         // Evidence logs are shown by the admin-only evidence view.
         list.retain(|r| r.kind != Kind::Log);
-        let flagged = flagged_recordings(&self.store.events(organization, &id)?, &list);
+        let alerts = self
+            .store
+            .events_of_kinds(organization, &id, &[EventKind::NetworkAlert])?;
+        let flagged = flagged_recordings(&alerts, &list);
         let view = |r: &Recording| RecordingView {
             flagged: flagged.contains(&r.id),
             ..RecordingView::from(r)
