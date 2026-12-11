@@ -3651,4 +3651,69 @@ mod tests {
         assert_eq!(hub.summary_recomputes.load(Ordering::Relaxed), 2);
         assert_eq!(cached[0].submission_problems, 2);
     }
+
+    /// The organiser's stick list reads the store a fixed number of times, whatever the number
+    /// of sticks: the reads are per organization, not per stick.
+    #[test]
+    fn stick_list_reads_do_not_grow_with_the_sticks() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let calls = || store.hooks.store_calls.load(Ordering::Relaxed);
+        let measure = |label: &str| {
+            let before = calls();
+            hub.sticks(&org).expect("sticks");
+            let used = calls() - before;
+            eprintln!("store calls for sticks() with {label}: {used}");
+            used
+        };
+        let added = |ids: std::ops::Range<u32>| {
+            for n in ids {
+                let id = StickId::parse(&format!("stick-{n}")).expect("id");
+                store
+                    .add_stick(
+                        &org,
+                        Stick {
+                            stick_id: id.clone(),
+                            token: Token::new(format!("token-of-stick-{n:03}-padded-out-long")),
+                            sessions: crate::StickSessions::default(),
+                            credential_scope: None,
+                            retired_at: None,
+                            archived_at: None,
+                            delete_after: None,
+                            deleted_at: None,
+                            team: format!("T{n}"),
+                            site: "Lab".to_owned(),
+                            contest: "Spring".to_owned(),
+                            machine_number: Some(n),
+                        },
+                    )
+                    .expect("add");
+                record_test_heartbeat(&store, &org, &id, "boot-1", 1, t0);
+                append_test_event(
+                    &store,
+                    &org,
+                    &id,
+                    1,
+                    EventKind::Login,
+                    json!({"platform": "codeforces", "username": format!("u{n}")}),
+                    t0,
+                );
+            }
+        };
+        added(0..2);
+        measure("2 sticks, cold");
+        let two = measure("2 sticks, warm");
+        added(2..10);
+        let cold = measure("10 sticks, cold");
+        let ten = measure("10 sticks, warm");
+        assert_eq!(hub.sticks(&org).expect("sticks").len(), 11);
+        assert_eq!(
+            ten, two,
+            "warm reads grew with the sticks (cold was {cold})"
+        );
+    }
 }

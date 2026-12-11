@@ -176,6 +176,7 @@ macro_rules! store_methods {
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct Hooks {
+    pub store_calls: std::sync::atomic::AtomicUsize,
     /// How many times `events` was called.
     pub event_reads: std::sync::atomic::AtomicUsize,
     /// While set, `judge_submissions` fails.
@@ -389,6 +390,7 @@ mod emulator {
 
         fn call<R: Send>(&self, work: impl FnOnce(&CosmosStore) -> R + Send) -> R {
             let store = self.store.as_ref().expect("the store");
+            self.hooks.store_calls.fetch_add(1, Ordering::Relaxed);
             on_a_thread(|| work(store))
         }
     }
