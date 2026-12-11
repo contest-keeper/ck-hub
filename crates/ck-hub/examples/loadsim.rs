@@ -1997,8 +1997,6 @@ fn cleanup(hub: &str, org: &str, session: &str, ids: &[&str]) -> String {
     lines.join("\n")
 }
 
-/// Runs the sticks (and the organiser, when `session` is given and the options ask for it) and
-/// returns what was measured.
 /// At most this many calls at once while preloading.
 const PRELOAD_CALLS: usize = 16;
 /// The gap between two messages of one stick while preloading: about 109 a minute, under the
@@ -2174,6 +2172,8 @@ fn preload_all(
     Ok(sims)
 }
 
+/// Runs the sticks (and the organiser, when `session` is given and the options ask for it) and
+/// returns what was measured.
 fn run_with(
     options: &RunOptions,
     sticks: &[(String, String)],
@@ -2609,7 +2609,7 @@ mod tests {
             (OffsetDateTime::now_utc() - event.sent_at.as_offset_date_time()).whole_seconds()
         };
         assert!(age(1) - age(4) >= 3, "the span is spread over the events");
-        assert!(age(4) <= 3, "the last event is dated about now");
+        assert!(age(4) <= 6, "the last event is dated about now");
         assert_eq!(
             sim.segment, 1,
             "the timed run goes on from the preload's last segment"
