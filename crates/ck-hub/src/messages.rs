@@ -68,9 +68,8 @@ impl Hub {
         let now = (self.clock)();
         let mut items: Vec<ThreadItem> = self
             .store
-            .events(organization, &id)?
+            .events_of_kinds(organization, &id, &[EventKind::Message])?
             .into_iter()
-            .filter(|s| s.event.kind == EventKind::Message)
             .filter_map(|s| {
                 // What fails the protocol's check is never shown, as for the team name.
                 let message: StickMessage = serde_json::from_value(s.event.payload).ok()?;

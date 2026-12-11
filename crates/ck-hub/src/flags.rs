@@ -84,7 +84,20 @@ pub struct Input<'a> {
 /// recent sticks send a `Boot` event first.
 #[must_use]
 pub fn boot_starts(stored: &[StoredEvent]) -> Vec<BootStart> {
+    boot_starts_with(stored, &HashMap::new())
+}
+
+/// [`boot_starts`] for `stored` that holds only some kinds of the stick's events: `heard` has when
+/// the Hub first heard of each boot from all of them.
+#[must_use]
+pub fn boot_starts_with(
+    stored: &[StoredEvent],
+    heard: &HashMap<String, OffsetDateTime>,
+) -> Vec<BootStart> {
     let mut first: HashMap<&str, (OffsetDateTime, Option<&StoredEvent>)> = HashMap::new();
+    for (boot, at) in heard {
+        first.insert(boot.as_str(), (*at, None));
+    }
     for item in stored {
         let (at, report) = first
             .entry(item.event.boot_id.as_str())

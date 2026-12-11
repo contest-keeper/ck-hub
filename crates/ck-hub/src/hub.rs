@@ -366,6 +366,16 @@ struct Checked {
     key: Option<ck_crypto::BootKey>,
 }
 
+/// The event kinds the submissions page reads: accounts, submissions, the network pages the judge
+/// proof needs, and the boot reports.
+const SUBMISSION_PAGE_KINDS: &[EventKind] = &[
+    EventKind::Login,
+    EventKind::Submission,
+    EventKind::Account,
+    EventKind::Network,
+    EventKind::Boot,
+];
+
 pub struct Hub {
     pub(crate) registry: Mutex<Registry>,
     pub(crate) store: Arc<dyn Store>,
@@ -1511,7 +1521,9 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
-        let stored = self.store.events(organization, &id)?;
+        let stored = self
+            .store
+            .events_of_kinds(organization, &id, &[EventKind::Network])?;
         Ok(Some(network::view(&stored)))
     }
 
@@ -1525,7 +1537,23 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
-        let stored = self.store.events(organization, &id)?;
+        // The kinds this page reads; a stick's other events (heartbeat-sized noise) stay in the store.
+        let stored = self
+            .store
+            .events_of_kinds(organization, &id, SUBMISSION_PAGE_KINDS)?;
+        // When each boot was first heard of counts events of every kind (an unexplained reboot).
+        let heard = self.store.boot_first_seen(organization, &id)?;
+        self.submissions_from(organization, &id, &stored, &heard)
+            .map(Some)
+    }
+
+    fn submissions_from(
+        &self,
+        organization: &str,
+        id: &StickId,
+        stored: &[StoredEvent],
+        heard: &HashMap<String, OffsetDateTime>,
+    ) -> Result<SubmissionsView, StoreError> {
         let now = (self.clock)();
         let live_calls = std::cell::Cell::new(0usize);
         let events: Vec<_> = stored
@@ -1537,7 +1565,7 @@ impl Hub {
         let entry = self
             .stick_entries(organization)?
             .into_iter()
-            .find(|entry| entry.stick_id == id);
+            .find(|entry| entry.stick_id == *id);
         let mut evidence = Evidence::new();
         if let Some(entry) = &entry {
             evidence.insert(
@@ -1545,7 +1573,8 @@ impl Hub {
                 self.submission_evidence(
                     organization,
                     entry,
-                    &stored,
+                    stored,
+                    heard,
                     &contests,
                     events.iter().map(|event| (event.judge, event.contest_id)),
                 ),
@@ -1554,7 +1583,7 @@ impl Hub {
         let mut view = self.submissions_for(
             organization,
             JudgeKind::Codeforces,
-            &stored,
+            stored,
             now,
             &live_calls,
             &evidence,
@@ -1562,12 +1591,12 @@ impl Hub {
         let vjudge = self.submissions_for(
             organization,
             JudgeKind::Vjudge,
-            &stored,
+            stored,
             now,
             &live_calls,
             &evidence,
         );
-        let seen = account_watch::accounts(&stored);
+        let seen = account_watch::accounts(stored);
         // An account only an `account` event names still needs its history checked, or marked unreadable:
         // leaving it out would read as "this account submitted nothing".
         let vjudge_account = seen.iter().any(|a| a.judge == JudgeKind::Vjudge);
@@ -1576,7 +1605,7 @@ impl Hub {
                 .then(|| Box::new(vjudge));
         let contest = entry.as_ref().map_or("", |entry| entry.contest.as_str());
         let marked = marked_of(&contests, contest);
-        view.activity = account_watch::activity(&stored, &marked);
+        view.activity = account_watch::activity(stored, &marked);
         let target = HistoryOf {
             organization,
             accounts: &seen,
@@ -1600,7 +1629,7 @@ impl Hub {
                 &live_calls,
             );
         }
-        Ok(Some(view))
+        Ok(view)
     }
 
     /// What the firewall of a stick flagged. The stick's recordings are read only when there is an
@@ -1941,6 +1970,7 @@ impl Hub {
                         organization,
                         stick,
                         &stored,
+                        &HashMap::new(),
                         &contests,
                         [(kind, contest_id)],
                     ),
@@ -4490,5 +4520,117 @@ mod tests {
                 .expect("the stick");
             assert_eq!(view.events, 2, "stick-{n}");
         }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One story: events of every kind, then each panel.
+    fn stick_page_panels_read_only_their_kinds_and_show_the_same() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        *now.locked() = t0 + Duration::seconds(60);
+        let stick = StickId::parse("stick-a").expect("id");
+        let mixed = [
+            (EventKind::Boot, json!({})),
+            (
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "ana"}),
+            ),
+            (EventKind::Team, json!({"name": "Alpha"})),
+            (
+                EventKind::Network,
+                json!({"entries": [{"host": "codeforces.com", "method": "GET", "bytes": 10, "blocked": false}]}),
+            ),
+            (EventKind::Message, json!({"text": "hello"})),
+            (EventKind::Devices, json!({})),
+            (EventKind::NetworkAlert, json!({"what": "odd"})),
+            (
+                EventKind::Submission,
+                json!({"platform": "codeforces", "username": "ana", "contest_id": 1, "problem": "A", "verdict": "OK"}),
+            ),
+        ];
+        for (seq, (kind, payload)) in mixed.into_iter().enumerate() {
+            append_test_event(
+                &store,
+                &org,
+                &stick,
+                u64::try_from(seq).expect("seq") + 1,
+                kind,
+                payload,
+                t0 + Duration::seconds(i64::try_from(seq).expect("seq")),
+            );
+        }
+        // A second boot whose first event is a message and whose Boot event is delivered late.
+        for (seq, kind, at) in [(1, EventKind::Message, 100), (0, EventKind::Boot, 221)] {
+            let at = t0 + Duration::seconds(at);
+            store
+                .append_event(
+                    &org,
+                    Event {
+                        stick_id: stick.clone(),
+                        boot_id: "boot-2".to_owned(),
+                        seq,
+                        prev_hash: FIRST_PREV_HASH.to_owned(),
+                        sent_at: at.into(),
+                        kind,
+                        payload: json!({"text": "late"}),
+                    },
+                    at,
+                    None,
+                    false,
+                )
+                .expect("append");
+        }
+        let all = store.events(&org, &stick).expect("all");
+        assert_eq!(all.len(), 10);
+        let heard = store.boot_first_seen(&org, &stick).expect("heard");
+        assert_eq!(heard["boot-2"], t0 + Duration::seconds(100));
+        let reads = store
+            .hooks
+            .event_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let kinds = [EventKind::Network, EventKind::Message];
+        let part = store.events_of_kinds(&org, &stick, &kinds).expect("kinds");
+        let want: Vec<_> = all
+            .iter()
+            .filter(|s| kinds.contains(&s.event.kind))
+            .collect();
+        assert_eq!(part.len(), 3);
+        assert!(part.iter().zip(want).all(|(a, b)| a.event == b.event));
+
+        let old_network = serde_json::to_string(&network::view(&all)).expect("json");
+        let new_network = hub.network_of(&org, "stick-a").expect("net").expect("some");
+        assert_eq!(
+            serde_json::to_string(&new_network).expect("json"),
+            old_network
+        );
+
+        let old = hub
+            .submissions_from(&org, &stick, &all, &HashMap::new())
+            .expect("old");
+        let new = hub
+            .submissions_of(&org, "stick-a")
+            .expect("new")
+            .expect("some");
+        assert_eq!(
+            serde_json::to_string(&new).expect("json"),
+            serde_json::to_string(&old).expect("json")
+        );
+        let thread = hub
+            .thread_of_stick(&org, "stick-a")
+            .expect("thread")
+            .expect("some");
+        assert_eq!(thread.iter().filter(|item| item.from == "stick").count(), 2);
+        hub.recordings_of_stick(&org, "stick-a")
+            .expect("recordings");
+        // No panel read a stick's whole history.
+        assert_eq!(
+            store
+                .hooks
+                .event_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            reads
+        );
     }
 }
