@@ -1134,7 +1134,9 @@ impl Hub {
         let now = (self.clock)();
         let mut removed = 0;
         for organization in self.store.organizations()? {
+            crate::retention::pace();
             for id in self.store.sticks_due_for_deletion(&organization.id, now)? {
+                crate::retention::pace();
                 let name = self.stick_name(&organization.id, id.as_str());
                 match self.delete_stick(&organization.id, id.as_str()) {
                     Ok(true) => {
@@ -1167,6 +1169,7 @@ impl Hub {
         self.store
             .delete_stale_pending_users_before(now - Duration::days(PENDING_LIFETIME_DAYS), now)?;
         for organization in self.store.organizations()? {
+            crate::retention::pace();
             self.store
                 .delete_commands_before(&organization.id, now - Duration::days(HISTORY_DAYS))?;
             self.store

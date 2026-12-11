@@ -86,6 +86,7 @@ impl Hub {
     pub fn purge_activity(&self) -> Result<(), StoreError> {
         let oldest = (self.clock)() - Duration::days(ACTIVITY_DAYS);
         for organization in self.store.organizations()? {
+            crate::retention::pace();
             self.store
                 .delete_activity_before(&organization.id, oldest)?;
         }
