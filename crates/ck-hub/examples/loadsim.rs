@@ -1514,10 +1514,10 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
             }
         }
         // The pictures asked for, then their acks (with the network, not before).
-        for command in if !live() {
-            Vec::new()
-        } else {
+        for command in if live() {
             std::mem::take(&mut sim.shots)
+        } else {
+            Vec::new()
         } {
             let file = screenshot_file(&command);
             let picture = synthetic_picture(&file);
@@ -1538,10 +1538,10 @@ fn stick(ctx: &Ctx, plan: &Plan, index: usize, id: &str, token: &str) {
                 next_flush = now + heartbeat_every;
             }
         }
-        for body in if !live() {
-            Vec::new()
-        } else {
+        for body in if live() {
             std::mem::take(&mut sim.resend_out)
+        } else {
+            Vec::new()
         } {
             let reply = stick_call(
                 ctx,
