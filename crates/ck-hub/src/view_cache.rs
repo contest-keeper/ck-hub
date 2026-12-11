@@ -5,9 +5,9 @@
 //! so a write seen by one replica shows on the others after at most `TTL`; move this to a shared
 //! cache if that staleness is not acceptable.
 //!
-//! shortcut: the reader that finds a view aged past the TTL refreshes it itself while the others
-//! get the old view; a background task would need an `Arc` of the cache in every caller. Move it
-//! there if that one slow read per TTL shows in the p95.
+//! `get` makes the reader that finds a view aged past the TTL refresh it while the others get the old
+//! view; `stale` lets a caller that holds an `Arc` of the Hub serve the old view and refresh on a
+//! thread instead, so no reader waits.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ use crate::lock::Locked;
 
 /// How long a computed view is served when the Hub is set up for it. Heartbeats only expire a
 /// view by this time.
-pub(crate) const TTL: Duration = Duration::milliseconds(2_500);
+pub(crate) const TTL: Duration = Duration::milliseconds(5_000);
 /// Views kept per organization: the list and the sticks last asked about. Beyond it nothing more
 /// is cached for that organization until entries expire.
 const MAX_PER_ORGANIZATION: usize = 64;
@@ -82,6 +82,30 @@ impl<V> ViewCache<V> {
             .locked()
             .entry(organization.to_owned())
             .or_insert(0) += 1;
+    }
+
+    /// The view when it is only aged past the TTL (made after the last write, younger than
+    /// `STALE_MAX`): good to serve while a thread refreshes it. None when fresh, absent or outdated.
+    pub(crate) fn stale(
+        &self,
+        organization: &str,
+        stick: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Option<Arc<V>> {
+        let wanted = self
+            .generations
+            .locked()
+            .get(organization)
+            .copied()
+            .unwrap_or(0);
+        let slot = Arc::clone(
+            self.slots
+                .locked()
+                .get(&(organization.to_owned(), stick.map(str::to_owned)))?,
+        );
+        let (at, made, view) = slot.held.locked().clone()?;
+        (made == wanted && !self.ttl.is_zero() && (self.ttl..STALE_MAX).contains(&(now - at)))
+            .then_some(view)
     }
 
     /// The cached view of `organization` (and `stick`), or what `compute` makes of it. A failure
@@ -207,11 +231,17 @@ mod tests {
     fn two_reads_within_the_ttl_compute_once_and_one_organization_never_sees_another() {
         let (cache, runs) = (ViewCache::with_ttl(TTL), AtomicUsize::new(0));
         assert_eq!(read(&cache, "a", 0, &runs, 1), 1);
-        assert_eq!(read(&cache, "a", 2_000, &runs, 2), 1);
+        assert_eq!(read(&cache, "a", 4_000, &runs, 2), 1);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-        assert_eq!(read(&cache, "b", 2_000, &runs, 7), 7);
-        assert_eq!(read(&cache, "a", 2_100, &runs, 3), 1);
-        assert_eq!(read(&cache, "a", 2_600, &runs, 4), 4);
+        assert_eq!(read(&cache, "b", 4_000, &runs, 7), 7);
+        assert_eq!(read(&cache, "a", 4_100, &runs, 3), 1);
+        assert_eq!(read(&cache, "a", 5_100, &runs, 4), 4);
+        // `stale` offers the old view only once aged past the TTL, and never after a write.
+        assert!(cache.stale("a", None, at(5_200)).is_none());
+        assert_eq!(*cache.stale("a", None, at(10_200)).expect("stale"), 4);
+        cache.invalidate("a");
+        assert!(cache.stale("a", None, at(10_200)).is_none());
+        assert!(cache.stale("zzz", None, at(10_200)).is_none());
     }
 
     #[test]
@@ -250,7 +280,7 @@ mod tests {
                     .get::<()>(
                         "a",
                         None,
-                        || at(3_000),
+                        || at(6_000),
                         || {
                             started.send(()).unwrap();
                             release_rx.recv().unwrap();
@@ -263,14 +293,14 @@ mod tests {
         started_rx.recv().unwrap();
         // Expired, refresh running: served at once, never computed here.
         let old = cache
-            .get::<()>("a", None, || at(3_100), || panic!("second refresh"))
+            .get::<()>("a", None, || at(6_100), || panic!("second refresh"))
             .unwrap();
         assert_eq!(*old, 1);
         release.send(()).unwrap();
         assert_eq!(refresher.join().unwrap(), 2);
         assert_eq!(
             *cache
-                .get::<()>("a", None, || at(3_200), || panic!("fresh"))
+                .get::<()>("a", None, || at(6_200), || panic!("fresh"))
                 .unwrap(),
             2
         );

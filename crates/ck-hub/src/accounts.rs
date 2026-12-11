@@ -11,6 +11,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::hub::Hub;
 use crate::limiter::Limiter;
+use crate::lock::Locked;
 use crate::store::{Membership, NewUser, Organization, Role, Store, StoreError, User};
 use crate::totp::TotpError;
 
@@ -136,6 +137,9 @@ pub struct Accounts {
     pub(crate) forge_codes: Mutex<crate::forge::OpenCodes>,
     /// Pairing codes waiting for an answer in the browser, see `forge.rs`.
     pub(crate) forge_pairings: Mutex<crate::forge::OpenPairings>,
+    /// Organizations found by slug. No code renames or deletes one, so an entry never goes stale
+    /// (only hits are kept: an organization made later is found); one entry per organization.
+    orgs: Mutex<HashMap<String, Organization>>,
 }
 
 impl Accounts {
@@ -147,6 +151,7 @@ impl Accounts {
             totp_steps: Mutex::new(HashMap::new()),
             forge_codes: Mutex::new(HashMap::new()),
             forge_pairings: Mutex::new(HashMap::new()),
+            orgs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -381,11 +386,21 @@ impl Hub {
             unavailable(&error);
             AccessError::Unavailable
         };
-        let organization = self
-            .store
-            .organization_by_slug(slug)
-            .map_err(store_failed)?
-            .ok_or(AccessError::NotFound)?;
+        let cached = self.accounts.orgs.locked().get(slug).cloned();
+        let organization = if let Some(found) = cached {
+            found
+        } else {
+            let found = self
+                .store
+                .organization_by_slug(slug)
+                .map_err(store_failed)?
+                .ok_or(AccessError::NotFound)?;
+            self.accounts
+                .orgs
+                .locked()
+                .insert(slug.to_owned(), found.clone());
+            found
+        };
         // The role is read now, so a changed role applies to a session that is already open.
         let role = self
             .store
@@ -574,6 +589,27 @@ mod tests {
 
     fn remembered(hub: &Hub) -> usize {
         hub.accounts.limiter.counts.locked().len()
+    }
+
+    #[test]
+    fn an_organization_found_by_slug_is_kept_and_an_unknown_one_is_not() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let Some(hub) = hub(now) else { return };
+        hub.create_user("ana@example.org", "correct horse battery")
+            .expect("user");
+        hub.create_organization("acme", "Acme", "ana@example.org")
+            .expect("organization");
+        let (token, _) = hub
+            .login("ana@example.org", "correct horse battery")
+            .expect("login");
+        assert!(hub.access(&token, "acme", Role::Viewer).is_ok());
+        assert!(hub.accounts.orgs.locked().contains_key("acme"));
+        assert!(hub.access(&token, "acme", Role::Viewer).is_ok());
+        assert!(matches!(
+            hub.access(&token, "nobody", Role::Viewer),
+            Err(AccessError::NotFound)
+        ));
+        assert!(!hub.accounts.orgs.locked().contains_key("nobody"));
     }
 
     #[test]
