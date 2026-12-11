@@ -1136,6 +1136,7 @@ impl Hub {
         for organization in self.store.organizations()? {
             crate::retention::pace();
             for id in self.store.sticks_due_for_deletion(&organization.id, now)? {
+                crate::retention::pace();
                 let name = self.stick_name(&organization.id, id.as_str());
                 match self.delete_stick(&organization.id, id.as_str()) {
                     Ok(true) => {
