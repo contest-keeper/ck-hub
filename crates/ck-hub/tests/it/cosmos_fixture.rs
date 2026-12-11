@@ -27,7 +27,7 @@ macro_rules! store_methods {
         fn heartbeat_networks(&self, organization: &str, stick: &StickId, start: OffsetDateTime, end: OffsetDateTime) -> Result<Vec<std::net::IpAddr>, StoreError>;
         fn last_heartbeat(&self, organization: &str, stick: &StickId) -> Result<Option<SeenHeartbeat>, StoreError>;
         fn last_heartbeats(&self, organization: &str) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
-        fn sticks_with_events_since(&self, organization: &str, stored_after: i64) -> Result<std::collections::HashMap<StickId, i64>, StoreError>;
+        fn sticks_with_events_since(&self, organization: &str, stored_after: i64) -> Result<std::collections::HashMap<StickId, NewEvents>, StoreError>;
         fn holes_of_sticks(&self, organization: &str) -> Result<std::collections::HashMap<StickId, Vec<Hole>>, StoreError>;
         fn boot_spans_of_sticks(&self, organization: &str, heard_since: OffsetDateTime) -> Result<std::collections::HashMap<StickId, Vec<BootSpan>>, StoreError>;
         fn boot_spans(&self, organization: &str, stick: &StickId, heard_since: OffsetDateTime) -> Result<Vec<BootSpan>, StoreError>;

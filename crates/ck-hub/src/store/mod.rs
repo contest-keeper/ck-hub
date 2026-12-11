@@ -490,6 +490,13 @@ pub struct KeptEvent {
     pub event: StoredEvent,
 }
 
+/// The events of one stick the Hub stored after a given time: how many, and the latest time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewEvents {
+    pub newest: i64,
+    pub count: u64,
+}
+
 /// An event as the Hub received it, with what was wrong with its place in the chain, if anything.
 #[derive(Debug, Clone)]
 pub struct StoredEvent {
@@ -625,12 +632,12 @@ pub trait Store: Send + Sync {
     ) -> Result<std::collections::HashMap<StickId, SeenHeartbeat>, StoreError>;
 
     /// The sticks of the organization that stored an event after `stored_after` (microseconds), each
-    /// with the latest such time, in one read bounded by the new events, not by the history.
+    /// with how many and the latest such time, in one read bounded by the new events, not by the history.
     fn sticks_with_events_since(
         &self,
         organization: &str,
         stored_after: i64,
-    ) -> Result<std::collections::HashMap<StickId, i64>, StoreError>;
+    ) -> Result<std::collections::HashMap<StickId, NewEvents>, StoreError>;
 
     /// [`Store::holes`] (all states) of every stick of the organization that has any, in one read.
     fn holes_of_sticks(

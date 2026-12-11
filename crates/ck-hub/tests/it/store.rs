@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    ApprovedPause, Hole, HoleState, Hub, JudgeKind, NewUser, OfflineSpan, ParticipantsOutcome,
-    ParticipantsRead, PasswordCost, RefusalCounts, RefusalHour, Registry, Removal, Role,
-    RoleChange, SiteScope, Store, TokenPurpose,
+    ApprovedPause, Hole, HoleState, Hub, JudgeKind, NewEvents, NewUser, OfflineSpan,
+    ParticipantsOutcome, ParticipantsRead, PasswordCost, RefusalCounts, RefusalHour, Registry,
+    Removal, Role, RoleChange, SiteScope, Store, TokenPurpose,
 };
 use ck_protocol::{
     Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
@@ -528,7 +528,16 @@ fn events_since_contract(store: &dyn Store, org: &str, stick: &StickId) {
             .sticks_with_events_since(org, 0)
             .expect("read")
             .get(stick),
-        Some(&newest)
+        Some(&NewEvents { newest, count: 6 })
+    );
+    // The window counts only the events stored after its start.
+    assert_eq!(
+        store
+            .sticks_with_events_since(org, newest - 1)
+            .expect("read")
+            .get(stick)
+            .map(|news| news.count),
+        Some(1)
     );
     assert!(
         store

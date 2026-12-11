@@ -43,6 +43,8 @@ mod inbox;
 mod ingress;
 mod invite;
 mod judge;
+#[doc(hidden)]
+pub mod kept_events;
 mod key_vault;
 mod letters;
 mod limiter;
@@ -161,11 +163,11 @@ pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use stick_sessions::StickSessions;
 pub use store::{
     ApprovedPause, BootSpan, BoundHandle, Contest, ContestantKey, EventCursor, Hardware, Hole,
-    HoleState, Invitation, KeptEvent, Member, Membership, NewProfile, NewUser, OfflineSpan,
-    Organization, ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary, RefusalCounts,
-    RefusalHour, RefusalReason, Removal, Role, RoleChange, RosterName, Round, ScopedDoc,
-    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
-    Wallpaper,
+    HoleState, Invitation, KeptEvent, Member, Membership, NewEvents, NewProfile, NewUser,
+    OfflineSpan, Organization, ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary,
+    RefusalCounts, RefusalHour, RefusalReason, Removal, Role, RoleChange, RosterName, Round,
+    ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose,
+    User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
 pub use terms::{DPA_VERSION, TERMS_VERSION, TermsAcceptance, TermsError};

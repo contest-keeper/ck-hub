@@ -53,7 +53,7 @@ use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 use crate::store::{
     ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation,
-    KeptEvent, Member, Membership, NewProfile, NewUser, OfflineSpan, Organization,
+    KeptEvent, Member, Membership, NewEvents, NewProfile, NewUser, OfflineSpan, Organization,
     ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, Removal, Role,
     RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store,
     StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
@@ -751,7 +751,7 @@ impl Store for CosmosStore {
         &self,
         organization: &str,
         stored_after: i64,
-    ) -> Result<HashMap<StickId, i64>, StoreError> {
+    ) -> Result<HashMap<StickId, NewEvents>, StoreError> {
         self.x_sticks_with_events_since(organization, stored_after)
     }
 

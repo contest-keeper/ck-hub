@@ -8,12 +8,13 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use super::{BootDoc, CosmosStore, LatestDoc, failed, from_micros, micros, seen_heartbeat};
-use crate::store::{BootSpan, SeenHeartbeat, StoreError};
+use crate::store::{BootSpan, NewEvents, SeenHeartbeat, StoreError};
 
 #[derive(Deserialize)]
-struct Newest {
+struct WindowRow {
     stick: String,
     newest: i64,
+    n: u64,
 }
 
 impl CosmosStore {
@@ -62,16 +63,16 @@ impl CosmosStore {
         Ok(by_stick)
     }
 
-    /// The sticks that stored an event after `stored_after` and the latest such time of each: one
+    /// The sticks that stored an event after `stored_after`, with how many and the latest time: one
     /// query over the new events only (it needs `/stored_us/?` and `/stick/?` in the index).
     pub(super) fn x_sticks_with_events_since(
         &self,
         organization: &str,
         stored_after: i64,
-    ) -> Result<HashMap<StickId, i64>, StoreError> {
-        self.query_docs::<Newest>(
+    ) -> Result<HashMap<StickId, NewEvents>, StoreError> {
+        self.query_docs::<WindowRow>(
             organization,
-            "SELECT c.stick, MAX(c.stored_us) AS newest FROM c WHERE c.pk = @pk \
+            "SELECT c.stick, MAX(c.stored_us) AS newest, COUNT(1) AS n FROM c WHERE c.pk = @pk \
              AND STARTSWITH(c.id, 'ev:') AND c.stored_us > @after GROUP BY c.stick",
             &[
                 ("@pk", organization.into()),
@@ -79,7 +80,15 @@ impl CosmosStore {
             ],
         )?
         .into_iter()
-        .map(|doc| Ok((StickId::parse(&doc.stick).map_err(failed)?, doc.newest)))
+        .map(|doc| {
+            Ok((
+                StickId::parse(&doc.stick).map_err(failed)?,
+                NewEvents {
+                    newest: doc.newest,
+                    count: doc.n,
+                },
+            ))
+        })
         .collect()
     }
 }
