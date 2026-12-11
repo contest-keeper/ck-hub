@@ -113,6 +113,14 @@ impl<V> ViewCache<V> {
         .then_some(view)
     }
 
+    /// The held list view, whatever its age; never computes.
+    #[cfg(test)]
+    pub(crate) fn held(&self, organization: &str) -> Option<Arc<V>> {
+        let slot = Arc::clone(self.slots.locked().get(&(organization.to_owned(), None))?);
+        let held = slot.held.locked().clone();
+        held.map(|(.., view)| view)
+    }
+
     /// The cached view of `organization` (and `stick`), or what `compute` makes of it. A failure
     /// is never cached.
     pub(crate) fn get<E>(

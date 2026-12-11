@@ -3674,17 +3674,13 @@ mod tests {
         *now.locked() = t0 + Duration::seconds(6);
         let served = hub.sticks_cached_ahead(&org).expect("list");
         assert!(Arc::ptr_eq(&first, &served), "the old list, at once");
-        // `stale` never computes: it stops answering only once the thread stored a fresh list.
+        // `held` never computes: it changes only once the thread stored a fresh list.
         for _ in 0..500 {
-            if hub
+            if !hub
                 .stick_list
-                .stale(&org, None, t0 + Duration::seconds(6))
-                .is_none()
+                .held(&org)
+                .is_some_and(|held| Arc::ptr_eq(&first, &held))
             {
-                assert!(!Arc::ptr_eq(
-                    &first,
-                    &hub.sticks_cached(&org).expect("list")
-                ));
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
