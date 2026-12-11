@@ -13,6 +13,7 @@ mod library;
 mod notes;
 mod offline;
 mod org_data;
+mod org_reads;
 mod participants;
 mod pause;
 mod privacy;
@@ -24,6 +25,7 @@ mod sites;
 mod sticks;
 mod terms;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -86,7 +88,7 @@ pub struct CosmosStore {
     runtime: tokio::runtime::Runtime,
     container: ContainerClient,
     metrics: Arc<crate::Metrics>,
-    judge_revisions: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    judge_revisions: std::sync::Mutex<HashMap<String, u64>>,
     /// Numbers the commands this store queues, to keep those queued at the same instant in order.
     command_seq: std::sync::atomic::AtomicU64,
 }
@@ -328,6 +330,16 @@ struct LatestDoc {
     devices_since_us: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     network: Option<IpAddr>,
+}
+
+fn seen_heartbeat(doc: LatestDoc) -> Result<SeenHeartbeat, StoreError> {
+    Ok(SeenHeartbeat {
+        heartbeat: serde_json::from_value(doc.heartbeat).map_err(failed)?,
+        network: doc.network,
+        received_at: from_micros(doc.received_us)?,
+        devices_since: doc.devices_since_us.map(from_micros).transpose()?,
+        count: doc.count,
+    })
 }
 
 /// Keep the clock anchored across repeats so a missing event eventually becomes visible.
@@ -688,16 +700,38 @@ impl Store for CosmosStore {
         organization: &str,
         stick: &StickId,
     ) -> Result<Option<SeenHeartbeat>, StoreError> {
-        let Some((doc, _)) = self.read::<LatestDoc>(organization, &latest_id(stick))? else {
-            return Ok(None);
-        };
-        Ok(Some(SeenHeartbeat {
-            heartbeat: serde_json::from_value(doc.heartbeat).map_err(failed)?,
-            network: doc.network,
-            received_at: from_micros(doc.received_us)?,
-            devices_since: doc.devices_since_us.map(from_micros).transpose()?,
-            count: doc.count,
-        }))
+        self.read::<LatestDoc>(organization, &latest_id(stick))?
+            .map(|(doc, _)| seen_heartbeat(doc))
+            .transpose()
+    }
+
+    fn last_heartbeats(
+        &self,
+        organization: &str,
+    ) -> Result<HashMap<StickId, SeenHeartbeat>, StoreError> {
+        self.x_last_heartbeats(organization)
+    }
+
+    fn event_cursors(
+        &self,
+        organization: &str,
+    ) -> Result<HashMap<StickId, EventCursor>, StoreError> {
+        self.x_event_cursors(organization)
+    }
+
+    fn holes_of_sticks(
+        &self,
+        organization: &str,
+    ) -> Result<HashMap<StickId, Vec<Hole>>, StoreError> {
+        self.x_holes_of_sticks(organization)
+    }
+
+    fn boot_spans_of_sticks(
+        &self,
+        organization: &str,
+        heard_since: OffsetDateTime,
+    ) -> Result<HashMap<StickId, Vec<BootSpan>>, StoreError> {
+        self.x_boot_spans_of_sticks(organization, heard_since)
     }
 
     fn boot_spans(

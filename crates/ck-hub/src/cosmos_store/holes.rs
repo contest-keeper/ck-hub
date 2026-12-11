@@ -116,4 +116,28 @@ impl CosmosStore {
         holes.sort_by(|a, b| (&a.boot_id, a.found_from).cmp(&(&b.boot_id, b.found_from)));
         Ok(holes)
     }
+
+    /// The holes of every stick of the organization, one query.
+    pub(super) fn x_holes_of_sticks(
+        &self,
+        organization: &str,
+    ) -> Result<std::collections::HashMap<StickId, Vec<Hole>>, StoreError> {
+        let mut by_stick: std::collections::HashMap<StickId, Vec<Hole>> =
+            std::collections::HashMap::new();
+        for doc in self.query_docs::<HoleDoc>(
+            organization,
+            "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'hole'",
+            &[("@pk", organization.into())],
+        )? {
+            let hole = hole(doc)?;
+            by_stick
+                .entry(hole.stick_id.clone())
+                .or_default()
+                .push(hole);
+        }
+        for holes in by_stick.values_mut() {
+            holes.sort_by(|a, b| (&a.boot_id, a.found_from).cmp(&(&b.boot_id, b.found_from)));
+        }
+        Ok(by_stick)
+    }
 }
