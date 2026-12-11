@@ -2718,14 +2718,20 @@ impl Hub {
             loaded = self.read_all(organization, stick, &mut state)?;
             cache_key = key_of(state.seen.as_ref());
         }
-        let events: &[StoredEvent] = match (&loaded, &state.history) {
-            (Some(events), _) => events,
-            (None, Some(history)) => &history.events,
-            (None, None) => &[],
+        let (events, network): (&[StoredEvent], _) = match (&loaded, &state.history) {
+            (Some(events), _) => (events, network::counts(events)),
+            (None, Some(history)) => (&history.events, history.network.counts()),
+            (None, None) => (&[], (0, 0)),
         };
         let (submission_problems, next_grace_at, read_failed) =
             kept.problems_with_grace(events, now);
-        let summary = summarise(events, boot, marked, (submission_problems, next_grace_at));
+        let summary = summarise(
+            events,
+            boot,
+            marked,
+            network,
+            (submission_problems, next_grace_at),
+        );
         // shortcut: the scans over the events run again at each change (they follow boots and hash
         // chains, so they cannot be folded one event at a time); only the store read is
         // incremental. Fold them when a stick's memory scan shows in the list's time.
@@ -2827,9 +2833,9 @@ fn summarise(
     stored: &[StoredEvent],
     boot: Option<&str>,
     marked: &[(JudgeKind, u64)],
+    (network_requests, blocked_requests): (usize, usize),
     (submission_problems, next_grace_at): (usize, Option<OffsetDateTime>),
 ) -> StickEventSummary {
-    let (network_requests, blocked_requests) = network::counts(stored);
     let review = account_watch::review(stored, marked);
     let fallback_windows = fallback::windows(stored, boot);
     let mut found_warnings = warnings(stored, boot);
@@ -4272,8 +4278,15 @@ mod tests {
                 .collect()
         };
         let problems = (0, None);
-        let summarise_of =
-            |history: &StickHistory| summarise(&history.events, Some("b1"), &[], problems);
+        let summarise_of = |history: &StickHistory| {
+            summarise(
+                &history.events,
+                Some("b1"),
+                &[],
+                history.network.counts(),
+                problems,
+            )
+        };
         let mut batches = StickHistory::default();
         batches.add(events(1, 2));
         batches.add(events(4, 5));

@@ -62,13 +62,15 @@ pub struct EntryView {
 }
 
 fn text(entry: &Value, key: &str) -> String {
-    entry
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .chars()
-        .take(200)
-        .collect()
+    field(entry, key).to_owned()
+}
+
+/// A text field cut to 200 characters, without a copy.
+fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
+    let text = entry.get(key).and_then(Value::as_str).unwrap_or("");
+    text.char_indices()
+        .nth(200)
+        .map_or(text, |(at, _)| &text[..at])
 }
 
 /// The site without its port, so a tunnel to `site:443` and a request to `site` count together.
@@ -131,26 +133,77 @@ fn background(host: &str, path: &str) -> bool {
     if host.ends_with("google.com") && path.starts_with("/complete/") {
         return true;
     }
-    BACKGROUND_SITES
-        .iter()
-        .any(|site| host == *site || host.ends_with(&format!(".{site}")))
+    BACKGROUND_SITES.iter().any(|site| {
+        host.strip_suffix(site)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
 }
 
 /// A page that was opened or a form that was sent: the answer is a page or a redirect. The scripts,
 /// images and polling a page makes are not.
 fn useful(entry: &EntryView) -> bool {
+    useful_parts(&entry.host, entry)
+}
+
+/// [`useful`] for an entry not made into an [`EntryView`]: `host` as [`site`] gives it.
+fn useful_parts(host: &str, entry: &impl Fields) -> bool {
     // The icons of the proxy's own error page, asked from the stick itself: not a site anyone visited.
-    if entry.path.starts_with("/squid-internal-") || background(&entry.host, &entry.path) {
+    if entry.path().starts_with("/squid-internal-") || background(host, entry.path()) {
         return false;
     }
-    if entry.blocked {
+    if entry.blocked() {
         return true;
     }
-    if entry.method == "CONNECT" {
+    if entry.method() == "CONNECT" {
         return false;
     }
-    entry.content_type.contains("html")
-        || ((300..400).contains(&entry.status) && entry.status != 304)
+    let status = entry.status();
+    entry.content_type().contains("html") || ((300..400).contains(&status) && status != 304)
+}
+
+/// What [`useful`] reads of an entry, from an [`EntryView`] or straight from the payload.
+trait Fields {
+    fn path(&self) -> &str;
+    fn method(&self) -> &str;
+    fn content_type(&self) -> &str;
+    fn status(&self) -> u64;
+    fn blocked(&self) -> bool;
+}
+
+impl Fields for EntryView {
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn method(&self) -> &str {
+        &self.method
+    }
+    fn content_type(&self) -> &str {
+        &self.content_type
+    }
+    fn status(&self) -> u64 {
+        self.status
+    }
+    fn blocked(&self) -> bool {
+        self.blocked
+    }
+}
+
+impl Fields for Value {
+    fn path(&self) -> &str {
+        field(self, "path")
+    }
+    fn method(&self) -> &str {
+        field(self, "method")
+    }
+    fn content_type(&self) -> &str {
+        field(self, "type")
+    }
+    fn status(&self) -> u64 {
+        number(self, "status")
+    }
+    fn blocked(&self) -> bool {
+        refused(field(self, "result"), self.status())
+    }
 }
 
 /// The entries the page counts (useful ones, a refused tunnel that a refused request repeats left
@@ -240,9 +293,66 @@ pub fn view(stored: &[StoredEvent]) -> NetworkView {
 
 /// How many requests the stick's proxy carried and how many it refused, for the list of sticks.
 pub fn counts(stored: &[StoredEvent]) -> (usize, usize) {
-    // Only the two numbers: no hosts, sorting or merging of repeats.
-    let (all, _) = counted(stored);
-    (all.len(), all.iter().filter(|e| e.blocked).count())
+    let mut tally = Tally::default();
+    for item in stored {
+        tally.add(item);
+    }
+    tally.counts()
+}
+
+/// The list's two numbers built one event at a time, in any order, so a kept stick adds only its
+/// new events instead of going over all of them at every list (the same rule as [`counted`]).
+#[derive(Debug, Default, Clone)]
+pub struct Tally {
+    /// Counted entries other than refused tunnels, and how many of them were refused.
+    plain: usize,
+    plain_blocked: usize,
+    /// Sites with a refused request that is not a tunnel: their refused tunnels are not counted.
+    refused_sites: HashSet<String>,
+    /// Counted refused tunnels per site.
+    refused_tunnels: HashMap<String, usize>,
+}
+
+impl Tally {
+    pub fn add(&mut self, item: &StoredEvent) {
+        if item.event.kind != EventKind::Network {
+            return;
+        }
+        let Some(entries) = item.event.payload.get("entries").and_then(Value::as_array) else {
+            return;
+        };
+        for entry in entries {
+            let host = site(field(entry, "host"));
+            let (blocked, tunnel) = (entry.blocked(), entry.method() == "CONNECT");
+            if !useful_parts(&host, entry) {
+                // Not counted, but a refused request still hides the refused tunnels to its site.
+                if blocked && !tunnel {
+                    self.refused_sites.insert(host);
+                }
+                continue;
+            }
+            if blocked && tunnel {
+                *self.refused_tunnels.entry(host).or_default() += 1;
+            } else {
+                if blocked {
+                    self.refused_sites.insert(host);
+                }
+                self.plain += 1;
+                self.plain_blocked += usize::from(blocked);
+            }
+        }
+    }
+
+    /// All counted requests and the refused ones.
+    pub fn counts(&self) -> (usize, usize) {
+        let tunnels: usize = self
+            .refused_tunnels
+            .iter()
+            .filter(|(host, _)| !self.refused_sites.contains(*host))
+            .map(|(_, n)| n)
+            .sum();
+        (self.plain + tunnels, self.plain_blocked + tunnels)
+    }
 }
 
 #[cfg(test)]
@@ -285,5 +395,92 @@ mod tests {
         let seen = view(&stored);
         assert!(seen.requests > 0 && seen.blocked > 0);
         assert_eq!(counts(&stored), (seen.requests, seen.blocked));
+    }
+
+    /// The stick sends the payload, so its fields may be missing, of another type or long text cut
+    /// inside a multibyte character: the counts never panic and agree with the page.
+    #[test]
+    fn hostile_entries_are_counted_like_the_page() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let event = |payload: Value| StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq: 1,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload,
+            },
+        };
+        let long = "é".repeat(250);
+        let stored = [
+            event(json!({"entries": "not a list"})),
+            event(json!("not an object")),
+            event(json!({"entries": [
+                1, null, "text", [],
+                {},
+                {"method": 7, "host": ["x"], "path": {}, "status": "403", "result": false, "type": 1},
+                {"method": "GET", "host": long, "path": long, "result": "TCP_DENIED", "status": 403},
+                {"method": "CONNECT", "host": format!("{long}:443"), "result": "TCP_DENIED", "status": 403},
+                {"method": "GET", "host": "ÉCOLE.example", "path": "/", "status": 200, "type": "text/html"},
+            ]})),
+        ];
+        let seen = view(&stored);
+        // The long refused page counts (its tunnel repeats it) and so does the school's page.
+        assert_eq!((seen.requests, seen.blocked), (2, 1));
+        assert_eq!(counts(&stored), (seen.requests, seen.blocked));
+    }
+
+    /// A kept stick adds its events as they come, a queued one possibly before older ones: a
+    /// refused tunnel seen before the refused request to its site must still not be counted.
+    #[test]
+    fn the_tally_does_not_depend_on_the_order() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let event = |seq: u64, entries: Value| StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload: json!({ "entries": entries }),
+            },
+        };
+        let entry = |method: &str, host: &str, result: &str, status: u64| {
+            json!({"method": method, "host": host, "path": "/", "result": result,
+                   "status": status, "type": "text/html"})
+        };
+        let tunnels = event(
+            1,
+            json!([
+                entry("CONNECT", "bad.example", "TCP_DENIED", 403),
+                entry("CONNECT", "other.example", "TCP_DENIED", 403),
+            ]),
+        );
+        let pages = event(
+            2,
+            json!([
+                entry("GET", "bad.example", "TCP_DENIED", 403),
+                entry("GET", "codeforces.com", "TCP_MISS", 200),
+            ]),
+        );
+        let stored = [tunnels.clone(), pages.clone()];
+        let seen = view(&stored);
+        assert_eq!((seen.requests, seen.blocked), (3, 2));
+        for order in [[&tunnels, &pages], [&pages, &tunnels]] {
+            let mut tally = Tally::default();
+            for item in order {
+                tally.add(item);
+            }
+            assert_eq!(tally.counts(), (seen.requests, seen.blocked));
+        }
     }
 }
