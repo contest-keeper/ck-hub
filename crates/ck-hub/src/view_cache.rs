@@ -104,8 +104,13 @@ impl<V> ViewCache<V> {
                 .get(&(organization.to_owned(), stick.map(str::to_owned)))?,
         );
         let (at, made, view) = slot.held.locked().clone()?;
-        (made == wanted && !self.ttl.is_zero() && (self.ttl..STALE_MAX).contains(&(now - at)))
-            .then_some(view)
+        // Someone is refreshing already: no second thread; `get` serves the old view then.
+        let idle = slot.computing.try_lock().is_ok();
+        (idle
+            && made == wanted
+            && !self.ttl.is_zero()
+            && (self.ttl..STALE_MAX).contains(&(now - at)))
+        .then_some(view)
     }
 
     /// The cached view of `organization` (and `stick`), or what `compute` makes of it. A failure
