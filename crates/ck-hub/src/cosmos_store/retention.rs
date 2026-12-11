@@ -37,9 +37,10 @@ struct IdOnly {
 }
 
 /// What a stick keeps that has a time of its own, as the name the deletion record counts it under
-/// and the test that finds it before `@before`. Device configuration (`hw`, `cfg`) is not here: it
-/// says what a stick should look like, is compared with later, and holds nothing about a person.
-const STICK_KINDS: [(&str, &str); 9] = [
+/// and the test that finds it before `@before`. The expected config (`cfg`) is here;
+/// the disk record (`hw`) has no `stick` field and is deleted by its own query below. Both go with the
+/// stick's other old data, because the records of processing list them.
+const STICK_KINDS: [(&str, &str); 11] = [
     (
         "events",
         "STARTSWITH(c.id, 'ev:') AND c.received_us < @before",
@@ -55,11 +56,16 @@ const STICK_KINDS: [(&str, &str); 9] = [
     ),
     ("holes", "c.kind = 'hole' AND c.last_asked_us < @before"),
     ("offline", "c.kind = 'offline' AND c.to_us < @before"),
+    ("pauses", "c.kind = 'pause' AND c.until_us < @before"),
     ("refusals", "c.kind = 'refusals' AND c.hour_us < @before"),
     ("commands", "c.kind = 'command' AND c.created_us < @before"),
     (
         "roster_bindings",
         "c.kind = 'roster_binding' AND c.seen_us < @before",
+    ),
+    (
+        "device_config",
+        "STARTSWITH(c.id, 'cfg:') AND c.recorded_us < @before",
     ),
 ];
 
@@ -125,11 +131,13 @@ impl CosmosStore {
 
     /// The documents of one contestant: the one scope both the preview counts and the deletion
     /// removes, so the two can never differ. `kind` is the name the preview counts it under.
+    #[allow(clippy::too_many_lines)] // One query per kind of record, kept together on purpose.
     pub(super) fn x_contestant_docs(
         &self,
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError> {
         use crate::submissions::MAX_LATE;
         use ck_protocol::{EventKind, Timestamp};
@@ -166,10 +174,7 @@ impl CosmosStore {
         )? {
             let at = row.sent_at.as_offset_date_time();
             let received = from_micros(row.received_us)?;
-            if !(window.start..window.end).contains(&at)
-                || at > received
-                || received - at > MAX_LATE
-            {
+            if !crate::contestant_preview::event_in_scope(window, at, received) {
                 continue;
             }
             let kind = match row.event_kind {
@@ -221,6 +226,97 @@ impl CosmosStore {
                 ("@note_end", super::commands::ord(end, "").into()),
             ],
         )?;
+        // The organiser's reason is free text and can name the contestant.
+        find(
+            "pauses",
+            "c.kind = 'pause' AND c.from_us >= @begin AND c.from_us < @end",
+            [("@begin", begin.into()), ("@end", end.into())],
+        )?;
+        // What the stick kept about itself while this contestant used it: boots, the last heartbeat
+        // and its masked address, and the silences that overlap the window.
+        let timed: [(&str, serde_json::Value); 3] = [
+            ("@begin", begin.into()),
+            ("@end", end.into()),
+            ("@receipt_end", micros(receipt_end).into()),
+        ];
+        let mut stick_docs = |kind: &'static str, test: &str| -> Result<(), StoreError> {
+            let mut params = vec![scope[0].clone(), scope[1].clone()];
+            params.extend(timed.iter().cloned());
+            let found = self.query_docs::<IdOnly>(
+                organization,
+                &format!("SELECT c.id FROM c WHERE c.pk = @pk AND c.stick = @stick AND {test}"),
+                &params,
+            )?;
+            docs.extend(found.into_iter().map(|doc| ScopedDoc { kind, id: doc.id }));
+            Ok(())
+        };
+        stick_docs(
+            "boots",
+            "STARTSWITH(c.id, 'boot:') AND c.last_us >= @begin AND c.first_us < @end",
+        )?;
+        stick_docs(
+            "heartbeats",
+            "STARTSWITH(c.id, 'hb:') AND c.received_us >= @begin AND c.received_us < @receipt_end",
+        )?;
+        stick_docs(
+            "heartbeats",
+            "STARTSWITH(c.id, 'hb-net:') AND c.received_us >= @begin \
+             AND c.received_us < @receipt_end",
+        )?;
+        stick_docs(
+            "offline_spans",
+            "c.kind = 'offline' AND c.from_us < @end \
+             AND (NOT IS_NUMBER(c.to_us) OR c.to_us > @begin)",
+        )?;
+        // Kept by contest and handle: the organiser's name list and the judge's submissions.
+        if let Some(handle) = who.handle {
+            if self
+                .x_contest_names(organization, who.contest)?
+                .iter()
+                .any(|name| name.handle.eq_ignore_ascii_case(handle))
+            {
+                docs.push(ScopedDoc {
+                    kind: "contest_names",
+                    id: format!("{}\u{1f}{handle}", who.contest),
+                });
+            }
+            if let Some(round) = who.round {
+                let found = self.query_docs::<IdOnly>(
+                    organization,
+                    "SELECT c.id FROM c WHERE c.pk = @pk AND c.kind = 'judge_submission' \
+                     AND c.judge = @judge AND c.contest_id = @contest AND ARRAY_LENGTH(c.handles) = 1 \
+                     AND EXISTS(SELECT VALUE h FROM h IN c.handles WHERE LOWER(h) = @handle)",
+                    &[
+                        scope[0].clone(),
+                        ("@judge", round.judge.key().into()),
+                        ("@contest", round.round_id.into()),
+                        ("@handle", handle.to_lowercase().into()),
+                    ],
+                )?;
+                docs.extend(found.into_iter().map(|doc| ScopedDoc {
+                    kind: "judge_submissions",
+                    id: doc.id,
+                }));
+            }
+        }
+        // Export ZIPs already made for this contestant (see `dispute_export`): decrypted media.
+        let exports = self.query_docs::<IdOnly>(
+            organization,
+            "SELECT c.id FROM c WHERE c.pk = @pk AND c.kind = 'recording' \
+             AND c.stick = @marker AND STARTSWITH(c.file, @prefix)",
+            &[
+                scope[0].clone(),
+                ("@marker", crate::dispute_export::MARKER_STICK.into()),
+                (
+                    "@prefix",
+                    format!("{}:{}:", stick.as_str(), window.start.unix_timestamp()).into(),
+                ),
+            ],
+        )?;
+        docs.extend(exports.into_iter().map(|doc| ScopedDoc {
+            kind: "dispute_exports",
+            id: doc.id,
+        }));
         Ok(docs)
     }
 
@@ -232,11 +328,28 @@ impl CosmosStore {
         doc: &ScopedDoc,
     ) -> Result<bool, StoreError> {
         match doc.kind {
-            "recording_uploads" | "screenshot_uploads" => {
+            "recording_uploads" | "screenshot_uploads" | "evidence_logs" | "dispute_exports" => {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
                 let was_there = self.x_recording(organization, id)?.is_some();
                 self.x_delete_recording(organization, id)?;
                 Ok(was_there)
+            }
+            "contest_names" => {
+                // The entry is a line in the contest's name list, not a document of its own.
+                let (contest, handle) = doc.id.split_once('\u{1f}').unwrap_or_default();
+                self.x_remove_contest_name(organization, contest, handle)
+            }
+            "judge_submissions" => {
+                // A cached judge summary may have counted this row.
+                let gone = self.delete_doc(organization, &doc.id)?;
+                if gone {
+                    *self
+                        .judge_revisions
+                        .locked()
+                        .entry(organization.to_owned())
+                        .or_insert(0) += 1;
+                }
+                Ok(gone)
             }
             _ => self.delete_doc(organization, &doc.id),
         }
@@ -266,6 +379,43 @@ impl CosmosStore {
             if deleted > 0 {
                 counts.insert(name.to_owned(), deleted);
                 left = left.saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX));
+            }
+        }
+        if left > 0 {
+            // Notes sort by `ord` text, not by a number, so they cannot go through `delete_found`.
+            let old = self.query_docs::<IdOnly>(
+                organization,
+                &format!(
+                    "SELECT TOP {left} c.id FROM c WHERE c.pk = @pk AND c.kind = 'organizer_note' \
+                     AND c.stick = @stick AND c.ord < @ord ORDER BY c.ord"
+                ),
+                &[
+                    ("@pk", organization.into()),
+                    ("@stick", stick.as_str().into()),
+                    ("@ord", super::commands::ord(micros(before), "").into()),
+                ],
+            )?;
+            let mut deleted = 0_u64;
+            for doc in old {
+                deleted += u64::from(self.delete_doc(organization, &doc.id)?);
+            }
+            if deleted > 0 {
+                counts.insert("organizer_notes".to_owned(), deleted);
+                left = left.saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX));
+            }
+        }
+        // The disk record has no `stick` field: it names the stick it was last written for.
+        if left > 0 {
+            let disks = self.delete_found(
+                organization,
+                "c.kind = 'hw' AND c.current = @stick AND c.last_us < @before",
+                &[("@stick", stick.as_str().into())],
+                before,
+                left,
+            )?;
+            if disks > 0 {
+                counts.insert("device_hardware".to_owned(), disks);
+                left = left.saturating_sub(usize::try_from(disks).unwrap_or(usize::MAX));
             }
         }
         let secrets = self.x_prune_stick_sessions(organization, stick, before, left)?;

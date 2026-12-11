@@ -1572,6 +1572,326 @@ mod evidence_view {
         assert!(!foreign.to_string().contains("two"));
     }
 
+    async fn put_evidence(
+        s: &Setup,
+        cookie: Option<&str>,
+        org: &str,
+        stick: &str,
+        file: &str,
+        sha_header: &str,
+        data: &[u8],
+    ) -> StatusCode {
+        let mut request =
+            Request::put(format!("/api/v1/orgs/{org}/sticks/{stick}/evidence/{file}"))
+                .header("content-type", "application/octet-stream")
+                .header("x-ck-file-sha256", sha_header);
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        let request = request.body(Body::from(data.to_vec())).expect("request");
+        call(&s.app, request).await.0
+    }
+
+    struct Evidence {
+        s: Setup,
+        owner: String,
+        viewer: String,
+        other: String,
+        picture: Vec<u8>,
+        log: Vec<u8>,
+    }
+
+    async fn evidence_setup() -> Option<Evidence> {
+        let s = encrypted_setup()?;
+        s.hub
+            .create_user("other@example.org", PASSWORD)
+            .expect("other owner");
+        s.hub
+            .create_organization("other", "Other", "other@example.org")
+            .expect("other organization");
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let viewer = cookie(&s.app, "viewer@example.org").await;
+        let other = cookie(&s.app, "other@example.org").await;
+        let recipient = recipient_of(&s, &owner).await;
+        let picture = age::encrypt(&recipient, b"\xFF\xD8\xFF\xE0 pixels").expect("encrypt");
+        let log = file_of(&lines(
+            &recipient,
+            &[
+                ("note", json!({ "text": "hello" })),
+                (
+                    "screenshot",
+                    json!({ "file": "boot-9-shot.jpg", "sha256": sha(&picture) }),
+                ),
+            ],
+        ));
+        Some(Evidence {
+            s,
+            owner,
+            viewer,
+            other,
+            picture,
+            log,
+        })
+    }
+
+    #[tokio::test]
+    async fn evidence_uploaded_by_the_wrong_person_or_with_the_wrong_content_is_refused() {
+        let Some(Evidence {
+            s,
+            owner,
+            viewer,
+            other,
+            log,
+            ..
+        }) = evidence_setup().await
+        else {
+            return;
+        };
+        // Nobody, a viewer, and a person who is not a member write nothing.
+        let hash = sha(&log);
+        for (who, expected) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some(viewer.as_str()), StatusCode::FORBIDDEN),
+            (Some(other.as_str()), StatusCode::NOT_FOUND),
+        ] {
+            let status =
+                put_evidence(&s, who, "default", "stick-a", "boot-9.log", &hash, &log).await;
+            assert_eq!(status, expected);
+        }
+        let plain: &[u8] = b"\xFF\xD8\xFF\xE0 plain";
+        let wrong_hash = sha(b"x");
+        let log = log.as_slice();
+        let empty = sha(b"");
+        // (who, organization, stick, file, hash, bytes, expected)
+        let cases = [
+            // Another organization's own admin may not reach a stick that is not theirs; nor an unknown stick.
+            (
+                other.as_str(),
+                "other",
+                "stick-a",
+                "boot-9.log",
+                &hash,
+                log,
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                owner.as_str(),
+                "default",
+                "stick-z",
+                "boot-9.log",
+                &hash,
+                log,
+                StatusCode::NOT_FOUND,
+            ),
+            // Bad content: a wrong hash, a wrong kind of file, a plain picture, an empty file, a bad name.
+            (
+                owner.as_str(),
+                "default",
+                "stick-a",
+                "boot-9.log",
+                &wrong_hash,
+                log,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                owner.as_str(),
+                "default",
+                "stick-a",
+                "boot-9.mkv",
+                &hash,
+                log,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                owner.as_str(),
+                "default",
+                "stick-a",
+                "p.jpg",
+                &sha(plain),
+                plain,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                owner.as_str(),
+                "default",
+                "stick-a",
+                "e.log",
+                &empty,
+                &[],
+                StatusCode::BAD_REQUEST,
+            ),
+        ];
+        for (who, org, stick, file, hash, data, expected) in cases {
+            let status = put_evidence(&s, Some(who), org, stick, file, hash, data).await;
+            assert_eq!(status, expected, "{file} in {org}");
+        }
+        assert_eq!(
+            put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                ".hidden.log",
+                &hash,
+                log
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        let (_, nothing) = evidence(&s, "default", &owner).await;
+        assert_eq!(nothing.as_array().expect("list").len(), 0, "{nothing}");
+    }
+
+    #[tokio::test]
+    async fn an_admin_uploads_a_log_and_a_picture_read_off_a_stick_once() {
+        let Some(Evidence {
+            s,
+            owner,
+            picture,
+            log,
+            ..
+        }) = evidence_setup().await
+        else {
+            return;
+        };
+        let hash = sha(&log);
+        let recipient = recipient_of(&s, &owner).await;
+        // The right call is kept, and the same call again changes nothing.
+        let shot = "boot-9-shot.jpg";
+        for _ in 0..2 {
+            assert_eq!(
+                put_evidence(
+                    &s,
+                    Some(&owner),
+                    "default",
+                    "stick-a",
+                    shot,
+                    &sha(&picture),
+                    &picture
+                )
+                .await,
+                StatusCode::OK
+            );
+            assert_eq!(
+                put_evidence(
+                    &s,
+                    Some(&owner),
+                    "default",
+                    "stick-a",
+                    "boot-9.log",
+                    &hash,
+                    &log
+                )
+                .await,
+                StatusCode::OK
+            );
+        }
+        // The same name with other content is a conflict.
+        let changed = file_of(&lines(&recipient, &[("note", json!({ "text": "other" }))]));
+        assert_eq!(
+            put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                "boot-9.log",
+                &sha(&changed),
+                &changed
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        // Too big a log is refused before anything is kept.
+        let big = vec![b'a'; usize::try_from(ck_hub::MAX_LOG_BYTES).expect("fits") + 1];
+        assert_eq!(
+            put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                "big.log",
+                &sha(&big),
+                &big
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let (status, found) = evidence(&s, "default", &owner).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found.as_array().expect("logs").len(), 1, "{found}");
+        assert_eq!(found[0]["chain_ok"], true, "{found}");
+        assert_eq!(found[0]["items"].as_array().expect("items").len(), 2);
+        assert!(found[0]["items"][1]["picture"].is_string(), "{found}");
+        // Each upload is in the activity log with the file name and who sent it.
+        let request = Request::get("/api/v1/orgs/default/activity")
+            .header("cookie", &owner)
+            .body(Body::empty())
+            .expect("request");
+        let log = call(&s.app, request).await.1.to_string();
+        assert!(
+            log.contains("uploaded the evidence file boot-9.log"),
+            "{log}"
+        );
+        assert!(log.contains("owner@example.org"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_log_over_one_chunk_and_one_the_stick_left_half_started_are_both_kept() {
+        let Some(Evidence { s, owner, .. }) = evidence_setup().await else {
+            return;
+        };
+        // More than one chunk: the blocks must come back in order, byte for byte.
+        let big = bytes_of(CHUNK_BYTES + 12_345);
+        let hash = sha(&big);
+        for _ in 0..2 {
+            let status = put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                "big.log",
+                &hash,
+                &big,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert!(
+            s.blobs
+                .names()
+                .iter()
+                .any(|n| s.blobs.get(n).is_some_and(|bytes| bytes == big)),
+            "the stored file is the file that was sent"
+        );
+        // The stick started this upload before it lost the network and sent no chunk: the hash proves the
+        // content, so the admin's upload finishes it instead of being refused.
+        let half = b"half\n";
+        let (status, started) = start_of(&s.app, "log", "half.log", half.len(), &sha(half)).await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let status = put_evidence(
+            &s,
+            Some(&owner),
+            "default",
+            "stick-a",
+            "half.log",
+            &sha(half),
+            half,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, found) = evidence(&s, "default", &owner).await;
+        let files: Vec<_> = found
+            .as_array()
+            .expect("logs")
+            .iter()
+            .map(|l| l["file"].as_str().expect("file"))
+            .collect();
+        assert!(
+            files.contains(&"big.log") && files.contains(&"half.log"),
+            "{found}"
+        );
+    }
+
     #[tokio::test]
     async fn hostile_log_content_is_reported_and_the_readable_lines_are_kept() {
         let Some(s) = encrypted_setup() else { return };

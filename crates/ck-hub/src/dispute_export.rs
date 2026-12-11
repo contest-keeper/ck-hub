@@ -1,7 +1,9 @@
 //! A dispute export (W7 7.6): one contestant's evidence as a ZIP in recording storage, handed over
 //! through a short read-only link and removed after 24 hours.
 
+use std::collections::HashSet;
 use std::io::{self, Write};
+use std::sync::Mutex;
 
 use serde_json::json;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -9,10 +11,10 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::commands::new_command_id;
 use crate::contestant_preview::{PreviewError, Selector};
 use crate::hub::Hub;
+use crate::lock::Locked;
 use crate::recordings::{Blobs, CHUNK_BYTES, Kind, Recording, block_id};
 use crate::report::ContestReport;
 use crate::store::StoreError;
-use crate::submissions::MAX_LATE;
 
 /// How long a finished export stays in storage.
 const KEEP: Duration = Duration::hours(24);
@@ -34,6 +36,25 @@ pub(crate) enum ExportError {
     /// No recording storage, or one that cannot sign a read-only link.
     NoStorage,
     Failed,
+    /// This organization's other export is still being built.
+    Busy,
+}
+
+/// Holds the one export slot of an organization until dropped.
+struct Slot<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl<'a> Slot<'a> {
+    fn take(set: &'a Mutex<HashSet<String>>, organization: &str) -> Option<Self> {
+        set.locked()
+            .insert(organization.to_owned())
+            .then(|| Self(set, organization.to_owned()))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.locked().remove(&self.1);
+    }
 }
 
 impl From<PreviewError> for ExportError {
@@ -118,15 +139,50 @@ impl Hub {
         selector: &Selector,
         actor: &str,
     ) -> Result<String, ExportError> {
+        let result =
+            self.build_dispute_export(organization, include_registry, contest, selector, actor);
+        if let Err(error) = &result {
+            let why = match error {
+                ExportError::Scope(_) => "refused",
+                ExportError::NoStorage => "failed: no storage",
+                ExportError::Failed => "failed",
+                ExportError::Busy => "refused: another export is running",
+            };
+            // A refused or failed export is logged too; the entry is best effort, the error stands.
+            self.note(
+                organization,
+                actor,
+                format!(
+                    "a dispute export in contest {} {why}",
+                    contest.chars().take(80).collect::<String>()
+                ),
+                None,
+            );
+        }
+        result
+    }
+
+    fn build_dispute_export(
+        &self,
+        organization: &str,
+        include_registry: bool,
+        contest: &str,
+        selector: &Selector,
+        actor: &str,
+    ) -> Result<String, ExportError> {
         let scope = self.contestant_scope(organization, include_registry, contest, selector)?;
         let (blobs, _) = self.recordings.as_ref().ok_or(ExportError::NoStorage)?;
+        // shortcut: one export at a time per organization on this instance, no daily cap; add one
+        // when a store count of the markers is possible (the marker stick is no StickId).
+        let _slot = Slot::take(&self.exporting, organization).ok_or(ExportError::Busy)?;
         let stick = &scope.stick;
         let now = (self.clock)();
         let id = new_command_id();
         let marker = Recording {
             id: id.clone(),
             stick_id: MARKER_STICK.to_owned(),
-            file: id,
+            // `<stick>:<window start>:<id>` ties the export to its contestant and contest, so a deletion finds it.
+            file: format!("{stick}:{}:{id}", scope.window.start.unix_timestamp()),
             kind: Kind::Video,
             size: 0,
             sha256: "0".repeat(64),
@@ -161,15 +217,50 @@ impl Hub {
         let url = sign((self.clock)())
             .map_err(|_| ExportError::Failed)?
             .ok_or(ExportError::NoStorage)?;
-        self.note(
+        // The link is handed out only once the audit entry is stored.
+        if let Err(error) = self.try_note(
             organization,
             actor,
             format!("exported the dispute evidence of stick {stick} in contest {contest}"),
             Some(stick.as_str()),
-        );
+            (self.clock)(),
+        ) {
+            tracing::warn!("the dispute export audit entry failed: {}", error.0);
+            if blobs.delete(&blob).is_ok() {
+                self.store.delete_recording(organization, &marker.id)?;
+            }
+            return Err(ExportError::Failed);
+        }
         Ok(url)
     }
 
+    /// The deletion and the preview count this scope in the store; an export that holds another
+    /// number of reports or notes is logged. Logged, not refused: a late report can land between
+    /// the two reads. Media stays outside the check: an unfinished upload is counted there but
+    /// cannot be exported.
+    fn same_scope_as_deletion(
+        &self,
+        organization: &str,
+        stick: &ck_protocol::StickId,
+        window: crate::judge::RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
+        events: usize,
+        notes: usize,
+    ) -> io::Result<()> {
+        let docs = self
+            .store
+            .contestant_docs(organization, stick, window, who)
+            .map_err(|error| io::Error::other(error.0))?;
+        let counted = |kinds: &[&str]| docs.iter().filter(|doc| kinds.contains(&doc.kind)).count();
+        if counted(&["events", "evidence_refs", "self_test_results"]) != events
+            || counted(&["organizer_notes"]) != notes
+        {
+            tracing::warn!("the dispute export scope differs from the deletion scope");
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)] // Writes the archive in one pass, in file order.
     fn write_export(
         &self,
         organization: &str,
@@ -188,10 +279,11 @@ impl Hub {
             .map_err(failed)?
             .into_iter()
             .filter(|item| {
-                let at = item.event.sent_at.as_offset_date_time();
-                (window.start..window.end).contains(&at)
-                    && at <= item.received_at
-                    && item.received_at - at <= MAX_LATE
+                crate::contestant_preview::event_in_scope(
+                    window,
+                    item.event.sent_at.as_offset_date_time(),
+                    item.received_at,
+                )
             })
             .map(|item| {
                 json!({"received_at": rfc3339(item.received_at), "integrity": item.integrity,
@@ -205,6 +297,14 @@ impl Hub {
             .into_iter()
             .filter(|note| (window.start..window.end).contains(&note.at))
             .collect();
+        self.same_scope_as_deletion(
+            organization,
+            stick,
+            window,
+            &scope.key(contest),
+            events.len(),
+            notes.len(),
+        )?;
         let sticks = self
             .stick_entries_with_registry(organization, include_registry)
             .map_err(failed)?;
@@ -236,6 +336,7 @@ impl Hub {
             vec![report_stick],
             now,
         );
+        report.rehearsal = scope.rehearsal;
         report.unavailable = NOT_IN_EXPORT;
         let archive = self
             .scoped_recordings(organization, stick, window)
@@ -285,6 +386,16 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_organization_has_one_export_slot() {
+        let set = super::Mutex::default();
+        let first = super::Slot::take(&set, "a").expect("free");
+        assert!(super::Slot::take(&set, "a").is_none());
+        assert!(super::Slot::take(&set, "b").is_some());
+        drop(first);
+        assert!(super::Slot::take(&set, "a").is_some());
+    }
+
     #[test]
     fn the_marker_stick_is_no_stick_id() {
         assert!(ck_protocol::StickId::parse(super::MARKER_STICK).is_err());

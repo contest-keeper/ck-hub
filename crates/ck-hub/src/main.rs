@@ -94,6 +94,10 @@ struct ServeArgs {
     /// Versionless Azure Key Vault URL for org-data-kek, which wraps stick and organization keys.
     #[arg(long, env = "CK_ORG_DATA_KEK_URL")]
     org_data_kek_url: Option<String>,
+    /// Refuse untagged (version 1) stick signatures on reports and events. Off by default: Wave 6
+    /// turns it on when every stick signs with the tag
+    #[arg(long, env = "CK_REFUSE_UNTAGGED_SIGNATURES")]
+    refuse_untagged_signatures: bool,
     /// A file to add one line to for every heartbeat, accepted or not. No secrets go in it
     #[arg(long)]
     log: Option<PathBuf>,
@@ -733,6 +737,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     if let Some(key) = settings_signing_key(args.config_signing_key.as_deref())? {
         hub = hub.with_config_signing_key(key);
     }
+    hub = hub.with_refused_untagged_signatures(args.refuse_untagged_signatures);
     if let Some(url) = args.org_data_kek_url {
         hub = hub.with_org_data_kek(&url, org_data_kek_client_id)?;
     } else {

@@ -59,6 +59,10 @@ pub(crate) fn unexplained_reboot(boots: &[BootStart], event_at: OffsetDateTime) 
     })
 }
 
+/// The kind of a reboot that fell inside an approved pause. The list of sticks leaves it out of the
+/// warnings; the jury report shows it.
+pub(crate) const APPROVED_REBOOT: &str = "approved_reboot";
+
 pub struct Input<'a> {
     /// The stick's contest window; without one only the flags that do not need it are made.
     pub window: Option<(OffsetDateTime, OffsetDateTime)>,
@@ -70,6 +74,8 @@ pub struct Input<'a> {
     pub queue_full_since: Option<OffsetDateTime>,
     /// Newest first, as [`crate::fallback::windows`] gives them.
     pub fallback: &'a [FallbackWindow],
+    /// The spans an organiser approved for the stick (W5c), as `(from, end)`.
+    pub approved: &'a [(OffsetDateTime, OffsetDateTime)],
 }
 
 /// The boots in `stored`, oldest first, each with when the Hub first heard of it.
@@ -221,12 +227,38 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
     let mut found = Vec::new();
     let window = input.window;
     // A Boot report is evidence even on the first observed boot. Older sticks still use event order.
-    let reboots: Vec<_> = input
+    let all: Vec<_> = input
         .boots
         .iter()
         .enumerate()
         .filter(|(index, boot)| (*index > 0 || boot.report.is_some()) && inside(window, boot.began))
         .collect();
+    // A reboot inside an approved pause (a power cut, say) is kept, but as an approved one: it is
+    // not held against the contestant and the jury still sees it.
+    let (approved, reboots): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, boot)| {
+        input
+            .approved
+            .iter()
+            .any(|(from, end)| *from <= boot.began && boot.began < *end)
+    });
+    for (_, boot) in approved.iter().take(MAX_REBOOT_FLAGS) {
+        found.push(Flag {
+            kind: APPROVED_REBOOT,
+            text: format!(
+                "The stick rebooted at {}, during an approved pause.",
+                hhmm(boot.began)
+            ),
+        });
+    }
+    if approved.len() > MAX_REBOOT_FLAGS {
+        found.push(Flag {
+            kind: APPROVED_REBOOT,
+            text: format!(
+                "{} more reboots during approved pauses.",
+                approved.len() - MAX_REBOOT_FLAGS
+            ),
+        });
+    }
     for (index, boot) in reboots.iter().take(MAX_REBOOT_FLAGS) {
         let previous = boot
             .report
@@ -359,6 +391,7 @@ mod tests {
             queue_full_since: None,
             fallback: &[],
             roster: &[],
+            approved: &[],
         }
     }
 
@@ -479,6 +512,18 @@ mod tests {
         let mut after_move = input(&starts);
         after_move.window = Some((at(301), at(400)));
         assert!(!kinds(&window_flags(&after_move)).contains(&"fingerprint_change"));
+    }
+
+    #[test]
+    fn a_reboot_inside_an_approved_pause_is_kept_as_approved_and_one_outside_is_still_flagged() {
+        let kept = boots(&[0, 150, 250, 300]);
+        let pause = [(at(140), at(200))];
+        let flags = window_flags(&Input {
+            approved: &pause,
+            ..input(&kept)
+        });
+        assert_eq!(kinds(&flags), ["approved_reboot", "reboot", "reboot"]);
+        assert!(flags[0].text.contains("approved pause"));
     }
 
     #[test]

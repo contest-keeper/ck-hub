@@ -31,9 +31,12 @@ impl Hub {
         if !self.window_is_over(selected.contest_end) {
             return Err(PreviewError::NotOver);
         }
-        let docs = self
-            .store
-            .contestant_docs(organization, &selected.stick, selected.window)?;
+        let docs = self.contestant_docs(
+            organization,
+            &selected.stick,
+            selected.window,
+            &selected.key(name),
+        )?;
         // The entry goes first, with what this run is about to delete: if the entry cannot be kept
         // nothing is deleted, and a run that fails halfway has already recorded its work, so a
         // retry (which only finds what is left) cannot leave a deletion without a record.
@@ -50,17 +53,22 @@ impl Hub {
                 "deleted one contestant of contest \"{name}\": {}",
                 planned
                     .iter()
+                    .filter(|(_, count)| **count > 0)
                     .map(|(kind, count)| format!("{kind} {count}"))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
             self.try_note(organization, actor, what, None, (self.clock)())?;
         }
-        let mut counts = Counts::new();
+        // Every name the preview shows is there, also with none, so the two can be compared.
+        let mut counts = crate::contestant_preview::count_docs(&[]);
         let result = self.remove_docs(organization, &docs, &mut counts);
         self.forget_event_total(&selected.stick);
-        if result.is_ok() && selected.binding.is_some() {
-            counts.insert("roster_bindings".to_owned(), 1);
+        if result.is_ok() {
+            counts.insert(
+                "roster_bindings".to_owned(),
+                u64::from(selected.binding.is_some()),
+            );
         }
         result?;
         if let Some(round) = selected.binding {
@@ -77,7 +85,10 @@ impl Hub {
         counts: &mut Counts,
     ) -> Result<(), StoreError> {
         for doc in docs {
-            let is_media = matches!(doc.kind, "recording_uploads" | "screenshot_uploads");
+            let is_media = matches!(
+                doc.kind,
+                "recording_uploads" | "screenshot_uploads" | "evidence_logs" | "dispute_exports"
+            );
             if is_media {
                 let id = doc.id.strip_prefix("rec:").unwrap_or(&doc.id);
                 if let Some(recording) = self.store.recording(organization, id)? {

@@ -443,10 +443,22 @@ impl Blobs for AzureBlobs {
             .call()
             .map_err(|_| BlobError)?;
         let status = response.status();
-        // A blob that was never committed, or is already gone, is what clean-up wants anyway.
-        (status.is_success() || status.as_u16() == 404)
-            .then_some(())
-            .ok_or(BlobError)
+        if status.as_u16() == 404 {
+            // Nothing committed: uncommitted blocks would stay for 7 days. An empty block list
+            // makes them go; the empty blob is then deleted. Gone for good is what clean-up wants.
+            self.commit(blob, &[], "application/octet-stream")?;
+            let link = self.call_link(blob, "d")?;
+            let response = self
+                .agent
+                .delete(&link)
+                .header("x-ms-version", STORAGE_VERSION)
+                .call()
+                .map_err(|_| BlobError)?;
+            return (response.status().is_success() || response.status().as_u16() == 404)
+                .then_some(())
+                .ok_or(BlobError);
+        }
+        status.is_success().then_some(()).ok_or(BlobError)
     }
 
     fn open(&self, blob: &str) -> Result<Box<dyn Read + Send>, BlobError> {
@@ -655,6 +667,43 @@ impl Blobs for MemoryBlobs {
     }
 }
 
+enum EvidenceRecord {
+    Done(UploadStatus),
+    Open(Recording),
+}
+
+/// What an evidence file is, once its name, hash, size and (for a picture) encryption are right.
+fn evidence_kind(file: &str, sha256: &str, bytes: &[u8]) -> Result<Kind, RecordingError> {
+    let (kind, limit) = match file.rsplit_once('.') {
+        Some((_, "log")) => (Kind::Log, MAX_LOG_BYTES),
+        Some((_, "jpg")) => (Kind::Snapshot, MAX_SNAPSHOT_BYTES),
+        _ => return Err(RecordingError::BadRequest("the file is a .log or a .jpg")),
+    };
+    // The name becomes a blob path and a lock key: anything but a plain file name could escape the stick's folder.
+    if !valid_file_name(file) {
+        return Err(RecordingError::BadRequest("the file name is not valid"));
+    }
+    // The hash is how a retry is told from a different file under the same name.
+    if !valid_sha256(sha256) || ck_crypto::sha256_hex(bytes) != sha256 {
+        return Err(RecordingError::BadRequest(
+            "the file does not match its sha256",
+        ));
+    }
+    // An empty file is a failed write on the stick, not evidence.
+    if bytes.is_empty() {
+        return Err(RecordingError::BadRequest("the file is empty"));
+    }
+    // The size limit keeps one upload from filling the organization's storage.
+    if bytes.len() as u64 > limit {
+        return Err(RecordingError::TooBig);
+    }
+    // Pictures on a stick are ciphertext; a plain file here is not one of ours.
+    if kind == Kind::Snapshot && !valid_age_media_header(bytes) {
+        return Err(RecordingError::BadRequest("the picture is not encrypted"));
+    }
+    Ok(kind)
+}
+
 fn valid_file_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && !name.starts_with('.')
@@ -745,6 +794,7 @@ impl Hub {
                 domain,
                 boot: None,
                 announces_session: false,
+                queued: false,
             },
             (self.clock)(),
             Duration::hours(24),
@@ -1171,6 +1221,136 @@ impl Hub {
         }
         let after = self.own_recording(&organization, &stick, id)?;
         Ok(UploadStatus::of(&after))
+    }
+
+    /// Takes one whole evidence file (a `.log`, or an encrypted `.jpg` picture) for a stick of the
+    /// organization from an admin's session: Keeper Forge read it off the stick's disk, where it
+    /// never reached the Hub. It is kept like the stick's own upload and under the same limits. The
+    /// same file with the same content again changes nothing.
+    ///
+    /// # Errors
+    /// See [`RecordingError`].
+    pub fn upload_evidence_file(
+        &self,
+        organization: &str,
+        actor: &str,
+        stick: &str,
+        file: &str,
+        sha256: &str,
+        bytes: &[u8],
+    ) -> Result<UploadStatus, RecordingError> {
+        let (blobs, days) = self.blobs()?;
+        let id = StickId::parse(stick).map_err(|_| RecordingError::NotFound)?;
+        // Fails closed: one organization cannot write evidence into another's stick, or a deleted one.
+        if !self.is_stick_of(organization, &id)? {
+            return Err(RecordingError::NotFound);
+        }
+        self.rate_limiter("evidence_upload", 120, 60).check(
+            actor,
+            (self.clock)(),
+            RecordingError::TooMany,
+        )?;
+        let kind = evidence_kind(file, sha256, bytes)?;
+        let size = bytes.len() as u64;
+        let recording = match self.evidence_record(organization, &id, file, kind, sha256, size)? {
+            EvidenceRecord::Done(status) => return Ok(status),
+            EvidenceRecord::Open(recording) => recording,
+        };
+        let now = (self.clock)();
+        let blob = recording.blob(organization);
+        let mut ids = Vec::new();
+        for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
+            let index = u32::try_from(index).map_err(|_| RecordingError::TooBig)?;
+            blobs
+                .put_block(&blob, &block_id(index), chunk)
+                .inspect_err(|error| self.record_blob_error(error))?;
+            // A record the stick left part way already counts its first chunks.
+            if index >= recording.next_chunk {
+                self.store
+                    .advance_recording(organization, &recording.id, index)?;
+            }
+            ids.push(block_id(index));
+        }
+        blobs
+            .commit(&blob, &ids, kind.content_type())
+            .inspect_err(|error| self.record_blob_error(error))?;
+        if self.store.complete_recording(
+            organization,
+            &recording.id,
+            now,
+            now + Duration::days(days),
+        )? {
+            self.metrics.count(crate::metrics::Metric::Uploads);
+        }
+        // The file name is in the text, so each upload is its own entry in the activity log.
+        self.note_access(
+            organization,
+            actor,
+            format!(
+                "uploaded the evidence file {file} for {}",
+                self.stick_name(organization, stick)
+            ),
+            Some(stick),
+        );
+        let after = self
+            .store
+            .recording(organization, &recording.id)?
+            .ok_or(RecordingError::Unavailable)?;
+        Ok(UploadStatus::of(&after))
+    }
+
+    /// The record an evidence file is written to: the one the stick left part way (the content is
+    /// proven by the hash, so it is finished here), or a new one. Complete already: nothing to write.
+    fn evidence_record(
+        &self,
+        organization: &str,
+        id: &StickId,
+        file: &str,
+        kind: Kind,
+        sha256: &str,
+        size: u64,
+    ) -> Result<EvidenceRecord, RecordingError> {
+        let existing = self.store.recordings_of(organization, id, 10_000)?;
+        if let Some(same) = existing.iter().find(|r| r.file == file) {
+            if same.size != size || same.sha256 != sha256 || same.kind != kind {
+                return Err(RecordingError::Conflict {
+                    message: "this file name was already used for other content",
+                    next_chunk: same.next_chunk,
+                });
+            }
+            return Ok(if same.is_complete() {
+                EvidenceRecord::Done(UploadStatus::of(same))
+            } else {
+                EvidenceRecord::Open(same.clone())
+            });
+        }
+        if existing.iter().filter(|r| !r.is_complete()).count() >= MAX_OPEN_PER_STICK {
+            return Err(RecordingError::TooMany);
+        }
+        if existing.iter().map(|r| r.size).sum::<u64>() + size > MAX_STICK_BYTES {
+            return Err(RecordingError::TooBig);
+        }
+        let recording = Recording {
+            id: new_recording_id(),
+            stick_id: id.to_string(),
+            file: file.to_owned(),
+            kind,
+            size,
+            sha256: sha256.to_owned(),
+            started_at: None,
+            duration_s: None,
+            next_chunk: 0,
+            created_at: (self.clock)(),
+            completed_at: None,
+            expires_at: None,
+        };
+        if !self.store.add_recording(organization, &recording)? {
+            return Err(RecordingError::Conflict {
+                message: "this file is being uploaded",
+                next_chunk: 0,
+            });
+        }
+        Ok(EvidenceRecord::Open(recording))
     }
 
     /// The recordings of a stick of the organization, newest first, or `None` for an id that is not

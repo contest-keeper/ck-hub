@@ -14,6 +14,7 @@ mod notes;
 mod offline;
 mod org_data;
 mod participants;
+mod pause;
 mod privacy;
 mod recordings;
 mod refusals;
@@ -21,6 +22,7 @@ mod retention;
 mod roster;
 mod sites;
 mod sticks;
+mod terms;
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -48,12 +50,13 @@ use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
 use crate::store::{
-    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member, Membership,
-    NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile, ProfileSummary,
-    RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round, ScopedDoc,
-    SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User,
-    Wallpaper,
+    ApprovedPause, BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, Invitation, Member,
+    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsRead, Profile,
+    ProfileSummary, RefusalCounts, RefusalHour, Removal, Role, RoleChange, RosterName, Round,
+    ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store, StoreError, StoredEvent, TokenPurpose,
+    User, Wallpaper,
 };
+use crate::terms::TermsAcceptance;
 
 /// How a Hub signs in to Cosmos DB.
 pub enum CosmosAuth {
@@ -1204,6 +1207,27 @@ impl Store for CosmosStore {
         self.x_open_offline_spans(organization)
     }
 
+    fn add_pause(&self, organization: &str, pause: &ApprovedPause) -> Result<bool, StoreError> {
+        self.x_add_pause(organization, pause)
+    }
+
+    fn end_pause(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        self.x_end_pause(organization, stick, at)
+    }
+
+    fn pauses(
+        &self,
+        organization: &str,
+        since: OffsetDateTime,
+    ) -> Result<Vec<ApprovedPause>, StoreError> {
+        self.x_pauses(organization, since)
+    }
+
     fn delete_offline_before(
         &self,
         organization: &str,
@@ -1539,6 +1563,18 @@ impl Store for CosmosStore {
         self.x_command(organization, id)
     }
 
+    fn add_terms_acceptance(
+        &self,
+        organization: &str,
+        entry: &TermsAcceptance,
+    ) -> Result<(), StoreError> {
+        self.x_add_terms_acceptance(organization, entry)
+    }
+
+    fn terms_acceptances(&self, organization: &str) -> Result<Vec<TermsAcceptance>, StoreError> {
+        self.x_terms_acceptances(organization)
+    }
+
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
         self.x_add_activity(organization, entry)
     }
@@ -1562,6 +1598,29 @@ impl Store for CosmosStore {
         note: &OrganizerNote,
     ) -> Result<(), StoreError> {
         self.x_add_organizer_note(organization, stick, note)
+    }
+
+    fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError> {
+        self.delete_doc(organization, &format!("onote:{note}"))
+            .map(|_| ())
+    }
+
+    fn add_contest_note(
+        &self,
+        organization: &str,
+        contest: &str,
+        note: &OrganizerNote,
+    ) -> Result<(), StoreError> {
+        self.x_add_contest_note(organization, contest, note)
+    }
+
+    fn contest_notes_of(
+        &self,
+        organization: &str,
+        contest: &str,
+        limit: u32,
+    ) -> Result<Vec<OrganizerNote>, StoreError> {
+        self.x_contest_notes_of(organization, contest, limit)
     }
 
     fn organizer_notes_of(
@@ -1708,8 +1767,9 @@ impl Store for CosmosStore {
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
+        who: &crate::store::ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError> {
-        self.x_contestant_docs(organization, stick, window)
+        self.x_contestant_docs(organization, stick, window, who)
     }
 
     fn delete_contestant_doc(

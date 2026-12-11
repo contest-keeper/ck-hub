@@ -36,7 +36,9 @@ macro_rules! store_methods {
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
         fn add_judge_submissions(&self, organization: &str, judge: &str, submissions: &[JudgeSubmission], received_at: OffsetDateTime) -> Result<usize, StoreError>;
         fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;
-        fn add_organizer_note(&self, organization: &str, stick: &StickId, note: &OrganizerNote) -> Result<(), StoreError>;
+        fn add_contest_note(&self, organization: &str, contest: &str, note: &OrganizerNote) -> Result<(), StoreError>;
+        fn contest_notes_of(&self, organization: &str, contest: &str, limit: u32) -> Result<Vec<OrganizerNote>, StoreError>;
+        fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError>;
         fn organizer_notes_of(&self, organization: &str, stick: &StickId, limit: u32) -> Result<Vec<OrganizerNote>, StoreError>;
         fn put_participants_read(&self, organization: &str, read: &ParticipantsRead) -> Result<(), StoreError>;
         fn participants_read(&self, organization: &str, judge: JudgeKind, contest_id: u64) -> Result<Option<ParticipantsRead>, StoreError>;
@@ -118,7 +120,8 @@ macro_rules! store_methods {
         fn put_site_list(&self, organization: &str, scope: &SiteScope, sites: Option<&[String]>) -> Result<(), StoreError>;
         fn site_list(&self, organization: &str, scope: &SiteScope) -> Result<Option<Vec<String>>, StoreError>;
         fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
-        fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;
+        fn add_terms_acceptance(&self, organization: &str, entry: &TermsAcceptance) -> Result<(), StoreError>;
+        fn terms_acceptances(&self, organization: &str) -> Result<Vec<TermsAcceptance>, StoreError>;
         fn activity_of(&self, organization: &str, limit: u32) -> Result<Vec<Activity>, StoreError>;
         fn delete_activity_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
         fn pending_commands(&self, organization: &str, stick: &StickId, now: OffsetDateTime) -> Result<Vec<StoredCommand>, StoreError>;
@@ -145,6 +148,9 @@ macro_rules! store_methods {
         fn close_offline(&self, organization: &str, stick: &StickId, to: OffsetDateTime, hub_outage: bool) -> Result<Option<OfflineSpan>, StoreError>;
         fn offline_spans(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<OfflineSpan>, StoreError>;
         fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
+        fn add_pause(&self, organization: &str, pause: &ApprovedPause) -> Result<bool, StoreError>;
+        fn end_pause(&self, organization: &str, stick: &StickId, at: OffsetDateTime) -> Result<bool, StoreError>;
+        fn pauses(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<ApprovedPause>, StoreError>;
         fn delete_offline_before(&self, organization: &str, before: OffsetDateTime) -> Result<(), StoreError>;
         fn add_hole(&self, organization: &str, hole: &Hole) -> Result<bool, StoreError>;
         fn replace_hole(&self, organization: &str, seen: &Hole, hole: &Hole) -> Result<bool, StoreError>;
@@ -154,7 +160,7 @@ macro_rules! store_methods {
         fn put_privacy_notice(&self, organization: &str, text: Option<&str>) -> Result<(), StoreError>;
         fn retention(&self, organization: &str) -> Result<RetentionSettings, StoreError>;
         fn put_retention(&self, organization: &str, settings: &RetentionSettings) -> Result<(), StoreError>;
-        fn contestant_docs(&self, organization: &str, stick: &StickId, window: ck_hub::RoundWindow) -> Result<Vec<ScopedDoc>, StoreError>;
+        fn contestant_docs(&self, organization: &str, stick: &StickId, window: ck_hub::RoundWindow, who: &ck_hub::ContestantKey<'_>) -> Result<Vec<ScopedDoc>, StoreError>;
         fn delete_contestant_doc(&self, organization: &str, doc: &ScopedDoc) -> Result<bool, StoreError>;
         fn delete_roster_binding(&self, organization: &str, stick: &StickId, contest: &str, round: Round) -> Result<bool, StoreError>;
         fn delete_stick_data_before(&self, organization: &str, stick: &StickId, before: OffsetDateTime, limit: usize) -> Result<Counts, StoreError>;
@@ -176,6 +182,10 @@ pub struct Hooks {
     pub fail_judge_reads: std::sync::atomic::AtomicBool,
     /// `Some(n)`: `queue_command` fails once `n` commands have been queued through this store.
     pub command_room: std::sync::Mutex<Option<usize>>,
+    /// While set, `add_organizer_note` fails.
+    pub fail_note_writes: std::sync::atomic::AtomicBool,
+    /// While set, `add_activity` fails.
+    pub fail_activity: std::sync::atomic::AtomicBool,
     /// While set, `ping` fails.
     pub fail_ping: std::sync::atomic::AtomicBool,
     /// How many times `ping` was called.
@@ -433,6 +443,13 @@ mod emulator {
             self.call(|store| store.events(organization, stick))
         }
 
+        fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError> {
+            if self.hooks.fail_activity.load(Ordering::Relaxed) {
+                return Err(StoreError("activity store write failed".to_owned()));
+            }
+            self.call(|store| store.add_activity(organization, entry))
+        }
+
         fn judge_submissions(
             &self,
             organization: &str,
@@ -443,6 +460,18 @@ mod emulator {
                 return Err(StoreError("judge store read failed".to_owned()));
             }
             self.call(|store| store.judge_submissions(organization, judge, contest_id))
+        }
+
+        fn add_organizer_note(
+            &self,
+            organization: &str,
+            stick: &StickId,
+            note: &OrganizerNote,
+        ) -> Result<(), StoreError> {
+            if self.hooks.fail_note_writes.load(Ordering::Relaxed) {
+                return Err(StoreError("note write failed".to_owned()));
+            }
+            self.call(|store| store.add_organizer_note(organization, stick, note))
         }
 
         fn queue_command(
@@ -522,6 +551,10 @@ impl Store for TestCosmos {
         match self.never {}
     }
 
+    fn add_activity(&self, _organization: &str, _entry: Activity) -> Result<(), StoreError> {
+        match self.never {}
+    }
+
     fn ping(&self) -> Result<(), StoreError> {
         match self.never {}
     }
@@ -531,6 +564,15 @@ impl Store for TestCosmos {
         _organization: &str,
         _stick: &StickId,
     ) -> Result<Vec<StoredEvent>, StoreError> {
+        match self.never {}
+    }
+
+    fn add_organizer_note(
+        &self,
+        _organization: &str,
+        _stick: &StickId,
+        _note: &OrganizerNote,
+    ) -> Result<(), StoreError> {
         match self.never {}
     }
 

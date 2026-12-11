@@ -18,6 +18,7 @@ use crate::notes::OrganizerNote;
 use crate::recordings::Recording;
 use crate::retention::{Counts, DeletionRecord, RetentionSettings};
 use crate::sites::SiteScope;
+use crate::terms::TermsAcceptance;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the store failed: {0}")]
@@ -236,6 +237,47 @@ pub struct OfflineSpan {
     pub to: Option<OffsetDateTime>,
     /// The Hub was down or unreachable during it, so it is not held against the contestant.
     pub hub_outage: bool,
+}
+
+/// A time an organiser approved for a stick (W5c): a pause, or a power cut. Alerts and flags that
+/// fall inside it are shown as approved, never deleted. Only an organiser's action makes one: what
+/// a stick reports about a pause is not trusted for this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovedPause {
+    pub stick_id: StickId,
+    pub from: OffsetDateTime,
+    /// The planned end.
+    pub until: OffsetDateTime,
+    /// When the organiser ended it early.
+    pub ended_at: Option<OffsetDateTime>,
+    pub reason: Option<String>,
+    pub by_email: String,
+}
+
+impl ApprovedPause {
+    /// When it really ends: the planned end, or the early end.
+    #[must_use]
+    pub fn end(&self) -> OffsetDateTime {
+        self.ended_at
+            .map_or(self.until, |ended| ended.min(self.until))
+    }
+
+    /// Whether `at` is inside it (the end excluded).
+    #[must_use]
+    pub fn covers(&self, at: OffsetDateTime) -> bool {
+        self.from <= at && at < self.end()
+    }
+
+    /// Whether it overlaps `from` to `to` (open ended when `to` is `None`).
+    #[must_use]
+    pub fn overlaps(&self, from: OffsetDateTime, to: Option<OffsetDateTime>) -> bool {
+        self.from
+            < to.unwrap_or(OffsetDateTime::new_utc(
+                time::Date::MAX,
+                time::Time::MIDNIGHT,
+            ))
+            && from < self.end()
+    }
 }
 
 /// Events of one boot of a stick that the stick made and the Hub does not have (W1 1.4). The
@@ -467,6 +509,15 @@ pub enum RoleChange {
     NotMember,
     /// The member is the only owner, so the role was kept.
     LastOwner,
+}
+
+/// Who a contestant deletion is about, beyond the stick: what is kept by contest and handle.
+#[derive(Debug, Clone, Copy)]
+pub struct ContestantKey<'a> {
+    pub contest: &'a str,
+    pub round: Option<Round>,
+    /// The judge handle bound to the stick, or the first one it was seen with.
+    pub handle: Option<&'a str>,
 }
 
 /// One document of a contestant deletion scope, found by the preview's query.
@@ -874,6 +925,25 @@ pub trait Store: Send + Sync {
     /// The open silences of every stick of the organization.
     fn open_offline_spans(&self, organization: &str) -> Result<Vec<OfflineSpan>, StoreError>;
 
+    /// Keeps `pause` as approved. `false` when the stick already has one that began at the same
+    /// time.
+    fn add_pause(&self, organization: &str, pause: &ApprovedPause) -> Result<bool, StoreError>;
+
+    /// Ends the pause of `stick` that covers `at`, at `at`. `false` when none does.
+    fn end_pause(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        at: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
+
+    /// The approved pauses of every stick of the organization that end at or after `since`.
+    fn pauses(
+        &self,
+        organization: &str,
+        since: OffsetDateTime,
+    ) -> Result<Vec<ApprovedPause>, StoreError>;
+
     /// Forgets the closed silences that began before `before`.
     fn delete_offline_before(
         &self,
@@ -1108,6 +1178,16 @@ pub trait Store: Send + Sync {
     /// Every kept list of the organization.
     fn site_lists(&self, organization: &str) -> Result<Vec<(SiteScope, Vec<String>)>, StoreError>;
 
+    /// Keeps an acceptance of the terms and DPA. Acceptances are only added and listed.
+    fn add_terms_acceptance(
+        &self,
+        organization: &str,
+        entry: &TermsAcceptance,
+    ) -> Result<(), StoreError>;
+
+    /// The organization's acceptances, newest first.
+    fn terms_acceptances(&self, organization: &str) -> Result<Vec<TermsAcceptance>, StoreError>;
+
     /// Keeps an entry of the organization's activity log.
     fn add_activity(&self, organization: &str, entry: Activity) -> Result<(), StoreError>;
 
@@ -1129,7 +1209,26 @@ pub trait Store: Send + Sync {
         note: &OrganizerNote,
     ) -> Result<(), StoreError>;
 
-    /// The newest notes about a stick, newest first. They go when the stick is deleted.
+    /// Takes back a note just added, when the command it was written for was refused.
+    fn remove_organizer_note(&self, organization: &str, note: &str) -> Result<(), StoreError>;
+
+    /// Keeps a note about a contest; they go when the contest is deleted.
+    fn add_contest_note(
+        &self,
+        organization: &str,
+        contest: &str,
+        note: &OrganizerNote,
+    ) -> Result<(), StoreError>;
+
+    /// The newest notes about a contest, newest first.
+    fn contest_notes_of(
+        &self,
+        organization: &str,
+        contest: &str,
+        limit: u32,
+    ) -> Result<Vec<OrganizerNote>, StoreError>;
+
+    /// The newest notes about a stick, newest first. They go when the stick is deleted or past the retention.
     fn organizer_notes_of(
         &self,
         organization: &str,
@@ -1307,6 +1406,7 @@ pub trait Store: Send + Sync {
         organization: &str,
         stick: &StickId,
         window: crate::judge::RoundWindow,
+        who: &ContestantKey<'_>,
     ) -> Result<Vec<ScopedDoc>, StoreError>;
 
     /// Removes one document that `contestant_docs` returned (a recording with its file-name lock).

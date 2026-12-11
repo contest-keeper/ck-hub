@@ -44,7 +44,9 @@ use crate::sites::{FirewallView, firewall_view, sites_state};
 use crate::stick_sessions::{
     SessionHeaders, SignedMessage, Verified, chain_integrity, event_integrity,
 };
-use crate::store::{BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent};
+use crate::store::{
+    ApprovedPause, BootSpan, Contest, RefusalCounts, Stick, Store, StoreError, StoredEvent,
+};
 use crate::submissions::{self, SubmissionsView};
 
 /// A stick that has sent nothing for longer than this is shown as offline.
@@ -198,6 +200,12 @@ pub struct StickView {
     /// Times the stick was silent inside its contest window in the last day, newest first. The
     /// one without `to` is the open `offline` alert.
     pub offline_spans: Vec<OfflineView>,
+    /// When the pause an organiser approved ends, while there is one (W5c).
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub paused_until: Option<OffsetDateTime>,
     /// Things an organizer should look at: a chain problem, two users on one stick.
     pub warnings: Vec<String>,
     /// Things worth knowing that ask nothing of anyone, like reports that waited out an outage.
@@ -358,6 +366,8 @@ pub struct Hub {
     pub(crate) open_holes: Mutex<HashMap<StickId, bool>>,
     /// Per stick: how many chunk uploads are currently in flight.
     pub(crate) in_flight_chunks: Mutex<HashMap<StickId, usize>>,
+    /// Organizations whose dispute export is being built: one at a time each.
+    pub(crate) exporting: Mutex<HashSet<String>>,
     log: Option<Mutex<File>>,
     default_org: OnceLock<String>,
     pub(crate) download: Option<Download>,
@@ -464,6 +474,7 @@ impl Hub {
             event_totals: Mutex::new(HashMap::new()),
             open_holes: Mutex::new(HashMap::new()),
             in_flight_chunks: Mutex::new(HashMap::new()),
+            exporting: Mutex::new(HashSet::new()),
             log: log.map(Mutex::new),
             default_org: OnceLock::new(),
             download: None,
@@ -827,6 +838,7 @@ impl Hub {
                         .iter()
                         .any(|name| name == ck_protocol::capability::SESSION)
                 }),
+                queued: queued_at.is_some(),
             },
             received_at,
             Duration::ZERO,
@@ -1266,6 +1278,7 @@ impl Hub {
                 domain: ck_protocol::EVENT_SIGNATURE_DOMAIN,
                 boot: event.as_ref().ok().map(|event| event.boot_id.as_str()),
                 announces_session: false,
+                queued: queued_at.is_some(),
             },
             received_at,
             Duration::ZERO,
@@ -2027,6 +2040,7 @@ impl Hub {
         let roster = self.roster(organization, &entries, &contests, now)?;
         let roster_flags = self.stick_roster_flags(organization, &roster, &kept)?;
         let offline = self.offline_by_stick(organization)?;
+        let pauses = self.all_pauses(organization)?;
         let mut readiness_windows = HashMap::new();
         for entry in &entries {
             let seen = self.store.last_heartbeat(organization, &entry.stick_id)?;
@@ -2058,7 +2072,13 @@ impl Hub {
                 });
             let offline_spans = offline
                 .get(&entry.stick_id)
-                .map(|spans| spans.iter().cloned().map(OfflineView::from).collect())
+                .map(|spans| {
+                    let approved = crate::pause::spans_of(&pauses, &entry.stick_id);
+                    spans
+                        .iter()
+                        .map(|span| OfflineView::of(span, &approved))
+                        .collect()
+                })
                 .unwrap_or_default();
             let sites_state = seen
                 .as_ref()
@@ -2088,6 +2108,7 @@ impl Hub {
                     roster_flags
                         .get(entry.stick_id.as_str())
                         .map_or(&[], Vec::as_slice),
+                    &crate::pause::spans_of(&pauses, &entry.stick_id),
                 ),
                 now,
             );
@@ -2204,9 +2225,19 @@ impl Hub {
                 notes: summary.notes,
                 refused_last_hour: refused,
                 offline_spans,
+                paused_until: pauses
+                    .iter()
+                    .find(|p| p.stick_id == entry.stick_id && p.covers(now))
+                    .map(ApprovedPause::end),
                 warnings: {
                     let mut found = summary.warnings;
-                    found.extend(window_flags.into_iter().map(|flag| flag.text));
+                    // An approved reboot is for the jury report, not for the warnings.
+                    found.extend(
+                        window_flags
+                            .into_iter()
+                            .filter(|flag| flag.kind != flags::APPROVED_REBOOT)
+                            .map(|flag| flag.text),
+                    );
                     found.extend(clock_warning(clock_offset_ms));
                     found.extend(refusal_warning(&refused));
                     found.extend(self.two_places(organization, &entry.stick_id, now)?);
@@ -2239,7 +2270,11 @@ impl Hub {
         stick: &Stick,
         contests: &[Contest],
         summary: &StickEventSummary,
-        (queue_full_since, roster): (Option<OffsetDateTime>, &[flags::Flag]),
+        (queue_full_since, roster, approved): (
+            Option<OffsetDateTime>,
+            &[flags::Flag],
+            &[(OffsetDateTime, OffsetDateTime)],
+        ),
         now: OffsetDateTime,
     ) -> Vec<flags::Flag> {
         // `known_round_of`, never `round_of`: this runs on every list and must not call the judge.
@@ -2281,6 +2316,7 @@ impl Hub {
             queue_full_since,
             fallback: &summary.fallback,
             roster,
+            approved,
         })
     }
 

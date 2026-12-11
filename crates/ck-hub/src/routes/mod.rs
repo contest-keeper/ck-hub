@@ -44,6 +44,7 @@ mod enrolment;
 mod evidence;
 mod notes;
 mod organizations;
+mod pause;
 mod privacy;
 mod profiles;
 mod recordings;
@@ -52,6 +53,7 @@ mod retention;
 mod sites;
 mod status;
 mod sticks;
+mod terms;
 mod totp;
 
 use accounts::{
@@ -64,8 +66,8 @@ use commands::{
     commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
 };
 use contests::{
-    MAX_CONTEST_BODY_BYTES, MAX_NAMES_BODY_BYTES, contests_of, jury_csv, jury_html, jury_json,
-    jury_pdf, remove_contest, save_contest, save_names,
+    Format, MAX_CONTEST_BODY_BYTES, MAX_NAMES_BODY_BYTES, contests_of, jury, remove_contest,
+    save_contest, save_names,
 };
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
@@ -74,13 +76,14 @@ use enrolment::{
     MAX_SIGN_REQUEST_BYTES, claim_enrolment, config_hash_in, config_signing_key, enrol,
     hardware_write_in, mint_code_in, sign_config_in,
 };
-use evidence::evidence_of;
-use notes::{add_note_in, notes_of};
+use evidence::{evidence_of, upload_evidence};
+use notes::{add_contest_note_in, add_note_in, contest_notes_of, notes_of};
 use organizations::{
     accept_invitation, accept_own_invitation, data_recipient, invitations_of, invite, members_of,
     remove_member, revoke_invitation, set_member_role, staff_approve_account,
     staff_create_organization, staff_organizations, staff_pending_accounts,
 };
+use pause::{end_pause_in, start_contest_pause_in, start_pause_in};
 use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
@@ -98,7 +101,7 @@ use sticks::{
     network_of, register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
 #[allow(unused_imports)]
-use totp::{require_totp_in, totp_begin, totp_disable, totp_enable};
+use totp::{require_totp, totp_begin, totp_disable, totp_enable};
 
 pub(crate) use recordings::streamed;
 
@@ -244,10 +247,23 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/sticks/{id}/notes",
             get(notes_of).post(add_note_in),
         )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/notes",
+            get(contest_notes_of).post(add_contest_note_in),
+        )
         .route("/api/v1/orgs/{slug}/sticks/{id}/evidence", get(evidence_of))
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/evidence/{file}",
+            axum::routing::put(upload_evidence),
+        )
         .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
         .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))
         .route("/api/v1/orgs/{slug}/batches", post(send_batch_in))
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/pause",
+            post(start_pause_in).delete(end_pause_in),
+        )
+        .route("/api/v1/orgs/{slug}/pauses", post(start_contest_pause_in))
         .route(
             "/api/v1/orgs/{slug}/commands/{command_id}",
             get(one_command),
@@ -343,19 +359,19 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/report",
-            get(jury_html),
+            jury(Format::Html),
         )
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/report.json",
-            get(jury_json),
+            jury(Format::Json),
         )
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/report.csv",
-            get(jury_csv),
+            jury(Format::Csv),
         )
         .route(
             "/api/v1/orgs/{slug}/contests/{contest}/report.pdf",
-            get(jury_pdf),
+            jury(Format::Pdf),
         )
         .route(
             "/api/v1/orgs/{slug}/contests/{name}/names",
@@ -372,6 +388,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(retention_of)
                 .put(save_retention)
                 .layer(DefaultBodyLimit::max(MAX_RETENTION_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/terms",
+            get(terms::terms_of)
+                .post(terms::accept_terms)
+                .layer(DefaultBodyLimit::max(1024)),
         )
         .route(
             "/api/v1/orgs/{slug}/privacy-notice",

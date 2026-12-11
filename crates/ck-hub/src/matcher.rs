@@ -45,7 +45,7 @@ impl Verdict {
 
 /// One verdict per judge submission, in the order given.
 #[must_use]
-pub fn match_submissions(
+pub(crate) fn match_submissions(
     judge: &[JudgeSubmission],
     events: &[SubmitEvent],
     window: Duration,

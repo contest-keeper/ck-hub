@@ -3,7 +3,7 @@
 //! The secret is kept sealed with the Hub's `CK_SECRET_KEY`, never in plain text, and the Hub
 //! refuses to turn two-factor on without that key. An enrolled account needs a code at login, so
 //! every session of it is already two-factor. [`Hub::check_totp`] also serves the routes that want
-//! a fresh code for one action (`routes::totp::require_totp_in`).
+//! a fresh code for one action (`routes::totp::require_totp`).
 
 use argon2::{Argon2, PasswordVerifier};
 use base64::Engine;
@@ -141,7 +141,7 @@ impl Hub {
     }
 
     /// Checks a fresh code of the account's authenticator: the one guard for an action that must
-    /// not run on a session alone (`routes::totp::require_totp_in` reads it from `X-CK-TOTP`).
+    /// not run on a session alone (`routes::totp::require_totp` reads it from `X-CK-TOTP`).
     pub fn check_account_totp(&self, account: &Account, code: &str) -> Result<(), TotpError> {
         self.check_totp(&self.user_of(account)?, code)
     }

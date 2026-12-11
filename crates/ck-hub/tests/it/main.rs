@@ -19,6 +19,7 @@ mod invitation_routes;
 mod invitations;
 mod letters;
 mod page_export;
+mod pause;
 mod privacy;
 mod profiles;
 mod queue;
@@ -34,5 +35,6 @@ mod stick_sessions;
 mod sticks;
 #[cfg(feature = "cosmos-emulator")]
 mod store;
+mod terms;
 mod totp;
 mod vjudge_watcher;

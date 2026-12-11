@@ -2,7 +2,7 @@
 
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
-    denied, json, require_in, require_totp_in, unavailable,
+    denied, json, require_in, require_totp, unavailable,
 };
 use crate::retention::{DEFAULT_DAYS, MAX_DAYS, MIN_DAYS, RetentionError};
 
@@ -124,6 +124,28 @@ fn selector_of(body: &[u8]) -> Option<crate::contestant_preview::Selector> {
         })
 }
 
+/// Role, then the body, then the code: a malformed body must not use up a correct code.
+#[allow(clippy::result_large_err)] // The error is the reply itself, built once per request.
+async fn totp_selector(
+    hub: &Arc<Hub>,
+    headers: &HeaderMap,
+    slug: String,
+    needed: Role,
+    body: &[u8],
+) -> Result<(super::Access, crate::contestant_preview::Selector), Response> {
+    let access = require_in(hub, headers, slug, needed)
+        .await
+        .map_err(denied)?;
+    let Some(selector) = selector_of(body) else {
+        return Err(denied((
+            StatusCode::BAD_REQUEST,
+            "Provide one stick ID or bound judge handle.",
+        )));
+    };
+    let access = require_totp(hub, headers, access).await.map_err(denied)?;
+    Ok((access, selector))
+}
+
 fn refused(error: crate::contestant_preview::PreviewError) -> Response {
     use crate::contestant_preview::PreviewError;
 
@@ -198,15 +220,9 @@ pub(super) async fn delete_contestant(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let access = match require_totp_in(&hub, &headers, slug, Role::Owner).await {
-        Ok(access) => access,
-        Err(reason) => return denied(reason),
-    };
-    let Some(selector) = selector_of(&body) else {
-        return denied((
-            StatusCode::BAD_REQUEST,
-            "Provide one stick ID or bound judge handle.",
-        ));
+    let (access, selector) = match totp_selector(&hub, &headers, slug, Role::Owner, &body).await {
+        Ok(found) => found,
+        Err(response) => return response,
     };
     let result = tokio::task::spawn_blocking(move || {
         hub.delete_contestant(
@@ -239,15 +255,9 @@ pub(super) async fn contestant_dispute_export(
     use crate::dispute_export::ExportError;
 
     // Decrypted pictures of one person: a fresh authenticator code, like the deletion.
-    let access = match require_totp_in(&hub, &headers, slug, Role::Admin).await {
-        Ok(access) => access,
-        Err(reason) => return denied(reason),
-    };
-    let Some(selector) = selector_of(&body) else {
-        return denied((
-            StatusCode::BAD_REQUEST,
-            "Provide one stick ID or bound judge handle.",
-        ));
+    let (access, selector) = match totp_selector(&hub, &headers, slug, Role::Admin, &body).await {
+        Ok(found) => found,
+        Err(response) => return response,
     };
     let result = tokio::task::spawn_blocking(move || {
         hub.dispute_export(
@@ -270,6 +280,10 @@ pub(super) async fn contestant_dispute_export(
         Ok(Err(ExportError::NoStorage)) => denied((
             StatusCode::SERVICE_UNAVAILABLE,
             "This Hub has no storage that can hand out an export link.",
+        )),
+        Ok(Err(ExportError::Busy)) => denied((
+            StatusCode::TOO_MANY_REQUESTS,
+            "An export of this organization is still being made. Try again shortly.",
         )),
         Ok(Err(ExportError::Failed)) | Err(_) => unavailable(),
     }

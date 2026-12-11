@@ -714,7 +714,7 @@ function commandPath(stick) {
 function draftOf(stick) {
   let draft = commandDrafts.get(stick.stick_id);
   if (!draft) {
-    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false };
+    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false, minutes: "10", reason: "" };
     commandDrafts.set(stick.stick_id, draft);
   }
   return draft;
@@ -740,12 +740,26 @@ async function sendCommand(stick, draft, type = draft.action) {
   draft.busy = true;
   render();
   const action = type === "message" ? { type, text: draft.text.trim() } : { type };
-  const result = await call("POST", commandPath(stick), { action });
+  // A pause is approved by the Hub, so it has its own path and not the command one.
+  const pausePath = "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/pause";
+  const minutes = Number(draft.minutes);
+  if (type === "pause" && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 120)) {
+    draft.busy = false;
+    draft.note = "Enter 1 to 120 minutes.";
+    draft.bad = true;
+    render();
+    return;
+  }
+  const result = type === "pause" ? await call("POST", pausePath, { minutes, reason: draft.reason.trim() || null })
+    : type === "end_pause" ? await call("DELETE", pausePath)
+    : await call("POST", commandPath(stick), { action });
   draft.busy = false;
   if (result.ok) {
     if (type === draft.action) draft.action = null;
     if (type === "message") draft.text = "";
-    draft.note = "The command has been sent. The stick will receive it with its next heartbeat." +
+    draft.note = (type === "pause" || type === "end_pause")
+      ? (result.data?.not_sent ? "Approved, but the stick was not told: " + result.data.not_sent : (type === "pause" ? "Paused. " : "Pause ended. ") + "The stick will receive it with its next heartbeat.")
+      : "The command has been sent. The stick will receive it with its next heartbeat." +
       (action.type === "screenshot" ? " The picture is listed under Commands once it has arrived." : "");
     draft.bad = false;
     commandLists.delete(stick.stick_id);
@@ -934,7 +948,7 @@ function commandPanel(stick) {
     box.appendChild(bar);
     if (confirmingDelete.has(stick.stick_id)) {
       const ask = el("div", "cmd-confirm");
-      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This action cannot be undone.");
+      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This cannot be undone from the Hub; copies in database backups and recording storage expire on their own within 14 days.");
       question.id = "delete-question";
       ask.appendChild(question);
       const buttons = el("div", "cmd-bar");
@@ -983,6 +997,15 @@ function commandPanel(stick) {
     if (!stick.online) test.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(test);
   }
+  // Only a stick that lists the capability; an older agent would discard the whole reply.
+  if (stick.last?.capabilities?.includes("pause")) {
+    const paused = !!stick.paused_until;
+    const pause = act(paused ? "End pause" : "Pause", paused ? "end_pause" : "pause", paused
+      ? () => { draft.note = ""; void sendCommand(stick, draft, "end_pause"); }
+      : () => { draft.action = "pause"; draft.archiving = false; draft.note = ""; render("pause-minutes"); });
+    pause.disabled = draft.busy;
+    bar.appendChild(pause);
+  }
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
   if (!stick.online) {
@@ -1004,7 +1027,20 @@ function commandPanel(stick) {
       });
       ask.appendChild(input);
     }
+    if (draft.action === "pause") {
+      const minutes = el("input");
+      minutes.type = "number"; minutes.min = "1"; minutes.max = "120";
+      minutes.value = draft.minutes; minutes.dataset.key = "pause-minutes";
+      minutes.setAttribute("aria-label", "Minutes of pause for " + name);
+      minutes.addEventListener("input", () => { draft.minutes = minutes.value; });
+      const reason = el("input");
+      reason.type = "text"; reason.maxLength = 200; reason.value = draft.reason; reason.dataset.key = "pause-reason";
+      reason.setAttribute("aria-label", "Reason for the pause (shown on the screen)");
+      reason.addEventListener("input", () => { draft.reason = reason.value; });
+      ask.append(minutes, reason);
+    }
     const what = {
+      pause: "Pause the contest for ",
       message: "Show this message on ",
       lock_screen: "Lock the screen of ",
       unlock_screen: "Unlock the screen of ",
@@ -1050,35 +1086,44 @@ function commandPanel(stick) {
   return box;
 }
 
-// Notes an organizer wrote about a stick. They are only added, never changed. A note can also go to the
+// Notes an organizer wrote about a stick or a contest. They are only added, never changed. A note can also go to the
 // stick, which keeps it in its evidence log; that is offered only when the stick lists the capability.
 const noteLists = new Map();
 const noteDrafts = new Map();
+const openContestNotes = new Set();
 
-function notesPath(stick) {
-  return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/notes";
+// A target is a stick or a contest: `key` names its cache entries, `path` its notes route.
+function stickNotes(stick) {
+  return { key: stick.stick_id, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/notes", label: teamName(stick), stick };
 }
 
-async function fetchNotes(stick) {
-  const before = noteLists.get(stick.stick_id);
-  noteLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
-  const result = await call("GET", notesPath(stick));
-  noteLists.set(stick.stick_id, { at: Date.now(), data: result.ok ? result.data : (before ? before.data : null), failed: !result.ok });
+function contestNotes(name) {
+  return { key: "contest:" + org + ":" + name, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(name) + "/notes", label: "contest " + name, stick: null };
+}
+
+async function fetchNotes(target) {
+  const before = noteLists.get(target.key);
+  noteLists.set(target.key, { at: Date.now(), data: before ? before.data : null, failed: false });
+  const result = await call("GET", target.path);
+  noteLists.set(target.key, { at: Date.now(), data: result.ok ? result.data : (before ? before.data : null), failed: !result.ok });
   render();
 }
 
-async function addNote(stick, draft) {
+async function addNote(target, draft) {
+  const stick = target.stick;
   draft.busy = true;
   render();
-  const sending = draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
-  const result = await call("POST", notesPath(stick), { text: draft.text.trim(), send_to_stick: sending });
+  const sending = !!stick && draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
+  const body = { text: draft.text.trim() };
+  if (stick) body.send_to_stick = sending;
+  const result = await call("POST", target.path, body);
   draft.busy = false;
   if (result.ok) {
     draft.text = "";
     draft.note = sending ? "The note has been saved and sent to the stick." : "The note has been saved.";
     draft.bad = false;
-    noteLists.delete(stick.stick_id);
-    commandLists.delete(stick.stick_id);
+    noteLists.delete(target.key);
+    if (stick) commandLists.delete(stick.stick_id);
   } else {
     draft.note = (result.data && result.data.error) || "The note could not be saved (HTTP " + result.status + ").";
     draft.bad = true;
@@ -1086,18 +1131,19 @@ async function addNote(stick, draft) {
   render();
 }
 
-function notesPanel(stick) {
+function notesPanel(target) {
+  const stick = target.stick;
   const box = el("div", "net");
   box.appendChild(el("h3", "", "Notes"));
-  const draft = noteDrafts.get(stick.stick_id) || { text: "", send: false, busy: false, note: "", bad: false };
-  noteDrafts.set(stick.stick_id, draft);
+  const draft = noteDrafts.get(target.key) || { text: "", send: false, busy: false, note: "", bad: false };
+  noteDrafts.set(target.key, draft);
   const input = el("textarea");
   input.maxLength = 500;
   input.rows = 2;
   input.value = draft.text;
-  input.dataset.key = "note-text";
-  input.setAttribute("aria-label", "New note about " + teamName(stick));
-  const save = act("Add note", "note-add", () => addNote(stick, draft), "btn sm pri");
+  input.dataset.key = "note-text:" + target.key;
+  input.setAttribute("aria-label", "New note about " + target.label);
+  const save = act("Add note", "note-add", () => addNote(target, draft), "btn sm pri");
   save.disabled = draft.busy || !draft.text.trim();
   input.addEventListener("input", () => {
     draft.text = input.value;
@@ -1106,7 +1152,7 @@ function notesPanel(stick) {
   box.appendChild(input);
   const bar = el("div", "cmd-bar");
   bar.appendChild(save);
-  if (stick.last?.capabilities?.includes("evidence")) {
+  if (stick?.last?.capabilities?.includes("evidence")) {
     const label = el("label", "check", " Also send to the stick");
     const check = el("input");
     check.type = "checkbox";
@@ -1118,8 +1164,8 @@ function notesPanel(stick) {
   }
   box.appendChild(bar);
   if (draft.note) box.appendChild(el("p", draft.bad ? "bad" : "hint", draft.note));
-  const cached = noteLists.get(stick.stick_id);
-  if (!cached || Date.now() - cached.at > 30000) void fetchNotes(stick);
+  const cached = noteLists.get(target.key);
+  if (!cached || Date.now() - cached.at > 30000) void fetchNotes(target);
   if (!cached || !cached.data) {
     box.appendChild(el("p", "muted", cached && cached.failed ? "The notes could not be loaded. Please try again." : "Loading…"));
   } else if (!cached.data.length) {
@@ -1707,7 +1753,7 @@ function detailPanel(stick) {
     }
     panel.appendChild(facts(stick));
     panel.appendChild(commandPanel(stick));
-    if (isAdmin()) panel.appendChild(notesPanel(stick));
+    if (isAdmin()) panel.appendChild(notesPanel(stickNotes(stick)));
   }
   panel.id = "detail-panel";
   panel.setAttribute("role", "tabpanel");
@@ -2099,7 +2145,7 @@ const batchLabel = (type) => BATCH_ACTIONS.find(([t]) => t === type)[1].replace(
 // Ending something: the person confirms the number of sticks first (the Hub checks it too).
 const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
 // `asking` is the action waiting for a confirmation, `writing` the open message box, `ran` the last run.
-const emptyBatch = () => ({ picked: new Set(), query: "", contest: "", show: "all", writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
+const emptyBatch = () => ({ pausing: false, minutes: "10", reason: "", picked: new Set(), query: "", contest: "", show: "all", writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
 const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
@@ -2231,7 +2277,7 @@ function batchTools(active) {
   search.addEventListener("input", () => { batch.query = search.value; render(); });
   tools.appendChild(search);
   const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (contestNames.length > 1 || batch.contest) {
+  if (contestNames.length > 0 || batch.contest) {
     const pick = el("select", "input");
     pick.dataset.key = "batch-contest";
     pick.setAttribute("aria-label", "Contest");
@@ -2411,6 +2457,46 @@ function batchPanel(targets, hidden) {
   return panel;
 }
 
+// Every active stick of the chosen contest, as one organiser action.
+async function pauseContest() {
+  batch.busy = true;
+  render();
+  const states = batch.states; // resetBatch replaces it: a reply for another organization must not touch this one
+  let result;
+  try {
+    result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/pauses", { contest: batch.contest, minutes: Number(batch.minutes) || 0, reason: batch.reason.trim() || null });
+  } catch (error) {
+    result = { ok: false, status: 0, data: { error: "The Hub did not answer, so the pause may or may not have started. Check the sticks before trying again." } };
+  }
+  if (states !== batch.states) return;
+  batch.busy = false;
+  batch.bad = !result.ok;
+  batch.note = result.ok
+    ? "Paused " + result.data.paused + " sticks." + (result.data.not_sent ? " " + result.data.not_sent + " of them were not told yet: check them." : "") + (result.data.failed.length ? " " + result.data.failed.length + " could not be paused: " + result.data.failed.map((f) => f.error).join(" ") : "")
+    : (result.data && result.data.error) || "The pause failed (HTTP " + result.status + ").";
+  if (result.ok) batch.pausing = false;
+  render();
+}
+
+function batchPause() {
+  const box = el("div", "stack");
+  const minutes = el("input", "input");
+  minutes.type = "number"; minutes.min = "1"; minutes.max = "120"; minutes.value = batch.minutes; minutes.dataset.key = "batch-minutes";
+  minutes.setAttribute("aria-label", "Minutes of pause");
+  minutes.addEventListener("input", () => { batch.minutes = minutes.value; });
+  const reason = el("input", "input");
+  reason.type = "text"; reason.maxLength = 200; reason.value = batch.reason; reason.dataset.key = "batch-reason";
+  reason.setAttribute("aria-label", "Reason for the pause (shown on the screens)");
+  reason.addEventListener("input", () => { batch.reason = reason.value; });
+  const go = el("button", "btn pri", "Pause contest " + batch.contest);
+  go.type = "button"; go.dataset.key = "batch-pause-go"; go.disabled = batch.busy;
+  go.addEventListener("click", () => void pauseContest());
+  const bar = el("div", "cmd-bar");
+  bar.append(go, act("Cancel", "batch-pause-close", () => { batch.pausing = false; render("act:batch-pause"); }));
+  box.append(minutes, reason, bar);
+  return box;
+}
+
 function batchMessage(targets) {
   const box = el("div", "stack");
   const text = el("textarea", "input");
@@ -2498,6 +2584,12 @@ function drawActions() {
   const targets = batchTargets();
   if (!targets.length) batch.asking = null;
   box.appendChild(batchPanel(targets, targets.filter((s) => !shown.includes(s)).length));
+  if (batch.contest) {
+    const pause = act("Pause contest…", "batch-pause", () => { batch.note = ""; batch.pausing = true; render("batch-minutes"); });
+    pause.disabled = batch.busy;
+    box.appendChild(pause);
+  }
+  if (batch.pausing && batch.contest) box.appendChild(batchPause());
   if (batch.writing) box.appendChild(batchMessage(targets));
   if (batch.asking) box.appendChild(batchConfirm(targets));
   if (batch.note) box.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
@@ -3601,8 +3693,8 @@ async function editContestDocs(contest) {
 
 // Confirmation after a deletion, in English and Romanian. It names only what the deletion removes.
 const DELETION_DONE = [
-  ["en", ["Deletion completed.", "The records of this contestant in this contest \u2014 the events, self-test results, evidence references, recording and screenshot upload records, organiser notes and contest roster binding listed above \u2014 have been permanently removed from active systems. Anything not listed above (for example judge submissions or media without a capture time) is not covered. An anonymized count-only deletion entry has been logged for audit purposes. Isolated ransomware-protection copies expire automatically and permanently within 7 days (database backups) and 14 days (recording storage soft-delete) and cannot be accessed during that period."]],
-  ["ro", ["\u0218tergere finalizat\u0103.", "Datele acestui concurent din acest concurs \u2014 evenimentele, rezultatele auto-testelor, referin\u021bele de dovezi, \u00eenregistr\u0103rile \u0219i capturile de ecran, notele organizatorului \u0219i asocierea cu lista concursului, enumerate mai sus \u2014 au fost eliminate definitiv din sistemele active. Ce nu este enumerat mai sus (de exemplu submisiile juriului sau media f\u0103r\u0103 moment de captur\u0103) nu este acoperit. \u00cen jurnalul de audit s-a p\u0103strat exclusiv o \u00eenregistrare anonimizat\u0103 cu num\u0103rul de elemente \u0219terse. Copiile izolate de protec\u021bie expir\u0103 automat \u0219i definitiv \u00een 7 zile (copiile bazei de date) \u0219i 14 zile (stocarea \u00eenregistr\u0103rilor) \u0219i nu pot fi accesate \u00een acest interval."]],
+  ["en", ["Deletion completed.", "The records of this contestant in this contest \u2014 the events, self-test results, evidence references, recording and screenshot upload records, evidence logs, organiser notes, contest roster binding, name list entry, judge submissions, heartbeat, boot and offline records and dispute export files listed above \u2014 have been permanently removed from active systems. Anything not listed above (for example media without a capture time) is not covered. An anonymized count-only deletion entry has been logged for audit purposes. Isolated ransomware-protection copies expire automatically and permanently within 7 days (database backups) and 14 days (recording storage soft-delete) and cannot be accessed during that period."]],
+  ["ro", ["\u0218tergere finalizat\u0103.", "Datele acestui concurent din acest concurs \u2014 evenimentele, rezultatele auto-testelor, referin\u021bele de dovezi, \u00eenregistr\u0103rile \u0219i capturile de ecran, jurnalele de dovezi, notele organizatorului, asocierea cu lista concursului, \u00eenregistrarea din lista de nume, submisiile juriului, semnalele de via\u021b\u0103 (heartbeat), pornirile, perioadele offline \u0219i fi\u0219ierele de export pentru dispute, enumerate mai sus \u2014 au fost eliminate definitiv din sistemele active. Ce nu este enumerat mai sus (de exemplu media f\u0103r\u0103 moment de captur\u0103) nu este acoperit. \u00cen jurnalul de audit s-a p\u0103strat exclusiv o \u00eenregistrare anonimizat\u0103 cu num\u0103rul de elemente \u0219terse. Copiile izolate de protec\u021bie expir\u0103 automat \u0219i definitiv \u00een 7 zile (copiile bazei de date) \u0219i 14 zile (stocarea \u00eenregistr\u0103rilor) \u0219i nu pot fi accesate \u00een acest interval."]],
 ];
 
 function previewContestantData(name) {
@@ -3637,15 +3729,16 @@ function previewContestantData(name) {
   code.placeholder = "Authenticator code";
   const remove = el("button", "btn sm", "Delete this contestant permanently");
   erase.append(
-    el("p", "", "This removes exactly the records counted above. It cannot be undone. Only the contest owner can do it, with a fresh code from the authenticator app."),
+    el("p", "", "This removes exactly the records counted above. It cannot be undone from the Hub; copies in database backups (7 days) and recording storage (14 days) expire on their own, so it is fully gone after 14 days. Only the contest owner can do it, with a fresh code from the authenticator app."),
     code,
     remove,
   );
   let selected = null;
   const labels = {
     events: "Other events", self_test_results: "Self-test results", evidence_refs: "Evidence references",
-    recording_uploads: "Recorded video upload records", screenshot_uploads: "Screenshot upload records",
-    organizer_notes: "Organiser notes", roster_bindings: "Contest roster bindings",
+    recording_uploads: "Recorded video upload records", screenshot_uploads: "Screenshot upload records", evidence_logs: "Evidence logs",
+    organizer_notes: "Organiser notes", dispute_exports: "Dispute export files", roster_bindings: "Contest roster bindings",
+    contest_names: "Name list entries", judge_submissions: "Judge submissions", heartbeats: "Heartbeat records", boots: "Boot records", offline_spans: "Offline periods",
   };
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -3789,6 +3882,17 @@ function contestCard(contest) {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
   card.appendChild(contestSites(contest.name, members));
+  if (isAdmin()) {
+    // Opened on request, so a page of many contests does not fetch every contest's notes.
+    const show = el("button", "btn sm", openContestNotes.has(contest.name) ? "Hide notes" : "Notes");
+    show.type = "button";
+    show.addEventListener("click", () => {
+      if (!openContestNotes.delete(contest.name)) openContestNotes.add(contest.name);
+      render();
+    });
+    card.appendChild(show);
+    if (openContestNotes.has(contest.name)) card.appendChild(notesPanel(contestNotes(contest.name)));
+  }
   for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge, contest.name));
   if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   if (isAdmin() && !contest.rounds.length) {
@@ -4342,12 +4446,18 @@ const changingRole = new Set();
 let peopleData = null;
 
 async function call(method, path, body, headers = {}) {
-  const response = await fetch(path, {
-    method,
-    cache: "no-store",
-    headers: body ? { "Content-Type": "application/json", ...headers } : headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      cache: "no-store",
+      headers: body ? { "Content-Type": "application/json", ...headers } : headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (error) {
+    // A network failure is an answer too: callers release their buttons and show it, and the outcome is unknown.
+    return { ok: false, status: 0, data: { error: "The Hub did not answer, so the outcome is unknown. Check before trying again." }, headers: new Headers() };
+  }
   let data = null;
   try { data = await response.json(); } catch (error) { /* no body, or not JSON */ }
   return { ok: response.ok, status: response.status, data, headers: response.headers };
@@ -4360,6 +4470,42 @@ function notice(text, good) {
   box.hidden = false;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
+}
+
+// The owner accepts the current Terms of Service and DPA once; the Hub keeps who, which version and when.
+const termsDone = new Set(); // organizations known to have accepted
+let termsFor = null; // the organization being asked or shown
+async function checkTerms(slug) {
+  // The banner belongs to one organization: drop it before looking at another.
+  if (termsFor !== slug) document.getElementById("terms-banner")?.remove();
+  if (termsDone.has(slug) || termsFor === slug) return;
+  termsFor = slug;
+  const base = "/api/v1/orgs/" + encodeURIComponent(slug) + "/terms";
+  let seen;
+  try { seen = await call("GET", base); } catch (error) { if (termsFor === slug) termsFor = null; return; }
+  if (termsFor !== slug) return; // another organization was opened meanwhile
+  if (!seen.ok || !seen.data) { termsFor = null; return; }
+  const { tos_version, dpa_version } = seen.data.current;
+  if (seen.data.accepted.some((a) => a.tos_version === tos_version && a.dpa_version === dpa_version)) { termsDone.add(slug); termsFor = null; return; }
+  const banner = el("div", "ck-note ck-note--error");
+  banner.id = "terms-banner";
+  const label = el("label", "");
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  label.append(check, " I accept the Terms of Service and the Data Processing Agreement (version " + tos_version + ") for this organization.");
+  const button = el("button", "ck-btn", "Accept");
+  button.type = "button";
+  button.disabled = true;
+  check.addEventListener("change", () => { button.disabled = !check.checked; });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    let r;
+    try { r = await call("POST", base, { tos_version, dpa_version, language: "en" }); } catch (error) { r = { ok: false, status: 0, data: { error: "The Hub did not answer, so the acceptance may not be saved. Try again." } }; }
+    if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = !check.checked; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
+  });
+  banner.append(label, " ", button);
+  document.getElementById("terms-banner")?.remove();
+  document.getElementById("notice").insertAdjacentElement("afterend", banner);
 }
 
 // Account and organization of each invitation already tried by itself, so a failing one is left to the button.
@@ -4756,6 +4902,7 @@ async function refresh() {
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
+    if (myRole === "owner") void checkTerms(org); else { termsFor = null; document.getElementById("terms-banner")?.remove(); }
     myEmail = account.email;
     document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
     const who = account.email + (current ? " · " + capital(current.role) : "");

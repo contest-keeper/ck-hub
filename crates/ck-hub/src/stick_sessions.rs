@@ -26,6 +26,13 @@ const SESSION_ATTEMPTS: u32 = 10;
 const ROTATED: &str = "rotated";
 const OFFLINE_KEYED: &str = "offline-keyed";
 const CLONED: &str = "cloned";
+/// Boots that may receive a nonce by recovering one rotation. A stick needs one per lost reply, so a
+/// handful is generous; a full list of live entries is a clone. Expired unused entries are dropped and
+/// a boot already on the list only has its time refreshed.
+const MAX_RECOVERED_BOOTS: usize = 4;
+/// How long a recovered boot's online nonce keeps signing. The stick signs online for the whole boot
+/// (it never gets another nonce), so this must outlast the longest boot, not just the recovery.
+const RECOVERED_NONCE_LIFETIME: Duration = Duration::hours(24);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StickSessions {
@@ -53,12 +60,73 @@ struct Rotation {
     fingerprint: Option<String>,
     /// Additional boots that received a nonce by recovering this rotation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    recovered_boots: Vec<String>,
+    recovered_boots: Vec<RecoveredBoot>,
+    /// The Hub has accepted a message signed with the original boot's online key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    boot_used: bool,
+}
+
+/// A boot that took the nonce of a rotation by recovering it. Documents written before the time and
+/// use were kept hold a plain boot id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RecoveredBootRepr")]
+struct RecoveredBoot {
+    boot: String,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    at: Option<OffsetDateTime>,
+    /// The Hub has accepted a message signed with this boot's online key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    used: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RecoveredBootRepr {
+    Plain(String),
+    Full {
+        boot: String,
+        #[serde(default, with = "time::serde::rfc3339::option")]
+        at: Option<OffsetDateTime>,
+        #[serde(default)]
+        used: bool,
+    },
+}
+
+impl From<RecoveredBootRepr> for RecoveredBoot {
+    fn from(repr: RecoveredBootRepr) -> Self {
+        match repr {
+            RecoveredBootRepr::Plain(boot) => Self {
+                boot,
+                at: None,
+                used: false,
+            },
+            RecoveredBootRepr::Full { boot, at, used } => Self { boot, at, used },
+        }
+    }
+}
+
+impl RecoveredBoot {
+    /// A legacy entry has no time and counts from the rotation.
+    fn expired(&self, rotation_time: OffsetDateTime, now: OffsetDateTime) -> bool {
+        self.at.unwrap_or(rotation_time) + RECOVERED_NONCE_LIFETIME <= now
+    }
 }
 
 impl Rotation {
-    fn issued_online_nonce(&self, boot: &str) -> bool {
-        boot == self.boot || self.recovered_boots.iter().any(|id| id == boot)
+    fn recovered(&self, boot: &str, now: OffsetDateTime) -> Option<&RecoveredBoot> {
+        self.recovered_boots
+            .iter()
+            .find(|entry| entry.boot == boot && !entry.expired(self.time, now))
+    }
+
+    fn issued_online_nonce(&self, boot: &str, now: OffsetDateTime) -> bool {
+        boot == self.boot || self.recovered(boot, now).is_some()
+    }
+
+    /// A used nonce closes the lost-reply window: the stick that takes the next secret afterwards,
+    /// or anyone else, is a second holder.
+    fn recovered_used(&self) -> bool {
+        self.recovered_boots.iter().any(|entry| entry.used)
     }
 }
 
@@ -112,6 +180,8 @@ impl DataKey {
 #[derive(Default)]
 pub(crate) struct Sessions {
     pub(crate) key_wrapping: Option<Arc<KeyWrapping>>,
+    /// Refuse a message that has its own signature tag but was signed untagged (version 1).
+    refuse_untagged: bool,
     data_keys: Mutex<HashMap<StickId, (WrappedKey, Arc<DataKey>)>>,
     /// Unwrapped organization recording identities: each unwrap is a Key Vault round trip, and a
     /// page of screenshots would make one per thumbnail.
@@ -305,6 +375,14 @@ impl Hub {
         Ok(self)
     }
 
+    /// Refuses untagged (version 1) signatures on the messages that have a tag: reports, uploads' starts
+    /// and events. Off by default, because sticks built before the tag sign without it.
+    #[must_use]
+    pub fn with_refused_untagged_signatures(mut self, refuse: bool) -> Self {
+        self.sessions.refuse_untagged = refuse;
+        self
+    }
+
     /// Uses an ephemeral key-encryption key with the local Cosmos emulator.
     #[cfg(feature = "cosmos-emulator")]
     #[must_use]
@@ -379,6 +457,8 @@ impl Hub {
             // has used the next secret yet, the same machine may take it again; a copy on another machine
             // (another fingerprint) and every use after the next secret was seen remain clones.
             let lost_reply = state.cloned_at.is_none()
+                && !rotation.recovered_used()
+                && !rotation.boot_used
                 && rotation.fingerprint.as_deref() == Some(request.fingerprint_sha256.as_str())
                 && state
                     .secrets
@@ -389,17 +469,36 @@ impl Hub {
                     .boots
                     .get(&request.boot_id)
                     .is_none_or(|bound| bound == &request.secret_id);
-            if rotation.boot == request.boot_id && now < rotation.time + RECOVERY || lost_reply {
+            if !rotation.recovered_used()
+                && (rotation.boot == request.boot_id && now < rotation.time + RECOVERY
+                    || lost_reply)
+            {
                 if lost_reply && rotation.boot != request.boot_id {
                     let mut next = state.clone();
-                    let issued = &mut next
+                    let rotated = next
                         .secrets
                         .get_mut(&request.secret_id)
                         .and_then(|saved| saved.rotation.as_mut())
-                        .ok_or(Rejection::Unavailable)?
-                        .recovered_boots;
-                    if !issued.contains(&request.boot_id) {
-                        issued.push(request.boot_id.clone());
+                        .ok_or(Rejection::Unavailable)?;
+                    let rotation_time = rotated.time;
+                    // Expired nonces nobody used are dropped so they do not fill the list.
+                    rotated
+                        .recovered_boots
+                        .retain(|entry| entry.used || !entry.expired(rotation_time, now));
+                    let issued = &mut rotated.recovered_boots;
+                    let known = issued
+                        .iter()
+                        .position(|entry| entry.boot == request.boot_id);
+                    match known {
+                        Some(at) => issued[at].at = Some(now),
+                        None if issued.len() >= MAX_RECOVERED_BOOTS => {
+                            return Err(self.mark_clone(&org, &stick)?);
+                        }
+                        None => issued.push(RecoveredBoot {
+                            boot: request.boot_id.clone(),
+                            at: Some(now),
+                            used: false,
+                        }),
                     }
                     for boot in std::iter::once(&request.boot_id).chain(&request.offline_boots) {
                         next.boots
@@ -445,6 +544,7 @@ impl Hub {
             time: now,
             fingerprint: Some(request.fingerprint_sha256.clone()),
             recovered_boots: Vec::new(),
+            boot_used: false,
         });
         next.secrets.insert(
             next_id.clone(),
@@ -485,6 +585,72 @@ impl Hub {
         }
     }
 
+    /// The first message signed with a recovered boot's nonce is recorded. After that the original
+    /// boot or a second recovered boot signing online means two holders of one rotation: a clone.
+    fn note_recovered_use(
+        &self,
+        org: &str,
+        stick: &Stick,
+        secret_id: &str,
+        boot: &str,
+    ) -> Result<(), Rejection> {
+        let Some(rotation) = stick
+            .sessions
+            .secrets
+            .get(secret_id)
+            .and_then(|saved| saved.rotation.as_ref())
+        else {
+            return Ok(());
+        };
+        let other_used = rotation
+            .recovered_boots
+            .iter()
+            .any(|entry| entry.used && entry.boot != boot);
+        if rotation.boot == boot {
+            if rotation.recovered_used() {
+                return Err(self.mark_clone(org, stick)?);
+            }
+            if !rotation.boot_used {
+                let mut next = stick.sessions.clone();
+                if let Some(rotation) = next
+                    .secrets
+                    .get_mut(secret_id)
+                    .and_then(|saved| saved.rotation.as_mut())
+                {
+                    rotation.boot_used = true;
+                }
+                self.commit_boot_state(org, stick, &next)?;
+            }
+            return Ok(());
+        }
+        // The original boot signed first, so a recovered nonce is a second holder.
+        if other_used || rotation.boot_used {
+            return Err(self.mark_clone(org, stick)?);
+        }
+        if rotation
+            .recovered_boots
+            .iter()
+            .any(|entry| entry.boot == boot && !entry.used)
+        {
+            let mut next = stick.sessions.clone();
+            if let Some(entry) = next
+                .secrets
+                .get_mut(secret_id)
+                .and_then(|saved| saved.rotation.as_mut())
+                .and_then(|rotation| {
+                    rotation
+                        .recovered_boots
+                        .iter_mut()
+                        .find(|entry| entry.boot == boot)
+                })
+            {
+                entry.used = true;
+            }
+            self.commit_boot_state(org, stick, &next)?;
+        }
+        Ok(())
+    }
+
     fn mark_clone(&self, org: &str, stick: &Stick) -> Result<Rejection, Rejection> {
         if stick.sessions.cloned_at.is_none() {
             let mut next = stick.sessions.clone();
@@ -504,6 +670,8 @@ pub(crate) struct SignedMessage<'a> {
     pub(crate) domain: &'a [u8],
     pub(crate) boot: Option<&'a str>,
     pub(crate) announces_session: bool,
+    /// Sent from the stick's queue: signed earlier, possibly by a boot before the current one.
+    pub(crate) queued: bool,
 }
 
 impl Hub {
@@ -519,6 +687,10 @@ impl Hub {
         let id = StickId::parse(stick_id)
             .map_err(|_| Rejection::BadRequest("the stick header is not a stick id"))?;
         let domain = message.session.domain(message.domain)?;
+        // A message with no tag of its own (an upload's chunk, status or completion) is always version 1.
+        if self.sessions.refuse_untagged && !message.domain.is_empty() && domain.is_empty() {
+            return Err(Rejection::Unauthorized);
+        }
         let _only_writer = self.write_lock(&id);
         let (organization, stick) = self
             .credential_record(&id)?
@@ -566,6 +738,7 @@ impl Hub {
                     &message,
                     domain,
                     signature,
+                    received_at,
                 )?)
             }
             // Partial or malformed session headers must never downgrade to token authentication.
@@ -599,6 +772,7 @@ impl Hub {
         message: &SignedMessage<'_>,
         domain: &[u8],
         signature: &str,
+        received_at: OffsetDateTime,
     ) -> Result<BootKey, Rejection> {
         let state = &stick.sessions;
         let verifies =
@@ -610,14 +784,20 @@ impl Hub {
                 .get(secret_id)
                 .and_then(|saved| saved.rotation.as_ref())
                 .ok_or(Rejection::Unauthorized)?;
+            // A queued message is judged at the time the Hub queue received it, not when it is replayed.
+            let now = received_at;
             let candidates = match message.boot {
-                Some(boot) if rotation.issued_online_nonce(boot) => [Some(boot), None],
+                Some(boot) if rotation.issued_online_nonce(boot, now) => [Some(boot), None],
                 Some(_) => return Err(Rejection::Unauthorized),
                 // Uploads do not declare a boot. Try the original and the latest recovery only
                 // to bound the number of keys tried for each request.
                 None => [
                     Some(rotation.boot.as_str()),
-                    rotation.recovered_boots.last().map(String::as_str),
+                    rotation
+                        .recovered_boots
+                        .last()
+                        .filter(|entry| !entry.expired(rotation.time, now))
+                        .map(|entry| entry.boot.as_str()),
                 ],
             };
             let secret = self.sessions.secret(stick, secret_id)?;
@@ -632,6 +812,13 @@ impl Hub {
                     .ok_or(Rejection::Unavailable)?;
                 if verifies(&key) {
                     check_contest(stick.credential_scope.as_ref(), message.body)?;
+                    // A queued message may come from an older boot of the same stick after a
+                    // recovered boot went live, so only live messages count as a second holder.
+                    // shortcut: a clone sending only through the queue is not flagged; add a time
+                    // bound on queued messages if that matters.
+                    if !message.queued {
+                        self.note_recovered_use(org, stick, secret_id, boot)?;
+                    }
                     return Ok(key);
                 }
             }
@@ -860,7 +1047,7 @@ mod tests {
             .rotation
             .as_ref()
             .expect("rotation");
-        assert!(!rotation.issued_online_nonce("offline"));
+        assert!(!rotation.issued_online_nonce("offline", now));
         let offline_key = ck_crypto::offline_boot_key(&initial, &stick_id, "offline");
         assert_eq!(
             heartbeat(
@@ -873,13 +1060,14 @@ mod tests {
             Err(Rejection::Unauthorized)
         );
 
-        // Upload requests do not identify their boot. Keep both the original and the current boot
-        // working, including resuming an upload through the current key.
+        // Upload requests do not identify their boot and are signed when sent, never queued. The
+        // current boot keeps working; the original boot signing after a recovered boot went live is
+        // a second holder of the rotation.
         let body = b"{}";
         for (key, accepted) in [
-            (&original_key, true),
-            (&previous_key, false),
             (&current_key, true),
+            (&previous_key, false),
+            (&original_key, false),
         ] {
             let signature =
                 ck_crypto::sign_tagged(UPLOAD_START_SIGNATURE_DOMAIN, key.expose(), body);
@@ -892,11 +1080,34 @@ mod tests {
                     domain: UPLOAD_START_SIGNATURE_DOMAIN,
                     boot: None,
                     announces_session: false,
+                    queued: false,
                 },
                 now,
                 Duration::ZERO,
             );
             assert_eq!(result.is_ok(), accepted);
         }
+    }
+}
+
+#[cfg(test)]
+mod recovered_boot_format {
+    use super::*;
+
+    #[test]
+    fn a_recovered_boot_stored_as_a_plain_id_still_reads_and_expires_from_the_rotation() {
+        let stored =
+            r#"{"boot":"a","next":"n","time":"2026-12-08T10:00:00Z","recovered_boots":["b"]}"#;
+        let rotation: Rotation = serde_json::from_str(stored).expect("legacy rotation");
+        assert_eq!(rotation.recovered_boots.len(), 1);
+        assert!(!rotation.recovered_boots[0].used);
+        let at = time::macros::datetime!(2026-12-08 10:00 UTC);
+        assert!(rotation.issued_online_nonce("b", at + Duration::hours(1)));
+        assert!(!rotation.issued_online_nonce("b", at + Duration::hours(25)));
+        let json = serde_json::to_string(&rotation).expect("write");
+        assert_eq!(
+            serde_json::from_str::<Rotation>(&json).expect("read"),
+            rotation
+        );
     }
 }

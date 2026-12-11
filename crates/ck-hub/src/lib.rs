@@ -55,6 +55,7 @@ mod names;
 mod network;
 mod notes;
 mod org_data;
+mod pause;
 mod privacy;
 mod profiles;
 mod readiness;
@@ -78,6 +79,7 @@ mod status;
 mod stick_sessions;
 mod store;
 mod submissions;
+mod terms;
 mod totp;
 mod vjudge;
 mod watcher;
@@ -126,11 +128,12 @@ pub use invite::{AcceptError, INVITATION_LIFETIME_DAYS, InviteError, MemberError
 pub use judge::{EventKey, JudgeKind, JudgeSubmission, RoundWindow, SubmitEvent, submit_event};
 pub use letters::link_base;
 pub use mail::{ConsoleMailer, Mail, MailError, Mailer, MemoryMailer, token_after};
-pub use matcher::{Verdict, match_submissions};
+pub use matcher::Verdict;
 pub use messages::{MAX_RECIPIENTS, Sent, Skipped, THREAD_LIMIT, ThreadItem};
 pub use metrics::Metrics;
 pub use notes::OrganizerNote;
 pub use org_data::OrganizationDataKey;
+pub use pause::{ContestPause, PauseError, PauseOutcome};
 pub use privacy::PrivacyError;
 pub use profiles::{
     MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
@@ -156,13 +159,14 @@ pub use silence::{OFFLINE_AFTER, OfflineView};
 pub use sites::{FirewallView, SiteChangeError, SiteLists, SiteScope};
 pub use stick_sessions::StickSessions;
 pub use store::{
-    BootSpan, BoundHandle, Contest, EventCursor, Hardware, Hole, HoleState, Invitation, Member,
-    Membership, NewProfile, NewUser, OfflineSpan, Organization, ParticipantsOutcome,
-    ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour, RefusalReason, Removal,
-    Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick, StickHardware, Store,
-    StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
+    ApprovedPause, BootSpan, BoundHandle, Contest, ContestantKey, EventCursor, Hardware, Hole,
+    HoleState, Invitation, Member, Membership, NewProfile, NewUser, OfflineSpan, Organization,
+    ParticipantsOutcome, ParticipantsRead, Profile, ProfileSummary, RefusalCounts, RefusalHour,
+    RefusalReason, Removal, Role, RoleChange, RosterName, Round, ScopedDoc, SeenHeartbeat, Stick,
+    StickHardware, Store, StoreError, StoredEvent, TokenPurpose, User, Wallpaper,
 };
 pub use submissions::{JudgeRow, StickSubmission, SubmissionsView};
+pub use terms::{DPA_VERSION, TERMS_VERSION, TermsAcceptance, TermsError};
 pub use totp::TotpError;
 pub use vjudge::Client as VjudgeClient;
 pub use watcher::{

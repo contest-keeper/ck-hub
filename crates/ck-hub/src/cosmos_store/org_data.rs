@@ -377,6 +377,32 @@ impl CosmosStore {
         Err(failed("the contest changed too many times"))
     }
 
+    /// Drops one handle from a contest's name list. Read, filter and replace share one etag, so a name
+    /// added meanwhile is not overwritten. `false` when the handle was not listed.
+    pub(super) fn x_remove_contest_name(
+        &self,
+        organization: &str,
+        name: &str,
+        handle: &str,
+    ) -> Result<bool, StoreError> {
+        let id = contest_doc_id(name);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<ContestDoc>(organization, &id)? else {
+                return Ok(false);
+            };
+            let before = doc.names.len();
+            doc.names
+                .retain(|listed| !listed.handle.eq_ignore_ascii_case(handle));
+            if doc.names.len() == before {
+                return Ok(false);
+            }
+            if self.replace_doc(organization, &id, &doc, etag)? {
+                return Ok(true);
+            }
+        }
+        Err(failed("the contest changed too many times"))
+    }
+
     pub(super) fn x_contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         let mut all: Vec<Contest> = self
             .query_docs::<ContestDoc>(
@@ -406,6 +432,13 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
+        // Notes go only after the contest did, so a failed delete costs a kept contest nothing.
+        let deleted = self.delete_contest_docs(organization, name)?;
+        self.x_delete_contest_notes(organization, name)?;
+        Ok(deleted)
+    }
+
+    fn delete_contest_docs(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
         let contest_id = contest_doc_id(name);
         let password_id = contest_password_id(name);
         // Both go in one step, so a failed delete never costs a kept contest its password.

@@ -14,7 +14,7 @@ use time::{Duration, OffsetDateTime};
 use crate::hub::Hub;
 use crate::judge::{JudgeKind, RoundWindow};
 use crate::lock::Locked;
-use crate::store::{Contest, OfflineSpan, Stick, StoreError};
+use crate::store::{ApprovedPause, Contest, OfflineSpan, Stick, StoreError};
 
 /// Three heartbeat intervals of 15 s.
 pub const OFFLINE_AFTER: Duration = Duration::seconds(45);
@@ -92,6 +92,9 @@ impl Hub {
         let now = (self.clock)();
         let contests = self.contests(organization)?;
         let open = self.store.open_offline_spans(organization)?;
+        // Three hours back: a pause lasts at most two, and one that ended while the stick was silent
+        // still moves the start of its alert.
+        let pauses = self.store.pauses(organization, now - Duration::hours(3))?;
         for stick in self.stick_entries(organization)? {
             let open_span = open.iter().find(|span| span.stick_id == stick.stick_id);
             let usable = stick.activated()
@@ -126,9 +129,24 @@ impl Hub {
             {
                 continue;
             }
+            // Guard: inside a pause the organiser approved (a power cut, a bathroom break) silence
+            // is expected. Once it ends the normal rule applies, so a stick still silent is alerted.
+            if pauses
+                .iter()
+                .any(|pause| pause.stick_id == stick.stick_id && pause.covers(now))
+            {
+                continue;
+            }
+            // The silence a pause approved is not held against the stick: if a pause ran during it (the
+            // organiser approved it after the last heartbeat), the alert starts where the pause ends.
+            let from = pauses
+                .iter()
+                .filter(|pause| pause.stick_id == stick.stick_id && pause.end() > heard)
+                .map(ApprovedPause::end)
+                .fold(heard, OffsetDateTime::max);
             let span = OfflineSpan {
                 stick_id: stick.stick_id.clone(),
-                from: heard,
+                from,
                 to: None,
                 hub_outage: heard < self.started_at,
             };
@@ -171,11 +189,22 @@ pub struct OfflineView {
     pub to: Option<OffsetDateTime>,
     /// The Hub was down or unreachable during it: not held against the contestant.
     pub hub_outage: bool,
+    /// A pause an organiser approved covers all of it: not held against the contestant (W5c).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
 }
 
-impl From<OfflineSpan> for OfflineView {
-    fn from(span: OfflineSpan) -> Self {
+impl OfflineView {
+    /// `span` as shown, approved when one of `approved` covers all of it, the `(from, end)` spans an
+    /// organiser approved for the stick.
+    pub(crate) fn of(span: &OfflineSpan, approved: &[(OffsetDateTime, OffsetDateTime)]) -> Self {
         Self {
+            // A silence that outlasts the pause is not approved, so only one the pause covers whole.
+            approved: span.to.is_some_and(|to| {
+                approved
+                    .iter()
+                    .any(|(from, end)| *from <= span.from && to <= *end)
+            }),
             from: span.from,
             to: span.to,
             hub_outage: span.hub_outage,

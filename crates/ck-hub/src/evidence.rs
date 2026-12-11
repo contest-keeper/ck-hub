@@ -354,4 +354,58 @@ mod tests {
         let event = submit_event(&all[2]).expect("submission");
         assert_eq!(weight(&evidence, &event, true), Vec::<WeakReason>::new());
     }
+
+    #[test]
+    fn a_strong_event_beats_a_weak_one_for_the_same_submission() {
+        let submission = |seq, keyed| {
+            let mut event = stored(
+                "b1",
+                seq,
+                0,
+                EventKind::Submission,
+                json!({
+                    "platform": "codeforces", "username": "ana", "contest_id": 7,
+                    "problem": "A", "submission_id": 12,
+                }),
+            );
+            event.online_keyed = keyed;
+            event
+        };
+        let all = [
+            boot("b1", -1_000, None, 'a', false),
+            submission(2, false),
+            submission(3, true),
+        ];
+        let rounds = HashMap::from([(
+            (JudgeKind::Codeforces, 7),
+            Continuity {
+                fingerprint_changed: false,
+                network_changed: Some(false),
+            },
+        )]);
+        let evidence = Evidence::from([(
+            "test-stick".into(),
+            StickEvidence {
+                boots: crate::flags::boot_starts(&all),
+                rounds,
+                cloned: false,
+            },
+        )]);
+        let rows = [JudgeSubmission {
+            submission_id: Some(12),
+            contest_id: 7,
+            handles: vec!["ana".into()],
+            problem_index: "A".into(),
+            submitted_at: at(0),
+        }];
+        let events = [
+            submit_event(&all[1]).expect("weak"),
+            submit_event(&all[2]).expect("strong"),
+        ];
+        let verdict = &match_with_evidence(&rows, &events, WINDOW, &evidence)[0];
+        assert_eq!(verdict, &Verdict::Matched(events[1].key.clone()));
+        // Alone, the weak one is still only a weak match.
+        let alone = &match_with_evidence(&rows, &events[..1], WINDOW, &evidence)[0];
+        assert_eq!(alone.weak_reasons(), [WeakReason::NotOnlineKeyed]);
+    }
 }

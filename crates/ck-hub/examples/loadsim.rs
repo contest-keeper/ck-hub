@@ -652,6 +652,13 @@ fn request(
             }
             call.call()
         }
+        "DELETE" => {
+            let mut call = ctx.agent.delete(&url);
+            for (name, value) in headers {
+                call = call.header(*name, value.as_str());
+            }
+            call.call()
+        }
         "PUT" => {
             let mut call = ctx.agent.put(&url);
             for (name, value) in headers {
@@ -1539,17 +1546,36 @@ fn drive(ctx: &Ctx, options: &DriveOptions, session: &str, ids: &[String], end: 
                 let stick = ready[usize::try_from(turn).unwrap_or(0) % ready.len()];
                 round += 1;
                 let name = action_name(&action);
-                let body = serde_json::to_vec(&json!({ "action": action })).expect("json");
+                // The Hub takes a pause or a resume only through the pause routes, which answer with the command.
+                let (method, path, body) = match &action {
+                    Action::Pause { minutes, reason } => (
+                        "POST",
+                        "pause",
+                        serde_json::to_vec(&json!({ "minutes": minutes, "reason": reason }))
+                            .expect("json"),
+                    ),
+                    Action::Resume => ("DELETE", "pause", Vec::new()),
+                    _ => (
+                        "POST",
+                        "commands",
+                        serde_json::to_vec(&json!({ "action": action })).expect("json"),
+                    ),
+                };
                 let reply = request(
                     ctx,
-                    "POST",
-                    &format!("/api/v1/orgs/{org}/sticks/{stick}/commands"),
+                    method,
+                    &format!("/api/v1/orgs/{org}/sticks/{stick}/{path}"),
                     &json_bearer,
                     &body,
                     "command",
                 );
-                let sent: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-                if reply.status == 201
+                let reply_json: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+                let sent = if path == "pause" {
+                    &reply_json["command"]
+                } else {
+                    &reply_json
+                };
+                if matches!(reply.status, 200 | 201)
                     && let Some(id) = sent["id"].as_str().filter(|id| is_valid_command_id(id))
                 {
                     ctx.lock()

@@ -370,6 +370,43 @@ fn what_is_one_microsecond_past_the_cutoff_goes_with_a_record_that_only_counts()
 }
 
 #[test]
+fn a_sticks_disk_record_and_expected_config_go_with_its_old_data() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    let disk = ck_hub::Hardware {
+        fingerprint: "ab".repeat(32),
+        serial_hint: "1234".to_owned(),
+    };
+    let at = cutoff() + PAST;
+    s.store
+        .record_hardware_write(&s.org, &disk, Some(&stick), at)
+        .expect("disk");
+    s.store
+        .record_expected_config(&s.org, &stick, &"cd".repeat(32), at)
+        .expect("config");
+
+    s.hub.run_retention().expect("run");
+
+    assert_eq!(s.store.hardware(&s.org).expect("disks").len(), 0);
+    assert_eq!(s.store.expected_configs(&s.org).expect("configs").len(), 0);
+    let (_, records) = s.hub.retention_of(&s.org).expect("records");
+    assert_eq!(records[0].counts["device_config"], 1);
+    assert_eq!(records[0].counts["device_hardware"], 1);
+
+    // Inside the retention both stay.
+    let inside = cutoff() + INSIDE;
+    s.store
+        .record_hardware_write(&s.org, &disk, Some(&stick), inside)
+        .expect("disk");
+    s.store
+        .record_expected_config(&s.org, &stick, &"cd".repeat(32), inside)
+        .expect("config");
+    s.hub.run_retention().expect("run");
+    assert_eq!(s.store.hardware(&s.org).expect("disks").len(), 1);
+    assert_eq!(s.store.expected_configs(&s.org).expect("configs").len(), 1);
+}
+
+#[test]
 fn nothing_inside_the_retention_is_deleted() {
     let Some(s) = setup(None) else { return };
     let stick = s.add_stick("stick-a", "");
@@ -379,6 +416,34 @@ fn nothing_inside_the_retention_is_deleted() {
     assert_eq!(s.hub.run_retention().expect("run"), 0);
     assert_eq!(s.left(&stick, ROUND), [1, 1, 1, 1, 1]);
     assert_eq!(s.hub.retention_of(&s.org).expect("records").1.len(), 0);
+}
+
+#[test]
+fn an_old_organizer_note_goes_with_its_stick_data_and_a_new_one_stays() {
+    let Some(s) = setup(None) else { return };
+    let stick = s.add_stick("stick-a", "");
+    for (id, at) in [
+        ("old-note", cutoff() - Duration::seconds(1)),
+        ("new-note", cutoff() + INSIDE),
+    ] {
+        let note = ck_hub::OrganizerNote {
+            id: id.into(),
+            at,
+            author: "organiser@example.org".into(),
+            text: id.into(),
+            command_id: None,
+        };
+        s.store
+            .add_organizer_note(&s.org, &stick, &note)
+            .expect("note");
+    }
+    assert_eq!(s.hub.run_retention().expect("run"), 1);
+    let left = s
+        .store
+        .organizer_notes_of(&s.org, &stick, 10)
+        .expect("notes");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, "new-note");
 }
 
 #[test]
@@ -1410,6 +1475,18 @@ async fn an_export_goes_after_24_hours_and_a_failed_delete_is_retried() {
     let blob = export_blob(&data);
     assert!(blob.contains("/dispute_export/"));
     assert!(marker_of(&s, &blob).is_some());
+    // The export is part of the contestant's scope, so a deletion removes it with the rest.
+    let cookie = owner.cookie.clone(); // two-factor is on: a plain login would need the code
+    let (status, counts) = preview(
+        &s,
+        "rcpc",
+        "Round",
+        Some(&cookie),
+        json!({"handle": "fixture-owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(counts["counts"]["dispute_exports"], 1);
 
     // Relative to the marker, because every sign-in code moves the test clock on.
     let due = marker_of(&s, &blob)
@@ -1486,6 +1563,17 @@ async fn a_failed_export_leaves_no_blob_and_no_marker() {
     let owner = s.two_factor("owner@example.org").await;
     assert_eq!(export(&s, &owner).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(blobs.memory.names(), Vec::<String>::new());
+    // The failure is in the audit log too.
+    let failed = s
+        .store
+        .activity_of(&s.org, 100)
+        .expect("log")
+        .into_iter()
+        .filter(|entry| {
+            entry.what.starts_with("a dispute export") && entry.what.contains(" failed")
+        })
+        .count();
+    assert_eq!(failed, 1);
     // The marker went with it: nothing is left for the purge, even after a day.
     s.skew.store(25 * 3600, Ordering::SeqCst);
     assert_eq!(s.hub.purge_recordings().expect("purge"), 0);
@@ -1590,4 +1678,117 @@ async fn an_export_holds_decrypted_media_only() {
         .read_to_end(&mut clear)
         .expect("photo bytes");
     assert_eq!(clear, plain);
+}
+
+/// A complete recording row of `kind` made at `at`, with its file.
+fn put_file(
+    s: &Setup,
+    blobs: &DisputeBlobs,
+    org: &str,
+    stick: &StickId,
+    id: &str,
+    kind: ck_hub::Kind,
+    at: OffsetDateTime,
+) -> ck_hub::Recording {
+    let recording = ck_hub::Recording {
+        id: id.into(),
+        stick_id: stick.to_string(),
+        file: format!("{id}.log"),
+        kind,
+        size: 1,
+        sha256: ck_crypto::sha256_hex(b"x"),
+        started_at: None,
+        duration_s: None,
+        next_chunk: 1,
+        created_at: at,
+        completed_at: Some(at),
+        expires_at: None,
+    };
+    assert!(s.store.add_recording(org, &recording).expect("row"));
+    let path = recording.blob(org);
+    blobs.put_block(&path, "b0", b"x").expect("block");
+    blobs
+        .commit(&path, &["b0".to_owned()], "application/octet-stream")
+        .expect("commit");
+    recording
+}
+
+#[test]
+fn an_evidence_log_is_deleted_with_its_file_when_due_and_kept_otherwise() {
+    use ck_hub::Kind::Log;
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(cutoff() - Duration::days(1)))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let stick = s.add_stick("stick-a", "Spring");
+    let other = s
+        .store
+        .create_organization("other", "Other")
+        .expect("org")
+        .expect("new");
+    let theirs = StickId::parse("stick-z").expect("id");
+    let due = put_file(&s, &blobs, &s.org, &stick, "due", Log, cutoff() + PAST);
+    let fresh = put_file(&s, &blobs, &s.org, &stick, "fresh", Log, cutoff() + INSIDE);
+    let foreign = put_file(
+        &s,
+        &blobs,
+        &other.id,
+        &theirs,
+        "foreign",
+        Log,
+        cutoff() + PAST,
+    );
+    // A stick of the organization that is not in the contest is deleted by age as well.
+    s.add_stick("stick-b", "");
+    let later = StickId::parse("stick-b").expect("id");
+    let kept = put_file(&s, &blobs, &s.org, &later, "kept", Log, cutoff() + INSIDE);
+
+    assert!(s.hub.run_retention().expect("run") > 0);
+
+    let row =
+        |org: &str, r: &ck_hub::Recording| s.store.recording(org, &r.id).expect("read").is_some();
+    let file = |org: &str, r: &ck_hub::Recording| blobs.open(&r.blob(org)).is_ok();
+    assert!(
+        !row(&s.org, &due) && !file(&s.org, &due),
+        "a due log goes, row and file"
+    );
+    for (name, org, r) in [
+        ("fresh", &s.org, &fresh),
+        ("kept", &s.org, &kept),
+        ("foreign (another organization)", &other.id, &foreign),
+    ] {
+        assert!(row(org, r) && file(org, r), "{name} keeps row and file");
+    }
+    let (_, records) = s.hub.retention_of(&s.org).expect("records");
+    assert_eq!(records[0].counts["recordings"], 1);
+}
+
+#[tokio::test]
+async fn a_bad_body_does_not_use_up_the_authenticator_code() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(now()))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    dispute_scene(&s);
+    let uri = "/api/v1/orgs/rcpc/contests/Round/contestant-dispute-export";
+    let owner = s.two_factor("owner@example.org").await;
+    let code = s.fresh_code(&owner.secret);
+    let (status, _, _) = s
+        .post(uri, Some(&owner.cookie), Some(&code), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body, _) = s
+        .post(
+            uri,
+            Some(&owner.cookie),
+            Some(&code),
+            json!({"handle": "fixture-owner"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }

@@ -8,7 +8,7 @@ use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, MAX_SNAPSHOT_BYTES, MemoryBlobs, PasswordCost, Registry, Role, Store, router};
 use ck_protocol::{
     Action, CommandAck, Event, EventKind, FIRST_PREV_HASH, Firewall, Heartbeat, QueueState,
     RecorderState, RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, SignedCommand,
@@ -28,6 +28,7 @@ struct Setup {
     _dir: TempDir,
     app: Router,
     hub: Arc<Hub>,
+    store: Arc<TestCosmos>,
     now: Arc<Mutex<OffsetDateTime>>,
 }
 
@@ -52,7 +53,7 @@ fn setup() -> Option<Setup> {
         let now = Arc::clone(&now);
         Box::new(move || *now.lock().expect("clock"))
     };
-    let hub = Hub::new(registry, store, None, clock)
+    let hub = Hub::new(registry, store.clone(), None, clock)
         .with_password_cost(PasswordCost {
             memory_kib: 8,
             passes: 1,
@@ -76,6 +77,7 @@ fn setup() -> Option<Setup> {
         _dir: dir,
         app: router(Arc::clone(&hub)),
         hub,
+        store,
         now,
     })
 }
@@ -2314,4 +2316,130 @@ async fn a_note_goes_to_the_stick_only_with_the_capability_and_is_listed_for_adm
             .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn a_note_whose_write_fails_is_not_sent_and_not_answered_with_success() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    post_heartbeat(&s.app, TOKEN_A, &reporting(1, &["evidence"], None)).await;
+    s.store
+        .hooks
+        .fail_note_writes
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let body = json!({ "text": "lost", "send_to_stick": true });
+    let (status, _) = note_call(&s.app, &admin, "default", "stick-a", Some(&body)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // Nothing reached the stick, so a retry cannot send the note twice.
+    assert_eq!(history(&s.app, &admin, "stick-a").await, json!([]));
+    s.store
+        .hooks
+        .fail_note_writes
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let (status, list) = note_call(&s.app, &admin, "default", "stick-a", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
+async fn a_contest_note_is_kept_for_admins_listed_and_not_sent_to_a_stick() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let org = s
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org")
+        .id;
+    s.store
+        .put_contest(
+            &org,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: vec![],
+                rehearsal: false,
+                notice_language: None,
+            },
+        )
+        .expect("contest");
+    let call = |cookie: &str, contest: &str, body: Option<Value>| {
+        let path = format!("/api/v1/orgs/default/contests/{contest}/notes");
+        let mut request = match body {
+            Some(body) => Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())),
+            None => Request::get(path).body(Body::empty()),
+        }
+        .expect("request");
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().expect("cookie"));
+        call(&s.app, request)
+    };
+    let (status, saved) = call(&admin, "Spring", Some(json!({"text": "room changed"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert!(saved["command_id"].is_null());
+    for (cookie, contest, body, want) in [
+        (
+            &viewer,
+            "Spring",
+            Some(json!({"text": "x"})),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &admin,
+            "Spring",
+            Some(json!({"text": " "})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &admin,
+            "Nope",
+            Some(json!({"text": "x"})),
+            StatusCode::NOT_FOUND,
+        ),
+        (&admin, "Nope", None, StatusCode::NOT_FOUND),
+        (&viewer, "Spring", None, StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(call(cookie, contest, body).await.0, want);
+    }
+    let (status, list) = call(&admin, "Spring", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().expect("list").len(), 1);
+    // A stick's notes do not list it.
+    let (_, sticks) = note_call(&s.app, &admin, "default", "stick-a", None).await;
+    assert_eq!(sticks.as_array().expect("list").len(), 0);
+    assert!(s.hub.delete_contest(&org, "Spring").expect("delete"));
+    assert_eq!(
+        s.store
+            .contest_notes_of(&org, "Spring", 10)
+            .expect("notes")
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_pause_goes_through_its_own_route_and_not_the_command_one() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    for action in [
+        json!({ "type": "pause", "minutes": 5 }),
+        json!({ "type": "resume" }),
+    ] {
+        let (status, body) = send(&s.app, &admin, "stick-a", &json!({ "action": action })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let request = Request::post("/api/v1/orgs/default/sticks/stick-a/pause")
+        .header("cookie", &admin)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "minutes": 5, "reason": "break" }).to_string(),
+        ))
+        .expect("request");
+    let (status, body) = call(&s.app, request).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["stick_id"], "stick-a");
 }
