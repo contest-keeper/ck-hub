@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/contest-keeper/ck-hub/compare/v0.6.0...v0.6.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* serve the stick list from cached network checks ([#394](https://github.com/contest-keeper/ck-hub/issues/394)) ([9d3b4b3](https://github.com/contest-keeper/ck-hub/commit/9d3b4b3186132f24ea468cbb5c8ef1080dea3f01))
+
 ## [0.6.0](https://github.com/contest-keeper/ck-hub/compare/v0.5.1...v0.6.0) (2026-12-12)
 
 
