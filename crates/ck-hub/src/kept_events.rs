@@ -141,6 +141,9 @@ impl Totals<'_> {
 
 /// Whether a network event is read by a summary for itself, not only through the counts: a noted
 /// one (the chain check and the outage note read it) or a late one (the late note).
+///
+/// shortcut: a stick whose clock runs more than 10 minutes slow has every network event kept, as
+/// before the fold; fold the late note into a count and a newest time if venues show it.
 fn read_for_itself(item: &StoredEvent, late_after: Duration) -> bool {
     item.integrity.is_some()
         || item.received_at - item.event.sent_at.as_offset_date_time() > late_after

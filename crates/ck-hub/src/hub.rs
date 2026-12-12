@@ -324,6 +324,7 @@ struct StickSummaryKey {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 struct StickEventSummary {
     events: usize,
     last_event_at: Option<OffsetDateTime>,
@@ -2658,7 +2659,13 @@ impl Hub {
             history.last_marker(),
             self.stored_overlap_us,
         );
-        if self.take_room(history.bytes() - before, history.bytes()) {
+        // A newer page load of a contest drops the older one it replaces: the history can shrink.
+        let after = history.bytes();
+        if after <= before {
+            self.free_room(before - after);
+            return Ok(None);
+        }
+        if self.take_room(after - before, after) {
             return Ok(None);
         }
         self.free_room(before);
@@ -4497,7 +4504,8 @@ mod tests {
             );
             let summary = summarise(events, totals, Some("b1"), &[], tally, (0, None), hashes);
             (
-                shown(&summary),
+                // Every field, with the kept events it lists.
+                format!("{summary:?}"),
                 summary.warnings,
                 format!("{views:?}"),
                 asked.into_inner(),
@@ -4567,6 +4575,46 @@ mod tests {
             );
             assert_eq!(got, expected, "seed {seed}");
         }
+    }
+
+    /// A page load of two contests replaces the older page loads of each: the history shrinks, which
+    /// a list read must free from the budget rather than take.
+    #[test]
+    fn a_newer_page_load_can_shrink_the_history() {
+        let page = |path: &str| json!({"host": "codeforces.com", "path": path});
+        let load = |seq: u64, entries: Vec<serde_json::Value>| {
+            kept_event(
+                seq,
+                EventKind::Network,
+                json!({ "entries": entries }),
+                OffsetDateTime::UNIX_EPOCH + Duration::seconds(seq.cast_signed()),
+                None,
+                seq.cast_signed(),
+            )
+        };
+        let mut history = StickHistory::default();
+        history.add(vec![
+            load(
+                1,
+                (0..8)
+                    .map(|i| page(&format!("/contest/77/problem/{i}")))
+                    .collect(),
+            ),
+            load(
+                2,
+                (0..8)
+                    .map(|i| page(&format!("/contest/31/problem/{i}")))
+                    .collect(),
+            ),
+        ]);
+        let before = history.bytes();
+        history.add(vec![load(
+            3,
+            vec![page("/contest/77"), page("/contest/31")],
+        )]);
+        assert_eq!(history.events.len(), 1);
+        assert!(history.bytes() < before, "{} !< {before}", history.bytes());
+        assert_eq!(history.len(), 3);
     }
 
     /// The load shape of 50 sticks over 5 hours (1,800 network events of 20 entries each per stick)
