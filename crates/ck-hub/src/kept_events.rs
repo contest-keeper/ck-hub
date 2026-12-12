@@ -2,10 +2,12 @@
 //! so an unchanged stick reads nothing, and the events themselves for as many sticks as fit in a
 //! byte budget, so a changed stick reads only what the store got since.
 
+use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of;
 
 use ck_protocol::EventKind;
 use serde_json::Value;
+use time::{Duration, OffsetDateTime};
 
 use crate::store::{KeptEvent, NewEvents, StoredEvent};
 
@@ -85,64 +87,189 @@ impl SeenEvents {
     }
 }
 
-/// The events of one stick in the store's order (by `ord`), each once, with their estimated size.
+/// What the list keeps of one stick's events, in the store's order (by `ord`), each once, with its
+/// estimated size. A network event (most of a stick's events) is folded into counts and is kept
+/// itself only when a summary still reads it: see [`StickHistory::add`].
 #[derive(Default)]
 #[doc(hidden)]
 pub struct StickHistory {
+    /// The `ord` of every event taken in, kept or not: a repeat is skipped by it.
     ords: Vec<String>,
+    /// The `ord` of each event in `events`, in the same order.
+    kept_ords: Vec<String>,
     pub(crate) events: Vec<StoredEvent>,
     bytes: usize,
-    /// The network counts of `events`, kept as they come so a list does not go over them again.
+    /// The network counts of every event, kept as they come so a list does not go over them again.
     pub(crate) network: crate::network::Tally,
-    /// The canonical hash of each network event whose payload was cut, by boot and seq: the next
-    /// event's `prev_hash` is checked against it. Computed here from the event as sent, so the
-    /// stick cannot set it (a key in the payload could be sent).
+    /// The canonical hash of every event, by boot and seq: a noted event's `prev_hash` is checked
+    /// against the closest earlier one. Computed here from the event as sent, so the stick cannot
+    /// set it (a key in the payload could be sent).
     pub(crate) hashes: Hashes,
+    /// When each boot was first heard of, over every event.
+    pub(crate) first_seen: HashMap<String, OffsetDateTime>,
+    /// The marker and receive time of the event with the highest `ord`.
+    last: Option<(EventMarker, OffsetDateTime)>,
+    /// The `ord` of the newest network event that opened a page of each Codeforces contest: the
+    /// submissions view reads only that one of a contest's page loads.
+    latest_of_contest: HashMap<u64, String>,
 }
 
 /// See [`StickHistory::hashes`].
-pub(crate) type Hashes =
-    std::collections::HashMap<String, std::collections::HashMap<u64, [u8; 64]>>;
+pub(crate) type Hashes = HashMap<String, BTreeMap<u64, [u8; 64]>>;
 
-/// What a cut network event adds to the history: its entry in `hashes`, counted high.
-const HASH_BYTES: usize = 2 * (size_of::<u64>() + 64);
+/// What every event adds to the history besides itself: its `ord` and its entry in `hashes`,
+/// counted high.
+const FOLD_BYTES: usize = 2 * (size_of::<String>() + size_of::<u64>() + 64);
+
+/// What a summary reads of all the events of a stick, kept or not.
+pub(crate) struct Totals<'a> {
+    pub(crate) events: usize,
+    pub(crate) last_event_at: Option<OffsetDateTime>,
+    pub(crate) first_seen: Option<&'a HashMap<String, OffsetDateTime>>,
+}
+
+impl Totals<'_> {
+    /// The totals of events that are all at hand.
+    pub(crate) fn of(stored: &[StoredEvent]) -> Self {
+        Totals {
+            events: stored.len(),
+            last_event_at: stored.last().map(|item| item.received_at),
+            first_seen: None,
+        }
+    }
+}
+
+/// Whether a network event is read by a summary for itself, not only through the counts: a noted
+/// one (the chain check and the outage note read it) or a late one (the late note).
+fn read_for_itself(item: &StoredEvent, late_after: Duration) -> bool {
+    item.integrity.is_some()
+        || item.received_at - item.event.sent_at.as_offset_date_time() > late_after
+}
 
 impl StickHistory {
-    /// Takes in events, in any order: one already kept (same `ord`) is skipped, and a queued event
-    /// older than the newest goes where a full read would put it. Returns the stored times of the
-    /// events it did not have.
+    /// Takes in events, in any order: one already taken in (same `ord`) is skipped, and a queued
+    /// event older than the newest goes where a full read would put it. Returns the stored times of
+    /// the events it did not have.
+    ///
+    /// A network event is counted, hashed and dropped, unless a summary reads it for itself
+    /// ([`read_for_itself`]) or it is the newest page load of a Codeforces contest; then it is kept
+    /// cut to what [`crate::submissions::slim_network`] keeps. A summary of what is kept, with the
+    /// [`Totals`] of this history, is the summary of every event.
     #[doc(hidden)]
     pub fn add(&mut self, batch: Vec<KeptEvent>) -> Vec<i64> {
         let mut added = Vec::new();
         for kept in batch {
-            if let Err(at) = self.ords.binary_search(&kept.ord) {
-                let mut kept = kept;
-                added.extend(kept.stored_us);
-                self.network.add(&kept.event);
-                if kept.event.event.kind == EventKind::Network {
-                    // Readers of the kept events want only what `slim_network` keeps (the tally
-                    // above has taken the rest): a full one costs 40 KB, 50 sticks would not fit.
-                    let event = &mut kept.event.event;
-                    let hash = ck_crypto::sha256_hex(&event.canonical_bytes());
-                    // Fails closed: a zero hash matches no `prev_hash`.
-                    let hash = hash.as_bytes().try_into().unwrap_or([0; 64]);
-                    let boot = self.hashes.entry(event.boot_id.clone()).or_default();
-                    boot.insert(event.seq, hash);
-                    event.payload = crate::submissions::slim_network(&event.payload);
-                    self.bytes += HASH_BYTES;
+            let Err(at) = self.ords.binary_search(&kept.ord) else {
+                continue;
+            };
+            let KeptEvent {
+                ord,
+                stored_us,
+                event: mut item,
+            } = kept;
+            added.extend(stored_us);
+            self.network.add(&item);
+            let hash = ck_crypto::sha256_hex(&item.event.canonical_bytes());
+            // Fails closed: a zero hash matches no `prev_hash`.
+            let hash = hash.as_bytes().try_into().unwrap_or([0; 64]);
+            self.hashes
+                .entry(item.event.boot_id.clone())
+                .or_default()
+                .insert(item.event.seq, hash);
+            let first = self
+                .first_seen
+                .entry(item.event.boot_id.clone())
+                .or_insert(item.received_at);
+            *first = (*first).min(item.received_at);
+            if at == self.ords.len() {
+                self.last = Some((event_marker(&item), item.received_at));
+            }
+            self.bytes += FOLD_BYTES + heap(ord.capacity());
+            self.ords.insert(at, ord.clone());
+            if item.event.kind == EventKind::Network {
+                // Readers of the kept events want only what `slim_network` keeps (the tally above
+                // has taken the rest): a full one costs 40 KB, 50 sticks would not fit.
+                item.event.payload = crate::submissions::slim_network(&item.event.payload);
+                let mut newest = false;
+                let mut displaced = Vec::new();
+                for contest in crate::submissions::network_contests(&item.event.payload) {
+                    let known = self.latest_of_contest.get(&contest);
+                    if known.is_none_or(|known| *known < ord) {
+                        newest = true;
+                        match self.latest_of_contest.insert(contest, ord.clone()) {
+                            Some(old) => displaced.push(old),
+                            // A stick could name many contests: each one is counted.
+                            None => {
+                                self.bytes +=
+                                    2 * (size_of::<u64>() + size_of::<String>()) + heap(ord.len());
+                            }
+                        }
+                    }
                 }
-                self.bytes += kept_event_bytes(&kept);
-                self.ords.insert(at, kept.ord);
-                self.events.insert(at, kept.event);
+                if newest || read_for_itself(&item, crate::hub::LATE_ARRIVAL) {
+                    self.keep(ord, item);
+                }
+                for old in displaced {
+                    self.drop_displaced(&old);
+                }
+            } else {
+                self.keep(ord, item);
             }
         }
         added
+    }
+
+    fn keep(&mut self, ord: String, item: StoredEvent) {
+        let Err(at) = self.kept_ords.binary_search(&ord) else {
+            return;
+        };
+        self.bytes += event_bytes(&ord, &item);
+        self.kept_ords.insert(at, ord);
+        self.events.insert(at, item);
+    }
+
+    /// Drops a network event that is no longer the newest page load of any contest, unless a summary
+    /// reads it for itself.
+    fn drop_displaced(&mut self, ord: &String) {
+        if self.latest_of_contest.values().any(|kept| kept == ord) {
+            return;
+        }
+        let Ok(at) = self.kept_ords.binary_search(ord) else {
+            return;
+        };
+        let item = &self.events[at];
+        if item.event.kind != EventKind::Network || read_for_itself(item, crate::hub::LATE_ARRIVAL)
+        {
+            return;
+        }
+        self.bytes = self.bytes.saturating_sub(event_bytes(ord, item));
+        self.kept_ords.remove(at);
+        self.events.remove(at);
     }
 
     /// The estimated memory this holds.
     #[doc(hidden)]
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// How many events were taken in, kept or not.
+    pub(crate) fn len(&self) -> usize {
+        self.ords.len()
+    }
+
+    /// The marker of the event with the highest `ord`.
+    pub(crate) fn last_marker(&self) -> Option<EventMarker> {
+        self.last.as_ref().map(|(marker, _)| marker.clone())
+    }
+
+    /// What a summary of the kept events needs to know of all of them.
+    pub(crate) fn totals(&self) -> Totals<'_> {
+        Totals {
+            events: self.ords.len(),
+            last_event_at: self.last.as_ref().map(|(_, at)| *at),
+            first_seen: Some(&self.first_seen),
+        }
     }
 
     #[cfg(test)]
@@ -188,14 +315,17 @@ fn value_bytes(value: &Value) -> usize {
 /// for the room a growing vector leaves), its strings and its payload.
 #[doc(hidden)]
 pub fn kept_event_bytes(kept: &KeptEvent) -> usize {
-    let event = &kept.event.event;
+    event_bytes(&kept.ord, &kept.event)
+}
+
+fn event_bytes(ord: &str, item: &StoredEvent) -> usize {
+    let event = &item.event;
     2 * (size_of::<String>() + size_of::<StoredEvent>())
-        + heap(kept.ord.capacity())
+        + heap(ord.len())
         + heap(event.stick_id.as_str().len())
         + heap(event.boot_id.capacity())
         + heap(event.prev_hash.capacity())
-        + kept
-            .event
+        + item
             .integrity
             .as_ref()
             .map_or(0, |text| heap(text.capacity()))
@@ -263,13 +393,13 @@ mod tests {
             ord: format!("{seq:020}"),
             stored_us: Some(stored_us),
             event: StoredEvent {
-                received_at: time::OffsetDateTime::UNIX_EPOCH,
+                received_at: OffsetDateTime::UNIX_EPOCH,
                 event: ck_protocol::Event {
                     stick_id: ck_protocol::StickId::parse("stick-a").expect("id"),
                     boot_id: "b1".to_owned(),
                     seq,
                     prev_hash: ck_protocol::FIRST_PREV_HASH.to_owned(),
-                    sent_at: time::OffsetDateTime::UNIX_EPOCH.into(),
+                    sent_at: OffsetDateTime::UNIX_EPOCH.into(),
                     kind: EventKind::Login,
                     payload: serde_json::json!({"username": "ana"}),
                 },
@@ -311,13 +441,13 @@ mod tests {
                 ),
                 stored_us: Some(1),
                 event: StoredEvent {
-                    received_at: time::OffsetDateTime::UNIX_EPOCH,
+                    received_at: OffsetDateTime::UNIX_EPOCH,
                     event: ck_protocol::Event {
                         stick_id: ck_protocol::StickId::parse("stick-a").expect("id"),
                         boot_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".to_owned(),
                         seq: 1,
                         prev_hash: "a".repeat(64),
-                        sent_at: time::OffsetDateTime::UNIX_EPOCH.into(),
+                        sent_at: OffsetDateTime::UNIX_EPOCH.into(),
                         kind: EventKind::Login,
                         payload,
                     },
