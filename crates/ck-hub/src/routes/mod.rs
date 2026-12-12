@@ -71,8 +71,8 @@ use commands::{
     commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
 };
 use contests::{
-    Format, MAX_CONTEST_BODY_BYTES, MAX_NAMES_BODY_BYTES, contests_of, jury, remove_contest,
-    save_contest, save_names,
+    Format, MAX_CONTEST_BODY_BYTES, MAX_NAMES_BODY_BYTES, contest_mode, contests_of, jury,
+    remove_contest, save_contest, save_names,
 };
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
@@ -211,6 +211,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/download/image/{id}/source-offer",
             get(download_source_offer),
         )
+        .route("/api/v1/contest-mode", get(contest_mode))
         .route("/api/v1/images", get(list_images))
         .route(ck_protocol::SESSION_PATH, post(reports::stick_session))
         .route(HEARTBEAT_PATH, post(heartbeat))

@@ -8,7 +8,7 @@ use crate::judge::RoundWindow;
 use crate::lock::Locked;
 use crate::sites::SiteScope;
 use crate::store::{Contest, Round, Store, StoreError};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 const MAX_NAME_LENGTH: usize = 200;
 
@@ -81,6 +81,62 @@ pub(crate) fn window_near(
     })
 }
 
+/// Whether the Hub should run bigger: some contest window, widened by `lead` before and `grace`
+/// after, holds `now`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContestMode {
+    pub up: bool,
+    /// When the run of overlapping widened windows around `now` ends. `None` when not up.
+    pub until: Option<OffsetDateTime>,
+    /// The earliest contest start after `now`.
+    pub next_start: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ContestModeError {
+    /// No known window says up and some contest has a round whose window is not known.
+    Unknown,
+    Store,
+}
+
+/// Merges the widened windows that overlap or touch, so back-to-back contests give one `until`.
+pub(crate) fn contest_mode_of(
+    windows: &[RoundWindow],
+    now: OffsetDateTime,
+    lead: Duration,
+    grace: Duration,
+) -> ContestMode {
+    let mut spans: Vec<(OffsetDateTime, OffsetDateTime)> = windows
+        .iter()
+        .map(|w| (w.start - lead, w.end + grace))
+        .collect();
+    spans.sort();
+    let mut until = None;
+    let mut run: Option<(OffsetDateTime, OffsetDateTime)> = None;
+    for (start, end) in spans {
+        match &mut run {
+            Some((_, run_end)) if start <= *run_end => *run_end = (*run_end).max(end),
+            _ => {
+                if let Some((from, to)) = run.replace((start, end))
+                    && (from..to).contains(&now)
+                {
+                    until = Some(to);
+                }
+            }
+        }
+    }
+    if let Some((from, to)) = run
+        && (from..to).contains(&now)
+    {
+        until = Some(to);
+    }
+    ContestMode {
+        up: until.is_some(),
+        until,
+        next_start: windows.iter().map(|w| w.start).filter(|s| *s > now).min(),
+    }
+}
+
 impl Hub {
     pub fn put_contest(
         &self,
@@ -151,6 +207,50 @@ impl Hub {
             watchers.sync(organization).map_err(|e| unavailable(&e))?;
         }
         Ok(())
+    }
+
+    /// Every contest of every organization that has a round, with its window when one is known.
+    fn contest_windows(&self) -> Result<(Vec<RoundWindow>, bool, Vec<Contest>), StoreError> {
+        let mut windows = Vec::new();
+        let mut unknown = false;
+        let mut with_rounds = Vec::new();
+        for organization in self.store.organizations()? {
+            for contest in self.store.contests(&organization.id)? {
+                let own = [
+                    self.contest_round_window(&contest),
+                    profile_window(&*self.store, &organization.id, &contest)?,
+                ];
+                unknown |= !contest.rounds.is_empty() && own.iter().all(Option::is_none);
+                windows.extend(own.into_iter().flatten());
+                with_rounds.push(contest);
+            }
+        }
+        Ok((windows, unknown, with_rounds))
+    }
+
+    /// For the scaler: from cached windows only, so it never waits on a judge. A known window that says
+    /// up wins; otherwise one unknown window means the scaler must keep the size it has.
+    pub fn contest_mode(
+        &self,
+        lead: Duration,
+        grace: Duration,
+    ) -> Result<ContestMode, ContestModeError> {
+        let (windows, unknown, _) = self.contest_windows().map_err(|e| {
+            tracing::error!("{e}");
+            ContestModeError::Store
+        })?;
+        let mode = contest_mode_of(&windows, (self.clock)(), lead, grace);
+        if !mode.up && unknown {
+            return Err(ContestModeError::Unknown);
+        }
+        Ok(mode)
+    }
+
+    /// Fills the cache `contest_mode` reads. Slow when a judge is: run it after answering.
+    pub fn warm_all_rounds(&self) {
+        if let Ok((_, _, contests)) = self.contest_windows() {
+            self.warm_rounds(&contests);
+        }
     }
 
     pub fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
@@ -242,5 +342,69 @@ impl Hub {
             watchers.sync(organization)?;
         }
         Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(minute: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_800_000_000 + minute * 60).expect("time")
+    }
+
+    fn window(start: i64, end: i64) -> RoundWindow {
+        RoundWindow {
+            start: at(start),
+            end: at(end),
+        }
+    }
+
+    fn mode(windows: &[RoundWindow], now: i64) -> ContestMode {
+        contest_mode_of(
+            windows,
+            at(now),
+            Duration::minutes(30),
+            Duration::minutes(15),
+        )
+    }
+
+    #[test]
+    fn up_from_lead_before_start_until_grace_after_end() {
+        let w = [window(100, 160)];
+        assert!(!mode(&w, 69).up);
+        assert!(mode(&w, 70).up);
+        assert_eq!(mode(&w, 130).until, Some(at(175)));
+        assert!(mode(&w, 174).up);
+        assert!(!mode(&w, 175).up);
+        assert_eq!(mode(&w, 69).next_start, Some(at(100)));
+        assert_eq!(mode(&w, 175).next_start, None);
+    }
+
+    #[test]
+    fn overlapping_and_touching_windows_merge() {
+        let w = [
+            window(300, 360),
+            window(100, 160),
+            window(150, 200),
+            window(230, 250),
+        ];
+        // C (starts 200 with lead) meets B (ends 215 with grace): one run 70 to 265.
+        assert_eq!(mode(&w, 120).until, Some(at(265)));
+        // 300's lead starts at 270, after that run: a separate run.
+        assert_eq!(mode(&w, 280).until, Some(at(375)));
+        assert!(!mode(&w, 268).up);
+    }
+
+    #[test]
+    fn no_windows_is_down() {
+        assert_eq!(
+            mode(&[], 0),
+            ContestMode {
+                up: false,
+                until: None,
+                next_start: None
+            }
+        );
     }
 }

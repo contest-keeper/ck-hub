@@ -129,6 +129,9 @@ struct ServeArgs {
     /// The secret the proxy in front of this Hub sends, so its client address is believed
     #[arg(long, env = "CK_INGRESS_SECRET", hide_env_values = true)]
     ingress_secret: Option<String>,
+    /// The bearer secret the scaler reads `/api/v1/contest-mode` with. Without it that route is 404.
+    #[arg(long, env = "CK_CONTEST_MODE_TOKEN", hide_env_values = true)]
+    contest_mode_token: Option<String>,
     /// The address people reach this Hub at, for the links in mail, such as
     /// <https://hub.dev.contestkeeper.com>
     #[arg(long, env = "CK_PUBLIC_URL")]
@@ -764,6 +767,9 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         None,
     )));
     hub = hub.with_vjudge(Arc::new(VjudgeClient::new("https://vjudge.net")));
+    if let Some(token) = args.contest_mode_token.filter(|token| !token.is_empty()) {
+        hub = hub.with_contest_mode_token(token);
+    }
     if let Some(secret) = args.ingress_secret.filter(|secret| !secret.is_empty()) {
         hub = hub.with_ingress_secret(secret);
     } else {

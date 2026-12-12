@@ -328,3 +328,53 @@ async fn jury_response(
         Err(_) => unavailable(),
     }
 }
+
+#[derive(serde::Deserialize)]
+pub(super) struct ModeQuery {
+    lead: Option<i64>,
+    grace: Option<i64>,
+}
+
+/// For the scaler: whether the Hub should run bigger now. 404 without a configured token, so the
+/// route does not exist on a Hub that was not set up for it; 503 when a window is unknown.
+pub(super) async fn contest_mode(
+    State(hub): State<Arc<Hub>>,
+    axum::extract::Query(query): axum::extract::Query<ModeQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(expected) = hub.contest_mode_token.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let given = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    if !crate::source::secret_matches(given.as_bytes(), expected.as_bytes()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Minutes, kept within a day so a typo cannot hold the Hub up for good.
+    let minutes = |given: Option<i64>, default| {
+        time::Duration::minutes(given.unwrap_or(default).clamp(0, 1440))
+    };
+    let (lead, grace) = (minutes(query.lead, 30), minutes(query.grace, 15));
+    let warming = Arc::clone(&hub);
+    let answer = tokio::task::spawn_blocking(move || hub.contest_mode(lead, grace)).await;
+    // After the answer is made: the cache it reads fills for the next poll.
+    drop(tokio::task::spawn_blocking(move || {
+        warming.warm_all_rounds();
+    }));
+    let headers = [("cache-control", "no-store")];
+    match answer {
+        Ok(Ok(mode)) => (
+            headers,
+            Json(serde_json::json!({
+                "up": mode.up,
+                "until": mode.until.map(super::rfc3339),
+                "next_start": mode.next_start.map(super::rfc3339),
+            })),
+        )
+            .into_response(),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, headers).into_response(),
+    }
+}

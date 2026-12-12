@@ -426,6 +426,8 @@ pub struct Hub {
     pub(crate) judges: HashMap<JudgeKind, Arc<dyn Judge>>,
     /// What the proxy in front of the Hub proves itself with, when there is one.
     pub(crate) ingress_secret: Option<String>,
+    /// The bearer secret of `/api/v1/contest-mode`; without it that route does not exist.
+    pub(crate) contest_mode_token: Option<String>,
     /// The people the Hub keeps asking the judges about.
     pub(crate) follows: Follows,
     /// What the judge answered lately, so a page that refreshes does not ask again each time.
@@ -497,6 +499,13 @@ impl Hub {
         self
     }
 
+    /// Lets the scaler read `/api/v1/contest-mode` with this bearer secret.
+    #[must_use]
+    pub fn with_contest_mode_token(mut self, token: String) -> Self {
+        self.contest_mode_token = Some(token);
+        self
+    }
+
     /// Lets organizers list and download the images the source names. It also needs a download
     /// container, or the links cannot be made.
     #[must_use]
@@ -542,6 +551,7 @@ impl Hub {
             judges: HashMap::new(),
             follows: Follows::default(),
             ingress_secret: None,
+            contest_mode_token: None,
             judged: Mutex::new(HashMap::new()),
             rounds: Mutex::new(HashMap::new()),
             asking_rounds: Mutex::new(HashSet::new()),
