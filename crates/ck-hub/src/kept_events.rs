@@ -182,6 +182,12 @@ impl StickHistory {
             let hash = ck_crypto::sha256_hex(&item.event.canonical_bytes());
             // Fails closed: a zero hash matches no `prev_hash`.
             let hash = hash.as_bytes().try_into().unwrap_or([0; 64]);
+            if !self.hashes.contains_key(&item.event.boot_id) {
+                // A stick can name many boots: each one's key (twice), map and first sighting count.
+                self.bytes += 2 * (size_of::<String>() + heap(item.event.boot_id.len()))
+                    + size_of::<BTreeMap<u64, [u8; 64]>>()
+                    + size_of::<OffsetDateTime>();
+            }
             self.hashes
                 .entry(item.event.boot_id.clone())
                 .or_default()
@@ -219,6 +225,8 @@ impl StickHistory {
                 if newest || read_for_itself(&item, crate::hub::LATE_ARRIVAL) {
                     self.keep(ord, item);
                 }
+                displaced.sort();
+                displaced.dedup();
                 for old in displaced {
                     self.drop_displaced(&old);
                 }
@@ -424,6 +432,36 @@ mod tests {
         assert_eq!(history.add(vec![event(2, 20), event(3, 30)]), vec![30]);
         assert_eq!(history.ords().len(), 3);
         assert!(history.bytes() > bytes && history.bytes() < 2 * bytes);
+    }
+
+    /// A new boot costs its map and keys on top of the event; a second event of it does not.
+    #[test]
+    fn a_new_boot_is_counted_once() {
+        let event = |boot: &str, seq: u64| KeptEvent {
+            ord: format!("{seq:020}"),
+            stored_us: Some(seq.cast_signed()),
+            event: StoredEvent {
+                received_at: OffsetDateTime::UNIX_EPOCH,
+                event: ck_protocol::Event {
+                    stick_id: ck_protocol::StickId::parse("stick-a").expect("id"),
+                    boot_id: boot.to_owned(),
+                    seq,
+                    prev_hash: ck_protocol::FIRST_PREV_HASH.to_owned(),
+                    sent_at: OffsetDateTime::UNIX_EPOCH.into(),
+                    kind: EventKind::Login,
+                    payload: serde_json::json!({"username": "ana"}),
+                },
+                integrity: None,
+                online_keyed: true,
+            },
+        };
+        let (mut one, mut two) = (StickHistory::default(), StickHistory::default());
+        one.add(vec![event("b1", 1), event("b1", 2)]);
+        two.add(vec![event("b1", 1), event("b2", 2)]);
+        assert!(
+            two.bytes() > one.bytes(),
+            "a second boot costs more than a second event"
+        );
     }
 
     /// The estimate stays above the size measured with a counting allocator (2000 events per kind,
