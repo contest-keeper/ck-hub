@@ -29,7 +29,7 @@ It is for contest organizers, and for whoever runs the server for them.
 <p align="center">
   <img src="docs/images/hub-sticks.jpg" width="100%" alt="The Sticks page of Keeper Hub: five sticks, four online and one offline, each with its team, room, last seen time and submission count">
   <br>
-  <sub>The page organizers watch, from a Hub run locally on the memory store, with an account and sticks added for the picture. All data is made up.</sub>
+  <sub>The page organizers watch, from a Hub run locally on the Cosmos DB emulator, with an account and sticks added for the picture. All data is made up.</sub>
 </p>
 
 Work in progress. It works today:
@@ -89,8 +89,9 @@ sent one.
 cargo run -p ck-hub -- --registry ck-registry.json --log hub.log
 ```
 
-Open `http://127.0.0.1:8088`. Without `--cosmos-endpoint` (or `CK_COSMOS_ENDPOINT`) the data is kept in memory and lost when the Hub
-stops, and no account exists, so nobody can sign in: [accounts](docs/accounts.md) need a database.
+Open `http://127.0.0.1:8088`. The Hub needs a database: pass `--cosmos-endpoint` (or `CK_COSMOS_ENDPOINT`) and
+`--cosmos-region`, or it refuses to start. No account exists in a new database, so nobody can sign in until you add one:
+[accounts](docs/accounts.md).
 `--registry` is the file `ck-forge` writes; it holds every stick's secret, so keep it private.
 `cargo run -p ck-hub -- --help` lists every flag; the main ones are explained in
 [docs/configuration.md](docs/configuration.md).

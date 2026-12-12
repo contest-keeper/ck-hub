@@ -2,10 +2,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use ck_hub::{CodeforcesError, Hub, Judge, JudgeSubmission, MemoryStore, Registry, Store};
+use ck_hub::{CodeforcesError, Hub, Judge, JudgeSubmission, Registry, Store};
 use ck_protocol::{Event, EventKind, FIRST_PREV_HASH, StickId, Token};
 use tempfile::TempDir;
 use time::{Duration, OffsetDateTime};
+
+use crate::cosmos_fixture::TestCosmos;
 
 /// Records who was asked about and answers with one submission no stick reported.
 #[derive(Default)]
@@ -37,6 +39,9 @@ fn start() -> OffsetDateTime {
 
 #[test]
 fn who_logged_in_is_checked_in_the_opened_contest_and_again_later() {
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let dir = TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("registry.json"),
@@ -48,7 +53,6 @@ fn who_logged_in_is_checked_in_the_opened_contest_and_again_later() {
     let now = Arc::new(Mutex::new(start()));
     let clock = Arc::clone(&now);
     let judge = Arc::new(Asked::default());
-    let store = Arc::new(MemoryStore::default());
     let hub = Hub::new(
         registry,
         store.clone(),

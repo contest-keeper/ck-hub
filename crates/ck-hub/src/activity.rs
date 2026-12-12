@@ -32,7 +32,28 @@ impl Hub {
         }
     }
 
-    fn try_note(
+    /// [`note`](Self::note) for a read of contestant data: the same person opening the same thing
+    /// again within ten minutes is one entry, because a page's thumbnails reload on every draw.
+    /// shortcut: the repeat window lives in the rate limiter's memory, so a restart or a flood of
+    /// other keys can drop or repeat an entry; keep a per-actor marker in the store if that matters.
+    pub(crate) fn note_access(
+        &self,
+        organization: &str,
+        actor: &str,
+        what: String,
+        stick: Option<&str>,
+    ) {
+        let now = (self.clock)();
+        let key = format!(
+            "access:{organization}:{actor}:{}:{what}",
+            stick.unwrap_or_default()
+        );
+        if self.accounts.limiter.take(&key, now, 1, 600) {
+            self.note(organization, actor, what, stick);
+        }
+    }
+
+    pub(crate) fn try_note(
         &self,
         organization: &str,
         actor: &str,
@@ -47,7 +68,10 @@ impl Hub {
             what,
             stick_id: stick.map(str::to_owned),
         };
-        self.store.add_activity(organization, entry)
+        // Organizer actions are logged here, and each changes what the sticks show.
+        let logged = self.store.add_activity(organization, entry);
+        self.views_changed(organization);
+        logged
     }
 
     /// The newest entries of the organization that are not too old, newest first.
@@ -58,17 +82,6 @@ impl Hub {
         Ok(entries)
     }
 
-    /// Removes every entry. One new entry says who did, so the log cannot be emptied unnoticed.
-    pub(crate) fn clear_activity(&self, organization: &str, actor: &str) -> Result<(), StoreError> {
-        // The entry is kept first, so a failed write leaves the log intact. It is stamped at the
-        // cutoff, which the delete keeps, so the delete does not take it too.
-        let cutoff = (self.clock)() + Duration::milliseconds(1);
-        let what = "deleted the activity log".to_owned();
-        self.try_note(organization, actor, what, None, cutoff)?;
-        self.store.delete_activity_before(organization, cutoff)?;
-        Ok(())
-    }
-
     /// Removes the entries older than [`ACTIVITY_DAYS`] in every organization.
     ///
     /// # Errors
@@ -76,6 +89,7 @@ impl Hub {
     pub fn purge_activity(&self) -> Result<(), StoreError> {
         let oldest = (self.clock)() - Duration::days(ACTIVITY_DAYS);
         for organization in self.store.organizations()? {
+            crate::retention::pace();
             self.store
                 .delete_activity_before(&organization.id, oldest)?;
         }

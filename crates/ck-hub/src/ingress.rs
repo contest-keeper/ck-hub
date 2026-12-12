@@ -3,6 +3,7 @@
 //! accepted; the Hub takes it from there later. It also serves the status page, which therefore
 //! stays up when the Hub does not.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -10,19 +11,22 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use ck_protocol::{HEARTBEAT_PATH, SIGNATURE_HEADER, STICK_HEADER, StickId};
 use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::inbox::Inbox;
-use crate::routes::{EVENTS_PATH, MAX_BODY_BYTES, streamed};
+use crate::judge::JudgeKind;
+use crate::routes::{EVENTS_PATH, event_body_fits, report_limit, streamed};
 use crate::source::{CLIENT_ADDRESS, INGRESS_SECRET, PUBLIC_HOST, source_of};
-use crate::status::{Outcome, Status};
+use crate::status::{
+    Component, Condition, INCIDENTS_ROUTE, MAX_INCIDENT_BYTES, Outcome, PROBE_HEADER, Status,
+};
 
 /// A stick gives up after 5 seconds, so the Hub and then the queue must answer inside that.
 const HUB_WAIT_FOR_REPORT: Duration = Duration::from_secs(3);
@@ -31,8 +35,12 @@ const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 /// of a recording, which the Hub also has to store, may take minutes.
 const HUB_WAIT: Duration = Duration::from_secs(30);
 const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
-/// The status page waits longer than a stick, so a Hub that is only waking up is not called down.
+// A document finalization reads its whole private blob to verify it.
+const HUB_WAIT_FOR_DOCUMENT: Duration = Duration::from_secs(200);
+/// The legacy Hub status probe gives a sleeping Hub time to wake up.
 const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
+/// Component probes run in the background with their own shorter timeout.
+const COMPONENT_WAIT: Duration = Duration::from_secs(2);
 /// The largest body the Hub takes is a profile with its wallpaper, under 8 MiB.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 /// The most the Hub answers to a stick's report: the commands waiting for it.
@@ -102,14 +110,32 @@ impl Ingress {
             status: Status::new(status_url),
         });
         ingress.status.load(&ingress.queue);
+        ingress.status.incidents.load(&ingress.queue);
         let saver = Arc::clone(&ingress);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(60));
+                saver.watch();
                 saver.save_status();
+                // Retry only: once the document is loaded this does nothing (the ingress has one replica).
+                saver.status.incidents.load(&saver.queue);
             }
         });
         ingress
+    }
+
+    /// Records the Hub and the other components without anyone viewing the page, so an outage at night
+    /// is in the history and the uptime is not biased toward "up". Page views still observe too.
+    fn watch(&self) {
+        if let Ok(_one_probe) = self.status.component_probe.try_lock() {
+            let up = self.hub_answers();
+            self.status.observe(
+                OffsetDateTime::now_utc(),
+                Component::Hub,
+                if up { Condition::Ok } else { Condition::Outage },
+            );
+            self.observe_components();
+        }
     }
 
     /// Keeps the status history, when it changed.
@@ -128,8 +154,110 @@ impl Ingress {
             .is_ok_and(|answer| answer.status().is_success())
     }
 
+    pub(crate) fn observe_components(&self) {
+        let now = OffsetDateTime::now_utc();
+        let ask = |url: &str, private: bool| {
+            let mut request = self
+                .agent
+                .get(url)
+                .config()
+                .timeout_global(Some(COMPONENT_WAIT))
+                .build();
+            if private {
+                request = request.header(PROBE_HEADER, &self.secret);
+            }
+            request.call()
+        };
+        let probe = |url: &str, private| ask(url, private).ok().map(|answer| answer.status());
+        let dependency =
+            |name| match probe(&format!("{}/api/v1/status/probes/{name}", self.hub), true) {
+                Some(StatusCode::OK) => Condition::Ok,
+                Some(StatusCode::NO_CONTENT) => Condition::Idle,
+                _ => Condition::Outage,
+            };
+        let judge = |url: &str, kind| {
+            ask(url, false)
+                .ok()
+                .filter(|answer| answer.status() == StatusCode::OK)
+                .and_then(|answer| {
+                    answer
+                        .into_body()
+                        .with_config()
+                        .limit(32 * 1024)
+                        .read_to_string()
+                        .ok()
+                })
+                .is_some_and(|body| judge_reply_is_valid(kind, &body))
+        };
+        let judge_reads = match (
+            judge(
+                "https://codeforces.com/api/contest.status?contestId=2000&from=1&count=1",
+                JudgeKind::Codeforces,
+            ),
+            judge(
+                "https://vjudge.net/status/data?draw=1&start=0&length=1&contestId=0",
+                JudgeKind::Vjudge,
+            ),
+        ) {
+            (true, true) => Condition::Ok,
+            (false, false) => Condition::Outage,
+            _ => Condition::Delayed,
+        };
+        for (component, condition) in [
+            (
+                Component::StickReports,
+                if probe(&format!("{}/healthz", self.hub), false) == Some(StatusCode::OK) {
+                    Condition::Ok
+                } else {
+                    Condition::Delayed
+                },
+            ),
+            (Component::RecordingUploads, dependency("recordings")),
+            (Component::JudgeReads, judge_reads),
+            (Component::Downloads, dependency("downloads")),
+            (
+                Component::Website,
+                if probe("https://contestkeeper.com/", false) == Some(StatusCode::OK) {
+                    Condition::Ok
+                } else {
+                    Condition::Outage
+                },
+            ),
+        ] {
+            self.status.observe(now, component, condition);
+        }
+    }
+
+    fn edit_incidents(&self, target: &str, headers: &HeaderMap, body: &[u8]) -> Response {
+        let is_json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            });
+        if !is_json {
+            return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+        }
+        match self.send_on(&Method::PUT, target, headers, &[], HUB_WAIT, true) {
+            Ok(answer) if answer.status() == StatusCode::NO_CONTENT => {}
+            Ok(answer) => return answer,
+            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        }
+        self.status
+            .incidents
+            .replace(
+                &self.queue,
+                body,
+                headers.get(crate::status::INCIDENTS_REVISION),
+            )
+            .into_response()
+    }
+
     fn may_queue(&self, address: &str) -> bool {
-        let mut queued = self.queued.lock().expect("queued lock");
+        let mut queued = self.queued.locked();
         let now = Instant::now();
         queued.retain(|_, (since, _)| now.duration_since(*since) < Duration::from_secs(60));
         let (_, count) = queued.entry(address.to_owned()).or_insert((now, 0));
@@ -216,11 +344,24 @@ impl Ingress {
             HUB_WAIT_FOR_REPORT
         } else if *method == Method::PUT && path.starts_with("/api/v1/recordings/") {
             HUB_WAIT_FOR_CHUNK
+        } else if *method == Method::POST && is_document_completion(path) {
+            HUB_WAIT_FOR_DOCUMENT
         } else {
             HUB_WAIT
         };
         let received_at = OffsetDateTime::now_utc();
         let answer = self.send_on(method, target, headers, body, wait, report);
+        if matches!(*method, Method::PUT | Method::POST)
+            && (path == "/api/v1/recordings" || path.starts_with("/api/v1/recordings/"))
+            && let Some(condition) = match &answer {
+                Ok(response) if response.status().is_success() => Some(Condition::Ok),
+                Ok(response) if !response.status().is_server_error() => None,
+                _ => Some(Condition::Outage),
+            }
+        {
+            self.status
+                .observe(received_at, Component::RecordingUploads, condition);
+        }
         let down = answer
             .as_ref()
             .map_or(true, |answer| !hub_answered(answer.status()));
@@ -255,10 +396,18 @@ impl Ingress {
         if !self.may_queue(address) {
             return (StatusCode::TOO_MANY_REQUESTS, "too many messages").into_response();
         }
-        match self
-            .queue
-            .put(path, stick, signature, received_at, body, QUEUE_WAIT)
-        {
+        match self.queue.put(
+            path,
+            stick,
+            signature,
+            &crate::routes::session_headers(headers),
+            received_at,
+            (path == HEARTBEAT_PATH)
+                .then(|| crate::source::ingress_network(address))
+                .flatten(),
+            body,
+            QUEUE_WAIT,
+        ) {
             // The stick drops its copy at this answer, so it is given only once the queue has it.
             Ok(()) => {
                 self.status.count(received_at, Outcome::Queued);
@@ -310,6 +459,17 @@ fn hub_answered(status: StatusCode) -> bool {
     status.is_success() || matches!(status.as_u16(), 400 | 401 | 409 | 413 | 429)
 }
 
+fn judge_reply_is_valid(kind: JudgeKind, body: &str) -> bool {
+    match kind {
+        JudgeKind::Codeforces => crate::codeforces::parse_status(body).is_ok(),
+        JudgeKind::Vjudge => {
+            serde_json::from_str::<serde_json::Value>(body)
+                .is_ok_and(|reply| reply.get("error").is_none_or(serde_json::Value::is_null))
+                && crate::vjudge::parse_page(body, None).is_ok()
+        }
+    }
+}
+
 /// Drops the headers about the connection, the ones the sender names included.
 fn strip(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = headers
@@ -328,6 +488,10 @@ fn strip(headers: &mut HeaderMap) {
 }
 
 async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Response {
+    let incident_edit = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|path| path.as_str() == INCIDENTS_ROUTE);
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -343,6 +507,7 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
     let host = headers.remove(header::HOST);
     strip(&mut headers);
     headers.remove(header::CONTENT_LENGTH);
+    headers.remove(PROBE_HEADER);
     // What the proxy says about the client replaces whatever the client said.
     headers.remove(PUBLIC_HOST);
     if let Some(host) = host {
@@ -358,10 +523,14 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
         }
     }
 
-    // A report is small; anything else says its size, or is counted as the largest.
+    // Reports share one memory budget. Unknown lengths reserve their full route limit.
+    let events = parts.method == Method::POST && path == EVENTS_PATH;
     let (budget, limit, room_wait, body_wait) = if path == HEARTBEAT_PATH || path == EVENTS_PATH {
         let wait = REPORT_BODY_WAIT;
-        (&ingress.report_bodies, MAX_BODY_BYTES, wait, wait)
+        let limit = report_limit(events);
+        (&ingress.report_bodies, limit, wait, wait)
+    } else if incident_edit {
+        (&ingress.bodies, MAX_INCIDENT_BYTES, ROOM_WAIT, BODY_WAIT)
     } else {
         (&ingress.bodies, MAX_REQUEST_BYTES, ROOM_WAIT, BODY_WAIT)
     };
@@ -381,20 +550,79 @@ async fn forward(State(ingress): State<Arc<Ingress>>, request: Request) -> Respo
         Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
+    // Never queue a large report the Hub cannot accept while the Hub is down.
+    if events && !event_body_fits(&body) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let worker = Arc::clone(&ingress);
     let method = parts.method;
     tokio::task::spawn_blocking(move || {
-        worker.pass(&method, &path, &target, &headers, &body, &address)
+        if incident_edit {
+            worker.edit_incidents(&target, &headers, &body)
+        } else {
+            worker.pass(&method, &path, &target, &headers, &body, &address)
+        }
     })
     .await
     .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
+fn is_document_completion(path: &str) -> bool {
+    path.strip_prefix("/api/v1/orgs/")
+        .and_then(|tail| tail.split_once("/docs/"))
+        .is_some_and(|(slug, tail)| {
+            !slug.is_empty()
+                && !slug.contains('/')
+                && tail
+                    .strip_suffix("/complete")
+                    .is_some_and(ck_protocol::is_valid_sha256)
+        })
+}
+
 /// Every request goes to the Hub, except the status page and its data.
 pub fn ingress_router(ingress: Arc<Ingress>) -> Router {
-    Router::new()
+    // The status page is answered here, not by the Hub, so it needs the Hub's noindex itself.
+    let status = Router::new()
         .route("/status", get(crate::status::page))
         .route("/status.json", get(crate::status::data))
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async {
+                response.headers_mut().insert(
+                    "x-robots-tag",
+                    header::HeaderValue::from_static("noindex, nofollow"),
+                );
+                response
+            },
+        ));
+    Router::new()
+        .merge(status)
+        .route(INCIDENTS_ROUTE, put(forward))
         .fallback(forward)
         .with_state(ingress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn judge_http_success_still_needs_a_valid_api_reply() {
+        assert!(judge_reply_is_valid(
+            JudgeKind::Codeforces,
+            r#"{"status":"OK","result":[]}"#
+        ));
+        assert!(!judge_reply_is_valid(
+            JudgeKind::Codeforces,
+            r#"{"status":"FAILED","result":[]}"#
+        ));
+        assert!(judge_reply_is_valid(JudgeKind::Vjudge, r#"{"data":[]}"#));
+        assert!(!judge_reply_is_valid(
+            JudgeKind::Vjudge,
+            r#"{"data":[],"error":"Unavailable"}"#
+        ));
+        assert!(!judge_reply_is_valid(
+            JudgeKind::Vjudge,
+            "<html>Sign in</html>"
+        ));
+    }
 }

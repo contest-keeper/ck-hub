@@ -5,10 +5,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of a picture";
@@ -25,19 +27,22 @@ const WEBP_ANIMATED: &[u8] =
 
 struct Setup {
     app: Router,
+    hub: Arc<Hub>,
+    org_one: String,
     ana: String,
     bob: String,
     vera: String,
 }
 
-async fn setup() -> Setup {
+async fn setup() -> Option<Setup> {
     setup_with(None).await
 }
 
-async fn setup_with(key: Option<&str>) -> Setup {
+async fn setup_with(key: Option<&str>) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let mut hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(time::OffsetDateTime::now_utc),
     )
@@ -52,19 +57,24 @@ async fn setup_with(key: Option<&str>) -> Setup {
         hub.create_user(&format!("{who}@example.org"), PASSWORD)
             .expect("user");
     }
-    hub.create_organization("one", "One", "ana@example.org")
-        .expect("one");
+    let org_one = hub
+        .create_organization("one", "One", "ana@example.org")
+        .expect("one")
+        .id;
     hub.create_organization("two", "Two", "bob@example.org")
         .expect("two");
     hub.add_member("one", "vera@example.org", Role::Viewer)
         .expect("vera");
-    let app = router(Arc::new(hub));
-    Setup {
+    let hub = Arc::new(hub);
+    let app = router(Arc::clone(&hub));
+    Some(Setup {
         ana: cookie_for(&app, "ana").await,
         bob: cookie_for(&app, "bob").await,
         vera: cookie_for(&app, "vera").await,
         app,
-    }
+        hub,
+        org_one,
+    })
 }
 
 async fn cookie_for(app: &Router, who: &str) -> String {
@@ -161,7 +171,7 @@ async fn put(s: &Setup, cookie: &str, id: &str, body: Value) -> Answer {
 
 #[tokio::test]
 async fn a_profile_is_saved_listed_read_and_its_wallpaper_served() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let saved = put(
         &s,
         &s.ana,
@@ -201,7 +211,7 @@ async fn a_profile_is_saved_listed_read_and_its_wallpaper_served() {
 
 #[tokio::test]
 async fn saving_again_replaces_the_profile_and_keeps_one_row() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Old", picture("wall.png", PNG))).await;
     let jpg = b"\xff\xd8\xff\xe0jpeg bytes";
     let again = put(&s, &s.ana, "p-1", profile("New", picture("photo.JPG", jpg))).await;
@@ -241,7 +251,7 @@ async fn saving_again_replaces_the_profile_and_keeps_one_row() {
 
 #[tokio::test]
 async fn another_organization_cannot_see_change_or_delete_a_profile() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Ours", picture("wall.png", PNG))).await;
 
     let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.bob), None)
@@ -266,7 +276,7 @@ async fn another_organization_cannot_see_change_or_delete_a_profile() {
 
 #[tokio::test]
 async fn deleting_removes_the_profile() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Finals", Value::Null)).await;
     let deleted = send(&s.app, "DELETE", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
@@ -278,7 +288,7 @@ async fn deleting_removes_the_profile() {
 
 #[tokio::test]
 async fn it_needs_a_session_and_the_admin_role() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(&s, &s.ana, "p-1", profile("Finals", Value::Null)).await;
     for (method, path) in [
         ("GET", "/api/v1/profiles"),
@@ -303,7 +313,7 @@ async fn it_needs_a_session_and_the_admin_role() {
 
 #[tokio::test]
 async fn wallpaper_names_must_be_plain_picture_names() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     for name in [
         "../wall.png",
         "a/wall.png",
@@ -339,7 +349,7 @@ async fn wallpaper_names_must_be_plain_picture_names() {
 
 #[tokio::test]
 async fn the_wallpaper_must_be_the_picture_its_name_says() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let wrong = put(
         &s,
         &s.ana,
@@ -397,7 +407,7 @@ async fn the_wallpaper_must_be_the_picture_its_name_says() {
 
 #[tokio::test]
 async fn sizes_are_limited() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let mut big = PNG.to_vec();
     big.resize(5 * 1024 * 1024 + 1, 0);
     let too_big = put(&s, &s.ana, "p-1", profile("x", picture("wall.png", &big))).await;
@@ -429,7 +439,7 @@ async fn sizes_are_limited() {
 
 #[tokio::test]
 async fn ids_and_names_are_checked() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     for id in ["a.b", "a%20b", &"x".repeat(65)] {
         let answer = put(&s, &s.ana, id, profile("x", Value::Null)).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{id}");
@@ -451,7 +461,7 @@ async fn ids_and_names_are_checked() {
 
 #[tokio::test]
 async fn a_stranger_is_refused_before_a_big_profile_is_read() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let huge = "a".repeat(20 * 1024 * 1024);
     let body = json!({ "name": "x", "settings": { "t": huge }, "wallpaper": null });
     let answer = send(&s.app, "PUT", "/api/v1/profiles/p-9", None, Some(body)).await;
@@ -468,12 +478,27 @@ fn wifi_profile(ssid: &str, password: Option<&str>) -> Value {
 
 async fn read_wifi(s: &Setup, cookie: &str) -> Value {
     let one = send(&s.app, "GET", "/api/v1/profiles/w", Some(cookie), None).await;
+    assert_eq!(one.cache_control.as_deref(), Some("private, no-store"));
+    assert!(!String::from_utf8_lossy(&one.bytes).contains("hunter2"));
     one.json()["settings"]["wifi"].clone()
 }
 
+fn stored_wifi_password(s: &Setup, id: &str) -> Option<String> {
+    s.hub
+        .profile(&s.org_one, id)
+        .expect("read")?
+        .settings
+        .get("wifi")?
+        .get("password")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 #[tokio::test]
-async fn the_wifi_password_is_kept_for_the_admins_forge_and_only_for_the_same_network() {
-    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+async fn the_wifi_password_is_kept_encrypted_and_never_returned_over_http() {
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
     put(
         &s,
         &s.ana,
@@ -482,24 +507,36 @@ async fn the_wifi_password_is_kept_for_the_admins_forge_and_only_for_the_same_ne
     )
     .await;
     let wifi = read_wifi(&s, &s.ana).await;
-    assert_eq!(wifi["password"], "hunter2-hunter2");
-    assert!(wifi.get("password_enc").is_none());
-    // A save from a client that does not hold the password keeps it for the same network.
+    assert_eq!(wifi, json!({ "ssid": "venue" }));
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
+    // A save from a client that does not hold the password keeps it encrypted for the same network.
     put(&s, &s.ana, "w", wifi_profile("venue", None)).await;
-    assert_eq!(read_wifi(&s, &s.ana).await["password"], "hunter2-hunter2");
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
     // A client cannot plant an encrypted value.
     let mut forged = wifi_profile("venue", None);
     forged["settings"]["wifi"]["password_enc"] = json!("AAAA");
     put(&s, &s.ana, "w", forged).await;
-    assert_eq!(read_wifi(&s, &s.ana).await["password"], "hunter2-hunter2");
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
     // Another network never gets the old password.
     put(&s, &s.ana, "w", wifi_profile("elsewhere", None)).await;
-    assert!(read_wifi(&s, &s.ana).await.get("password").is_none());
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "elsewhere" }));
+    assert_eq!(stored_wifi_password(&s, "w"), None);
 }
 
 #[tokio::test]
 async fn without_a_key_the_hub_keeps_no_wifi_password() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     put(
         &s,
         &s.ana,
@@ -514,7 +551,7 @@ async fn without_a_key_the_hub_keeps_no_wifi_password() {
 
 #[tokio::test]
 async fn contests_are_kept_per_organization_and_only_admins_change_them() {
-    let s = setup().await;
+    let Some(s) = setup().await else { return };
     let rounds = json!([{ "judge": "codeforces", "round_id": 1234 }]);
     let url = "/api/v1/orgs/one/contests/RCPC%202026";
     let body = json!({ "default_profile_id": "p-1", "rounds": rounds });
@@ -606,7 +643,9 @@ async fn contests_are_kept_per_organization_and_only_admins_change_them() {
 
 #[tokio::test]
 async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wifi_password() {
-    let s = setup_with(Some(&STANDARD.encode([9u8; 32]))).await;
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
     let mut body = profile("Finals", picture("wall.png", PNG));
     body["settings"]["wifi"] = json!({ "ssid": "venue", "password": "hunter2hunter2" });
     put(&s, &s.ana, "p-1", body).await;
@@ -651,11 +690,15 @@ async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wif
         StatusCode::NO_CONTENT
     );
 
-    // Forge's own read still gets the picture and the password the Hub kept.
-    let forge = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None)
-        .await
-        .json();
+    // Legacy Forge read still gets metadata and wallpaper name, never plaintext or sealed wifi password.
+    let forge_answer = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert!(!String::from_utf8_lossy(&forge_answer.bytes).contains("hunter2"));
+    assert_eq!(
+        forge_answer.cache_control.as_deref(),
+        Some("private, no-store")
+    );
+    let forge = forge_answer.json();
     assert_eq!(forge["name"], "RCPC");
     assert_eq!(forge["wallpaper"], json!({ "name": "wall.png" }));
-    assert_eq!(forge["settings"]["wifi"]["password"], "hunter2hunter2");
+    assert_eq!(forge["settings"]["wifi"], json!({ "ssid": "venue" }));
 }

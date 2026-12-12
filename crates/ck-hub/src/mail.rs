@@ -1,6 +1,7 @@
 //! Sending mail. The Hub hands a message to a [`Mailer`]: Azure Communication Services in a
 //! deployment, the in-memory one in tests.
 
+use crate::lock::Locked;
 use std::sync::Mutex;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -50,7 +51,7 @@ pub struct MemoryMailer {
 impl MemoryMailer {
     #[must_use]
     pub fn sent(&self) -> Vec<Mail> {
-        self.sent.lock().expect("mail lock").clone()
+        self.sent.locked().clone()
     }
 
     /// The newest mail to this address.
@@ -62,7 +63,7 @@ impl MemoryMailer {
 
 impl Mailer for MemoryMailer {
     fn send(&self, mail: Mail) -> Result<(), MailError> {
-        self.sent.lock().expect("mail lock").push(mail);
+        self.sent.locked().push(mail);
         Ok(())
     }
 }

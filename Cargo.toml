@@ -6,7 +6,7 @@ members = ["crates/*"]
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/contest-keeper/ck-hub"
-rust-version = "1.89"
+rust-version = "1.99"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

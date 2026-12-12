@@ -5,11 +5,13 @@
 //! and only for a minute. The forge trades the code for a session of its own, so the long-lived
 //! session never passes through the browser's address bar or history.
 
+use crate::lock::Locked;
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::{AccessError, Account, SESSION_LIFETIME_HOURS, token_hash, unavailable};
 use crate::hub::Hub;
 use crate::signup::TokenError;
+use crate::store::{StoreError, User};
 
 pub const FORGE_CODE_LIFETIME_SECONDS: i64 = 60;
 /// More codes than this at once are not people signing in.
@@ -119,7 +121,7 @@ impl Hub {
         })?;
         let now = (self.clock)();
         let code = ck_crypto::generate_stick_token().expose().to_owned();
-        let mut open = self.accounts.forge_codes.lock().expect("codes lock");
+        let mut open = self.accounts.forge_codes.locked();
         // One open code per account: a code is a cheap way to fill the shared cap, and a signed-in
         // account that asks again only needs the newest one.
         open.retain(|_, (owner, ends)| now < *ends && *owner != account.id);
@@ -141,12 +143,7 @@ impl Hub {
     /// Trades a code for a session. The code is used up whether or not it was still good.
     pub fn forge_session(&self, code: &str) -> Result<(String, Account), TokenError> {
         let now = (self.clock)();
-        let found = self
-            .accounts
-            .forge_codes
-            .lock()
-            .expect("codes lock")
-            .remove(&token_hash(code));
+        let found = self.accounts.forge_codes.locked().remove(&token_hash(code));
         let (user_id, ends) = found.ok_or(TokenError::Invalid)?;
         if ends <= now {
             return Err(TokenError::Invalid);
@@ -160,14 +157,21 @@ impl Hub {
             .user(&user_id)
             .map_err(store_failed)?
             .ok_or(TokenError::Invalid)?;
+        self.open_session(user, now).map_err(store_failed)
+    }
+
+    /// A new session for `user`: its token, which is shown only here, and the account.
+    fn open_session(
+        &self,
+        user: User,
+        now: OffsetDateTime,
+    ) -> Result<(String, Account), StoreError> {
         let token = ck_crypto::generate_stick_token().expose().to_owned();
-        self.store
-            .create_session(
-                &token_hash(&token),
-                &user.id,
-                now + Duration::hours(SESSION_LIFETIME_HOURS),
-            )
-            .map_err(store_failed)?;
+        self.store.create_session(
+            &token_hash(&token),
+            &user.id,
+            now + Duration::hours(SESSION_LIFETIME_HOURS),
+        )?;
         Ok((
             token,
             Account {
@@ -182,7 +186,7 @@ impl Hub {
     /// about the answer with; nothing is tied to an account yet.
     pub fn start_pairing(&self) -> Result<(String, String), PairingError> {
         let now = (self.clock)();
-        if !self.accounts.count_if_under(
+        if !self.accounts.limiter.take(
             "pair-start:*",
             now,
             MAX_PAIRING_STARTS,
@@ -191,7 +195,7 @@ impl Hub {
             return Err(PairingError::TooManyAttempts);
         }
         let secret = ck_crypto::generate_stick_token().expose().to_owned();
-        let mut open = self.accounts.forge_pairings.lock().expect("pairings lock");
+        let mut open = self.accounts.forge_pairings.locked();
         open.retain(|_, p| now < p.ends);
         if open.len() >= MAX_OPEN_PAIRINGS {
             return Err(PairingError::Unavailable);
@@ -226,18 +230,27 @@ impl Hub {
         let key = format!("pair-try:{}", account.id);
         // The pairings lock is taken before the limit is checked and kept until a wrong code is
         // counted, so parallel answers cannot all pass the check before any of them counts.
-        let mut open = self.accounts.forge_pairings.lock().expect("pairings lock");
-        if !self
+        let mut open = self.accounts.forge_pairings.locked();
+        if self
             .accounts
-            .under_limit(&key, now, MAX_WRONG_CODES, WRONG_CODE_WINDOW_SECONDS)
+            .limiter
+            .blocked(&key, now, MAX_WRONG_CODES, WRONG_CODE_WINDOW_SECONDS)
         {
             return Err(PairingError::TooManyAttempts);
         }
         open.retain(|_, p| now < p.ends);
         let code = clean_code(code);
         if !approve {
-            // Refusing a code that is not there is not a guess worth counting, but it is not an answer either.
-            return open.remove(&code).map(|_| ()).ok_or(PairingError::Ended);
+            // A refusal that hits removes the pairing, so a miss counts like a wrong approval:
+            // otherwise refusing is a free way to guess codes (and end other people's pairings).
+            return if open.remove(&code).is_some() {
+                Ok(())
+            } else {
+                self.accounts
+                    .limiter
+                    .count(&key, now, WRONG_CODE_WINDOW_SECONDS);
+                Err(PairingError::Ended)
+            };
         }
         match open.get_mut(&code) {
             Some(pairing) if pairing.approved_by.is_none() => {
@@ -245,7 +258,9 @@ impl Hub {
                 Ok(())
             }
             _ => {
-                self.accounts.count(&key, now, WRONG_CODE_WINDOW_SECONDS);
+                self.accounts
+                    .limiter
+                    .count(&key, now, WRONG_CODE_WINDOW_SECONDS);
                 Err(PairingError::Ended)
             }
         }
@@ -257,7 +272,7 @@ impl Hub {
         let now = (self.clock)();
         let hash = token_hash(secret);
         let user_id = {
-            let mut open = self.accounts.forge_pairings.lock().expect("pairings lock");
+            let mut open = self.accounts.forge_pairings.locked();
             open.retain(|_, p| now < p.ends);
             let Some((code, pairing)) = open.iter().find(|(_, p)| p.secret_hash == hash) else {
                 return Err(PairingError::Ended);
@@ -278,21 +293,7 @@ impl Hub {
             .user(&user_id)
             .map_err(store_failed)?
             .ok_or(PairingError::Ended)?;
-        let token = ck_crypto::generate_stick_token().expose().to_owned();
-        self.store
-            .create_session(
-                &token_hash(&token),
-                &user.id,
-                now + Duration::hours(SESSION_LIFETIME_HOURS),
-            )
-            .map_err(store_failed)?;
-        Ok(PairingState::Approved(
-            token,
-            Account {
-                id: user.id,
-                email: user.email,
-                staff: user.is_platform_staff,
-            },
-        ))
+        let (token, account) = self.open_session(user, now).map_err(store_failed)?;
+        Ok(PairingState::Approved(token, account))
     }
 }

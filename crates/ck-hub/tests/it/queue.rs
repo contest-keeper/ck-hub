@@ -4,7 +4,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use ck_hub::{Hub, Inbox, MemoryStore, Registry, Rejection, Store};
+use crate::cosmos_fixture::TestCosmos;
+use ck_hub::{Hub, Inbox, Registry, Rejection, Store};
 use ck_protocol::{Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus};
 use ck_protocol::{RecordingMode, StickId, Token};
 use tempfile::TempDir;
@@ -20,11 +21,12 @@ fn at(text: &str) -> OffsetDateTime {
     OffsetDateTime::parse(text, &Rfc3339).expect("time")
 }
 
-fn hub() -> (TempDir, Arc<Hub>, Arc<MemoryStore>) {
+fn hub() -> Option<(TempDir, Arc<Hub>, Arc<TestCosmos>)> {
     hub_at(NOW)
 }
 
-fn hub_at(now: &'static str) -> (TempDir, Arc<Hub>, Arc<MemoryStore>) {
+fn hub_at(now: &'static str) -> Option<(TempDir, Arc<Hub>, Arc<TestCosmos>)> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("registry.json"),
@@ -37,9 +39,8 @@ fn hub_at(now: &'static str) -> (TempDir, Arc<Hub>, Arc<MemoryStore>) {
     )
     .expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
-    let store = Arc::new(MemoryStore::default());
     let hub = Hub::new(registry, store.clone(), None, Box::new(move || at(now)));
-    (dir, Arc::new(hub), store)
+    Some((dir, Arc::new(hub), store))
 }
 
 /// The events a stick chains in one boot, each naming the one before it.
@@ -90,7 +91,17 @@ fn heartbeat(seq: u64) -> Vec<u8> {
         screenshot: false,
         recording_control: false,
         allowed_sites_sha256: None,
+        firewall: None,
+        identity_required: None,
+        event_head: None,
         config_trust: None,
+        connectivity: None,
+        capabilities: Vec::new(),
+        contest_window_sha256: None,
+        queue: None,
+        protection: None,
+        clock_offset_ms: None,
+        devices_sha256: None,
     })
     .expect("json")
 }
@@ -102,7 +113,9 @@ fn signature(body: &[u8]) -> String {
 #[test]
 fn queued_messages_are_kept_as_of_when_they_were_received() {
     // A day after the window closed.
-    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
+    let Some((_dir, hub, store)) = hub_at("2026-11-13T15:00:00Z") else {
+        return;
+    };
     let stick = StickId::parse("stick-a").expect("id");
     let org = {
         // The same body sent live is refused.
@@ -156,8 +169,10 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
 }
 
 #[test]
-fn for_a_day_after_the_window_only_what_happened_inside_it_is_taken() {
-    let (_dir, hub, store) = hub_at("2026-11-13T14:59:59Z");
+fn an_expired_credential_cannot_accept_events_by_backdating_sent_at() {
+    let Some((_dir, hub, _store)) = hub_at("2026-11-12T15:00:00Z") else {
+        return;
+    };
     let send = |event: &Event| {
         let body = serde_json::to_vec(event).expect("json");
         hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body)
@@ -166,17 +181,7 @@ fn for_a_day_after_the_window_only_what_happened_inside_it_is_taken() {
     let mut after = event_after(2, FIRST_PREV_HASH);
     after.sent_at = "2026-11-12T15:00:00Z".parse().expect("time");
     assert_eq!(send(&after), Err(Rejection::Unauthorized));
-    assert_eq!(send(&held), Ok(1));
-    let org = store
-        .ensure_organization("default", "Default")
-        .expect("organization")
-        .id;
-    let notes = &hub.sticks(&org).expect("sticks")[0].notes;
-    assert!(
-        notes[0].starts_with("1 reports from this stick arrived more than 10 minutes"),
-        "{notes:?}"
-    );
-    // A heartbeat says the stick is there now, so it gets no grace.
+    assert_eq!(send(&held), Err(Rejection::Unauthorized));
     let body = heartbeat(1);
     assert_eq!(
         hub.accept_heartbeat(Some("stick-a"), Some(&signature(&body)), &body),
@@ -186,7 +191,9 @@ fn for_a_day_after_the_window_only_what_happened_inside_it_is_taken() {
 
 #[test]
 fn a_gap_the_queue_fills_stops_being_a_warning() {
-    let (_dir, hub, store) = hub_at(SENT);
+    let Some((_dir, hub, store)) = hub_at(SENT) else {
+        return;
+    };
     let org = store
         .ensure_organization("default", "Default")
         .expect("organization")
@@ -217,7 +224,9 @@ fn a_gap_the_queue_fills_stops_being_a_warning() {
 /// only marked as queued, so the gap has to be found when the list is read.
 #[test]
 fn reports_a_stick_dropped_are_said_once_with_how_many() {
-    let (_dir, hub, store) = hub_at(SENT);
+    let Some((_dir, hub, store)) = hub_at(SENT) else {
+        return;
+    };
     let org = store
         .ensure_organization("default", "Default")
         .expect("organization")
@@ -276,24 +285,35 @@ fn serve(
 }
 
 #[test]
-fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
-    let (_dir, hub, store) = hub();
+fn a_wide_devices_report_is_kept_before_removal_from_the_queue() {
+    let Some((_dir, hub, store)) = hub() else {
+        return;
+    };
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let body = event(1);
+    let event = crate::bodies::wide_devices_event(1);
+    let body = serde_json::to_vec(&event).expect("event");
     // The queue returns a text property as a JSON string, with its slashes escaped.
     let received = format!(
         "201 Created\r\nLocation: {base}/hub/messages/1/lock\r\nck-path: \"\\/api\\/v1\\/events\"\r\n\
          ck-received-at: \"{SENT}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n",
         signature(&body)
     );
+    let legacy_body = crate::bodies::oversized_login_event();
+    let legacy = format!(
+        "201 Created\r\nLocation: {base}/hub/messages/2/lock\r\nck-path: \"/api/v1/events\"\r\n\
+         ck-received-at: \"{SENT}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n",
+        signature(&legacy_body)
+    );
     let elsewhere =
-        "201 Created\r\nLocation: http://example.invalid/hub/messages/2/lock\r\n".to_owned();
+        "201 Created\r\nLocation: http://example.invalid/hub/messages/3/lock\r\n".to_owned();
     let server = serve(
         listener,
         vec![
             ("200 OK\r\n".to_owned(), br#"{"access_token":"t"}"#.to_vec()),
             (received, body),
+            ("200 OK\r\n".to_owned(), Vec::new()),
+            (legacy, legacy_body),
             ("200 OK\r\n".to_owned(), Vec::new()),
             (elsewhere, Vec::new()),
             ("204 No Content\r\n".to_owned(), Vec::new()),
@@ -307,6 +327,7 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
     );
 
     assert_eq!(inbox.take_one(&hub), Ok(true));
+    assert_eq!(inbox.take_one(&hub), Ok(true), "drop the oversized login");
     assert!(inbox.take_one(&hub).is_err(), "a lock address elsewhere");
     assert_eq!(inbox.take_one(&hub), Ok(false));
 
@@ -318,12 +339,93 @@ fn a_message_is_removed_from_the_queue_once_the_hub_has_it() {
         .expect("organization")
         .id;
     let stick = StickId::parse("stick-a").expect("id");
-    assert_eq!(store.events(&org, &stick).expect("events").len(), 1);
+    let kept = store.device_events(&org, &stick).expect("events");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].event.payload, event["payload"]);
+    assert_eq!(kept[0].received_at, at(SENT));
+    assert_eq!(store.events(&org, &stick).expect("all events").len(), 1);
+}
+
+#[test]
+fn an_older_queued_heartbeat_still_keeps_its_network_once() {
+    let Some((_dir, hub, store)) = hub() else {
+        return;
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let mut answers = vec![("200 OK\r\n".to_owned(), br#"{"access_token":"t"}"#.to_vec())];
+    let earlier = at(SENT);
+    let later = earlier + Duration::seconds(10);
+    for (seq, received, network) in [
+        (2, later, "198.51.100.0"),
+        (1, earlier, "203.0.113.0"),
+        (1, earlier, "192.0.2.0"),
+    ] {
+        let body = heartbeat(seq);
+        let received = received.format(&Rfc3339).expect("time");
+        let head = format!(
+            "201 Created\r\nLocation: {base}/hub/messages/{seq}/lock\r\nck-path: \"/api/v1/heartbeat\"\r\n\
+             ck-received-at: \"{received}\"\r\nx-ck-stick: \"stick-a\"\r\nx-ck-signature: \"{}\"\r\n\
+             ck-source-network: \"{network}\"\r\n",
+            signature(&body)
+        );
+        answers.push((head, body));
+        answers.push(("200 OK\r\n".to_owned(), Vec::new()));
+    }
+    let server = serve(listener, answers);
+    let inbox = Inbox::new(
+        &format!("{base}/hub"),
+        format!("{base}/token"),
+        "header".to_owned(),
+        None,
+    );
+    for _ in 0..3 {
+        assert_eq!(inbox.take_one(&hub), Ok(true));
+    }
+    server.join().expect("server");
+
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    let stick = StickId::parse("stick-a").expect("id");
+    let ip = |text: &str| text.parse::<std::net::IpAddr>().expect("ip");
+    assert_eq!(
+        store
+            .heartbeat_networks(&org, &stick, earlier, later + Duration::SECOND)
+            .expect("both networks"),
+        [ip("203.0.113.0"), ip("198.51.100.0")],
+        "the older receipt is kept once, and the duplicate is not"
+    );
+    assert_eq!(
+        store
+            .heartbeat_networks(&org, &stick, earlier, later)
+            .expect("only one earlier network"),
+        [ip("203.0.113.0")]
+    );
+    let last = store
+        .last_heartbeat(&org, &stick)
+        .expect("last")
+        .expect("heartbeat");
+    assert_eq!(last.heartbeat.seq, 2);
+    assert_eq!(last.count, 1);
+    let removed = store
+        .delete_stick_data_before(&org, &stick, later, 10)
+        .expect("retention");
+    assert_eq!(removed.get("heartbeat_networks"), Some(&1));
+    assert_eq!(
+        store
+            .heartbeat_networks(&org, &stick, earlier, later + Duration::SECOND)
+            .expect("only the later network remains"),
+        [ip("198.51.100.0")]
+    );
 }
 
 #[test]
 fn the_last_message_time_is_the_latest_one_received_not_the_last_stored() {
-    let (_dir, hub, store) = hub_at("2026-11-13T15:00:00Z");
+    let Some((_dir, hub, store)) = hub_at("2026-11-13T15:00:00Z") else {
+        return;
+    };
     let stick = StickId::parse("stick-a").expect("id");
     let org = store
         .ensure_organization("default", "Default")

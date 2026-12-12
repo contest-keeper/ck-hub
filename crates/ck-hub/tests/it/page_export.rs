@@ -1,0 +1,376 @@
+//! Parts of the page script that run in the browser are run here with Node, on the lines taken out of it:
+//! the cell formatter of the CSV export and the table of a stick's submissions.
+
+use std::process::Command;
+
+const PAGE: &str = include_str!("../../src/page/app.js");
+
+#[test]
+fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
+    let script = format!(
+        "{}\nconsole.log(JSON.stringify([\
+         csvCell('=HYPERLINK(\"x\")'), csvCell('+1'), csvCell('-1'), csvCell('@sum'),\
+         csvCell('\\tx'), csvCell('\\rx'), csvCell('\\n=1'), csvCell('  @sum'), \
+         csvCell('Team A'), csvCell('say \"hi\"'), csvCell(7), csvCell(null), csvCell('%x'), csvCell('|x')]));",
+        function_source("csvCell")
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let cells: Vec<String> =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        cells,
+        [
+            "\"'=HYPERLINK(\"\"x\"\")\"",
+            "\"'+1\"",
+            "\"'-1\"",
+            "\"'@sum\"",
+            "\"'\tx\"",
+            "\"'\rx\"",
+            "\"'\n=1\"",
+            "\"'  @sum\"",
+            "\"Team A\"",
+            "\"say \"\"hi\"\"\"",
+            "\"7\"",
+            "\"\"",
+            "\"'%x\"",
+            "\"'|x\"",
+        ]
+    );
+}
+
+/// The source of `function name`, up to the `}` that closes it at the start of a line.
+fn function_source(name: &str) -> String {
+    let start = format!("function {name}(");
+    let mut lines = PAGE.lines().skip_while(|line| !line.starts_with(&start));
+    let mut source = Vec::new();
+    for line in lines.by_ref() {
+        source.push(line);
+        if line == "}" {
+            return source.join("\n");
+        }
+    }
+    panic!("the page script defines {name}");
+}
+
+// The details drawer is 520px wide, so app.css shows each row of a submissions table as a card and hides the
+// header row; the cards take their labels from `data-label`. Without them every line would be a bare value.
+#[test]
+fn a_submissions_row_carries_the_name_of_each_column_for_the_card_view() {
+    let script = format!(
+        "const el = (tag, className) => ({{ tag, className: className || '', dataset: {{}}, children: [],          appendChild(child) {{ this.children.push(child); return child; }} }});
+         const document = {{ createTextNode: (text) => ({{ text }}) }};
+{}
+         const table = plainProofTable(['Time', 'User'], [[['8:54', 'alice'], 'ok']]).children[0];
+         console.log(JSON.stringify([table.className, table.children[0].className,          table.children[1].children.map((td) => td.dataset.label)]));",
+        function_source("plainProofTable")
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let seen: (String, String, Vec<Option<String>>) =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        seen,
+        (
+            "cards".to_owned(),
+            "cards-head".to_owned(),
+            vec![Some("Time".to_owned()), Some("User".to_owned())]
+        )
+    );
+}
+
+fn line_source(start: &str) -> &'static str {
+    PAGE.lines()
+        .find(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("the page script has a line starting {start}"))
+}
+
+/// Only one image is recommended: the newest stable Debian across hardware profiles, whatever order the
+/// manifest lists them in; a tie keeps the first.
+#[test]
+fn the_newest_stable_debian_image_is_the_one_recommended() {
+    let script = format!(
+        "{}\n{}\n{}\n\
+         const img = (family, version, profile) => ({{ family, version, profile }});\n\
+         const pick = (images) => {{ const r = pickRecommended(images); return r ? r.profile : null; }};\n\
+         const a = img('debian', '0.9.0', 'generic'), b = img('debian', '0.10.0', 'rpi');\n\
+         console.log(JSON.stringify([pick([a, b]), pick([b, a]),\n\
+           pick([img('debian', '0.1.0', 'x'), img('debian', '0.1.0', 'y')]),\n\
+           pick([img('ubuntu', '9.0.0', 'u'), img('debian', '0.2.0', 'd'), img('debian', '0.3.0-dev.1', 'dev')]),\n\
+           pick([img('debian-light', '1.0.0', 'l'), img('ubuntu', '1.0.0', 'u')])]));",
+        line_source("const isDevBuild"),
+        line_source("const RECOMMENDED_FAMILY"),
+        function_source("pickRecommended"),
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let picked: Vec<Option<String>> =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        picked,
+        [
+            Some("rpi".to_owned()),
+            Some("rpi".to_owned()),
+            Some("x".to_owned()),
+            Some("d".to_owned()),
+            None
+        ]
+    );
+}
+
+/// The stick-details renderers take text a stick chose: markup stays literal text, a missing field or an
+/// empty list still renders, a zero is shown, and the alert tables of one device and of the whole list page apart.
+#[test]
+fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_table_apart() {
+    let script = format!(
+        "const text = (n) => (n.text ?? '') + (n.children || []).map(text).join('|');
+         const el = (tag, className, t) => ({{ tag, className, text: t, children: [], appendChild(c) {{ this.children.push(c); return c; }} }});
+         const bytesText = (n) => n + ' B', btService = (u) => u;
+         const alertPicture = () => 'No picture';
+         const ids = [];
+         const proofTable = (head, rows, id) => {{ ids.push(id); return el('table'); }};
+{}\n{}\n{}\n{}\
+         const evil = '<img src=x onerror=alert(1)>';
+         const net = networkSection({{ last: {{ connectivity: {{ networks: [{{ name: evil, signal_percent: 0 }}, {{}}], local_overrides: [evil] }} }} }});
+         const none = networkSection({{ last: {{ connectivity: {{}} }} }});
+         const alerts = Array.from({{ length: 12 }}, (_, n) => ({{ at: n, what: 'Bluetooth: sent to AA:BB' }}));
+         const device = deviceDetails({{ bluetooth_alerts: alerts }}, {{ address: 'AA:BB', name: evil }});
+         const bare = deviceDetails({{}}, {{}});
+         bluetoothAlertTable(alerts, 'all');
+         console.log(JSON.stringify([text(net), text(none), text(device).includes(evil), text(bare).length > 0, ids]));",
+        function_source("factList"),
+        function_source("networkSection"),
+        function_source("deviceDetails"),
+        function_source("bluetoothAlertTable"),
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let seen: (String, String, bool, bool, Vec<String>) =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert!(seen.0.contains("<img src=x onerror=alert(1)>"), "{seen:?}");
+    assert!(seen.0.contains("0%"), "a zero signal is shown: {seen:?}");
+    assert!(seen.1.contains("offline / no network"), "{seen:?}");
+    assert!(seen.2 && seen.3, "{seen:?}");
+    assert_eq!(seen.4, ["bt:device:AA:BB", "bt:all"]);
+}
+
+#[test]
+fn room_groups_keep_problems_first_and_hide_healthy_and_archived_sticks() {
+    let source = function_source("roomGroups");
+    let script = format!(
+        r#"{source}
+        const isInactive = s => s.archived_at || s.retired_at;
+        const openOffline = s => s.offline_spans?.find(a => !a.to);
+        const teamName = s => s.team;
+        const sticks = [
+          {{ team: "A", online: true, contest: "Spring", venue_network: "10.0.0.0",
+             network_alerts: [{{ at: "2026-12-08T10:00:00Z", what: "Firewall" }}],
+             bluetooth_alerts: [{{ at: "2026-12-08T10:01:00Z", what: "Radio" }}],
+             offline_spans: [{{ from: "2026-12-08T10:02:00Z", to: "2026-12-08T10:03:00Z" }}] }},
+          {{ team: "B", online: false, contest: "Spring", venue_network: "10.0.1.0",
+             offline_spans: [{{ from: "2026-12-08T10:04:00Z" }}] }},
+          {{ team: "C", online: false, contest: "Spring", venue_network: "10.0.0.0" }},
+          {{ team: "D", online: false, archived_at: "2026-12-08" }},
+          {{ team: "E", online: true, paused: true, contest: "Spring", venue_network: "10.0.1.0" }},
+        ];
+        const result = only => roomGroups(sticks, only).flatMap(group => group.members.map(
+          row => [row.stick.team, row.status, row.alert?.from ?? null]));
+        console.log(JSON.stringify([result(false), result(true)]));
+        "#
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&output.stdout).expect("room groups");
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            [
+                ["B", "Offline", "2026-12-08T10:04:00Z"],
+                ["E", "Paused", null],
+                ["C", "Offline", null],
+                ["A", "Online", null]
+            ],
+            [
+                ["B", "Offline", "2026-12-08T10:04:00Z"],
+                ["C", "Offline", null]
+            ]
+        ])
+    );
+}
+
+#[test]
+fn the_devices_tab_shows_text_inventory_receipts_and_history() {
+    let script = format!(
+        r"
+        const text = n => (n.text ?? '') + (n.children || []).map(text).join('|');
+        const el = (tag, cls, t) => ({{ tag, text: t, children: [],
+          appendChild(c) {{ this.children.push(c); return c; }} }});
+        const proofTable = (head, rows) => el('table', '', head.join('|') + '|' + JSON.stringify(rows));
+        const active = {{}};
+        const evil = '<img src=x onerror=alert(1)>';
+        const device = {{ name: evil, bus: 'usb', class: 'hid', serial_sha256: 'a'.repeat(64), allowed: false, blocked: true }};
+        const data = {{ latest: {{ devices: [device], trigger: 'change', received_at: '2026-11-12T10:00:15Z',
+          policy_in_force: true }}, history: [{{ received_at: '2026-11-12T10:00:19Z', trigger: 'change',
+          changes: [{{ before: device, after: null }}] }}] }};
+        const status = {{ state: 'current', flags: [] }};
+        {}
+        {}
+        {}
+        console.log(JSON.stringify([
+          text(showDevices(active, status, data)), text(showDevices(active, {{ state: 'unavailable', flags: [] }}, null))
+        ]));
+        ",
+        function_source("deviceState"),
+        function_source("deviceName"),
+        function_source("showDevices")
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let shown: Vec<String> = serde_json::from_slice(&output.stdout).expect("text");
+    let hash = "a".repeat(64);
+    for expected in [
+        "<img src=x onerror=alert(1)>",
+        &hash,
+        "Removed",
+        "Blocked",
+        "received",
+        "Protection",
+    ] {
+        assert!(
+            shown[0].contains(expected),
+            "missing {expected} in {}",
+            shown[0]
+        );
+    }
+    assert!(shown[1].contains("unavailable"));
+}
+
+#[test]
+fn the_devices_tab_refreshes_on_a_new_sequence_and_ignores_a_stale_response() {
+    let script = format!(
+        r"
+        const org = 'org', myEmail = 'viewer@example.org', navGen = 1, REFRESH_MS = 5000;
+        let deviceDetailsCache = null;
+        const fetches = [];
+        const fetch = () => new Promise(resolve => fetches.push(resolve));
+        const el = (tag, cls, text) => ({{ text }}), skeleton = () => ({{}});
+        const showDevices = (stick, status, data) => ({{ data, appendChild() {{}} }});
+        const render = () => {{}};
+        {}
+        const stick = (seq) => ({{ stick_id: 'a', last: {{ boot_id: 'boot' }},
+          device_status: {{ state: 'current', reports: 1, latest_seq: seq, flags: [] }} }});
+        const answer = (seq) => ({{ ok: true, json: async () => seq }});
+        (async () => {{
+          devicesPanel(stick(1));
+          devicesPanel(stick(1));
+          devicesPanel(stick(2));
+          fetches[1](answer(2));
+          await new Promise(setImmediate);
+          const fresh = devicesPanel(stick(2)).data;
+          fetches[0](answer(1));
+          await new Promise(setImmediate);
+          console.log(JSON.stringify([fetches.length, fresh, devicesPanel(stick(2)).data]));
+        }})();
+        ",
+        function_source("devicesPanel")
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Vec<i32>>(&output.stdout).expect("data"),
+        [2, 2, 2]
+    );
+}
+
+fn run_devices_script(script: &str) -> Option<std::process::Output> {
+    match Command::new("node").args(["-e", script]).output() {
+        Ok(output) => Some(output),
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            None
+        }
+    }
+}
+
+#[test]
+fn waiting_states_are_skeletons_not_loading_text() {
+    for (name, text) in [
+        ("app.js", PAGE),
+        ("index.html", include_str!("../../src/page/index.html")),
+    ] {
+        for old in ["\"Loading…\"", "\"Loading sticks…\"", "Loading&hellip;"] {
+            assert!(!text.contains(old), "{name} still shows {old}");
+        }
+    }
+    assert!(PAGE.contains("function skeleton("));
+}

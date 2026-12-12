@@ -1,10 +1,11 @@
 use std::fs;
 use std::sync::Arc;
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -19,7 +20,8 @@ struct Setup {
     app: Router,
 }
 
-fn setup_with_registry(registry_json: &str) -> Setup {
+fn setup_with_registry(registry_json: &str) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     let registry = if registry_json.is_empty() {
         Registry::empty()
@@ -27,29 +29,24 @@ fn setup_with_registry(registry_json: &str) -> Setup {
         fs::write(dir.path().join("registry.json"), registry_json).expect("registry");
         Registry::open(dir.path().join("registry.json")).expect("open")
     };
-    let hub = Hub::new(
-        registry,
-        Arc::new(MemoryStore::default()),
-        None,
-        Box::new(OffsetDateTime::now_utc),
-    )
-    .with_password_cost(PasswordCost {
-        memory_kib: 8,
-        passes: 1,
-    });
+    let hub = Hub::new(registry, store, None, Box::new(OffsetDateTime::now_utc))
+        .with_password_cost(PasswordCost {
+            memory_kib: 8,
+            passes: 1,
+        });
     hub.create_user("ana@example.org", PASSWORD).expect("ana");
     hub.create_user("vera@example.org", PASSWORD).expect("vera");
     hub.create_organization("default", "Default", "ana@example.org")
         .expect("organization");
     hub.add_member("default", "vera@example.org", Role::Viewer)
         .expect("vera is a viewer");
-    Setup {
+    Some(Setup {
         dir,
         app: router(Arc::new(hub)),
-    }
+    })
 }
 
-fn setup() -> Setup {
+fn setup() -> Option<Setup> {
     setup_with_registry("")
 }
 
@@ -107,7 +104,7 @@ fn stick(id: &str, token: &str) -> Value {
 
 #[tokio::test]
 async fn an_expired_credential_cannot_report_or_be_extended_with_the_same_key() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let mut expired = stick("stick-1", TOKEN);
     expired["credential_scope"] = json!({
@@ -191,7 +188,9 @@ async fn a_scoped_registry_credential_refuses_signed_assertions_for_another_cont
         "contest_id": "2042", "valid_from": "2001-01-01T00:00:00Z",
         "valid_until": "2099-01-01T00:00:00Z"
     });
-    let setup = setup_with_registry(&json!({"sticks": [scoped]}).to_string());
+    let Some(setup) = setup_with_registry(&json!({"sticks": [scoped]}).to_string()) else {
+        return;
+    };
     let mut heartbeat = heartbeat_body(id);
     heartbeat["contest_id"] = json!(1337);
     assert_eq!(
@@ -231,7 +230,7 @@ async fn list(app: &Router) -> Vec<Value> {
 
 #[tokio::test]
 async fn only_an_admin_may_register_sticks() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let body = stick("stick-1", TOKEN);
     assert_eq!(
         register(&setup.app, None, &body).await.0,
@@ -252,7 +251,7 @@ async fn only_an_admin_may_register_sticks() {
 
 #[tokio::test]
 async fn a_registered_stick_can_report_with_its_secret_and_shows_in_the_list() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     register(&setup.app, Some(&admin), &stick("stick-1", TOKEN)).await;
 
@@ -274,7 +273,7 @@ async fn a_registered_stick_can_report_with_its_secret_and_shows_in_the_list() {
 
 #[tokio::test]
 async fn registering_twice_changes_nothing_and_a_different_secret_is_refused() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     register(&setup.app, Some(&admin), &stick("stick-1", TOKEN)).await;
 
@@ -302,7 +301,7 @@ async fn registering_twice_changes_nothing_and_a_different_secret_is_refused() {
 
 #[tokio::test]
 async fn a_whole_registry_file_is_accepted_even_a_big_one() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     // The admin tool's registry has more fields than the Hub uses; they are ignored.
     let entries: Vec<Value> = (1..=400)
@@ -326,7 +325,7 @@ async fn a_whole_registry_file_is_accepted_even_a_big_one() {
 
 #[tokio::test]
 async fn a_bad_request_registers_nothing_at_all() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     // The second stick of the batch is wrong, so the first is not registered either.
     let batch = json!({ "sticks": [stick("stick-1", TOKEN), stick("stick-2", "short")] });
@@ -362,7 +361,9 @@ async fn a_bad_request_registers_nothing_at_all() {
 #[tokio::test]
 async fn a_stick_in_the_registry_file_cannot_be_given_another_secret() {
     let file = r#"{"sticks":[{"stick_id":"file-1","token":"the-secret-from-the-file-1","team":"F","site":"S","contest":"C","machine_number":1}]}"#;
-    let setup = setup_with_registry(file);
+    let Some(setup) = setup_with_registry(file) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let (status, answer) = register(&setup.app, Some(&admin), &stick("file-1", TOKEN)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
@@ -384,7 +385,7 @@ async fn a_stick_in_the_registry_file_cannot_be_given_another_secret() {
 
 #[tokio::test]
 async fn the_answers_never_contain_a_secret() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let request = Request::post("/api/v1/orgs/default/sticks")
         .header("content-type", "application/json")
@@ -403,7 +404,7 @@ async fn the_answers_never_contain_a_secret() {
 
 #[tokio::test]
 async fn a_bad_registration_names_the_wrong_field() {
-    let setup = setup();
+    let Some(setup) = setup() else { return };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
 
     let (status, answer) =
@@ -428,29 +429,47 @@ async fn a_bad_registration_names_the_wrong_field() {
 }
 
 /// Two organizations with an owner each: ana owns "default", bo owns "other".
-fn two_organizations() -> Router {
-    let hub = Hub::new(
-        Registry::empty(),
-        Arc::new(MemoryStore::default()),
-        None,
-        Box::new(OffsetDateTime::now_utc),
-    )
-    .with_password_cost(PasswordCost {
+fn two_organizations() -> Option<Router> {
+    two_organizations_with(false).map(|(app, ..)| app)
+}
+
+/// The same, with the Hub kept to read it directly, and optionally with the view cache on.
+fn two_organizations_with(cached: bool) -> Option<(Router, Arc<Hub>, [String; 2])> {
+    let store = Arc::new(TestCosmos::new()?);
+    // A cached view never expires by time here, so a view that changes was changed by a write.
+    // A fixed time, 30 s after the `sent_at` of the reports below, so no run depends on the date.
+    let frozen = OffsetDateTime::from_unix_timestamp(1_794_564_030).expect("a time");
+    let clock: Box<dyn Fn() -> OffsetDateTime + Send + Sync> = if cached {
+        Box::new(move || frozen)
+    } else {
+        Box::new(OffsetDateTime::now_utc)
+    };
+    let hub = Hub::new(Registry::empty(), store, None, clock).with_password_cost(PasswordCost {
         memory_kib: 8,
         passes: 1,
     });
-    for email in ["ana@example.org", "bo@example.org", "carla@example.org"] {
+    for email in [
+        "ana@example.org",
+        "bo@example.org",
+        "carla@example.org",
+        "dan@example.org",
+    ] {
         hub.create_user(email, PASSWORD).expect("an account");
     }
-    hub.create_organization("default", "Default", "ana@example.org")
+    let default = hub
+        .create_organization("default", "Default", "ana@example.org")
         .expect("default");
-    hub.create_organization("other", "Other", "bo@example.org")
+    let other = hub
+        .create_organization("other", "Other", "bo@example.org")
         .expect("other");
     for slug in ["default", "other"] {
         hub.add_member(slug, "carla@example.org", Role::Admin)
             .expect("carla can administer both");
     }
-    router(Arc::new(hub))
+    hub.add_member("default", "dan@example.org", Role::Viewer)
+        .expect("dan views the operator organization");
+    let hub = Arc::new(if cached { hub.with_view_cache() } else { hub });
+    Some((router(Arc::clone(&hub)), hub, [default.id, other.id]))
 }
 
 async fn send(
@@ -478,7 +497,9 @@ async fn send(
 async fn retiring_a_file_key_is_idempotent_and_keeps_the_sticks_history() {
     let id = "legacy-stick";
     let registry = json!({ "sticks": [stick(id, TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let viewer = cookie_for(&setup.app, "vera@example.org").await;
     let path = "/api/v1/orgs/default/sticks/legacy-stick/credential";
@@ -541,7 +562,9 @@ async fn retiring_a_file_key_is_idempotent_and_keeps_the_sticks_history() {
 
 #[tokio::test]
 async fn sticks_and_heartbeats_of_one_organization_are_invisible_to_another() {
-    let app = two_organizations();
+    let Some(app) = two_organizations() else {
+        return;
+    };
     let ana = cookie_for(&app, "ana@example.org").await;
     let bo = cookie_for(&app, "bo@example.org").await;
     let mine = "/api/v1/orgs/default/sticks";
@@ -603,7 +626,9 @@ async fn sticks_and_heartbeats_of_one_organization_are_invisible_to_another() {
 async fn an_archived_stick_is_refused_until_restored_and_deleting_it_removes_it_for_good() {
     let id = "legacy-stick";
     let registry = json!({ "sticks": [stick(id, TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let viewer = cookie_for(&setup.app, "vera@example.org").await;
     let base = "/api/v1/orgs/default/sticks/legacy-stick";
@@ -714,9 +739,12 @@ async fn archived_sticks_are_deleted_when_their_time_is_up() {
 
     let offset = Arc::new(AtomicI64::new(0));
     let clock = Arc::clone(&offset);
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(move || {
             OffsetDateTime::now_utc() + time::Duration::seconds(clock.load(Ordering::SeqCst))
@@ -787,7 +815,9 @@ fn settings_warning(sticks: &[Value]) -> Option<String> {
 #[tokio::test]
 async fn a_stick_that_reports_other_settings_than_forge_wrote_is_flagged() {
     let registry = json!({ "sticks": [stick("legacy-stick", TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let admin = cookie_for(&setup.app, "ana@example.org").await;
     let viewer = cookie_for(&setup.app, "vera@example.org").await;
     let wrote = "ab".repeat(32);
@@ -870,7 +900,9 @@ async fn a_stick_that_reports_other_settings_than_forge_wrote_is_flagged() {
 #[tokio::test]
 async fn a_stick_that_refused_a_settings_file_is_flagged() {
     let registry = json!({ "sticks": [stick("legacy-stick", TOKEN)] });
-    let setup = setup_with_registry(&registry.to_string());
+    let Some(setup) = setup_with_registry(&registry.to_string()) else {
+        return;
+    };
     let report = |seq: u64, trust: Option<&str>| {
         let mut body = heartbeat_body("legacy-stick");
         body["seq"] = json!(seq);
@@ -912,9 +944,33 @@ async fn a_stick_that_refused_a_settings_file_is_flagged() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(flagged(&list(&setup.app).await));
+    // A deleted settings file, and a check the Hub does not know, are said too.
+    for (seq, trust, warning) in [
+        (5, "missing", "Settings missing"),
+        (6, "from-a-newer-stick", "Settings unchecked by the Hub"),
+    ] {
+        let body = report(seq, Some(trust));
+        let status = signed_report(
+            &setup.app,
+            "/api/v1/heartbeat",
+            "legacy-stick",
+            TOKEN,
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let sticks = list(&setup.app).await;
+        let found = sticks[0]["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .filter_map(|w| w.as_str())
+            .any(|w| w.starts_with(warning));
+        assert!(found, "{trust}");
+    }
     // Once the stick verifies its settings again the warning goes.
-    let body = report(5, Some("verified"));
-    signed_report(
+    let body = report(7, Some("verified"));
+    let status = signed_report(
         &setup.app,
         "/api/v1/heartbeat",
         "legacy-stick",
@@ -922,5 +978,236 @@ async fn a_stick_that_refused_a_settings_file_is_flagged() {
         &body,
     )
     .await;
-    assert!(!flagged(&list(&setup.app).await));
+    assert_eq!(status, StatusCode::OK);
+    let sticks = list(&setup.app).await;
+    assert!(!flagged(&sticks));
+    let settings_warnings = sticks[0]["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("Settings"))
+        .count();
+    assert_eq!(settings_warnings, 0);
+}
+
+#[tokio::test]
+async fn dashboard_health_requires_membership_and_keeps_sticks_and_judges_in_their_org() {
+    let Some(app) = two_organizations() else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let mine = "/api/v1/orgs/default/health";
+    let theirs = "/api/v1/orgs/other/health";
+    assert_eq!(
+        send(&app, "GET", mine, "", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, "GET", theirs, &ana, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/v1/orgs/default/sticks",
+            &ana,
+            Some(&stick("health-stick", TOKEN))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        heartbeat_status(&app, "health-stick", TOKEN).await,
+        StatusCode::OK
+    );
+    let contest = json!({
+        "default_profile_id": null,
+        "rounds": [{"judge": "codeforces", "round_id": 42}]
+    });
+    let (status, data) = send(
+        &app,
+        "PUT",
+        "/api/v1/orgs/default/contests/Health%20round",
+        &ana,
+        Some(&contest),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{data}");
+    let (status, data) = send(&app, "GET", mine, &ana, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["sticks"][0]["stick_id"], "health-stick");
+    assert!(data["sticks"][0]["last_heartbeat"].is_string());
+    assert!(data["sticks"][0]["last_upload"].is_null());
+    assert_eq!(data["judges"][0]["contest"], "Health round");
+    assert!(data["judges"][0]["last_success"].is_null());
+    assert_eq!(data["queueing"], false);
+    assert!(data["queue_counts"].is_null());
+    assert!(
+        data["last_hour"].is_object(),
+        "the operator admin sees Hub-wide counters"
+    );
+    // A Viewer of the operator organization still gets no Hub-wide counters, but keeps the tables.
+    let dan = cookie_for(&app, "dan@example.org").await;
+    let (status, data) = send(&app, "GET", mine, &dan, None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    for field in [
+        "version",
+        "uptime_seconds",
+        "queueing",
+        "queue_counts",
+        "last_hour",
+    ] {
+        assert!(data.get(field).is_none(), "{field}: {data}");
+    }
+    assert_eq!(data["sticks"][0]["stick_id"], "health-stick");
+    let (status, data) = send(&app, "GET", theirs, &bo, None).await;
+    // A customer organization's admin must not see Hub-wide counters of every tenant.
+    assert!(
+        data.get("last_hour").is_none() && data.get("version").is_none(),
+        "{data}"
+    );
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["sticks"], json!([]));
+    assert_eq!(data["judges"], json!([]));
+}
+
+#[tokio::test]
+async fn public_incidents_are_editable_only_by_an_operator_admin() {
+    let Some(app) = two_organizations() else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let edit = |slug: &str, cookie: &str| {
+        Request::put(format!("/api/v1/orgs/{slug}/status/incidents"))
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::empty())
+            .expect("request")
+    };
+    // `other` is a customer: its owner may not write the platform-wide list.
+    assert_eq!(
+        call(&app, edit("other", &bo)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, edit("default", &ana)).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+/// The cache serves a view for a few seconds per organization. A heartbeat or an event shows after
+/// that, but a command, a setting or a registration shows at once, and never across organizations.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One story, in order.
+async fn the_stick_list_is_cached_per_organization_and_every_write_refreshes_it() {
+    let Some((app, hub, [default_id, other_id])) = two_organizations_with(true) else {
+        return;
+    };
+    let ana = cookie_for(&app, "ana@example.org").await;
+    let bo = cookie_for(&app, "bo@example.org").await;
+    let (mine, theirs) = ("/api/v1/orgs/default/sticks", "/api/v1/orgs/other/sticks");
+    let (status, _) = send(&app, "POST", mine, &ana, Some(&stick("stick-1", TOKEN))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&app, "POST", theirs, &bo, Some(&stick("stick-2", TOKEN))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let first = hub.sticks_cached(&default_id).expect("sticks");
+    assert!(Arc::ptr_eq(
+        &first,
+        &hub.sticks_cached(&default_id).expect("sticks")
+    ));
+    // A heartbeat only expires the view by time: it is not on the list yet.
+    assert_eq!(
+        heartbeat_status(&app, "stick-1", TOKEN).await,
+        StatusCode::OK
+    );
+    let (_, list) = send(&app, "GET", mine, &ana, None).await;
+    assert!(list[0]["last"].is_null(), "{list}");
+    // One organization never sees the other's view, cached or not.
+    let (_, other) = send(&app, "GET", theirs, &bo, None).await;
+    assert_eq!(other.as_array().map(Vec::len), Some(1));
+    assert_eq!(other[0]["stick_id"], "stick-2");
+    assert!(!Arc::ptr_eq(
+        &first,
+        &hub.sticks_cached(&other_id).expect("sticks")
+    ));
+
+    // An event only expires the view by time too, so steady stick traffic does not defeat the cache.
+    let before_event = hub.sticks_cached(&default_id).expect("sticks");
+    let event = json!({"stick_id": "stick-1", "boot_id": "b", "seq": 1, "prev_hash": "",
+        "sent_at": "2026-11-13T10:00:00Z", "kind": "submission",
+        "payload": {"platform": "codeforces", "contest_id": "2042"}});
+    assert_eq!(
+        signed_report(&app, "/api/v1/events", "stick-1", TOKEN, &event).await,
+        StatusCode::OK
+    );
+    assert!(Arc::ptr_eq(
+        &before_event,
+        &hub.sticks_cached(&default_id).expect("sticks")
+    ));
+
+    // A command, and a setting, each leave a view behind that the next read replaces.
+    let held = hub.sticks_cached(&default_id).expect("sticks");
+    let command = json!({"action": {"type": "message", "text": "hello"}});
+    let path = "/api/v1/orgs/default/sticks/stick-1/commands";
+    let (status, answer) = send(&app, "POST", path, &ana, Some(&command)).await;
+    assert!(status.is_success(), "{answer}");
+    let after_command = hub.sticks_cached(&default_id).expect("sticks");
+    assert!(!Arc::ptr_eq(&held, &after_command));
+    let contest = json!({"default_profile_id": null, "rounds": []});
+    let (status, answer) = send(
+        &app,
+        "PUT",
+        "/api/v1/orgs/default/contests/Spring",
+        &ana,
+        Some(&contest),
+    )
+    .await;
+    assert!(status.is_success(), "{answer}");
+    let sites = json!({"contest": "Spring", "add": ["b.example.org"]});
+    let before_sites = hub.sticks_cached(&default_id).expect("sticks");
+    // The contest write alone replaced the view: the allowed-sites write below must not get the credit.
+    assert!(!Arc::ptr_eq(&after_command, &before_sites));
+    let (status, answer) = send(
+        &app,
+        "POST",
+        "/api/v1/orgs/default/allowed-sites",
+        &ana,
+        Some(&sites),
+    )
+    .await;
+    assert!(status.is_success(), "{answer}");
+    let after_sites = hub.sticks_cached(&default_id).expect("sticks");
+    assert!(!Arc::ptr_eq(&before_sites, &after_sites));
+
+    // A heartbeat that reports another list than the contest's makes the Hub queue its own command,
+    // and that shows at once too.
+    let mut beat = heartbeat_body("stick-1");
+    beat["seq"] = json!(2);
+    beat["allowed_sites_sha256"] = json!(ck_protocol::allowed_sites_sha256(&[]));
+    assert_eq!(
+        signed_report(&app, "/api/v1/heartbeat", "stick-1", TOKEN, &beat).await,
+        StatusCode::OK
+    );
+    let queued = hub
+        .commands_of_stick(&default_id, "stick-1")
+        .expect("history")
+        .expect("a stick");
+    assert!(
+        queued
+            .iter()
+            .any(|c| matches!(c.action, ck_protocol::Action::SetAllowedSites { .. })),
+        "the Hub queued its own list command"
+    );
+    assert!(!Arc::ptr_eq(
+        &after_sites,
+        &hub.sticks_cached(&default_id).expect("sticks")
+    ));
 }

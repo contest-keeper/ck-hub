@@ -2,6 +2,7 @@
 //! storage container lists them. The Hub shows organizers the list and sends them to a short-lived
 //! link for one image, so the storage address is never published. The files are opaque to the Hub.
 
+use crate::lock::Locked;
 use std::io::Read;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -109,7 +110,7 @@ impl StorageImages {
 
 impl ImageSource for StorageImages {
     fn list(&self) -> Result<Vec<Image>, ImagesError> {
-        let mut cache = self.cache.lock().expect("images cache lock");
+        let mut cache = self.cache.locked();
         if let Some((at, images)) = cache.as_ref()
             && at.elapsed() < Duration::from_secs(CACHE_SECONDS)
         {

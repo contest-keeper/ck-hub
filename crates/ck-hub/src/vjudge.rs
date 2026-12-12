@@ -3,6 +3,7 @@
 //! (`/contest/rank/single/{id}`) shows the submissions, without their ids; the ranking is read
 //! then. The error type is the Codeforces one: it is the Hub's judge error, not Codeforces-only.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::codeforces::{CodeforcesError, Judge, STATUS_PAGE};
+use crate::codeforces::{CodeforcesError, HISTORY_ROWS, Judge, STATUS_PAGE, wait_turn};
 use crate::judge::{JudgeSubmission, RoundWindow};
 use crate::submissions::is_handle;
 use crate::watcher::Page;
@@ -31,6 +32,9 @@ struct Row {
     contest_id: Option<u64>,
     /// The problem's letter in the contest.
     contest_num: Option<String>,
+    /// The problem's origin judge and number, for a run outside any contest.
+    oj: Option<String>,
+    prob_num: Option<String>,
 }
 
 /// Reads the answer of `/status/data`, newest first. A row that is not in a contest, or has no
@@ -40,16 +44,29 @@ struct Row {
 /// [`CodeforcesError::Malformed`] when the body is not the expected JSON.
 #[cfg(test)]
 pub fn parse_status(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
-    parse_page(body).map(|page| page.rows)
+    parse_page(body, None).map(|page| page.rows)
 }
 
 /// [`parse_status`] that also tells how many rows the judge sent, for paging.
 ///
+/// With `contest` set, a row that names another contest makes the page a refusal, whether or not
+/// the row is usable: `VJudge` lists everyone's runs for a contest it will not show.
+///
 /// # Errors
 /// [`CodeforcesError::Malformed`] when the body is not the expected JSON.
-pub fn parse_page(body: &str) -> Result<Page, CodeforcesError> {
+pub fn parse_page(body: &str, contest: Option<u64>) -> Result<Page, CodeforcesError> {
     let answer: Answer = serde_json::from_str(body)
         .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    if let Some(contest) = contest
+        && answer
+            .data
+            .iter()
+            .any(|row| row.contest_id.is_some_and(|id| id != contest))
+    {
+        return Err(CodeforcesError::Refused(
+            "the judge does not list this contest's submissions".to_owned(),
+        ));
+    }
     let raw = answer.data.len();
     let rows = answer
         .data
@@ -65,6 +82,34 @@ pub fn parse_page(body: &str) -> Result<Page, CodeforcesError> {
         })
         .collect();
     Ok(Page { rows, raw })
+}
+
+/// Reads the answer of `/status/data` for one person, with no contest asked for: their newest runs
+/// in any contest or none (checked 2026-12-05: `VJudge` lists both, with `contestId` on the first).
+/// A run outside a contest is contest 0 and the problem is named by its origin judge.
+///
+/// # Errors
+/// [`CodeforcesError::Malformed`] when the body is not the expected JSON.
+fn parse_runs(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+    let answer: Answer = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    Ok(answer
+        .data
+        .into_iter()
+        .filter_map(|row| {
+            let problem_index = match row.contest_num {
+                Some(letter) if row.contest_id.is_some() => letter,
+                _ => format!("{} {}", row.oj?, row.prob_num?),
+            };
+            Some(JudgeSubmission {
+                submission_id: Some(row.run_id),
+                contest_id: row.contest_id.unwrap_or(0),
+                handles: vec![row.user_name],
+                problem_index,
+                submitted_at: OffsetDateTime::from_unix_timestamp(row.time / 1000).ok()?,
+            })
+        })
+        .collect())
 }
 
 /// How long what was learned about a contest's ranking is used again, so following many people in
@@ -162,6 +207,9 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     seen: Mutex<Seen>,
+    /// Calls take turns a [`CALL_GAP`] apart. Set for the background readers only, so a page
+    /// that asks live never queues behind them.
+    paced: bool,
 }
 
 impl Client {
@@ -177,7 +225,15 @@ impl Client {
             agent,
             base: base.trim_end_matches('/').to_owned(),
             seen: Mutex::default(),
+            paced: false,
         }
+    }
+
+    /// The same client, its calls to the public site taking turns [`CALL_GAP`] apart.
+    #[must_use]
+    pub fn paced(mut self) -> Self {
+        self.paced = self.base == PUBLIC_SITE;
+        self
     }
 
     /// One page of the contest's submissions, newest first. `from` starts at 1.
@@ -218,8 +274,7 @@ impl Client {
     ) -> Result<Page, CodeforcesError> {
         let known = self
             .seen
-            .lock()
-            .expect("vjudge lock")
+            .locked()
             .get(&contest_id)
             .filter(|(at, _)| at.elapsed() < RANK_FOR)
             .map(|(_, ranking)| ranking.clone());
@@ -250,8 +305,7 @@ impl Client {
 
     fn learned(&self, contest_id: u64, ranking: Option<Vec<JudgeSubmission>>) {
         self.seen
-            .lock()
-            .expect("vjudge lock")
+            .locked()
             .insert(contest_id, (Instant::now(), ranking));
     }
 
@@ -269,10 +323,13 @@ impl Client {
             from.saturating_sub(1),
             encode(handle)
         );
-        parse_page(&self.get(&url)?)
+        parse_page(&self.get(&url)?, Some(contest_id))
     }
 
     fn get(&self, url: &str) -> Result<String, CodeforcesError> {
+        // The paced readers of every round ask from one address; they queue for turns.
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        pace(self.paced, &LAST);
         let mut response = self
             .agent
             .get(url)
@@ -283,12 +340,33 @@ impl Client {
             .body_mut()
             .read_to_string()
             .map_err(|_| CodeforcesError::Request("cannot read the answer".to_owned()))?;
-        if status != 200 {
-            return Err(CodeforcesError::Refused(format!(
-                "VJudge answered {status}"
-            )));
-        }
-        Ok(body)
+        refusal(status).map_or(Ok(body), Err)
+    }
+}
+
+/// Takes a turn from `last` when `paced`: see [`Client::paced`].
+fn pace(paced: bool, last: &Mutex<Option<Instant>>) {
+    if paced {
+        wait_turn(last, CALL_GAP);
+    }
+}
+
+/// The real site, as opposed to a stand-in a test runs.
+const PUBLIC_SITE: &str = "https://vjudge.net";
+/// `VJudge` publishes no limit; one call a second keeps the Hub a quiet client.
+const CALL_GAP: Duration = Duration::from_secs(1);
+
+/// What an answer that is not `200` means: `429` (too many requests) and `503` pass, a `403`
+/// (also what a bot check answers) or another server error is tried again later, and anything
+/// else is the judge refusing.
+fn refusal(status: u16) -> Option<CodeforcesError> {
+    let why = format!("VJudge answered {status}");
+    match status {
+        200 => None,
+        429 | 503 => Some(CodeforcesError::Limited(why)),
+        // A bot check answers 403 too: it passes, it is not the contest being closed.
+        403 | 500..=599 => Some(CodeforcesError::Request(why)),
+        _ => Some(CodeforcesError::Refused(why)),
     }
 }
 
@@ -317,6 +395,14 @@ impl Judge for Client {
         self.status_of(contest_id, handle, STATUS_PAGE)
     }
 
+    fn history_of(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        parse_runs(&self.get(&format!(
+            "{}/status/data?draw=1&start=0&length={HISTORY_ROWS}&un={}&OJId=All&probNum=&res=0&language=&onlyFollowee=false&orderBy=run_id",
+            self.base,
+            encode(handle)
+        ))?)
+    }
+
     fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         parse_round(
             &self.get(&format!("{}/contest/rank/single/{contest_id}", self.base))?,
@@ -336,6 +422,53 @@ mod tests {
          "contestId":null,"contestNum":null,"oj":"CSES","probNum":"1094"},
         {"runId":74476990,"time":9223372036854775807,"userName":"x","contestId":871412,"contestNum":"A"}
     ],"recordsTotal":9999999}"#;
+
+    #[test]
+    fn only_the_public_site_is_paced() {
+        assert!(Client::new(PUBLIC_SITE).paced().paced);
+        assert!(!Client::new("http://127.0.0.1:1").paced().paced);
+        let last = Mutex::new(None);
+        let start = Instant::now();
+        pace(false, &last);
+        pace(false, &last);
+        assert!(start.elapsed() < CALL_GAP, "an unpaced call never waits");
+        pace(true, &last);
+        pace(true, &last);
+        assert!(start.elapsed() >= CALL_GAP, "paced calls are a gap apart");
+    }
+
+    #[test]
+    fn a_foreign_row_refuses_the_page_even_when_it_is_unusable() {
+        let body = r#"{"data":[{"runId":1,"time":1795797584000,"userName":"ana",
+            "contestId":8,"contestNum":null}]}"#;
+        assert!(matches!(
+            parse_page(body, Some(7)),
+            Err(CodeforcesError::Refused(_))
+        ));
+        assert_eq!(parse_page(body, None).expect("parsed").raw, 1);
+        let own = body.replace("\"contestId\":8", "\"contestId\":7");
+        assert_eq!(parse_page(&own, Some(7)).expect("parsed").rows.len(), 0);
+    }
+
+    #[test]
+    fn runs_are_read_in_a_contest_or_outside_any() {
+        let body = r#"{"data":[{"runId":5,"time":1795797584000,"userName":"ana","oj":"CSES",
+            "probNum":"1094","status":"Accepted"},
+            {"runId":6,"time":1795797584000,"userName":"ana"},
+            {"runId":7,"time":1795797585000,"userName":"ana","contestId":9,"contestNum":"C",
+            "oj":"AtCoder","probNum":"abc_e"}]}"#;
+        let rows = parse_runs(body).expect("parsed");
+        assert_eq!(rows.len(), 2, "a row that names no problem is left out");
+        assert_eq!(
+            (rows[1].contest_id, rows[1].problem_index.as_str()),
+            (9, "C"),
+            "a contest run keeps the contest and its letter"
+        );
+        assert_eq!(
+            (rows[0].contest_id, rows[0].problem_index.as_str()),
+            (0, "CSES 1094")
+        );
+    }
 
     #[test]
     fn reads_when_a_ranking_says_the_contest_runs() {
@@ -394,6 +527,16 @@ mod tests {
         ));
         assert!(parse_status(r#"{"data":[{"runId":"x"}]}"#).is_err());
         assert_eq!(parse_status("{}").expect("empty").len(), 0);
+    }
+
+    #[test]
+    fn too_many_requests_is_a_rate_limit_and_a_closed_contest_a_refusal() {
+        assert!(refusal(200).is_none());
+        assert!(matches!(refusal(429), Some(CodeforcesError::Limited(_))));
+        assert!(matches!(refusal(503), Some(CodeforcesError::Limited(_))));
+        assert!(matches!(refusal(403), Some(CodeforcesError::Request(_))));
+        assert!(matches!(refusal(404), Some(CodeforcesError::Refused(_))));
+        assert!(matches!(refusal(502), Some(CodeforcesError::Request(_))));
     }
 
     #[test]

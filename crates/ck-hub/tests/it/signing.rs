@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ck_crypto::{ConfigSigningKey, verify_config};
-use ck_hub::{Hub, MAX_SIGNATURES_PER_MINUTE, MemoryStore, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, MAX_SIGNATURES_PER_MINUTE, PasswordCost, Registry, Role, router};
 use ck_protocol::{
     ENROLMENT_SCHEMA, EnrolmentCode, EnrolmentConfig, SCHEMA, Settings, StickConfig, StickId, Token,
 };
@@ -25,12 +26,13 @@ struct Setup {
     key: Option<ConfigSigningKey>,
 }
 
-fn setup(with_key: bool) -> Setup {
+fn setup(with_key: bool) -> Option<Setup> {
+    let store = Arc::new(TestCosmos::new()?);
     let key = with_key.then(ConfigSigningKey::generate);
     let seed = key.as_ref().map(ConfigSigningKey::seed_base64);
     let mut hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(OffsetDateTime::now_utc),
     )
@@ -42,6 +44,13 @@ fn setup(with_key: bool) -> Setup {
         hub = hub.with_config_signing_key(
             ConfigSigningKey::from_seed_base64(seed).expect("the seed just made"),
         );
+    }
+    #[cfg(feature = "cosmos-emulator")]
+    {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).expect("test KEK");
+        let key = ck_hub::SecretBox::from_base64(&STANDARD.encode(bytes)).expect("test KEK");
+        hub = hub.with_emulator_session_key(key);
     }
     for email in [
         "owner@example.org",
@@ -57,11 +66,11 @@ fn setup(with_key: bool) -> Setup {
     hub.add_member("default", "viewer@example.org", Role::Viewer)
         .expect("a viewer");
     let hub = Arc::new(hub);
-    Setup {
+    Some(Setup {
         app: router(Arc::clone(&hub)),
         hub,
         key,
-    }
+    })
 }
 
 async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -132,7 +141,7 @@ async fn sign(app: &Router, cookie: Option<&str>, org: &str, bytes: &[u8]) -> (S
 
 #[tokio::test]
 async fn a_hub_without_a_key_cannot_sign_and_has_no_public_key() {
-    let s = setup(false);
+    let Some(s) = setup(false) else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let (status, body) = sign(&s.app, Some(&owner), "default", &stick_config("aaaa1111")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -145,7 +154,7 @@ async fn a_hub_without_a_key_cannot_sign_and_has_no_public_key() {
 
 #[tokio::test]
 async fn the_public_key_is_public_and_matches_the_signatures() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let request = Request::get("/api/v1/config-signing-key")
         .body(Body::empty())
         .expect("request");
@@ -162,7 +171,7 @@ async fn the_public_key_is_public_and_matches_the_signatures() {
 
 #[tokio::test]
 async fn an_admin_gets_a_signature_that_checks_for_both_kinds_of_settings() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let trusted = [s.key.as_ref().expect("key").verifying_key()];
     for bytes in [stick_config("aaaa1111"), enrolment_config("bbbb2222")] {
@@ -177,9 +186,51 @@ async fn an_admin_gets_a_signature_that_checks_for_both_kinds_of_settings() {
     }
 }
 
+#[cfg(feature = "cosmos-emulator")]
+#[tokio::test]
+async fn signing_refuses_another_organizations_data_recipient() {
+    let Some(s) = setup(true) else { return };
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let other = cookie(&s.app, "other@example.org").await;
+    let recipient_request = |slug: &str, cookie: &str| {
+        Request::get(format!("/api/v1/orgs/{slug}/data-recipient"))
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .expect("request")
+    };
+    let (own_status, own) = call(&s.app, recipient_request("default", &owner)).await;
+    let (other_status, foreign) = call(&s.app, recipient_request("other", &other)).await;
+    assert_eq!(own_status, StatusCode::OK);
+    assert_eq!(other_status, StatusCode::OK);
+    for (recipient, expected) in [(foreign, StatusCode::BAD_REQUEST), (own, StatusCode::OK)] {
+        let mut config: EnrolmentConfig =
+            serde_json::from_slice(&enrolment_config("aabb1234")).expect("config");
+        config.settings.data_recipient = Some(
+            recipient["data_recipient"]
+                .as_str()
+                .expect("public recipient")
+                .to_owned(),
+        );
+        let bytes = serde_json::to_vec(&config).expect("settings bytes");
+        let (status, body) = sign(&s.app, Some(&owner), "default", &bytes).await;
+        assert_eq!(status, expected, "{body}");
+        if status == StatusCode::OK {
+            let trusted = [s.key.as_ref().expect("key").verifying_key()];
+            assert_eq!(
+                verify_config(
+                    &trusted,
+                    &bytes,
+                    body["signature"].as_str().expect("signature")
+                ),
+                Ok(())
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn only_an_admin_of_the_organization_may_ask() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let viewer = cookie(&s.app, "viewer@example.org").await;
     let other = cookie(&s.app, "other@example.org").await;
     let bytes = stick_config("aaaa1111");
@@ -200,7 +251,7 @@ async fn only_an_admin_of_the_organization_may_ask() {
 
 #[tokio::test]
 async fn only_settings_of_a_stick_are_signed() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let mut old_version: Value = serde_json::from_slice(&stick_config("aaaa1111")).expect("json");
     old_version["schema"] = json!(1);
@@ -239,7 +290,7 @@ async fn only_settings_of_a_stick_are_signed() {
 
 #[tokio::test]
 async fn the_id_of_a_stick_of_another_organization_or_a_deleted_one_is_refused() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let other = cookie(&s.app, "other@example.org").await;
     let request = Request::post("/api/v1/orgs/default/sticks")
@@ -290,8 +341,51 @@ async fn the_id_of_a_stick_of_another_organization_or_a_deleted_one_is_refused()
 }
 
 #[tokio::test]
+async fn a_registry_file_stick_belongs_only_to_the_default_organization() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        dir.path().join("registry.json"),
+        r#"{"sticks":[{"stick_id":"reg-stick","token":"tok-1","team":"A","site":"Lab",
+           "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}]}"#,
+    )
+    .expect("registry");
+    let registry = Registry::open(dir.path().join("registry.json")).expect("open");
+    let key = ConfigSigningKey::generate();
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
+    let hub = Hub::new(registry, store, None, Box::new(OffsetDateTime::now_utc))
+        .with_password_cost(PasswordCost {
+            memory_kib: 8,
+            passes: 1,
+        })
+        .with_config_signing_key(key);
+    hub.create_user("owner@example.org", PASSWORD)
+        .expect("user");
+    hub.create_user("other@example.org", PASSWORD)
+        .expect("user");
+    hub.create_organization("default", "Default", "owner@example.org")
+        .expect("default");
+    hub.create_organization("other", "Other", "other@example.org")
+        .expect("other");
+    let app = router(Arc::new(hub));
+    let owner = cookie(&app, "owner@example.org").await;
+    let other = cookie(&app, "other@example.org").await;
+    let bytes = stick_config("reg-stick");
+
+    assert_eq!(
+        sign(&app, Some(&owner), "default", &bytes).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        sign(&app, Some(&other), "other", &bytes).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
 async fn signing_has_a_budget_for_each_minute() {
-    let s = setup(true);
+    let Some(s) = setup(true) else { return };
     let owner = cookie(&s.app, "owner@example.org").await;
     let bytes = stick_config("aaaa1111");
     for _ in 0..MAX_SIGNATURES_PER_MINUTE {

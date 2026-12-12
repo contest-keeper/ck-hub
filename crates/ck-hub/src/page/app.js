@@ -9,12 +9,12 @@ const ROW_STEP = 200;
 const contestRequests = new Map();
 
 // A contest of one organization: the maps above must not mix organizations.
-function contestKey(contest, kind = "codeforces") {
-  return org + ":" + kind + ":" + contest;
+function contestKey(contest, kind, organizerContest = null) {
+  return JSON.stringify([org, kind, contest, organizerContest]);
 }
 
-async function fetchContest(contest, kind = "codeforces") {
-  const key = contestKey(contest, kind);
+async function fetchContest(contest, kind = "codeforces", organizerContest = null) {
+  const key = contestKey(contest, kind, organizerContest);
   const token = (contestRequests.get(key) || 0) + 1;
   contestRequests.set(key, token);
   const before = contestViews.get(key);
@@ -22,7 +22,11 @@ async function fetchContest(contest, kind = "codeforces") {
   let data = before ? before.data : null;
   let failed = false;
   try {
-    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(contest) + "/submissions" + (kind === "vjudge" ? "?judge=vjudge" : ""), { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (kind === "vjudge") params.set("judge", kind);
+    if (organizerContest !== null) params.set("organizer_contest", organizerContest);
+    const query = params.toString();
+    const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(contest) + "/submissions" + (query ? "?" + query : ""), { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP " + response.status);
     data = await response.json();
   } catch (error) {
@@ -34,9 +38,9 @@ async function fetchContest(contest, kind = "codeforces") {
   render();
 }
 
-function contestPanel(contest, kind = "codeforces") {
+function contestPanel(contest, kind = "codeforces", organizerContest = null) {
   const box = el("div", "net");
-  const key = contestKey(contest, kind);
+  const key = contestKey(contest, kind, organizerContest);
   const open = openContests.has(key);
   const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " submissions");
   toggle.type = "button";
@@ -48,13 +52,17 @@ function contestPanel(contest, kind = "codeforces") {
   box.appendChild(toggle);
   if (!open) return box;
   const cached = contestViews.get(key);
-  if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind);
+  if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind, organizerContest);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The contest could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The contest could not be loaded. Please try again.") : skeleton());
     return box;
   }
   const data = cached.data;
   if (cached.failed) box.appendChild(el("p", "hint", "The last refresh was unsuccessful. Older data is shown."));
+  if (data.participants_refusal) box.appendChild(el("p", "bad", "Participants unknown. The judge refused the read. " + data.participants_refusal));
+  if (data.roster_note) box.appendChild(el("p", "hint", data.roster_note));
+  // Said before any list: a list from an unread judge must not look like "all clear".
+  if (data.judge_stale) box.appendChild(el("p", "bad", "Judge not read" + (data.judge_read_at ? " since " + new Date(data.judge_read_at).toLocaleString() : " yet") + ". The list below may be missing submissions."));
   const only = data.suspect > 0 && !showEvery.has(key);
   const label = el("label", "check", " Only suspect");
   const check = el("input");
@@ -68,26 +76,44 @@ function contestPanel(contest, kind = "codeforces") {
   });
   label.prepend(check);
   box.appendChild(label);
-  const listed = data.submissions.filter((s) => !only || s.suspect);
-  const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
   const stickName = (id) => {
     const stick = sticks.find((s) => s.stick_id === id);
     return stick ? teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "") : id;
   };
-  box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
-    shown.map((s) => [[
-      new Date(s.submitted_at).toLocaleTimeString(),
-      handleLink(s.handles[0], kind, data.site),
-      s.problem,
-      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-      s.stick_id ? stickName(s.stick_id) : "SUSPECT: not reported by any stick",
-      s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
-    ], s.suspect ? "refused" : "ok"])));
-  if (listed.length > shown.length) {
-    box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
-      contestRows.set(key, shown.length + ROW_STEP);
-      render();
-    }));
+  if (data.roster_flags?.length) {
+    const list = el("ul", "warnlist");
+    for (const entry of data.roster_flags) {
+      for (const flag of entry.flags) list.appendChild(el("li", "bad", stickName(entry.stick_id) + " · " + flag.text));
+    }
+    box.appendChild(list);
+  }
+  const addRows = (listed, key) => {
+    const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
+    box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
+      shown.map((s) => [[
+        new Date(s.submitted_at).toLocaleTimeString(),
+        handleWithName(s.handles[0], kind, data.site, data.names),
+        s.problem,
+        s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
+        s.stick_id ? stickName(s.stick_id)
+          : s.roster_flag ? "Handle never seen on a stick"
+          : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
+          : "No stick report",
+        s.weak_reasons?.length ? "Matched (weak). " + s.detail
+          : s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
+      ], s.suspect ? "refused" : "ok"]), "contest:" + key));
+    if (listed.length > shown.length) {
+      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
+        contestRows.set(key, shown.length + ROW_STEP);
+        render();
+      }));
+    }
+  };
+  addRows(data.submissions.filter((s) => !only || s.suspect), key);
+  const unseen = (data.submissions_not_from_a_stick ?? []).filter((s) => !only || s.suspect);
+  if (unseen.length) {
+    box.appendChild(el("h3", "", "Submissions not from a stick"));
+    addRows(unseen, key + ":no-stick");
   }
   return box;
 }
@@ -127,7 +153,7 @@ const CK_CLASS = {
   mono: "ck-mono", sr: "ck-sr", field: "ck-field", "menu-item": "ck-menu-item", "menu-head": "ck-menu-head",
   "menu-empty": "ck-hint",
 };
-const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", new: "" };
+const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", info: "ck-pill--info", new: "" };
 function ck(className) {
   const names = className.split(" ");
   const pill = names.includes("pill");
@@ -145,6 +171,20 @@ function el(tag, className, text) {
   if (className) node.className = ck(className);
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+// A grey placeholder shaped like rows of content; the caller replaces it when the data comes or fails.
+function skeleton(rows = 3) {
+  const box = el("div", "skel");
+  box.setAttribute("role", "status");
+  box.setAttribute("aria-busy", "true");
+  box.appendChild(el("span", "sr", "Loading"));
+  for (let i = 0; i < rows; i++) {
+    const line = el("div", "skel-line");
+    line.setAttribute("aria-hidden", "true");
+    box.appendChild(line);
+  }
+  return box;
 }
 
 function cell(row, text, className) {
@@ -176,10 +216,21 @@ function fixFor(warning) {
   return "Open the details for more information.";
 }
 
+// The open `offline` alert: the stick went silent inside its contest window (the span has no end yet).
+const openOffline = (stick) => (stick.offline_spans || []).find((s) => !s.to);
+const silentFor = (alert) => span(Math.max(0, Math.round((Date.now() - new Date(alert.from)) / 1000)));
+
 function issuesOf(stick) {
   if (isInactive(stick)) return [];
   const list = [];
-  if (isOffline(stick)) {
+  const alert = openOffline(stick);
+  if (alert) {
+    list.push(alert.hub_outage
+      ? { text: "Hub outage: no reports for " + silentFor(alert), bad: false,
+        fix: "Keeper Hub could not be reached during this time, so it is not held against the team. It clears when the stick reports again." }
+      : { text: "Offline " + silentFor(alert) + " during the contest", bad: true,
+        fix: "Please check the power cable and the network at this machine now. The alert closes when the stick reports again." });
+  } else if (isOffline(stick)) {
     list.push({ text: "Offline for " + span(stick.last.seconds_ago), bad: true,
       fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
   }
@@ -210,8 +261,9 @@ function matches(stick) {
 
 function matchesFilter(stick) {
   if (filter === "online" && !stick.online) return false;
-  if (filter === "attn" && !needsLook(stick)) return false;
-  if (filter === "offline" && !isOffline(stick)) return false;
+  // The sidebar tiles leave out ended contests, so these two choices do too and list what the tile counts.
+  if (filter === "attn" && (!needsLook(stick) || contestOver(stick))) return false;
+  if (filter === "offline" && (!isOffline(stick) || contestOver(stick))) return false;
   if (filter === "new" && !neverSeen(stick)) return false;
   return true;
 }
@@ -249,7 +301,37 @@ async function fetchHistory(stick) {
   render();
 }
 
-function table(head, rows) {
+// Tables never scroll: a long one is cut into pages, and the page number is kept across redraws.
+const TABLE_ROWS = 10;
+const tablePages = new Map();
+function paged(key, rows, build) {
+  const pages = Math.max(1, Math.ceil(rows.length / TABLE_ROWS));
+  const at = Math.min(tablePages.get(key) || 0, pages - 1);
+  const box = el("div", "tablebox");
+  box.appendChild(build(rows.slice(at * TABLE_ROWS, (at + 1) * TABLE_ROWS)));
+  if (pages > 1) {
+    const bar = el("div", "row");
+    const go = (label, to, off) => {
+      const b = el("button", "btn sm", label);
+      b.type = "button";
+      b.disabled = off;
+      b.dataset.key = "tp:" + key + ":" + label;
+      // A button that goes disabled cannot keep the focus: hand it to its partner.
+      const stays = to > 0 && to < pages - 1;
+      b.addEventListener("click", () => { tablePages.set(key, to); render("tp:" + key + ":" + (stays ? label : label === "Next" ? "Previous" : "Next")); });
+      return b;
+    };
+    bar.append(go("Previous", at - 1, at === 0), el("span", "muted", "Page " + (at + 1) + " of " + pages + " (" + rows.length + " rows)"), go("Next", at + 1, at >= pages - 1));
+    box.appendChild(bar);
+  }
+  return box;
+}
+
+function table(head, rows, id) {
+  return paged(head.join("|") + ":" + selected + ":" + (id || ""), rows, (part) => plainTable(head, part));
+}
+
+function plainTable(head, rows) {
   const scroll = el("div", "ck-table-wrap");
   const grid = el("table", "ck-table");
   const top = el("tr");
@@ -301,6 +383,15 @@ function handleLink(handle, kind, site) {
   return link(handle, site + (kind === "vjudge" ? "/user/" : "/profile/") + handle);
 }
 
+// The handle, with the organiser's uploaded name after it when there is one (text only, never markup).
+function handleWithName(handle, kind, site, names) {
+  const span = el("span");
+  span.appendChild(handleLink(handle, kind, site));
+  const known = handle && names?.find((n) => n.handle.toLowerCase() === handle.toLowerCase());
+  if (known) span.appendChild(document.createTextNode(" (" + known.name + (known.team ? ", " + known.team : "") + ")"));
+  return span;
+}
+
 function contestLink(contest, site) {
   if (!contest) return document.createTextNode("—");
   return link(String(contest), site + "/contest/" + contest);
@@ -310,16 +401,22 @@ function submissionLink(contest, id, kind, site) {
   return link("#" + id, site + (kind === "vjudge" ? "/solution/" + id : "/contest/" + contest + "/submission/" + id));
 }
 
-function proofTable(head, rows) {
+function proofTable(head, rows, id) {
+  return paged(head.join("|") + ":" + selected + ":" + (id || ""), rows, (part) => plainProofTable(head, part));
+}
+
+function plainProofTable(head, rows) {
   const scroll = el("div", "scroll");
-  const grid = el("table");
-  const top = el("tr");
+  const grid = el("table", "cards");
+  const top = el("tr", "cards-head");
   for (const name of head) top.appendChild(el("th", "", name));
   grid.appendChild(top);
   for (const [cells, className] of rows) {
     const row = el("tr", className);
-    for (const content of cells) {
+    for (const [at, content] of cells.entries()) {
       const td = el("td");
+      // Names the column when the row is a card (app.css), where the header row is hidden.
+      td.dataset.label = head[at];
       td.appendChild(typeof content === "string" ? document.createTextNode(content) : content);
       row.appendChild(td);
     }
@@ -341,6 +438,16 @@ function stickSubmissionId(s, kind, site) {
 // Codeforces' programTypeId for the usual contest languages; any other id is shown as it came.
 const CODEFORCES_LANGUAGES = { 31: "Python 3", 36: "Java 8", 43: "GNU GCC C11", 54: "GNU G++17", 70: "PyPy 3", 73: "GNU G++20", 87: "Java 21", 89: "GNU G++20", 91: "GNU G++23" };
 const languageName = (language, kind) => (kind === "codeforces" && CODEFORCES_LANGUAGES[language]) || language;
+
+const ACTIVITY_WHAT = {
+  problem_opened: "Opened a problem",
+  message_opened: "Opened a message",
+  profile_viewed: "Viewed a profile",
+  submissions_viewed: "Viewed submissions",
+  standings_viewed: "Viewed standings",
+  contest_opened: "Opened a contest",
+  contest_registration: "Registration for a contest",
+};
 
 function proofSection(box, data) {
   const kind = data.kind;
@@ -370,7 +477,7 @@ function proofSection(box, data) {
         languageName(s.language, kind) || "—",
         s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
         !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
-      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"])));
+      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"]), "reported:" + name));
   }
   if (data.judge.length) {
     box.appendChild(el("h4", "", "Seen on " + name));
@@ -381,8 +488,36 @@ function proofSection(box, data) {
         contestLink(j.contest_id, data.site),
         j.problem,
         j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
-        j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick",
-      ], j.suspect ? "refused" : "ok"])));
+        j.weak_reasons?.length ? "Matched (weak). " + j.detail
+          : j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
+      ], j.suspect ? "refused" : "ok"]), "seen:" + name));
+  }
+  // Said even when the list is empty: an empty list alone reads as "submitted nothing".
+  if (data.history_note) box.appendChild(el("p", "bad", data.history_note));
+  if (data.history && data.history.length) {
+    box.appendChild(el("h4", "", "Last 10 submissions per account on " + name));
+    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Note"],
+      data.history.map((h) => [[
+        new Date(h.submitted_at).toLocaleString(),
+        handleLink(h.handle, kind, data.site),
+        h.contest_id ? contestLink(h.contest_id, data.site) : "outside any contest",
+        h.problem || "—",
+        h.submission_id ? (h.contest_id || kind === "vjudge" ? submissionLink(h.contest_id, h.submission_id, kind, data.site) : "#" + h.submission_id) : "—",
+        h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick") : h.in_contest ? "this contest" : "—",
+      ], h.suspect ? "refused" : ""]), "history:" + name));
+  }
+  // One list for both judges (the API sends it on the first view only), so each row names its judge.
+  if (data.activity && data.activity.length) {
+    box.appendChild(el("h4", "", "Other activity on the judges"));
+    box.appendChild(proofTable(["Time", "Judge", "Account", "What", "Contest", "Page"],
+      data.activity.map((a) => [[
+        new Date(a.at).toLocaleTimeString(),
+        judgeName(a.judge),
+        a.handle || "—",
+        (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : ""),
+        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : a.contest_id ? "contest " + a.contest_id + " (stick has no contest to compare)" : "no contest named",
+        a.path || "—",
+      ], a.contest_related === false ? "refused" : ""]), "activity"));
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
 }
@@ -393,7 +528,7 @@ function proofPanel(stick) {
   const version = stick.submissions + ":" + stick.network_requests;
   if (!cached || cached.version !== version || Date.now() - cached.at > 30000) void fetchProof(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The submissions could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The submissions could not be loaded. Please try again.") : skeleton());
     return box;
   }
   const data = cached.data;
@@ -455,7 +590,7 @@ function networkPanel(stick) {
   const cached = histories.get(stick.stick_id);
   if (!cached || cached.requests !== stick.network_requests) void fetchHistory(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The history could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The history could not be loaded. Please try again.") : skeleton());
     return box;
   }
   const data = cached.data;
@@ -472,8 +607,16 @@ function networkPanel(stick) {
   for (const h of data.hosts) {
     const name = siteOf(h.host);
     let site = sites.get(name);
-    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [], entries: [] }; sites.set(name, site); }
+    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [], entries: [], alerts: [] }; sites.set(name, site); }
     site.requests += h.requests; site.blocked += h.blocked; site.bytes += h.bytes; site.hosts.push(h);
+  }
+  // Firewall alerts go under their site, so the pictures show where the traffic is; `what` is host:port.
+  for (const a of stick.network_alerts || []) {
+    const host = a.what.replace(/:\d+$/, "");
+    const name = siteOf(host);
+    let site = sites.get(name);
+    if (!site) { site = { name, requests: 0, blocked: 0, bytes: 0, hosts: [{ host }], entries: [], alerts: [] }; sites.set(name, site); }
+    site.alerts.push(a);
   }
   for (const e of data.entries) {
     const site = sites.get(siteOf(e.host));
@@ -506,15 +649,15 @@ function networkPanel(stick) {
       const siteHit = !q || site.name.includes(q) || site.hosts.some((h) => (h.host || "").includes(q));
       const entries = site.entries.filter((e) =>
         (!refusedOnly || e.blocked) && (siteHit || (e.host + e.path).toLowerCase().includes(q)));
-      return { site, entries, hit: (siteHit || entries.length > 0) && (!refusedOnly || site.blocked > 0) };
+      return { site, entries, hit: (siteHit || entries.length > 0) && (!refusedOnly || site.blocked > 0 || site.alerts.length > 0) };
     })
     .filter((x) => x.hit)
-    .sort((a, b) => b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
+    .sort((a, b) => b.site.alerts.length - a.site.alerts.length || b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
 
   const list = el("div", "sites");
   for (const { site, entries } of shown) {
     const open = view.open.has(site.name) || (q !== "" && entries.length > 0);
-    const group = el("details", "site" + (site.blocked ? " refused" : ""));
+    const group = el("details", "site" + (site.blocked || site.alerts.length ? " refused" : ""));
     group.open = open;
     group.addEventListener("toggle", () => { if (group.open) view.open.add(site.name); else view.open.delete(site.name); });
     const head = el("summary", "site-head");
@@ -533,8 +676,21 @@ function networkPanel(stick) {
       bar.appendChild(no);
     }
     head.appendChild(bar);
-    head.appendChild(el("span", "site-num", plural(site.requests, "request", "requests") + (site.blocked ? ", " + site.blocked + " refused" : "") + " · " + bytesText(site.bytes)));
+    head.appendChild(el("span", "site-num", plural(site.requests, "request", "requests") + (site.blocked ? ", " + site.blocked + " refused" : "") +
+      (site.alerts.length ? ", " + plural(site.alerts.length, "alert", "alerts") : "") + " · " + bytesText(site.bytes)));
     group.appendChild(head);
+    // The pictures are lazy, so a closed site does not load them.
+    if (site.alerts.length) {
+      const shots = el("div", "shots");
+      for (const a of site.alerts) {
+        const shot = el("figure", "shot");
+        const picture = alertPicture(a);
+        shot.appendChild(typeof picture === "string" ? el("span", "muted", picture) : picture);
+        shot.appendChild(el("figcaption", "muted", new Date(a.at).toLocaleTimeString() + " · " + a.what));
+        shots.appendChild(shot);
+      }
+      group.appendChild(shots);
+    }
     if (entries.length) {
       group.appendChild(table(["Time", "Address", "Answer", "Data"],
         entries.map((e) => [[
@@ -542,7 +698,7 @@ function networkPanel(stick) {
           e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
           e.blocked ? "Refused" : "Allowed (" + e.status + ")",
           bytesText(e.bytes),
-        ], e.blocked ? "refused" : ""])));
+        ], e.blocked ? "refused" : ""]), site.name));
     } else {
       group.appendChild(el("p", "hint", refusedOnly ? "No requests were refused among the most recent ones." : "No recent requests are listed for this site."));
     }
@@ -563,7 +719,7 @@ function networkPanel(stick) {
 // and the step the person is at are kept here, because the list is drawn again at every refresh.
 const commandLists = new Map();
 const commandDrafts = new Map();
-const ACTION_NAMES = { set_allowed_sites: "Allowed sites", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
+const ACTION_NAMES = { set_allowed_sites: "Allowed sites", replace_allowed_sites: "Firewall", reset_allowed_sites: "Firewall reset", message: "Message", lock_screen: "Lock", unlock_screen: "Unlock", screenshot: "Screenshot", self_test: "Self-test", note: "Note", shutdown: "Shutdown", start_recording: "Start recording", stop_recording: "Stop recording" };
 
 function commandPath(stick) {
   return "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/commands";
@@ -572,7 +728,7 @@ function commandPath(stick) {
 function draftOf(stick) {
   let draft = commandDrafts.get(stick.stick_id);
   if (!draft) {
-    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false };
+    draft = { action: null, text: "", busy: false, note: "", bad: false, archiving: false, minutes: "10", reason: "" };
     commandDrafts.set(stick.stick_id, draft);
   }
   return draft;
@@ -598,12 +754,26 @@ async function sendCommand(stick, draft, type = draft.action) {
   draft.busy = true;
   render();
   const action = type === "message" ? { type, text: draft.text.trim() } : { type };
-  const result = await call("POST", commandPath(stick), { action });
+  // A pause is approved by the Hub, so it has its own path and not the command one.
+  const pausePath = "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/pause";
+  const minutes = Number(draft.minutes);
+  if (type === "pause" && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 120)) {
+    draft.busy = false;
+    draft.note = "Enter 1 to 120 minutes.";
+    draft.bad = true;
+    render();
+    return;
+  }
+  const result = type === "pause" ? await call("POST", pausePath, { minutes, reason: draft.reason.trim() || null })
+    : type === "end_pause" ? await call("DELETE", pausePath)
+    : await call("POST", commandPath(stick), { action });
   draft.busy = false;
   if (result.ok) {
     if (type === draft.action) draft.action = null;
     if (type === "message") draft.text = "";
-    draft.note = "The command has been sent. The stick will receive it with its next heartbeat." +
+    draft.note = (type === "pause" || type === "end_pause")
+      ? (result.data?.not_sent ? "Approved, but the stick was not told: " + result.data.not_sent : (type === "pause" ? "Paused. " : "Pause ended. ") + "The stick will receive it with its next heartbeat.")
+      : "The command has been sent. The stick will receive it with its next heartbeat." +
       (action.type === "screenshot" ? " The picture is listed under Commands once it has arrived." : "");
     draft.bad = false;
     commandLists.delete(stick.stick_id);
@@ -622,6 +792,8 @@ function commandText(command) {
   const action = command.action || {};
   if (action.type === "message") return "Message: " + action.text;
   if (action.type === "set_allowed_sites") return action.sites.length ? "Allowed sites: " + action.sites.join(", ") : "Allowed sites: none";
+  if (action.type === "replace_allowed_sites") return action.sites.length ? "Firewall: only " + action.sites.join(", ") : "Firewall: every site blocked";
+  if (action.type === "reset_allowed_sites") return "Firewall: back to the profile list";
   return ACTION_NAMES[action.type] || String(action.type);
 }
 
@@ -642,6 +814,136 @@ function act(label, key, onClick, className) {
 }
 
 // Actions on one stick. Commands need the stick online; the reason is said, not only shown by a grey button.
+// The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
+const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
+
+function alertPicture(a) {
+  if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
+  const img = el("img", "thumb");
+  img.src = "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(a.recording_id) + "/view";
+  img.alt = "Screen when " + a.what + " was flagged";
+  img.loading = "lazy";
+  return img;
+}
+
+// Something odd the firewall caught, with the picture the stick took then. Stop recording sits beside it.
+function networkAlerts(stick) {
+  const box = el("div", "stack");
+  const alerts = stick.network_alerts || [];
+  if (!alerts.length) return box;
+  if (stick.network_requests) {
+    // With traffic reported, the pictures sit inside each flagged site of the overview below.
+    box.appendChild(el("p", "hint", plural(alerts.length, "network alert", "network alerts") + ": open a flagged site below to see the pictures."));
+  } else {
+    box.appendChild(el("h3", "", "Network alerts"));
+    box.appendChild(proofTable(["Time", "Host", "Picture"],
+      alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)], "refused"])));
+  }
+  if (isAdmin() && stick.last?.recording_control === true && stick.last.recorder !== "off") {
+    const draft = draftOf(stick);
+    const stop = act("Stop recording", "alert-stop", () => void sendCommand(stick, draft, "stop_recording"));
+    stop.disabled = draft.busy || !stick.online;
+    box.appendChild(stop);
+  }
+  return box;
+}
+
+// Read only: the Hub shows what the stick reports about its networks and Bluetooth, and changes none of it.
+const BT_SERVICES = {
+  "1101": "Serial Port", "1105": "OBEX Object Push", "110b": "Audio Sink", "1115": "PAN (PANU)", "1116": "PAN (NAP)",
+  "1124": "HID", "1812": "HID over GATT", "180f": "Battery",
+};
+const btService = (uuid) => {
+  const short = /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.exec(uuid);
+  const name = short && BT_SERVICES[short[1].toLowerCase()];
+  return name ? name + " (" + uuid + ")" : uuid;
+};
+const openDevice = new Map();
+
+function factList(pairs) {
+  const list = el("dl", "facts");
+  for (const [name, value] of pairs) {
+    if (value === undefined || value === null || value === "" || (Array.isArray(value) && !value.length)) continue;
+    const pair = el("div");
+    pair.appendChild(el("dt", "", name));
+    pair.appendChild(el("dd", "", Array.isArray(value) ? value.join(", ") : String(value)));
+    list.appendChild(pair);
+  }
+  return list;
+}
+
+function networkSection(stick) {
+  const box = el("div", "stack");
+  box.appendChild(el("h3", "", "Network"));
+  const c = stick.last?.connectivity;
+  if (!c) {
+    box.appendChild(el("p", "muted", "not reported"));
+    return box;
+  }
+  if (!(c.networks || []).length) box.appendChild(el("p", "muted", "offline / no network"));
+  for (const n of c.networks || []) {
+    box.appendChild(factList([
+      ["Kind", n.kind], ["Name", n.name], ["Signal", n.signal_percent === undefined ? "" : n.signal_percent + "%"],
+      ["Frequency", n.frequency_mhz === undefined ? "" : n.frequency_mhz + " MHz"], ["Security", n.security],
+      ["Interface", n.interface], ["BSSID", n.bssid], ["Addresses", n.addresses], ["Gateway", n.gateway], ["DNS", n.dns],
+    ]));
+  }
+  if (c.bluetooth_blocked !== undefined) box.appendChild(el("p", "", "Bluetooth is " + (c.bluetooth_blocked ? "switched off" : "on")));
+  for (const name of c.local_overrides || []) box.appendChild(el("p", "hint", "Changed on the stick by the admin: " + name));
+  return box;
+}
+
+function deviceDetails(stick, d) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Identity"));
+  box.appendChild(factList([
+    ["Address", d.address], ["Name", d.name], ["Kind", d.kind], ["Paired", d.paired ? "yes" : "no"],
+    ["Connected", d.connected ? "yes" : "no"], ["Connected since", d.connected_since && new Date(d.connected_since).toLocaleString()],
+  ]));
+  box.appendChild(el("h4", "", "Traffic"));
+  box.appendChild(factList([
+    ["Channels", d.channels], ["Bytes sent", bytesText(d.bytes_sent || 0)], ["Bytes received", bytesText(d.bytes_received || 0)],
+  ]));
+  const mine = (stick.bluetooth_alerts || []).filter((a) => a.what.includes(d.address));
+  if (mine.length) box.appendChild(bluetoothAlertTable(mine, "device:" + d.address));
+  box.appendChild(el("h4", "", "Signal and services"));
+  box.appendChild(factList([["rssi_dbm", d.rssi_dbm]]));
+  if ((d.services || []).length) box.appendChild(factList(d.services.map((u) => ["Service", btService(u)])));
+  return box;
+}
+
+// Each list needs its own key: paged() keeps the page number per key, so a shared key made one Next move both tables.
+function bluetoothAlertTable(alerts, id) {
+  return proofTable(["Time", "Alert", "Picture"], alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)]]), "bt:" + id);
+}
+
+function bluetoothSection(stick) {
+  const box = el("div", "stack");
+  const c = stick.last?.connectivity;
+  const devices = c?.bluetooth || [];
+  const alerts = stick.bluetooth_alerts || [];
+  if (!c && !alerts.length) return box;
+  box.appendChild(el("h3", "", "Bluetooth devices"));
+  if (!devices.length) box.appendChild(el("p", "muted", "No Bluetooth devices reported."));
+  else {
+    box.appendChild(proofTable(["Device", "Kind", "State", "Signal", "Sent"], devices.map((d) => [[
+      act(d.name || d.address, "bt:" + d.address, () => {
+        openDevice.set(stick.stick_id, openDevice.get(stick.stick_id) === d.address ? null : d.address);
+        render();
+      }, "btn sm link"),
+      d.kind || "—", d.connected ? "connected" : d.paired ? "paired" : "seen",
+      d.rssi_dbm === undefined ? "—" : d.rssi_dbm + " dBm", bytesText(d.bytes_sent || 0),
+    ]]), "btdev"));
+    const open = devices.find((d) => d.address === openDevice.get(stick.stick_id));
+    if (open) box.appendChild(deviceDetails(stick, open));
+  }
+  if (alerts.length) {
+    box.appendChild(el("h4", "", "Bluetooth alerts"));
+    box.appendChild(bluetoothAlertTable(alerts, "all"));
+  }
+  return box;
+}
+
 function commandPanel(stick) {
   const box = el("div", "stack");
   const name = teamName(stick) + " " + (stick.machine_number ?? "");
@@ -660,7 +962,7 @@ function commandPanel(stick) {
     box.appendChild(bar);
     if (confirmingDelete.has(stick.stick_id)) {
       const ask = el("div", "cmd-confirm");
-      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This action cannot be undone.");
+      const question = el("p", "bad", "Delete " + name + " and all data stored about it? This cannot be undone from the Hub; copies in database backups and recording storage expire on their own within 14 days.");
       question.id = "delete-question";
       ask.appendChild(question);
       const buttons = el("div", "cmd-bar");
@@ -683,6 +985,8 @@ function commandPanel(stick) {
   for (const [action, label] of [["lock_screen", "Lock"], ["unlock_screen", "Unlock"], ["message", "Message"], ["start_recording", "Start recording"], ["stop_recording", "Stop recording"], ["shutdown", "Shut down"]]) {
     if (action === "unlock_screen" && !supportsUnlock) continue;
     if (action.endsWith("_recording") && !supportsRecording) continue;
+    // One toggle: it offers the opposite of the state the stick reports.
+    if (action === recordingToggleHidden(stick)) continue;
     const button = act(label, action, () => {
       draft.action = action;
       draft.archiving = false;
@@ -699,6 +1003,22 @@ function commandPanel(stick) {
     shot.disabled = draft.busy || !stick.online;
     if (!stick.online) shot.setAttribute("aria-describedby", "cmd-off");
     bar.appendChild(shot);
+  }
+  // Only a stick that lists the capability; an older agent would discard the whole reply.
+  if (stick.last?.capabilities?.includes("self_test")) {
+    const test = act("Run self-test", "self_test", () => { draft.note = ""; void sendCommand(stick, draft, "self_test"); });
+    test.disabled = draft.busy || !stick.online;
+    if (!stick.online) test.setAttribute("aria-describedby", "cmd-off");
+    bar.appendChild(test);
+  }
+  // Only a stick that lists the capability; an older agent would discard the whole reply.
+  if (stick.last?.capabilities?.includes("pause")) {
+    const paused = !!stick.paused_until;
+    const pause = act(paused ? "End pause" : "Pause", paused ? "end_pause" : "pause", paused
+      ? () => { draft.note = ""; void sendCommand(stick, draft, "end_pause"); }
+      : () => { draft.action = "pause"; draft.archiving = false; draft.note = ""; render("pause-minutes"); });
+    pause.disabled = draft.busy;
+    bar.appendChild(pause);
   }
   bar.appendChild(act("Archive", "archive", () => { draft.archiving = true; draft.action = null; render("act:archive-no"); }, "btn sm danger"));
   box.appendChild(bar);
@@ -721,7 +1041,20 @@ function commandPanel(stick) {
       });
       ask.appendChild(input);
     }
+    if (draft.action === "pause") {
+      const minutes = el("input");
+      minutes.type = "number"; minutes.min = "1"; minutes.max = "120";
+      minutes.value = draft.minutes; minutes.dataset.key = "pause-minutes";
+      minutes.setAttribute("aria-label", "Minutes of pause for " + name);
+      minutes.addEventListener("input", () => { draft.minutes = minutes.value; });
+      const reason = el("input");
+      reason.type = "text"; reason.maxLength = 200; reason.value = draft.reason; reason.dataset.key = "pause-reason";
+      reason.setAttribute("aria-label", "Reason for the pause (shown on the screen)");
+      reason.addEventListener("input", () => { draft.reason = reason.value; });
+      ask.append(minutes, reason);
+    }
     const what = {
+      pause: "Pause the contest for ",
       message: "Show this message on ",
       lock_screen: "Lock the screen of ",
       unlock_screen: "Unlock the screen of ",
@@ -767,6 +1100,144 @@ function commandPanel(stick) {
   return box;
 }
 
+// Notes an organizer wrote about a stick or a contest. They are only added, never changed. A note can also go to the
+// stick, which keeps it in its evidence log; that is offered only when the stick lists the capability.
+const noteLists = new Map();
+const noteDrafts = new Map();
+const openContestNotes = new Set();
+
+// A target is a stick or a contest: `key` names its cache entries, `path` its notes route.
+function stickNotes(stick) {
+  return { key: stick.stick_id, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/notes", label: teamName(stick), stick };
+}
+
+function contestNotes(name) {
+  return { key: "contest:" + org + ":" + name, path: "/api/v1/orgs/" + encodeURIComponent(org) + "/contests/" + encodeURIComponent(name) + "/notes", label: "contest " + name, stick: null };
+}
+
+async function fetchNotes(target) {
+  const before = noteLists.get(target.key);
+  noteLists.set(target.key, { at: Date.now(), data: before ? before.data : null, failed: false });
+  const result = await call("GET", target.path);
+  noteLists.set(target.key, { at: Date.now(), data: result.ok ? result.data : (before ? before.data : null), failed: !result.ok });
+  render();
+}
+
+async function addNote(target, draft) {
+  const stick = target.stick;
+  draft.busy = true;
+  render();
+  const sending = !!stick && draft.send && stick.online && !!stick.last?.capabilities?.includes("evidence");
+  const body = { text: draft.text.trim() };
+  if (stick) body.send_to_stick = sending;
+  const result = await call("POST", target.path, body);
+  draft.busy = false;
+  if (result.ok) {
+    draft.text = "";
+    draft.note = sending ? "The note has been saved and sent to the stick." : "The note has been saved.";
+    draft.bad = false;
+    noteLists.delete(target.key);
+    if (stick) commandLists.delete(stick.stick_id);
+  } else {
+    draft.note = (result.data && result.data.error) || "The note could not be saved (HTTP " + result.status + ").";
+    draft.bad = true;
+  }
+  render();
+}
+
+function notesPanel(target) {
+  const stick = target.stick;
+  const box = el("div", "net");
+  box.appendChild(el("h3", "", "Notes"));
+  const draft = noteDrafts.get(target.key) || { text: "", send: false, busy: false, note: "", bad: false };
+  noteDrafts.set(target.key, draft);
+  const input = el("textarea");
+  input.maxLength = 500;
+  input.rows = 2;
+  input.value = draft.text;
+  input.dataset.key = "note-text:" + target.key;
+  input.setAttribute("aria-label", "New note about " + target.label);
+  const save = act("Add note", "note-add", () => addNote(target, draft), "btn sm pri");
+  save.disabled = draft.busy || !draft.text.trim();
+  input.addEventListener("input", () => {
+    draft.text = input.value;
+    save.disabled = draft.busy || !draft.text.trim();
+  });
+  box.appendChild(input);
+  const bar = el("div", "cmd-bar");
+  bar.appendChild(save);
+  if (stick?.last?.capabilities?.includes("evidence")) {
+    const label = el("label", "check", " Also send to the stick");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = draft.send;
+    check.disabled = !stick.online;
+    check.addEventListener("change", () => { draft.send = check.checked; });
+    label.prepend(check);
+    bar.appendChild(label);
+  }
+  box.appendChild(bar);
+  if (draft.note) box.appendChild(el("p", draft.bad ? "bad" : "hint", draft.note));
+  const cached = noteLists.get(target.key);
+  if (!cached || Date.now() - cached.at > 30000) void fetchNotes(target);
+  if (!cached || !cached.data) {
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The notes could not be loaded. Please try again.") : skeleton());
+  } else if (!cached.data.length) {
+    box.appendChild(el("p", "muted", "No notes."));
+  } else {
+    box.appendChild(table(["Time", "Note", "By"], cached.data.map((n) => [[new Date(n.at).toLocaleString(), n.text + (n.command_id ? " (sent to the stick)" : ""), n.author], ""])));
+  }
+  return box;
+}
+
+// The evidence logs of a stick, decrypted by the Hub. Each fetch is a look in the activity log, so it
+// is made once when the tab opens and again only on "Reload".
+const evidenceLists = new Map();
+
+async function fetchEvidence(stick) {
+  const session = sessionEnds;
+  const mine = { data: null, failed: false };
+  evidenceLists.set(stick.stick_id, mine);
+  let result = { ok: false };
+  try {
+    result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/evidence");
+  } catch {
+    // a network failure shows as "could not be loaded"; Reload tries again
+  }
+  // Only the latest request for this stick may write, and not after the session ended.
+  if (session !== sessionEnds || evidenceLists.get(stick.stick_id) !== mine) return;
+  evidenceLists.set(stick.stick_id, { data: result.ok ? result.data : null, failed: !result.ok });
+  render();
+}
+
+function evidencePanel(stick) {
+  const box = el("div", "net");
+  box.appendChild(el("h3", "", "Evidence"));
+  box.appendChild(el("p", "hint", "Opening this tab is written to the activity log."));
+  const cached = evidenceLists.get(stick.stick_id);
+  if (!cached) void fetchEvidence(stick);
+  const reload = act("Reload", "evidence-reload", () => { evidenceLists.delete(stick.stick_id); render(); }, "btn sm");
+  box.appendChild(reload);
+  if (!cached || (!cached.data && !cached.failed)) {
+    box.appendChild(skeleton());
+  } else if (cached.failed) {
+    box.appendChild(el("p", "bad", "The evidence could not be loaded. Please try again."));
+  } else if (!cached.data.length) {
+    box.appendChild(el("p", "muted", "No evidence logs have arrived from this stick."));
+  }
+  for (const log of cached && cached.data ? cached.data : []) {
+    box.appendChild(el("h4", "", log.file));
+    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "No line is missing or changed between the first and the last." : log.problem));
+    if (log.items.length) {
+      box.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
+    }
+    for (const i of log.items) {
+      if (i.picture) box.appendChild(link("Picture " + (i.item.file || i.picture), recordingUrl(i.picture)));
+    }
+  }
+  return box;
+}
+
 // What was sent to this stick, and what became of it.
 function commandHistory(stick) {
   const box = el("div", "net");
@@ -774,7 +1245,7 @@ function commandHistory(stick) {
   const open = cached && cached.data && cached.data.some((c) => c.state === "queued" || c.state === "delivered");
   if (!cached || Date.now() - cached.at > (open ? 4000 : 30000)) void fetchCommands(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The commands could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The commands could not be loaded. Please try again.") : skeleton());
     return box;
   }
   if (!cached.data.length) {
@@ -797,6 +1268,7 @@ function commandHistory(stick) {
 const recordingLists = new Map();
 
 async function fetchRecordings(stick) {
+  const session = sessionEnds;
   const before = recordingLists.get(stick.stick_id);
   recordingLists.set(stick.stick_id, { at: Date.now(), data: before ? before.data : null, failed: false });
   let data = before ? before.data : null;
@@ -808,9 +1280,13 @@ async function fetchRecordings(stick) {
   } catch (error) {
     failed = true;
   }
+  // Signed out while it was on its way: the list is not for whoever is next.
+  if (session !== sessionEnds) return;
   recordingLists.set(stick.stick_id, { at: Date.now(), data, failed });
   render();
 }
+
+const recordingUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(id) + "/view";
 
 const mediaDialog = document.getElementById("media-dialog");
 // A click on the backdrop closes a dialog; one on its padding, or a drag that starts inside it, does not.
@@ -832,65 +1308,157 @@ function showMedia(recording, address) {
   mediaDialog.showModal();
 }
 
+// How one stick's recordings are shown: which ones, how far back, in what order and how many.
+const recordingViews = new Map();
+const RECORDING_STEP = 60;
+// A redraw reuses each picture's element: a new one would ask the Hub for the file again.
+const thumbs = new Map();
+
+function thumbOf(recording) {
+  if (!thumbs.has(recording.id)) {
+    const picture = el("img");
+    picture.src = recordingUrl(recording.id);
+    picture.alt = "";
+    picture.loading = "lazy";
+    // One that failed to load is asked for again at a later draw, not kept broken.
+    picture.addEventListener("error", () => thumbs.delete(recording.id));
+    thumbs.set(recording.id, picture);
+  }
+  return thumbs.get(recording.id);
+}
+
+const recordedAt = (r) => Date.parse(r.started_at || r.created_at);
+
+function recordingCard(r, flagged) {
+  const video = r.kind === "video";
+  const time = new Date(recordedAt(r)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const what = (video ? "video" : "screenshot") + " of " + time;
+  const card = el("li", "rec-card" + (flagged ? " flagged" : ""));
+  const opens = (node) => node.addEventListener("click", (event) => {
+    // A click with a modifier key still opens the file in its own tab.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    showMedia(r, recordingUrl(r.id));
+  });
+  const face = r.complete ? link("", recordingUrl(r.id)) : el("span");
+  face.className = "rec-face";
+  if (r.complete && !video) face.appendChild(thumbOf(r));
+  else face.textContent = !r.complete ? "Uploading " + r.chunks_received + " of " + r.chunks_total : "▶ Video";
+  const top = el("div", "rec-line");
+  top.append(el("b", "", time), el("span", "rec-sub", [r.duration_s ? span(r.duration_s) : "", bytesText(r.size)].filter(Boolean).join(" · ")));
+  const body = el("div", "rec-body");
+  const [words, tone] = flagged ? ["Taken at a blocked site", "off"] : video ? ["Video", "info"] : ["Screenshot", "new"];
+  const kind = el("span", "pill " + tone, words);
+  body.append(top, kind, el("span", "rec-sub", r.expires_at ? "Kept until " + new Date(r.expires_at).toLocaleDateString() : ""));
+  if (r.complete) {
+    face.setAttribute("aria-label", "View " + what);
+    face.dataset.key = "rec-face:" + r.id;
+    opens(face);
+    const view = link("View", recordingUrl(r.id));
+    view.dataset.key = "rec-view:" + r.id;
+    view.setAttribute("aria-label", "View " + what);
+    opens(view);
+    // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
+    const save = link("Save", recordingUrl(r.id) + "?download=1");
+    save.removeAttribute("target");
+    save.download = r.file;
+    save.dataset.key = "rec-save:" + r.id;
+    save.setAttribute("aria-label", "Save " + what);
+    const bar = el("div", "cmd-bar");
+    view.className = save.className = ck("btn sm");
+    bar.append(view, save);
+    body.appendChild(bar);
+  }
+  card.append(face, body);
+  return card;
+}
+
+// Recordings as a grid of pictures, newest first, in groups of one hour.
 function recordingPanel(stick) {
   const box = el("div", "net");
   const cached = recordingLists.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > 30000) void fetchRecordings(stick);
   if (!cached || !cached.data) {
-    box.appendChild(el("p", "muted", cached && cached.failed ? "The recordings could not be loaded. Please try again." : "Loading…"));
+    box.appendChild(cached && cached.failed ? el("p", "muted", "The recordings could not be loaded. Please try again.") : skeleton());
     return box;
   }
   if (!cached.data.length) {
     box.appendChild(el("p", "muted", "No recordings are available."));
     return box;
   }
-  const recordingUrl = (r) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recordings/" + encodeURIComponent(r.id) + "/view";
-  const watch = (r) => {
-    if (!r.complete) return document.createTextNode("uploading " + r.chunks_received + " of " + r.chunks_total);
-    const cell = el("span", "actions");
-    // Opens in a pop-up on the page; the link still works in a new tab for a click with a modifier key.
-    const watchLink = link("Watch", recordingUrl(r));
-    watchLink.addEventListener("click", (event) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
-      event.preventDefault();
-      showMedia(r, recordingUrl(r));
-    });
-    cell.appendChild(watchLink);
-    // Saved by the browser, not opened in a tab: the Hub sends it with a download name.
-    const save = link("Save", recordingUrl(r) + "?download=1");
-    save.removeAttribute("target");
-    save.download = r.file;
-    cell.appendChild(save);
-    return cell;
+  if (!recordingViews.has(stick.stick_id)) recordingViews.set(stick.stick_id, { show: "all", hour: false, oldest: false, rows: RECORDING_STEP });
+  const view = recordingViews.get(stick.stick_id);
+  // The Hub marks the pictures taken at an alert, also at alerts too old for the stick's list.
+  const flagged = new Set(cached.data.filter((r) => r.flagged).map((r) => r.id));
+  const kinds = {
+    all: ["All", () => true], videos: ["Videos", (r) => r.kind === "video"],
+    pictures: ["Screenshots", (r) => r.kind !== "video"], flagged: ["Flagged", (r) => flagged.has(r.id)],
   };
+  const recent = cached.data.filter((r) => !view.hour || Date.now() - recordedAt(r) < 3600000);
+  const chip = (label, key, on, pick) => {
+    const button = act(label, "rec:" + key, () => { pick(); view.rows = RECORDING_STEP; render(); }, on ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(on));
+    return button;
+  };
+  const filters = el("div", "cmd-bar");
+  for (const [id, [label, wanted]] of Object.entries(kinds)) {
+    filters.appendChild(chip(label + " · " + recent.filter(wanted).length, id, view.show === id, () => { view.show = id; }));
+  }
+  const when = el("div", "cmd-bar");
+  when.append(chip("Last hour", "hour", view.hour, () => { view.hour = true; }), chip("All time", "ever", !view.hour, () => { view.hour = false; }),
+    act(view.oldest ? "Oldest first" : "Newest first", "rec:order", () => { view.oldest = !view.oldest; render(); }));
   const ready = cached.data.filter((r) => r.complete);
   if (ready.length) {
     const all = link("Download all (" + ready.length + " files, .zip)", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/recordings/archive");
     all.removeAttribute("target");
     all.className = ck("btn sm");
     all.download = "recordings.zip";
-    box.appendChild(all);
+    when.appendChild(all);
   }
-  const preview = (r) => {
-    if (r.kind === "video" || !r.complete) return r.file;
-    const picture = el("img", "thumb");
-    picture.src = recordingUrl(r);
-    picture.alt = r.file;
-    picture.title = r.file;
-    picture.loading = "lazy";
-    return picture;
-  };
-  box.appendChild(proofTable(["Time", "File", "Kind", "Length", "Size", "Kept until", ""],
-    cached.data.map((r) => [[
-      new Date(r.started_at || r.created_at).toLocaleString(),
-      preview(r),
-      r.kind === "video" ? "video" : "picture",
-      r.duration_s ? span(r.duration_s) : "—",
-      bytesText(r.size),
-      r.expires_at ? new Date(r.expires_at).toLocaleDateString() : "—",
-      watch(r),
-    ], ""])));
+  box.append(filters, when);
+  const shown = recent.filter(kinds[view.show][1]).sort((a, b) => (view.oldest ? 1 : -1) * (recordedAt(a) - recordedAt(b)));
+  if (!shown.length) box.appendChild(el("p", "muted", "Nothing matches these filters."));
+  let hour = null;
+  let grid = null;
+  for (const r of shown.slice(0, view.rows)) {
+    const start = new Date(recordedAt(r));
+    start.setMinutes(0, 0, 0);
+    if (start.getTime() !== hour) {
+      hour = start.getTime();
+      const end = new Date(hour + 3600000);
+      const clock = { hour: "2-digit", minute: "2-digit" };
+      box.appendChild(el("h4", "rec-hour", start.toLocaleDateString([], { day: "numeric", month: "short" }) + ", " + start.toLocaleTimeString([], clock) + " – " + end.toLocaleTimeString([], clock)));
+      grid = box.appendChild(el("ul", "rec-grid"));
+    }
+    grid.appendChild(recordingCard(r, flagged.has(r.id)));
+  }
+  if (shown.length > view.rows) {
+    box.appendChild(act("Show more (" + (shown.length - view.rows) + " left)", "rec:more", () => { view.rows += RECORDING_STEP; render(); }));
+  }
   return box;
+}
+
+// The stick's own word about its protection; a changed system could say anything, so it is never shown as proof.
+function protectionText(p) {
+  if (!p) return "Not reported for this start-up";
+  const yes = (on) => (on ? "yes" : "no");
+  return { full: "Full", partial: "Partial", none: "None" }[p.level] + " (secure boot " + yes(p.secure_boot) + ", verified system " + yes(p.verity) + ", signed image " + yes(p.signed_uki) + ", " + p.boot_mode + "), fingerprint " + p.fingerprint_sha256.slice(0, 12);
+}
+
+function selfTestText(t) {
+  if (!t) return "Never run";
+  const label = { green: "Green", amber: "Amber", red: "Red" }[t.status];
+  const when = new Date(t.at).toLocaleString();
+  if (t.failing.length) return label + ": " + t.failing.map((f) => f.name + (f.detail ? " (" + f.detail + ")" : "")).join(", ") + " failed, " + (t.this_boot ? "" : "in an earlier start-up, ") + when;
+  return label + ": " + t.checks + " check(s) passed, " + (t.this_boot ? when : "from an earlier start-up, " + when);
+}
+
+function fallbackText(w) {
+  const at = (t) => new Date(t).toLocaleString();
+  const where = w.ssid ? " on " + w.ssid : "";
+  if (w.state === "open") return "open since " + at(w.opened_at) + where;
+  if (w.state === "closed") return at(w.opened_at) + " to " + at(w.closed_at) + where + " (" + ({ contest_over: "contest over", hub_back: "the Hub was back" }[w.closed_reason] || "closed") + ")";
+  return at(w.opened_at) + where + " (the end was not reported)";
 }
 
 function facts(stick) {
@@ -903,21 +1471,46 @@ function facts(stick) {
     list.appendChild(pair);
   };
   add("Contest", stick.contest);
-  add("Site", stick.site);
+  if (stick.site) add("Room", stick.site);
   if (stick.reported_team) add("Team", stick.reported_team);
   if (stick.reported_person) add("Person", stick.reported_person);
+  if (stick.accounts && stick.accounts.length) add("Accounts seen", stick.accounts.map((a) => a.judge + ": " + a.handle + (a.current ? " (logged in)" : "")).join(", "));
+  if (stick.account_switched) add("Account switched", "Yes: a second account on the same site (suspicious)");
+  if (stick.network_flag) add("Network flag", "An account is logged in on a site this contest does not use");
   add("Logged in as", stick.current_user || "No one is currently signed in");
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
+  // Set from Keeper Forge; absent until the stick and the Hub report it.
+  add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
+  add("Protection (as the stick reports)", protectionText(stick.protection));
+  add("Self-test", selfTestText(stick.self_test));
+  if (stick.fallback && stick.fallback.length) add("Network fallback", stick.fallback.map(fallbackText).join("; "));
   const disk = stick.hardware;
   if (disk) {
     add("USB stick", disk.serial_hint ? "serial ends in " + disk.serial_hint : "id " + disk.id);
     add("Written", disk.write_count === 1 ? "once" : disk.write_count + " times (rewritten)");
   }
+  const queue = last && last.queue;
+  if (queue) {
+    const waiting = queue.pending + " report(s) waiting" + (queue.oldest_pending_seq ? " from #" + queue.oldest_pending_seq : "") + ", " + queue.recordings_pending + " recording(s) to upload, " + queue.disk_free_mb + " MB free";
+    add("Report queue", queue.full_since ? "FULL since " + new Date(queue.full_since).toLocaleString() + ": " + waiting : waiting);
+  }
+  if (last && last.clock_offset_ms != null) add("Clock", Math.abs(last.clock_offset_ms) < 1000 ? "matches the Hub" : (Math.abs(last.clock_offset_ms) / 1000).toFixed(0) + " s " + (last.clock_offset_ms > 0 ? "ahead of" : "behind") + " the Hub");
   add("Web activity", stick.network_requests + " requests, " + stick.blocked_requests + " blocked");
+  const refused = stick.refused_last_hour;
+  if (refused) {
+    const parts = [[refused.bad_signature, "bad signature"], [refused.malformed, "unreadable"], [refused.queued, "refused from the queue"], [refused.replay, "already received"]]
+      .filter(([count]) => count > 0).map(([count, what]) => count + " " + what);
+    if (parts.length) add("Reports refused (last hour)", parts.join(", "));
+  }
+  const silences = (stick.offline_spans || []).filter((s) => s.to);
+  if (silences.length) {
+    const time = (at) => new Date(at).toLocaleTimeString();
+    add("Offline in the contest (last day)", silences.map((s) => time(s.from) + " to " + time(s.to) + (s.hub_outage ? " (Hub outage)" : "")).join(", "));
+  }
   add("Submissions", String(stick.submissions));
   const sub = stick.last_submission;
   if (sub) {
@@ -943,7 +1536,7 @@ async function changeStick(stick, method, suffix, body, done) {
   }
 }
 
-const ICON_WARN = "M12 3 2 20h20L12 3zM12 10v4M12 17.5v.5";
+const ICON_MAIL = "M3 5h18v14H3zM3 7l9 6 9-6";
 
 function icon(path) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -975,6 +1568,7 @@ detailDialog.addEventListener("close", () => {
   const draft = commandDrafts.get(selected);
   if (draft) draft.note = "";
   selected = null;
+  deviceDetailsCache = null;
   render();
 });
 document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
@@ -987,13 +1581,102 @@ function selectStick(id) {
   if (!detailDialog.open) detailDialog.showModal();
 }
 
+let deviceDetailsCache = null;
+
+function deviceState(device) {
+  return (device.allowed ? "Allowed" : "Disallowed") + " · " + (device.blocked ? "Blocked" : "Unblocked");
+}
+
+function deviceName(device) {
+  return device.name || [device.bus, device.class].join(" · ");
+}
+
+function showDevices(stick, status, data) {
+  const box = el("div", "net stack");
+  const protection = { full: "Full", partial: "Partial", none: "Unprotected" }[stick.protection?.level ?? status.protection] || "Not reported";
+  box.appendChild(el("p", "", "Protection reported · " + protection));
+  const states = {
+    awaiting_heartbeat: "Waiting for a heartbeat from the stick.",
+    unavailable: "Device reporting is unavailable on this image.",
+    waiting: "Waiting for an inventory that matches the heartbeat.",
+    missing: "No inventory received for this boot.",
+    unconfirmed: "The current inventory could not be confirmed.",
+    current: "The latest heartbeat confirms this inventory.",
+    stale: "This inventory was confirmed by an earlier heartbeat. The stick has gone quiet.",
+  };
+  if (states[status.state]) box.appendChild(el("p", "muted", states[status.state]));
+  for (const flag of status.flags) box.appendChild(el("p", "bad", flag.text));
+
+  const triggers = { boot: "Boot", change: "Change", selftest: "Self-test" };
+  const last = data?.latest;
+  if (last) {
+    box.appendChild(el("p", "", "Hub received " + new Date(last.received_at).toLocaleString()
+      + " · " + triggers[last.trigger] + " · " + (last.policy_in_force ? "Controls in force" : "Controls reported unapplied")));
+    if (last.devices.length) {
+      box.appendChild(proofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+        last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
+          deviceState(d)], d.blocked === d.allowed ? "refused" : ""]), "devices-inventory"));
+    } else {
+      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
+    }
+  }
+
+  if (data?.history?.length) {
+    box.appendChild(el("h3", "", "Inventory history"));
+    const describe = (d) => deviceName(d) + " (" + deviceState(d) + ")";
+    box.appendChild(proofTable(["Hub receipt time", "Trigger", "Change", "Device"],
+      data.history.flatMap((entry) => entry.changes.map(({ before, after }) => [[
+        new Date(entry.received_at).toLocaleString(), triggers[entry.trigger],
+        before && after ? "Changed" : after ? "Added" : "Removed",
+        before && after ? describe(before) + " → " + describe(after) : describe(after || before),
+      ]])), "devices-history"));
+  }
+  if (last || data?.history?.length) {
+    box.appendChild(el("p", "muted", "The inventory shows devices visible to the booted OS. An unprotected image can omit or misreport devices. Passive hardware and disconnected equipment are outside the OS’s view."));
+  }
+  return box;
+}
+
+function devicesPanel(stick) {
+  const status = stick.device_status || { state: "awaiting_heartbeat", flags: [], reports: 0 };
+  const url = "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/devices";
+  const version = JSON.stringify([navGen, myEmail, url, stick.last?.boot_id, status.reports, status.latest_seq]);
+  const previous = deviceDetailsCache;
+  if (status.reports && (previous?.version !== version || (previous.failed && Date.now() >= previous.retry))) {
+    const request = { version, data: null, failed: false };
+    deviceDetailsCache = request;
+    const generation = navGen;
+    void fetch(url, { cache: "no-store" }).then((response) => {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    }).then((data) => {
+      if (deviceDetailsCache !== request || generation !== navGen) return;
+      request.data = data;
+      render();
+    }).catch(() => {
+      if (deviceDetailsCache !== request || generation !== navGen) return;
+      request.failed = true;
+      request.retry = Date.now() + REFRESH_MS;
+      render();
+    });
+  }
+  const cached = deviceDetailsCache?.version === version ? deviceDetailsCache : null;
+  const panel = showDevices(stick, status, cached?.data);
+  if (status.reports && !cached?.data) {
+    panel.appendChild(cached?.failed ? el("p", "muted", "The inventory could not be loaded. Retrying…") : skeleton(2));
+  }
+  return panel;
+}
+
 const DETAIL_TABS = [
   ["overview", "Overview"],
   ["submissions", "Submissions"],
   ["network", "Network"],
+  ["devices", "Devices"],
   ["recordings", "Recordings"],
   ["commands", "Commands"],
   ["messages", "Messages"],
+  ["evidence", "Evidence"],
 ];
 
 function detailPanel(stick) {
@@ -1003,6 +1686,8 @@ function detailPanel(stick) {
     box.appendChild(el("p", "muted", "Please select a stick to view its details."));
     return;
   }
+  // The details stay scrolled across redraws, for the same stick and tab.
+  box.dataset.scroll = "detail:" + stick.stick_id + ":" + detailTab;
   const head = el("div", "row");
   const machine = [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : ""].filter(Boolean).join(" · ");
   head.appendChild(el("h2", "", teamName(stick)));
@@ -1011,10 +1696,12 @@ function detailPanel(stick) {
   head.appendChild(statusPill(stick));
   box.appendChild(head);
 
-  const activeTab = DETAIL_TABS.some(([id]) => id === detailTab) ? detailTab : "overview";
+  // The evidence is for admins, and each look is written to the activity log.
+  const shownTabs = DETAIL_TABS.filter(([id]) => id !== "evidence" || isAdmin());
+  const activeTab = shownTabs.some(([id]) => id === detailTab) ? detailTab : "overview";
   const tabs = el("div", "tabs");
   tabs.setAttribute("role", "tablist");
-  for (const [id, label] of DETAIL_TABS) {
+  for (const [id, label] of shownTabs) {
     const tab = el("button", "", label);
     tab.type = "button";
     tab.id = "detail-tab-" + id;
@@ -1029,6 +1716,8 @@ function detailPanel(stick) {
       tab.appendChild(dot);
     }
     tab.addEventListener("click", () => {
+      // One fetch per opening of the Evidence tab: leaving it drops the list.
+      if (detailTab === "evidence" && id !== "evidence") evidenceLists.delete(stick.stick_id);
       detailTab = id;
       render("tab:" + id);
     });
@@ -1040,13 +1729,23 @@ function detailPanel(stick) {
   if (activeTab === "submissions") {
     panel = proofPanel(stick);
   } else if (activeTab === "network") {
-    panel = networkPanel(stick);
+    // The firewall settings sit with the traffic they govern, and show even before any traffic is reported.
+    panel = el("div", "stack");
+    if (!isInactive(stick)) panel.appendChild(stickSites(stick));
+    panel.appendChild(networkSection(stick));
+    panel.appendChild(bluetoothSection(stick));
+    panel.appendChild(networkAlerts(stick));
+    panel.appendChild(networkPanel(stick));
+  } else if (activeTab === "devices") {
+    panel = devicesPanel(stick);
   } else if (activeTab === "recordings") {
     panel = recordingPanel(stick);
   } else if (activeTab === "commands") {
     panel = commandHistory(stick);
   } else if (activeTab === "messages") {
     panel = stickMessages(stick);
+  } else if (activeTab === "evidence") {
+    panel = evidencePanel(stick);
   } else {
     panel = el("div", "stack");
     for (const issue of issuesOf(stick)) {
@@ -1067,8 +1766,8 @@ function detailPanel(stick) {
       panel.appendChild(note);
     }
     panel.appendChild(facts(stick));
-    if (!isInactive(stick)) panel.appendChild(stickSites(stick));
     panel.appendChild(commandPanel(stick));
+    if (isAdmin()) panel.appendChild(notesPanel(stickNotes(stick)));
   }
   panel.id = "detail-panel";
   panel.setAttribute("role", "tabpanel");
@@ -1082,7 +1781,15 @@ function keepFocus(draw, goto) {
   const active = document.activeElement;
   const key = active && active.dataset ? active.dataset.key : null;
   const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
+  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
+    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
   draw();
+  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
+  for (const n of document.querySelectorAll("[data-scroll]")) {
+    const was = scrolled.get(n.dataset.scroll);
+    const follow = n.getAttribute("role") === "log" && (!was || was.end);
+    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
   const want = goto || key;
   if (!want) return;
@@ -1090,14 +1797,22 @@ function keepFocus(draw, goto) {
   // If the opener went disabled (the stick dropped offline), use an enabled control in the same panel.
   const target = again && !again.disabled ? again : goto || again ? document.querySelector("#detail button:not([disabled])") : null;
   if (!target) return;
-  target.focus();
+  // Giving the focus back after a redraw must not move what the person scrolled to.
+  target.focus({ preventScroll: !goto });
   if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
 }
 
 // Messages: one thread per stick. The page learns of a new message with the list of sticks, a
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
 const threads = new Map();
-const msg = { want: null, open: null, picked: new Set(), query: "", to: "stick", text: "", busy: false, note: "", bad: false };
+// `text` is the draft of an announcement to the ticked sticks; a reply to one stick has its own, in `replies`.
+const msg = { want: null, open: null, picked: new Set(), query: "", unread: false, text: "", busy: false, note: "", bad: false, era: 0 };
+// Another organization or account starts clean, and an answer still on its way is not shown there.
+function resetMessages() {
+  Object.assign(msg, { open: null, picked: new Set(), query: "", text: "", busy: false, note: "", bad: false, era: msg.era + 1 });
+  document.getElementById("msg-status").textContent = "";
+  document.getElementById("messages").replaceChildren();
+}
 const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
 let seenFallback = {};
 
@@ -1142,16 +1857,28 @@ async function fetchThread(stick) {
   render();
 }
 
-// `state` is the draft being sent: the Messages page's, or the popup's of one stick; `open` is the
-// stick whose thread is shown, so it is loaded again.
-async function sendMessage(ids, state = msg, open = msg.open) {
+// `state` is the draft being sent: the announcement's, or the reply to one stick.
+async function sendMessage(ids, state) {
   state.busy = true;
   const sent = state.text;
+  const era = msg.era;
+  // The panel is rebuilt on every draw, so an announcement is spoken from a region that stays in the page.
+  const speak = (text) => { if (state === msg) document.getElementById("msg-status").textContent = text; };
+  // The outcome of an announcement says whom it is about: another conversation may be open by then.
+  const named = state === msg ? sticks.filter((s) => ids.includes(s.stick_id)).map(teamName) : [];
+  const about = named.length ? "To " + named.slice(0, 5).join(", ") + (named.length > 5 ? " and " + (named.length - 5) + " more" : "") + ": " : "";
+  speak("Sending the announcement…");
   render();
   let result = null;
   try {
     result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: sent.trim(), stick_ids: ids });
   } catch (error) { /* the Hub could not be reached; the draft stays */ }
+  // A reply's draft outlives the reset, so it must not stay waiting. The announcement's draft was
+  // reset, and its flag may already belong to a newer send.
+  if (msg.era !== era) {
+    if (state !== msg) { state.busy = false; render(); }
+    return;
+  }
   state.busy = false;
   if (!result) {
     state.note = "The Hub could not be reached. The message may not have been sent; please check the thread before sending it again.";
@@ -1163,24 +1890,28 @@ async function sendMessage(ids, state = msg, open = msg.open) {
     state.bad = skipped > 0;
     state.note = "Sent to " + result.data.sent + (result.data.sent === 1 ? " stick" : " sticks") + ". Each stick receives it with its next heartbeat." +
       (skipped ? " Not sent to " + skipped + ": " + result.data.skipped.slice(0, 3).map((s) => s.error).join(" ") : "");
-    threads.delete(open);
+    for (const id of ids) threads.delete(id);
   } else {
     state.note = (result.data && result.data.error) || "The message could not be sent (HTTP " + result.status + ").";
     state.bad = true;
   }
+  if (about) state.note = about + state.note;
+  speak(state.note);
   render();
 }
 
 // The conversation with one stick, as the Messages page and the stick's popup show it. Showing it
 // marks it read.
-function threadLog(stick) {
+function threadLog(stick, surface) {
   const cached = threads.get(stick.stick_id);
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
+  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
-    log.appendChild(el("p", "muted", cached && cached.failed ? "The messages could not be loaded." : "Loading…"));
+    log.appendChild(cached && cached.failed ? el("p", "muted", "The messages could not be loaded.") : skeleton());
   } else if (!cached.data.length) {
     log.appendChild(el("p", "muted", "No messages yet."));
   }
@@ -1194,34 +1925,130 @@ function threadLog(stick) {
   return log;
 }
 
-// The Messages tab of a stick's popup: its conversation and a box to reply to it.
+// A conversation and a box to reply to it: the Messages tab of a stick's popup, and the Messages page.
 // One draft per stick, so a send still on its way never touches another stick's draft.
 const replies = new Map();
-function stickMessages(stick) {
+const QUICK_REPLIES = ["We are coming to you.", "Please check the statement again.", "Received."];
+function stickMessages(stick, key = "reply", quick = false) {
   const panel = el("div", "stack");
   if (!replies.has(stick.stick_id)) replies.set(stick.stick_id, { text: "", busy: false, note: "", bad: false });
   const reply = replies.get(stick.stick_id);
-  panel.appendChild(threadLog(stick));
+  panel.appendChild(threadLog(stick, key));
   if (!isAdmin()) {
     panel.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
     return panel;
   }
-  const text = el("textarea");
+  const text = el("textarea", "input");
   text.maxLength = 500;
   text.rows = 3;
   text.value = reply.text;
-  text.dataset.key = "reply-text";
+  text.dataset.key = key + "-text";
+  text.placeholder = "Write a reply to this team…";
   text.setAttribute("aria-label", "Reply to " + teamName(stick));
   const send = el("button", "btn pri", "Send");
   send.type = "button";
-  send.dataset.key = "reply-send";
+  send.dataset.key = key + "-send";
   send.disabled = reply.busy || !reply.text.trim();
   text.addEventListener("input", () => { reply.text = text.value; send.disabled = reply.busy || !reply.text.trim(); });
-  send.addEventListener("click", () => sendMessage([stick.stick_id], reply, stick.stick_id));
+  send.addEventListener("click", () => sendMessage([stick.stick_id], reply));
+  if (quick) {
+    const bar = el("div", "cmd-bar");
+    // A ready answer fills an empty box, or is added to what is there: nothing is sent or lost.
+    QUICK_REPLIES.forEach((words, n) => bar.appendChild(act(words, key + "-quick:" + n, () => {
+      reply.text = (reply.text.trim() ? reply.text.trim() + " " + words : words).slice(0, 500);
+      render(key + "-text");
+    })));
+    panel.appendChild(bar);
+  }
   panel.appendChild(text);
   panel.appendChild(send);
   if (reply.note) panel.appendChild(el("p", reply.bad ? "bad" : "hint", reply.note));
   return panel;
+}
+
+// What the stick is recording, from its latest report; an offline stick's last word may be old.
+function recorderPill(stick) {
+  if (!stick.online || !stick.last) return el("span", "pill new", "Recording unknown");
+  const { recorder, recording_mode: mode } = stick.last;
+  if (recorder === "recording") return el("span", "pill info", mode === "snapshots" ? "Screenshots only" : "Recording video");
+  if (recorder === "off") return el("span", "pill new", "Not recording");
+  return el("span", "pill warn", "Recorder " + recorder);
+}
+
+const machineOf = (stick) => (stick.machine_number ? "Machine " + stick.machine_number : "");
+
+// One stick in the list of conversations.
+function messageRow(stick, ticked) {
+  const row = el("div", "msg-row" + (ticked ? " ticked" : ""));
+  if (isAdmin()) {
+    const pick = el("input");
+    pick.type = "checkbox";
+    pick.checked = ticked;
+    pick.dataset.key = "msg-check:" + stick.stick_id;
+    pick.setAttribute("aria-label", "Select " + teamName(stick));
+    pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(stick.stick_id); else msg.picked.delete(stick.stick_id); msg.note = ""; render(); });
+    row.appendChild(pick);
+  }
+  const open = el("button", "msg-pick");
+  open.type = "button";
+  open.dataset.key = "msg-open:" + stick.stick_id;
+  if (stick.stick_id === msg.open && !msg.picked.size) open.setAttribute("aria-current", "true");
+  const top = el("span", "msg-line");
+  top.appendChild(el("b", "", teamName(stick)));
+  if (unreadMessages(stick)) top.appendChild(el("span", "pill info", "New message"));
+  open.appendChild(top);
+  open.appendChild(el("span", "msg-meta", [stick.reported_person, stick.site, machineOf(stick)].filter(Boolean).join(" · ")));
+  if (stick.last_message_at) open.appendChild(el("span", "msg-meta", "Wrote " + new Date(stick.last_message_at).toLocaleString([], DAY_FORMAT)));
+  open.addEventListener("click", () => {
+    // Opening one conversation ends an announcement, so what is typed next goes only where it shows.
+    msg.open = stick.stick_id; msg.picked.clear(); msg.note = "";
+    // The address names the thread, so it can be shared or reloaded.
+    history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(stick.stick_id));
+    render("msg-open:" + stick.stick_id);
+  });
+  row.appendChild(open);
+  return row;
+}
+
+// One message for every ticked stick.
+function announcement(targets) {
+  const box = el("div", "stack");
+  const head = el("div", "msg-announce");
+  head.appendChild(el("h2", "ck-h2", targets.length === 1 ? "Message to " + teamName(targets[0]) : "Announcement to " + targets.length + " sticks"));
+  head.appendChild(el("p", "", "Each team gets it in its own conversation. Replies come back one by one."));
+  box.appendChild(head);
+  const chips = el("div", "msg-chips");
+  for (const stick of targets) {
+    const chip = el("span", "ck-chip", teamName(stick) + (stick.machine_number ? " · " + stick.machine_number : ""));
+    const drop = el("button", "msg-drop", "×");
+    drop.type = "button";
+    drop.dataset.key = "msg-drop:" + stick.stick_id;
+    drop.setAttribute("aria-label", "Remove " + teamName(stick));
+    drop.addEventListener("click", () => { msg.picked.delete(stick.stick_id); msg.note = ""; render(msg.picked.size ? "msg-text" : "msg-all"); });
+    chip.appendChild(drop);
+    chips.appendChild(chip);
+  }
+  box.appendChild(chips);
+  const text = el("textarea", "input");
+  text.maxLength = 500;
+  text.rows = 5;
+  text.value = msg.text;
+  text.dataset.key = "msg-text";
+  text.placeholder = "Write the announcement…";
+  text.setAttribute("aria-label", "Announcement");
+  const send = el("button", "btn pri", "Send to " + targets.length + (targets.length === 1 ? " stick" : " sticks"));
+  send.type = "button";
+  send.dataset.key = "msg-send";
+  send.disabled = msg.busy || !msg.text.trim();
+  text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim(); });
+  // The ticked sticks and nothing else, read when the button is pressed.
+  send.addEventListener("click", () => sendMessage([...msg.picked], msg));
+  box.appendChild(text);
+  const bar = el("div", "cmd-bar");
+  bar.append(send, act("Cancel", "msg-cancel", () => { msg.picked.clear(); msg.note = ""; render("msg-all"); }));
+  box.appendChild(bar);
+  if (msg.note) box.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
+  return box;
 }
 
 function drawMessages() {
@@ -1236,131 +2063,111 @@ function drawMessages() {
   box.replaceChildren();
   // A link to /messages?stick=<id> opens that thread once the sticks are known.
   if (msg.want && sticksLoaded) {
-    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.note = ""; msg.to = "stick"; }
+    if (active.some((s) => s.stick_id === msg.want)) { msg.open = msg.want; msg.picked.clear(); msg.note = ""; }
     msg.want = null;
   }
+  // A stick that was archived or belongs to another organization is no longer a recipient.
+  if (sticksLoaded) for (const id of [...msg.picked]) if (!active.some((s) => s.stick_id === id)) msg.picked.delete(id);
   const stick = active.find((s) => s.stick_id === msg.open) || null;
   if (!stick && !msg.want) msg.open = null;
 
-  const side = el("div", "msg-side");
+  const side = el("div", "card msg-side");
+  if (isAdmin()) {
+    side.appendChild(act("Announce to everyone", "msg-everyone", () => {
+      for (const s of active) msg.picked.add(s.stick_id);
+      msg.note = "";
+      render("msg-text");
+    }, "btn pri"));
+  }
   const search = el("input", "input");
   search.type = "search";
   search.value = msg.query;
   search.dataset.key = "msg-search";
   search.setAttribute("aria-label", "Search sticks");
-  search.placeholder = "Search";
+  search.placeholder = "Search team, person or machine";
   search.addEventListener("input", () => { msg.query = search.value; render(); });
   side.appendChild(search);
+  const filters = el("div", "cmd-bar");
+  for (const [only, label] of [[false, "All"], [true, "Unread · " + unread]]) {
+    const button = act(label, "msg-filter:" + only, () => { msg.unread = only; render(); }, msg.unread === only ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(msg.unread === only));
+    filters.appendChild(button);
+  }
+  side.appendChild(filters);
   const query = msg.query.trim().toLowerCase();
-  const shown = active.filter((s) => !query || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query))
-    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  // Unread first, then whoever wrote last.
+  const wrote = (s) => Date.parse(s.last_message_at) || 0;
+  const shown = active.filter((s) => (!msg.unread || unreadMessages(s) || s.stick_id === msg.open) &&
+    (!query || [teamName(s), s.reported_person, s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(query)))
+    .sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || wrote(b) - wrote(a) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
   if (isAdmin()) {
-    const all = el("label", "check", " Select all");
+    const all = el("label", "check", " Select all shown");
     const check = el("input");
     check.type = "checkbox";
     check.checked = shown.length > 0 && shown.every((s) => msg.picked.has(s.stick_id));
     check.dataset.key = "msg-all";
     check.addEventListener("change", () => {
       for (const s of shown) if (check.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id);
+      msg.note = "";
       render();
     });
     all.prepend(check);
     side.appendChild(all);
   }
   const list = el("div", "msg-list");
-  for (const s of shown) {
-    const row = el("div", "msg-row");
-    if (isAdmin()) {
-      const pick = el("input");
-      pick.type = "checkbox";
-      pick.checked = msg.picked.has(s.stick_id);
-      pick.dataset.key = "msg-check:" + s.stick_id;
-      pick.setAttribute("aria-label", "Select " + teamName(s));
-      pick.addEventListener("change", () => { if (pick.checked) msg.picked.add(s.stick_id); else msg.picked.delete(s.stick_id); render(); });
-      row.appendChild(pick);
-    }
-    const open = el("button", "msg-pick", withPerson(s) + (s.machine_number ? " · Machine " + s.machine_number : ""));
-    open.type = "button";
-    open.dataset.key = "msg-open:" + s.stick_id;
-    if (s.stick_id === msg.open) open.setAttribute("aria-current", "true");
-    open.addEventListener("click", () => {
-      msg.open = s.stick_id; msg.note = ""; msg.to = "stick";
-      // The address names the thread, so it can be shared or reloaded.
-      history.replaceState(null, "", "/messages?stick=" + encodeURIComponent(s.stick_id));
-      render();
-    });
-    row.appendChild(open);
-    if (unreadMessages(s)) {
-      const dot = el("span", "msg-unread");
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", "Unread");
-      row.appendChild(dot);
-    }
-    list.appendChild(row);
-  }
-  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
+  list.dataset.scroll = "msg-list";
+  for (const s of shown) list.appendChild(messageRow(s, msg.picked.has(s.stick_id)));
+  if (!shown.length) list.appendChild(!sticksLoaded ? skeleton(5) : el("p", "muted", msg.unread ? "Nothing unread." : "No sticks."));
   side.appendChild(list);
+  if (isAdmin()) side.appendChild(el("p", "hint", "Tick teams to write them all one message."));
   box.appendChild(side);
 
-  const main = el("div", "msg-main");
-  if (stick) {
-    main.appendChild(el("h2", "", teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "")));
-    main.appendChild(threadLog(stick));
+  const main = el("div", "card msg-main");
+  const targets = active.filter((s) => msg.picked.has(s.stick_id));
+  // An announcement left while on its way still says how it went: some sticks may not have got it.
+  if (!targets.length && (msg.busy || msg.note)) {
+    main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.busy ? "Sending the announcement…" : msg.note));
+  }
+  if (targets.length) {
+    main.appendChild(announcement(targets));
+  } else if (stick) {
+    const head = el("div", "msg-head");
+    const who = el("div", "grow");
+    who.appendChild(el("h2", "ck-h2", teamName(stick)));
+    const person = stick.reported_person || stick.current_user;
+    who.appendChild(el("span", "msg-meta", [stick.site, machineOf(stick), person ? "signed in as " + person : ""].filter(Boolean).join(" · ")));
+    head.append(who, statusPill(stick), recorderPill(stick), act("Open stick", "msg-stick", () => { navigate("/sticks"); selectStick(stick.stick_id); }));
+    main.append(head, stickMessages(stick, "msg-reply", true));
   } else {
     main.appendChild(el("p", "muted", "Please select a stick to read its messages."));
-  }
-  if (isAdmin()) {
-    const to = el("select", "input");
-    to.dataset.key = "msg-to";
-    to.setAttribute("aria-label", "Send to");
-    const choices = [["selected", "Selected sticks (" + msg.picked.size + ")"], ["all", "All sticks (" + active.length + ")"]];
-    if (stick) choices.unshift(["stick", teamName(stick)]);
-    if (!choices.some(([id]) => id === msg.to)) msg.to = choices[0][0];
-    for (const [id, label] of choices) to.appendChild(new Option(label, id, false, id === msg.to));
-    to.addEventListener("change", () => { msg.to = to.value; render(); });
-    const text = el("textarea");
-    text.maxLength = 500;
-    text.rows = 3;
-    text.value = msg.text;
-    text.dataset.key = "msg-text";
-    text.setAttribute("aria-label", "Message");
-    const ids = () => (msg.to === "stick" ? [msg.open] : msg.to === "all" ? active.map((s) => s.stick_id) : active.filter((s) => msg.picked.has(s.stick_id)).map((s) => s.stick_id));
-    const send = el("button", "btn pri", "Send");
-    send.type = "button";
-    send.dataset.key = "msg-send";
-    send.disabled = msg.busy || !msg.text.trim() || ids().length === 0;
-    text.addEventListener("input", () => { msg.text = text.value; send.disabled = msg.busy || !msg.text.trim() || ids().length === 0; });
-    send.addEventListener("click", () => sendMessage(ids()));
-    main.appendChild(to);
-    main.appendChild(text);
-    main.appendChild(send);
-    if (msg.note) main.appendChild(el("p", msg.bad ? "bad" : "hint", msg.note));
-  } else {
-    main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
+    if (!isAdmin()) main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
   }
   box.appendChild(main);
 }
 
-// Actions: one or more actions for the chosen sticks. Each becomes the ordinary command of a stick, so the
+// Actions: one action for the chosen sticks. It becomes the ordinary command of each stick, so the
 // progress is read from those commands; the Hub says why a stick was skipped (offline, or no support).
-const BATCH_ACTIONS = [
-  ["start_recording", "Start recording", "recording_control"],
-  ["stop_recording", "Stop recording", "recording_control"],
-  ["screenshot", "Screenshot", "screenshot"],
-  ["lock_screen", "Lock screen", null],
-  ["unlock_screen", "Unlock screen", "screen_unlock"],
-  ["message", "Message", null],
-  ["shutdown", "Shut down", null],
+// Each group: its title, and its buttons as [type, label, what a stick must support].
+const BATCH_GROUPS = [
+  ["Screen", [["lock_screen", "Lock screens", null], ["unlock_screen", "Unlock screens", "screen_unlock"]]],
+  ["Recording", [["start_recording", "Start recording", "recording_control"], ["stop_recording", "Stop recording", "recording_control"], ["screenshot", "Take screenshot", "screenshot"]]],
+  ["Contestants", [["message", "Send message…", null]]],
+  ["Power", [["shutdown", "Shut down computers…", null]]],
 ];
+const BATCH_ACTIONS = BATCH_GROUPS.flatMap(([, actions]) => actions);
+const batchLabel = (type) => BATCH_ACTIONS.find(([t]) => t === type)[1].replace("…", "");
 // Ending something: the person confirms the number of sticks first (the Hub checks it too).
 const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
-const emptyBatch = () => ({ picked: new Set(), query: "", contest: "", actions: new Set(), text: "", asking: false, busy: false, note: "", bad: false, result: null, states: new Map(), timer: null });
+// `asking` is the action waiting for a confirmation, `writing` the open message box, `ran` the last run.
+const emptyBatch = () => ({ pausing: false, minutes: "10", reason: "", picked: new Set(), query: "", contest: "", show: "all", writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
 const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
 function resetBatch() {
+  resetMessages();
   clearTimeout(batch.timer);
   Object.assign(batch, emptyBatch());
+  document.getElementById("batch-status").textContent = "";
   // The rows drawn from it too: the view may be shown again before anything redraws it.
   document.getElementById("actions").replaceChildren();
 }
@@ -1368,20 +2175,34 @@ function resetBatch() {
 const batchSticks = () => sticks.filter((s) => !isInactive(s));
 const batchTargets = () => batchSticks().filter((s) => batch.picked.has(s.stick_id));
 
-async function runBatch() {
+// `words` is what a message says: the draft, or what was sent before when it is retried.
+async function runBatch(type, words = batch.text.trim()) {
   const targets = batchTargets();
-  const actions = BATCH_ACTIONS.map(([type]) => type).filter((type) => batch.actions.has(type))
-    .map((type) => (type === "message" ? { type, text: batch.text.trim() } : { type }));
+  const action = type === "message" ? { type, text: words } : { type };
   batch.busy = true;
-  batch.asking = false;
+  batch.asking = null;
+  batch.note = "";
+  // The page is rebuilt on every draw, so the outcome is spoken from a region that stays in it.
+  const speak = (words) => { document.getElementById("batch-status").textContent = words; };
+  speak("Sending…");
   render();
   const states = batch.states;
-  const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/batches", { stick_ids: targets.map((s) => s.stick_id), actions, confirm: targets.length });
+  let result = null;
+  try {
+    result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/batches", { stick_ids: targets.map((s) => s.stick_id), actions: [action], confirm: targets.length });
+  } catch (error) { /* the Hub could not be reached */ }
   // Reset while it was on its way: the answer is no longer for what is on the screen.
   if (batch.states !== states) return;
   batch.busy = false;
-  if (result.ok) {
+  if (!result) {
+    batch.note = "The Hub could not be reached. The action may not have been sent; please check the sticks before running it again.";
+    batch.bad = true;
+  } else if (result.ok) {
     batch.result = result.data;
+    batch.ran = { type, text: action.text, at: new Date() };
+    // The message is on its way: the box closes, so it is not sent twice by habit. What was typed
+    // since is not it, and stays.
+    if (type === "message" && batch.text.trim() === action.text) { batch.writing = false; batch.text = ""; }
     batch.states = new Map();
     batch.note = "";
     batch.bad = false;
@@ -1390,6 +2211,7 @@ async function runBatch() {
     batch.note = (result.data && result.data.error) || "The actions could not be sent (HTTP " + result.status + ").";
     batch.bad = true;
   }
+  speak(batch.note || batchLabel(type) + ": " + batch.result.queued + " queued, " + batch.result.skipped + " skipped.");
   render();
 }
 
@@ -1418,96 +2240,343 @@ function batchStatus(item) {
   return { queued: "Queued", delivered: "Sent", done: "Done", failed: "Failed", refused: "Refused", expired: "Expired" }[state] || state;
 }
 
-function batchSide(active) {
-  const side = el("div", "msg-side");
+// Runs an action, or asks first when it ends something. A message is written first.
+function startBatch(type, words) {
+  batch.note = "";
+  if (BATCH_CONFIRM.has(type)) { batch.asking = type; batch.writing = false; render("act:batch-cancel"); }
+  else void runBatch(type, words);
+}
+
+// The added sites and a replaced whole list are applied, and reported, separately.
+const waitingSites = (stick) => stick.sites_state === "pending" || stick.firewall.state === "pending";
+function batchSitesCell(stick) {
+  if (waitingSites(stick)) return el("span", "pill warn", "Firewall " + WALL_STATES.pending[0]);
+  const whole = sitesPill(stick);
+  if (whole) return whole;
+  if (!stick.sites_state) return "Unknown";
+  if (!stick.allowed_sites.length) return "No extra sites";
+  return stick.sites_state === "applied" ? el("span", "pill on", "Extra sites applied") : el("span", "pill new", "Extra sites need a newer image");
+}
+const notRecording = (stick) => stick.online && stick.last?.recorder !== "recording";
+const BATCH_SHOW = { all: () => true, online: (s) => s.online, offline: isOffline, recording: (s) => s.online && s.last?.recorder === "recording", quiet: notRecording, sites: waitingSites };
+
+function showSticks(value) {
+  batch.show = batch.show === value ? "all" : value;
+  render();
+}
+
+// The numbers at the top; each one also filters the table.
+function batchTiles(active) {
+  const tiles = el("div", "ck-tiles");
+  for (const [value, label, tone] of [["online", "Online", "ok"], ["offline", "Offline", "danger"], ["recording", "Recording", "info"], ["sites", "Sites waiting to apply", "warn"]]) {
+    const tile = el("button", "ck-tile ck-tile--" + tone);
+    tile.type = "button";
+    tile.dataset.key = "batch-tile:" + value;
+    tile.setAttribute("aria-pressed", String(batch.show === value));
+    tile.append(el("span", "ck-tile-label", label), el("span", "ck-tile-value", String(active.filter(BATCH_SHOW[value]).length)));
+    tile.addEventListener("click", () => showSticks(value));
+    tiles.appendChild(tile);
+  }
+  return tiles;
+}
+
+function batchTools(active) {
+  const tools = el("div", "act-tools");
+  const search = el("input", "input");
+  search.type = "search";
+  search.value = batch.query;
+  search.dataset.key = "batch-search";
+  search.setAttribute("aria-label", "Search sticks");
+  search.placeholder = "Search team, person or machine";
+  search.addEventListener("input", () => { batch.query = search.value; render(); });
+  tools.appendChild(search);
   const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (contestNames.length) {
+  if (contestNames.length > 0 || batch.contest) {
     const pick = el("select", "input");
     pick.dataset.key = "batch-contest";
     pick.setAttribute("aria-label", "Contest");
     pick.appendChild(new Option("All contests", "", false, batch.contest === ""));
     for (const name of contestNames) pick.appendChild(new Option(name, name, false, batch.contest === name));
     pick.addEventListener("change", () => { batch.contest = pick.value; render(); });
-    side.appendChild(pick);
+    tools.appendChild(pick);
   }
-  const search = el("input", "input");
-  search.type = "search";
-  search.value = batch.query;
-  search.dataset.key = "batch-search";
-  search.setAttribute("aria-label", "Search sticks");
-  search.placeholder = "Search";
-  search.addEventListener("input", () => { batch.query = search.value; render(); });
-  side.appendChild(search);
-  const needle = batch.query.trim().toLowerCase();
-  const shown = active.filter((s) => (!batch.contest || s.contest === batch.contest) &&
-    (!needle || [teamName(s), s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(needle)))
-    .sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
-  const all = el("label", "check", " Select all");
-  const allBox = el("input");
-  allBox.type = "checkbox";
-  allBox.checked = shown.length > 0 && shown.every((s) => batch.picked.has(s.stick_id));
-  allBox.dataset.key = "batch-all";
-  allBox.addEventListener("change", () => {
-    for (const s of shown) if (allBox.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id);
-    render();
-  });
-  all.prepend(allBox);
-  side.appendChild(all);
-  const list = el("div", "msg-list");
-  for (const s of shown) {
-    const row = el("label", "msg-row");
-    const check = el("input");
-    check.type = "checkbox";
-    check.checked = batch.picked.has(s.stick_id);
-    check.dataset.key = "batch-check:" + s.stick_id;
-    check.addEventListener("change", () => { if (check.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id); render(); });
-    row.appendChild(check);
-    const mode = s.last ? " · recording " + s.last.recorder + " (" + s.last.recording_mode + ")" : "";
-    row.appendChild(el("span", "msg-pick", teamName(s) + (s.machine_number ? " · " + s.machine_number : "") + " · " + (s.online ? "online" : "offline") + mode));
-    list.appendChild(row);
+  const rooms = [...new Set(active.map((s) => s.site).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const filters = [["all", "All · " + active.length], ["online", "Online"], ["offline", "Offline"], ["quiet", "Not recording"]]
+    .concat(rooms.length > 1 ? rooms.map((room) => ["room:" + room, room]) : []);
+  const bar = el("div", "cmd-bar");
+  for (const [value, label] of filters) {
+    const button = act(label, "batch-show:" + value, () => { batch.show = value; render(); }, batch.show === value ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(batch.show === value));
+    bar.appendChild(button);
   }
-  if (!shown.length) list.appendChild(el("p", "muted", sticksLoaded ? "No sticks." : "Loading…"));
-  side.appendChild(list);
-  return side;
+  tools.appendChild(bar);
+  tools.appendChild(alertSwitches());
+  return tools;
 }
 
-function batchResult(result) {
-  const box = el("div", "stack");
-  const count = (...words) => result.items.filter((i) => words.includes(batchStatus(i))).length;
-  box.appendChild(el("p", "hint", result.targets + " sticks: " + count("Done") + " done, " + count("Skipped") + " skipped, " +
-    count("Failed", "Refused", "Expired") + " not done, " + count("Queued", "Sent") + " waiting."));
-  const table = el("table", "tbl");
-  const body = el("tbody");
-  for (const item of result.items) {
-    const row = el("tr");
-    row.appendChild(el("td", "", item.name));
-    row.appendChild(el("td", "", ACTION_NAMES[item.action] || item.action));
-    row.appendChild(el("td", "", batchStatus(item)));
-    row.appendChild(el("td", "muted", item.reason || ""));
-    body.appendChild(row);
+// How an organizer hears about a stick that goes silent during the contest. Both are off until switched
+// on here, and the browser asks for notifications only on that click, never when the page loads.
+const offlineAlerts = { sound: false, notify: false };
+try { Object.assign(offlineAlerts, JSON.parse(localStorage.getItem("ck-offline-alerts")) || {}); } catch (error) { /* both stay off */ }
+const keepAlertChoice = () => { try { localStorage.setItem("ck-offline-alerts", JSON.stringify(offlineAlerts)); } catch (error) { /* lasts until the page closes */ } };
+
+function alertSwitches() {
+  const bar = el("div", "cmd-bar");
+  const sound = act("Sound for offline alerts: " + (offlineAlerts.sound ? "on" : "off"), "alert-sound", () => {
+    offlineAlerts.sound = !offlineAlerts.sound;
+    keepAlertChoice();
+    if (offlineAlerts.sound) beep();
+    render();
+  }, offlineAlerts.sound ? "btn sm pri" : "btn sm");
+  sound.setAttribute("aria-pressed", String(offlineAlerts.sound));
+  bar.appendChild(sound);
+  if ("Notification" in window) {
+    const notify = act("Notifications for offline alerts: " + (offlineAlerts.notify ? "on" : "off"), "alert-notify", async () => {
+      if (!offlineAlerts.notify && Notification.permission !== "granted") {
+        const answer = await Notification.requestPermission();
+        if (answer !== "granted") { notice("The browser does not allow notifications from this page.", false); return; }
+      }
+      offlineAlerts.notify = !offlineAlerts.notify;
+      keepAlertChoice();
+      render();
+    }, offlineAlerts.notify ? "btn sm pri" : "btn sm");
+    notify.setAttribute("aria-pressed", String(offlineAlerts.notify));
+    bar.appendChild(notify);
   }
-  table.appendChild(body);
-  box.appendChild(table);
+  return bar;
+}
+
+// A short tone, made in the page so nothing is downloaded.
+let audio = null;
+function beep() {
+  try {
+    audio = audio || new AudioContext();
+    const tone = audio.createOscillator();
+    const gain = audio.createGain();
+    tone.frequency.value = 880;
+    gain.gain.value = 0.15;
+    tone.connect(gain).connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.3);
+  } catch (error) { /* no sound on this browser */ }
+}
+
+// The alerts already told about, by stick and start. The ones open when the page loads are not news.
+let alertsKnown = null;
+function announceOffline(list) {
+  const open = list.filter((s) => !isInactive(s)).map((s) => [s, openOffline(s)]).filter(([, a]) => a && !a.hub_outage);
+  const keys = new Set(open.map(([s, a]) => s.stick_id + "@" + a.from));
+  if (alertsKnown === null) { alertsKnown = keys; return; }
+  const fresh = open.filter(([s, a]) => !alertsKnown.has(s.stick_id + "@" + a.from));
+  alertsKnown = keys;
+  if (!fresh.length) return;
+  if (offlineAlerts.sound) beep();
+  if (offlineAlerts.notify && "Notification" in window && Notification.permission === "granted") {
+    for (const [stick] of fresh) new Notification("Stick offline during the contest", { body: withPerson(stick) + (stick.site ? ", " + stick.site : ""), tag: "ck-offline-" + stick.stick_id });
+  }
+}
+
+function batchShown(active) {
+  const needle = batch.query.trim().toLowerCase();
+  const matchesShow = batch.show.startsWith("room:") ? (s) => s.site === batch.show.slice(5) : BATCH_SHOW[batch.show];
+  return active.filter((s) => matchesShow(s) && (!batch.contest || s.contest === batch.contest) &&
+    (!needle || [teamName(s), s.reported_person, s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(needle)))
+    .sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
+}
+
+function batchTable(shown) {
+  const wrap = el("div", "ck-table-wrap");
+  const table = el("table", "ck-table");
+  table.setAttribute("aria-label", "Sticks and their state");
+  const head = el("tr");
+  const first = el("th", "ck-td-check");
+  first.scope = "col";
+  if (isAdmin()) {
+    const all = el("input", "ck-checkbox");
+    all.type = "checkbox";
+    all.checked = shown.length > 0 && shown.every((s) => batch.picked.has(s.stick_id));
+    all.dataset.key = "batch-all";
+    all.setAttribute("aria-label", "Select all shown sticks");
+    all.addEventListener("change", () => {
+      for (const s of shown) if (all.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id);
+      batch.asking = null;
+      render();
+    });
+    first.appendChild(all);
+  }
+  head.appendChild(first);
+  for (const name of ["Team", "Connection", "Recording", "Firewall", "Signed in", "Last report"]) {
+    const th = el("th", "", name);
+    th.scope = "col";
+    head.appendChild(th);
+  }
+  table.appendChild(el("thead")).appendChild(head);
+  const body = table.appendChild(el("tbody"));
+  for (const s of shown) {
+    const row = body.appendChild(el("tr", batch.picked.has(s.stick_id) ? "is-selected" : ""));
+    const check = cell(row, "", "ck-td-check");
+    if (isAdmin()) {
+      const box = el("input", "ck-checkbox");
+      box.type = "checkbox";
+      box.checked = batch.picked.has(s.stick_id);
+      box.dataset.key = "batch-check:" + s.stick_id;
+      box.setAttribute("aria-label", "Select " + teamName(s));
+      box.addEventListener("change", () => { if (box.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id); batch.asking = null; render(); });
+      check.appendChild(box);
+    }
+    const team = cell(row, "");
+    team.append(el("b", "", teamName(s)), el("span", "act-sub", [s.site, machineOf(s)].filter(Boolean).join(" · ")));
+    // The label is what a phone shows, where the row is a card and the column headings are gone.
+    for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)],
+      ["Firewall", batchSitesCell(s)],
+      ["Signed in", s.reported_person || s.current_user || "Nobody signed in"], ["Last report", s.last ? ago(s.last.seconds_ago) : "Never"]]) {
+      cell(row, value).dataset.label = label;
+    }
+  }
+  wrap.appendChild(table);
+  if (!shown.length) wrap.appendChild(sticksLoaded ? el("p", "muted hub-pad", "No sticks match.") : skeleton(5));
+  return wrap;
+}
+
+// What can be done with the chosen sticks, grouped by what it touches.
+function batchPanel(targets, hidden) {
+  const panel = el("section", "card act-panel");
+  panel.setAttribute("aria-label", "Actions for the selected sticks");
+  const count = el("div", "act-count");
+  count.append(el("b", "", String(targets.length)), el("span", "", targets.length === 1 ? "stick selected" : "sticks selected"));
+  if (hidden) count.appendChild(el("span", "bad", hidden + " not shown by the filter"));
+  panel.appendChild(count);
+  for (const [title, actions] of BATCH_GROUPS) {
+    const group = el("div", "act-group");
+    group.appendChild(el("b", "", title));
+    const flags = actions.map(([, , flag]) => flag).filter(Boolean);
+    const notes = [...new Set(flags)].map((flag) => {
+      const able = targets.filter((s) => s.last && s.last[flag] === true).length;
+      const what = { screen_unlock: "can unlock", recording_control: "can start and stop", screenshot: "can take screenshots" }[flag];
+      return able + " of " + targets.length + " " + what;
+    });
+    if (title === "Power") notes.push("Asks you to confirm");
+    if (title === "Contestants") notes.push("Shown on the desktop");
+    if (targets.length || !flags.length) group.appendChild(el("span", "act-sub", notes.join(" · ")));
+    const bar = el("div", "cmd-bar");
+    for (const [type, label, flag] of actions) {
+      const start = type === "message" ? () => { batch.note = ""; batch.asking = null; batch.writing = true; render("batch-text"); } : () => startBatch(type);
+      const button = act(label, "batch-do:" + type, start, type === "shutdown" ? "btn sm danger" : type === "message" ? "btn sm pri" : "btn sm");
+      button.disabled = batch.busy || !targets.length || (!!flag && !targets.some((s) => s.last && s.last[flag] === true));
+      bar.appendChild(button);
+    }
+    group.appendChild(bar);
+    panel.appendChild(group);
+  }
+  return panel;
+}
+
+// Every active stick of the chosen contest, as one organiser action.
+async function pauseContest() {
+  batch.busy = true;
+  render();
+  const states = batch.states; // resetBatch replaces it: a reply for another organization must not touch this one
+  let result;
+  try {
+    result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/pauses", { contest: batch.contest, minutes: Number(batch.minutes) || 0, reason: batch.reason.trim() || null });
+  } catch (error) {
+    result = { ok: false, status: 0, data: { error: "The Hub did not answer, so the pause may or may not have started. Check the sticks before trying again." } };
+  }
+  if (states !== batch.states) return;
+  batch.busy = false;
+  batch.bad = !result.ok;
+  batch.note = result.ok
+    ? "Paused " + result.data.paused + " sticks." + (result.data.not_sent ? " " + result.data.not_sent + " of them were not told yet: check them." : "") + (result.data.failed.length ? " " + result.data.failed.length + " could not be paused: " + result.data.failed.map((f) => f.error).join(" ") : "")
+    : (result.data && result.data.error) || "The pause failed (HTTP " + result.status + ").";
+  if (result.ok) batch.pausing = false;
+  render();
+}
+
+function batchPause() {
+  const box = el("div", "stack");
+  const minutes = el("input", "input");
+  minutes.type = "number"; minutes.min = "1"; minutes.max = "120"; minutes.value = batch.minutes; minutes.dataset.key = "batch-minutes";
+  minutes.setAttribute("aria-label", "Minutes of pause");
+  minutes.addEventListener("input", () => { batch.minutes = minutes.value; });
+  const reason = el("input", "input");
+  reason.type = "text"; reason.maxLength = 200; reason.value = batch.reason; reason.dataset.key = "batch-reason";
+  reason.setAttribute("aria-label", "Reason for the pause (shown on the screens)");
+  reason.addEventListener("input", () => { batch.reason = reason.value; });
+  const go = el("button", "btn pri", "Pause contest " + batch.contest);
+  go.type = "button"; go.dataset.key = "batch-pause-go"; go.disabled = batch.busy;
+  go.addEventListener("click", () => void pauseContest());
+  const bar = el("div", "cmd-bar");
+  bar.append(go, act("Cancel", "batch-pause-close", () => { batch.pausing = false; render("act:batch-pause"); }));
+  box.append(minutes, reason, bar);
+  return box;
+}
+
+function batchMessage(targets) {
+  const box = el("div", "stack");
+  const text = el("textarea", "input");
+  text.maxLength = 500;
+  text.rows = 3;
+  text.value = batch.text;
+  text.dataset.key = "batch-text";
+  text.setAttribute("aria-label", "Message");
+  text.placeholder = "Write the message…";
+  const send = el("button", "btn pri", "Send to " + targets.length + (targets.length === 1 ? " stick" : " sticks"));
+  send.type = "button";
+  send.dataset.key = "batch-send";
+  const ready = () => !batch.busy && targets.length > 0 && batch.text.trim() !== "";
+  send.disabled = !ready();
+  text.addEventListener("input", () => { batch.text = text.value; send.disabled = !ready(); });
+  send.addEventListener("click", () => void runBatch("message"));
+  const bar = el("div", "cmd-bar");
+  bar.append(send, act("Cancel", "batch-close", () => { batch.writing = false; render("act:batch-do:message"); }));
+  box.append(text, bar);
+  return box;
+}
+
+const batchFailed = (item) => ["Skipped", "Failed", "Refused", "Expired"].includes(batchStatus(item));
+
+function batchResult(result) {
+  const box = el("section", "card stack");
+  const head = el("div", "act-ran");
+  const sticksWord = result.targets === 1 ? " stick" : " sticks";
+  head.appendChild(el("b", "grow", "Last run: " + batchLabel(batch.ran.type) + " · " + result.targets + sticksWord + " · " + batch.ran.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+  const failed = result.items.filter(batchFailed);
+  if (failed.length) {
+    const retry = act("Retry the " + failed.length + " not done", "batch-retry", () => {
+      // Only the sticks that did not do it; an action that ends something asks again, with the new number.
+      batch.picked = new Set(failed.map((i) => i.stick_id));
+      startBatch(batch.ran.type, batch.ran.text);
+    });
+    retry.disabled = batch.busy;
+    head.appendChild(retry);
+  }
+  box.appendChild(head);
+  const count = (...words) => result.items.filter((i) => words.includes(batchStatus(i))).length;
+  box.appendChild(el("p", "hint", count("Done") + " done, " + count("Skipped") + " skipped, " +
+    count("Failed", "Refused", "Expired") + " not done, " + count("Queued", "Sent") + " waiting."));
+  const list = el("ul", "act-results");
+  for (const item of result.items) {
+    const status = batchStatus(item);
+    const [tone, words] = status === "Done" ? ["on", "done"] : batchFailed(item) ? ["off", status.toLowerCase()] : ["warn", "waiting for the next report"];
+    const line = list.appendChild(el("li"));
+    line.appendChild(el("span", "pill " + tone, item.name + ": " + words));
+    if (item.reason) line.appendChild(el("span", "act-sub", item.reason));
+  }
+  box.appendChild(list);
   return box;
 }
 
 function batchConfirm(targets) {
-  const ask = el("div", "cmd-confirm");
-  const names = BATCH_ACTIONS.filter(([type]) => batch.actions.has(type)).map(([, label]) => label.toLowerCase()).join(", ");
-  const question = el("p", "bad", "Run " + names + " on " + targets.length + (targets.length === 1 ? " stick?" : " sticks?") + " This cannot be undone.");
+  const ask = el("div", "card cmd-confirm");
+  const question = el("p", "bad", batchLabel(batch.asking) + " on " + targets.length + (targets.length === 1 ? " stick?" : " sticks?") + " This cannot be undone.");
   question.id = "batch-question";
   ask.appendChild(question);
   const buttons = el("div", "cmd-bar");
-  const yes = el("button", "btn sm danger", "Run on " + targets.length);
-  yes.type = "button";
-  yes.dataset.key = "batch-confirm";
+  const type = batch.asking;
+  const yes = act("Yes, on " + targets.length, "batch-confirm", () => void runBatch(type), "btn sm danger");
   yes.setAttribute("aria-describedby", "batch-question");
-  yes.addEventListener("click", () => void runBatch());
-  const no = el("button", "btn sm", "Cancel");
-  no.type = "button";
-  no.dataset.key = "batch-cancel";
-  no.addEventListener("click", () => { batch.asking = false; render("batch-run"); });
-  buttons.append(yes, no);
+  yes.disabled = batch.busy;
+  buttons.append(yes, act("Cancel", "batch-cancel", () => { batch.asking = null; render("act:batch-do:" + type); }));
   ask.appendChild(buttons);
   return ask;
 }
@@ -1517,59 +2586,42 @@ function drawActions() {
   if (document.getElementById("view-actions").hidden) return;
   box.replaceChildren();
   const active = batchSticks();
-  for (const id of [...batch.picked]) if (!active.some((s) => s.stick_id === id)) batch.picked.delete(id);
-  box.appendChild(batchSide(active));
-
-  const main = el("div", "msg-main");
-  box.appendChild(main);
+  if (sticksLoaded) for (const id of [...batch.picked]) if (!active.some((s) => s.stick_id === id)) batch.picked.delete(id);
+  const shown = batchShown(active);
+  const table = el("section", "ck-panel ck-panel--flush");
+  table.append(batchTools(active), batchTable(shown));
+  box.append(batchTiles(active), table);
   if (!isAdmin()) {
-    main.appendChild(el("p", "muted", "Only an administrator or owner can run actions."));
+    box.appendChild(el("p", "muted", "Only an administrator or owner can run actions."));
     return;
   }
   const targets = batchTargets();
-  main.appendChild(el("h2", "", targets.length + (targets.length === 1 ? " stick" : " sticks") + " selected"));
-  const ready = () => !batch.busy && targets.length > 0 && batch.actions.size > 0 && (!batch.actions.has("message") || batch.text.trim() !== "");
-  const needsConfirm = [...batch.actions].some((type) => BATCH_CONFIRM.has(type));
-  const run = el("button", "btn pri", needsConfirm ? "Run…" : "Run");
-  for (const [type, label, flag] of BATCH_ACTIONS) {
-    const row = el("label", "check");
-    const check = el("input");
-    check.type = "checkbox";
-    check.checked = batch.actions.has(type);
-    check.dataset.key = "batch-action:" + type;
-    check.addEventListener("change", () => { if (check.checked) batch.actions.add(type); else batch.actions.delete(type); batch.asking = false; render(); });
-    row.appendChild(check);
-    const able = flag ? targets.filter((s) => s.last && s.last[flag] === true).length : targets.length;
-    row.appendChild(document.createTextNode(" " + label + (flag && targets.length ? " (" + able + " of " + targets.length + " support it)" : "")));
-    main.appendChild(row);
+  if (!targets.length) batch.asking = null;
+  box.appendChild(batchPanel(targets, targets.filter((s) => !shown.includes(s)).length));
+  if (batch.contest) {
+    const pause = act("Pause contest…", "batch-pause", () => { batch.note = ""; batch.pausing = true; render("batch-minutes"); });
+    pause.disabled = batch.busy;
+    box.appendChild(pause);
   }
-  if (batch.actions.has("message")) {
-    const text = el("textarea");
-    text.maxLength = 500;
-    text.rows = 3;
-    text.value = batch.text;
-    text.dataset.key = "batch-text";
-    text.setAttribute("aria-label", "Message");
-    text.addEventListener("input", () => { batch.text = text.value; run.disabled = !ready(); });
-    main.appendChild(text);
-  }
-  run.type = "button";
-  run.dataset.key = "batch-run";
-  run.disabled = !ready();
-  run.addEventListener("click", () => { if (needsConfirm) { batch.asking = true; render("batch-confirm"); } else void runBatch(); });
-  main.appendChild(run);
-  if (batch.asking && needsConfirm) main.appendChild(batchConfirm(targets));
-  if (batch.note) main.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
-  if (batch.result) main.appendChild(batchResult(batch.result));
+  if (batch.pausing && batch.contest) box.appendChild(batchPause());
+  if (batch.writing) box.appendChild(batchMessage(targets));
+  if (batch.asking) box.appendChild(batchConfirm(targets));
+  if (batch.note) box.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
+  if (batch.result) box.appendChild(batchResult(batch.result));
 }
 
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawRoom(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
 let contests = [];
 let contestsLoaded = false;
+// The organization `contests` was loaded for: another one's contests must never be looked up.
+let contestsOrg = null;
+let savesPending = 0;
+let contestsAt = 0;
+const ENDS_RETRY_MS = 30 * 1000;
 const isAdmin = () => myRole === "owner" || myRole === "admin";
 const contestUrl = (name) => "/api/v1/orgs/" + encodeURIComponent(org) + "/contests" + (name === undefined ? "" : "/" + encodeURIComponent(name));
 
@@ -1580,7 +2632,7 @@ async function loadContests() {
     const response = await fetch(contestUrl(), { cache: "no-store" });
     if (!response.ok) return false;
     const list = await response.json();
-    if (asked === org) contests = list;
+    if (asked === org) { contests = list; contestsOrg = asked; contestsAt = Date.now(); }
     return true;
   } catch (error) {
     return false;
@@ -1592,6 +2644,7 @@ async function loadContests() {
 let contestSaves = Promise.resolve();
 function saveContest(name, change) {
   const asked = org;
+  savesPending++;
   contestSaves = contestSaves.then(async () => {
     // An edit queued in one organization must never be sent to another one selected meanwhile.
     const message = document.getElementById("contest-msg");
@@ -1604,7 +2657,7 @@ function saveContest(name, change) {
     const response = await fetch(contestUrl(name), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds }),
+      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds, rehearsal: !!next.rehearsal, notice_language: next.notice_language || null }),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -1618,18 +2671,25 @@ function saveContest(name, change) {
     await loadContests();
     render();
     return true;
-  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub could not be reached."; return false; });
+  }).catch(() => { document.getElementById("contest-msg").textContent = "The Hub could not be reached."; return false; })
+    .finally(() => { savesPending--; });
   return contestSaves;
 }
 
-// Extra allowed sites: a list per contest and per stick, kept by the Hub, which sends each stick both
-// together. `siteLists` holds what was set; a stick's `allowed_sites` is what it should have.
-let siteLists = { contests: {}, sticks: {} };
-const siteErrors = new Map();
+// The firewall: the whole allowlist of a contest or a stick, edited as text. `siteLists` holds what
+// was saved; a stick's `firewall` is what it should have and what it reports. The older added lists
+// (`contests`, `sticks`) are all a stick with an older image can take; a reset drops them.
+const noSites = () => ({ contests: {}, sticks: {}, contest_firewalls: {}, stick_firewalls: {} });
+let siteLists = noSites();
+// The editors that are open, by organization and target. A redraw keeps what is being typed.
+const editors = new Map();
+// The contests and sticks with a save on its way. A second one, from either text box, could arrive
+// first and be overwritten by it, so nothing of that target is saved, opened or closed meanwhile.
+const savingWalls = new Set();
 // A contest may be named "constructor": only what the map itself holds counts.
-const ownSites = (map, key) => (Object.hasOwn(map, key) ? map[key] : []);
+const ownSites = (map, key) => (map && Object.hasOwn(map, key) ? map[key] : null);
 const sitesUrl = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/allowed-sites";
-const SITE_STATES = { applied: ["Sites applied", "on"], pending: ["Sites pending", "new"], unsupported: ["Sites not supported", "off"] };
+const WALL_STATES = { applied: ["applied", "on"], pending: ["waiting for next report", "warn"], unsupported: ["needs a newer image", "new"] };
 
 async function loadSites() {
   const asked = org;
@@ -1643,77 +2703,261 @@ async function loadSites() {
   }
 }
 
-// `asked` is the organization the change was made in: another one may have been selected since.
-async function changeSites(asked, key, change) {
-  if (asked !== org) {
-    notice("The sites were not changed because another organization was selected.", false);
-    return;
-  }
-  try {
-    const result = await call("POST", sitesUrl(), change);
-    if (result.ok) siteErrors.delete(key);
-    else siteErrors.set(key, (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").");
-  } catch (error) {
-    siteErrors.set(key, "The Hub could not be reached, so the change may not have been saved.");
-  }
-  await refresh();
+const siteLines = (text) => [...new Set(text.split("\n").map((line) => line.trim().toLowerCase()).filter(Boolean))];
+
+// The sites of the default profile of a contest, or null when there is none to read.
+async function profileSites(contest) {
+  if (!contest) return null;
+  const response = await fetch(sitesUrl() + "?profile_of=" + encodeURIComponent(contest), { cache: "no-store" });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return (await response.json()).profile;
 }
 
-// The list of one contest or stick (`target` is {contest} or {stick}), editable by an admin.
-function sitesEditor(target, sites) {
+// The list an editor starts from, and in words where it came from. A guess is never passed off as
+// what a stick really allows.
+async function fromProfile(contest, added) {
+  const profile = await profileSites(contest);
+  if (!profile || !profile.sites.length) {
+    return { list: added, from: "The Hub does not know what is allowed now: no stick has reported its list" + (added.length ? ". Shown: only the sites added earlier." : ".") + " What you save replaces the whole list." };
+  }
+  return { list: [...new Set([...profile.sites, ...added])], from: "From the profile \"" + profile.name + "\", the default of the contest. No stick has reported its own list, so this may differ from what is allowed now." };
+}
+
+async function stickStart(stick) {
+  const wall = stick.firewall;
+  if (wall.saved && wall.saved_for === "stick") return { list: wall.saved, from: "This stick's own list, saved here." };
+  if (wall.saved) return { list: wall.saved, from: "The list of the contest, saved here. Saving gives this stick its own list." };
+  if (wall.reported) return { list: wall.reported, from: "What this stick reports it allows now.", cannot: wall.cannot_keep };
+  return fromProfile(stick.contest, stick.allowed_sites);
+}
+
+async function contestStart(name, members) {
+  const saved = ownSites(siteLists.contest_firewalls, name);
+  if (saved) return { list: saved, from: "The list of this contest, saved here." };
+  const reporting = members.filter((s) => s.firewall.reported && s.firewall.saved_for !== "stick");
+  const groups = new Map();
+  for (const s of reporting) {
+    const same = JSON.stringify(s.firewall.reported);
+    groups.set(same, [...(groups.get(same) || []), s]);
+  }
+  const most = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  if (!most) return fromProfile(name, ownSites(siteLists.contests, name) || []);
+  const from = groups.size === 1
+    ? "What " + most.length + (most.length === 1 ? " stick reports it allows now." : " sticks report they allow now.")
+    : "The sticks report different lists. Shown: the one " + most.length + " of " + reporting.length + " report. Saving gives all of them the same list.";
+  return { list: most[0].firewall.reported, from, cannot: most[0].firewall.cannot_keep };
+}
+
+function sitePills(list, none) {
+  const box = el("ul", "chiplist");
+  for (const site of list) box.appendChild(el("li", "", site));
+  if (!list.length) box.appendChild(el("li", "", none));
+  return box;
+}
+
+async function openEditor(key, start) {
+  const editor = { loading: true };
+  editors.set(key, editor);
+  render();
+  try {
+    const found = await start();
+    Object.assign(editor, found, { loading: false, text: found.list.join("\n") });
+  } catch (error) {
+    Object.assign(editor, { loading: false, failed: "The list could not be loaded." });
+  }
+  if (editors.get(key) === editor) render("wall-text:" + key);
+}
+
+// `asked` is the organization the editor was drawn for: another one may have been selected since.
+async function saveWall(asked, key, lock, change) {
+  const editor = editors.get(key);
+  if (asked !== org) {
+    notice("The firewall was not changed because another organization was selected.", false);
+    return;
+  }
+  if (savingWalls.has(lock)) return;
+  savingWalls.add(lock);
+  const sent = editor.text;
+  try {
+    const result = await call("POST", sitesUrl(), change);
+    // Only the editor that saved is closed, and not over what was typed since.
+    if (result.ok && editors.get(key) === editor && editor.text === sent) editors.delete(key);
+    else if (result.ok) Object.assign(editor, { list: siteLines(sent), error: null });
+    // A reset also drops the added sites, so the other text box of this target would save from a stale baseline: it reloads.
+    if (result.ok && change.reset) for (const other of [lock, "added:" + lock]) if (other !== key) editors.delete(other);
+    else editor.error = (result.data && result.data.error) || "The Hub refused the change (" + result.status + ").";
+  } catch (error) {
+    editor.error = "The Hub could not be reached, so the change may not have been saved.";
+  }
+  savingWalls.delete(lock);
+  await refresh();
+  // A redraw leaves alone a text box in use, so its buttons are switched back on here.
+  for (const open of editors.values()) if (open.draw) open.draw();
+}
+
+function wallButton(label, key, className, onClick) {
+  const button = el("button", className, label);
+  button.type = "button";
+  button.dataset.key = key;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+// The two lists a text box edits: everything a stick can open, and for an older image the sites on
+// top of what it already allows, which is all it can take.
+const WHOLE_LIST = {
+  id: "", open: "Edit firewall", title: "Everything that can be opened", label: "Allowed sites, one per line",
+  help: "One site per line. *.example.com includes subdomains. Add, change or delete any line.",
+  change: (now) => ({ set: now }),
+};
+const ADDED_LIST = {
+  id: "added:", open: "Edit added sites", title: "Sites added for older images", label: "Added sites, one per line",
+  help: "One site per line. They are allowed on top of the stick's own list. Deleting a line takes an added site away.",
+  change: (now, before) => ({ add: now.filter((s) => !before.includes(s)), remove: before.filter((s) => !now.includes(s)) }),
+};
+
+// `target` is {contest} or {stick}; `count` the sticks a save reaches; `canReset` whether there is
+// something saved to take away; `start` gives the list to edit.
+function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
   const asked = org;
-  const key = asked + ":" + JSON.stringify(target);
+  const lock = asked + ":" + JSON.stringify(target);
+  const key = kind.id + lock;
   const box = el("div", "stack");
-  const list = el("ul", "chiplist");
-  for (const site of sites) {
-    const item = el("li", "", site);
-    if (isAdmin()) {
-      const drop = el("button", "btn sm", "Remove");
-      drop.type = "button";
-      drop.dataset.key = "site-drop:" + key + site;
-      drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => void changeSites(asked, key, { ...target, remove: [site] }));
-      item.appendChild(drop);
-    }
-    list.appendChild(item);
-  }
-  if (!sites.length) list.appendChild(el("li", "", "None"));
-  box.appendChild(list);
-  if (isAdmin()) {
-    const add = el("button", "btn sm", "Add a site");
-    add.type = "button";
-    add.dataset.key = "site-add:" + key;
-    add.addEventListener("click", () => openSiteDialog((name) => void changeSites(asked, key, { ...target, add: [name] }), true));
+  const editor = editors.get(key);
+  if (!isAdmin()) return box;
+  if (!editor) {
     const row = el("div", "row");
-    row.appendChild(add);
+    const opener = wallButton(kind.open, "wall-open:" + key, "btn sm", () => void openEditor(key, start));
+    opener.disabled = savingWalls.has(lock);
+    row.appendChild(opener);
     box.appendChild(row);
+    return box;
   }
-  if (siteErrors.has(key)) {
-    const error = el("p", "hint", siteErrors.get(key));
+  const close = () => { editors.delete(key); render("wall-open:" + key); };
+  if (editor.loading || editor.failed) {
+    box.appendChild(editor.failed ? el("p", "muted", editor.failed) : skeleton(2));
+    box.appendChild(wallButton("Cancel", "wall-cancel:" + key, "btn sm", close));
+    return box;
+  }
+  box.appendChild(el("b", "", kind.title));
+  box.appendChild(el("p", "muted", kind.help));
+  box.appendChild(el("p", "hint", editor.from));
+  const text = el("textarea", "input sitesbox");
+  text.value = editor.text;
+  text.spellcheck = false;
+  text.dataset.key = "wall-text:" + key;
+  text.setAttribute("aria-label", kind.label);
+  const changes = el("div", "stack");
+  changes.setAttribute("aria-live", "polite");
+  const save = wallButton("", "wall-save:" + key, "btn sm pri", () => {
+    const set = siteLines(editor.text);
+    // An empty list is a real choice, so it is asked for twice rather than refused.
+    if (kind === WHOLE_LIST && !set.length && !editor.sure) { editor.sure = true; draw(); return; }
+    save.disabled = true;
+    void saveWall(asked, key, lock, { ...target, ...kind.change(set, editor.list) });
+  });
+  const reset = canReset ? wallButton("Reset to the profile list", "wall-reset:" + key, "btn sm", () => void saveWall(asked, key, lock, { ...target, reset: true })) : null;
+  const cancel = wallButton("Cancel", "wall-cancel:" + key, "btn sm", close);
+  const draw = () => {
+    cancel.disabled = savingWalls.has(lock);
+    if (reset) reset.disabled = cancel.disabled;
+    const now = siteLines(editor.text);
+    // Grows with the list, so a redraw never moves a scroll position inside it.
+    text.rows = Math.max(10, editor.text.split("\n").length + 1);
+    const added = now.filter((site) => !editor.list.includes(site));
+    const removed = editor.list.filter((site) => !now.includes(site));
+    const counts = el("div", "row");
+    counts.append(el("span", "pill on", "+" + added.length + " added"), el("span", "pill off", removed.length + " removed"));
+    changes.replaceChildren(counts);
+    for (const [word, tone, sites] of [["added", "on", added], ["removed", "off", removed]]) {
+      for (const site of sites) {
+        const line = el("div", "row");
+        line.append(el("span", "pill " + tone, word), el("span", "", site));
+        changes.appendChild(line);
+      }
+    }
+    const cannot = (editor.cannot || []).filter((site) => now.includes(site));
+    if (cannot.length) changes.appendChild(el("p", "hint", "These lines are in the stick's own list but cannot be saved here, so delete them before saving: " + cannot.join(", ") + ". Reset keeps them."));
+    const blocks = kind === WHOLE_LIST && !now.length;
+    if (blocks) changes.appendChild(el("p", "hint", "The list is empty: every site will be blocked."));
+    const sticksText = count + (count === 1 ? " stick" : " sticks");
+    save.textContent = blocks && editor.sure ? "Yes, block every site" : "Save for " + sticksText;
+    save.disabled = cancel.disabled;
+  };
+  text.addEventListener("input", () => { editor.text = text.value; editor.sure = false; draw(); });
+  const buttons = el("div", "row");
+  if (reset) buttons.appendChild(reset);
+  buttons.append(cancel, save);
+  editor.draw = draw;
+  draw();
+  box.append(text, changes, buttons);
+  if (editor.error) {
+    const error = el("p", "hint", editor.error);
     error.setAttribute("role", "alert");
     box.appendChild(error);
   }
   return box;
 }
 
-// Whether the stick has the list it should. Nothing to say when there is no list and nothing to undo.
+// Whether the stick has the saved list. Nothing to say when nothing was saved and its image can take one.
 function sitesPill(stick) {
-  if (!stick.sites_state || (!stick.allowed_sites.length && stick.sites_state !== "pending")) return null;
-  const [text, tone] = SITE_STATES[stick.sites_state];
-  return el("span", "pill " + tone, text);
+  const known = WALL_STATES[stick.firewall.state];
+  return known ? el("span", "pill " + known[1], "Firewall " + known[0]) : null;
 }
 
 function stickSites(stick) {
   const box = el("div", "stack");
+  const wall = stick.firewall;
   const head = el("div", "row");
-  head.appendChild(el("h3", "", "Extra allowed sites"));
+  head.appendChild(el("h3", "", "Firewall: everything this stick can open"));
   const pill = sitesPill(stick);
   if (pill) head.appendChild(pill);
   box.appendChild(head);
-  box.appendChild(el("p", "muted", stick.allowed_sites.length ? "This stick should allow: " + stick.allowed_sites.join(", ") : "No extra sites for this stick or its contest."));
-  if (stick.allowed_sites.length && stick.sites_state === "unsupported") box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take the list. Create the stick again with a newer image."));
-  box.appendChild(el("p", "muted", "Only for this stick:"));
-  box.appendChild(sitesEditor({ stick: stick.stick_id }, ownSites(siteLists.sticks, stick.stick_id)));
+  if (wall.saved) {
+    box.appendChild(el("p", "muted", wall.saved_for === "stick" ? "This stick's own list. It ignores the list of the contest until you reset it." : "The list of the contest \"" + stick.contest + "\"."));
+    box.appendChild(sitePills(wall.saved, "Nothing: every site is blocked"));
+  } else if (wall.reported) {
+    box.appendChild(el("p", "muted", "What this stick reports it allows now."));
+    box.appendChild(sitePills(wall.reported, "Nothing: every site is blocked"));
+  } else {
+    box.appendChild(el("p", "muted", "This stick has not reported its list."));
+  }
+  if (wall.state === "unsupported") {
+    box.appendChild(el("p", "hint", "This stick's Keeper OS cannot take a whole list, so a saved list does not reach it. Until it is created again with a newer image, it only takes added sites."));
+    if (stick.allowed_sites.length) box.appendChild(el("p", "hint", "Added now, on top of its own list: " + stick.allowed_sites.join(", ")));
+    const added = ownSites(siteLists.sticks, stick.stick_id) || [];
+    box.appendChild(wallEditor({ stick: stick.stick_id }, 1, false, async () => ({ list: added, from: "The sites added for this stick." }), ADDED_LIST));
+  }
+  const canReset = !!(ownSites(siteLists.stick_firewalls, stick.stick_id) || ownSites(siteLists.sticks, stick.stick_id));
+  if (canReset && ownSites(siteLists.contest_firewalls, stick.contest)) box.appendChild(el("p", "muted", "After a reset this stick follows the list of the contest."));
+  box.appendChild(wallEditor({ stick: stick.stick_id }, 1, canReset, () => stickStart(stick)));
+  return box;
+}
+
+function contestSites(name, members) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Firewall for every stick of the contest"));
+  const live = members.filter((s) => !isInactive(s));
+  const follow = live.filter((s) => s.firewall.saved_for !== "stick");
+  const counts = el("div", "row");
+  for (const [state, [words, tone]] of Object.entries(WALL_STATES)) {
+    const n = follow.filter((s) => s.firewall.state === state).length;
+    if (n) counts.appendChild(el("span", "pill " + tone, n + " " + words));
+  }
+  if (counts.childElementCount) box.appendChild(counts);
+  const saved = ownSites(siteLists.contest_firewalls, name);
+  if (saved) box.appendChild(sitePills(saved, "Nothing: every site is blocked"));
+  else box.appendChild(el("p", "muted", "No list saved: each stick keeps the list of its profile."));
+  const own = live.length - follow.length;
+  if (own) box.appendChild(el("p", "muted", own + (own === 1 ? " stick has its own list" : " sticks have their own lists") + " and ignores this one until reset."));
+  const canReset = !!(saved || ownSites(siteLists.contests, name));
+  box.appendChild(wallEditor({ contest: name }, follow.length, canReset, () => contestStart(name, live)));
+  const older = live.filter((s) => s.firewall.state === "unsupported").length;
+  if (older) {
+    const added = ownSites(siteLists.contests, name) || [];
+    box.appendChild(el("p", "hint", older + (older === 1 ? " stick runs an older image, which only takes" : " sticks run an older image, which only takes") + " added sites." + (added.length ? " Added now: " + added.join(", ") : "")));
+    box.appendChild(wallEditor({ contest: name }, live.length, false, async () => ({ list: added, from: "The sites added for this contest." }), ADDED_LIST));
+  }
   return box;
 }
 
@@ -1760,70 +3004,20 @@ function siteName(text) {
   return host.slice(start, end);
 }
 
-// The allowed sites as a list with a remove button on each and an Add button that opens a pop-up.
-// `sites` is changed in place.
+// The sites of a profile as text, one per line. `read` gives the list to keep.
 function siteList(sites) {
   const box = el("div", "stack");
-  const list = el("ul", "chiplist");
-  const draw = () => {
-    list.replaceChildren(...sites.map((site, i) => {
-      const li = el("li", "", site);
-      const drop = el("button", "btn sm", "Remove");
-      drop.type = "button";
-      drop.setAttribute("aria-label", "Remove " + site);
-      drop.addEventListener("click", () => { sites.splice(i, 1); draw(); });
-      li.appendChild(drop);
-      return li;
-    }));
-    if (!sites.length) list.appendChild(el("li", "", "No sites have been added, so all sites are blocked."));
-  };
-  const add = el("button", "btn sm", "Add a site");
-  add.type = "button";
-  add.addEventListener("click", () => openSiteDialog((name) => { if (!sites.includes(name)) sites.push(name); draw(); }));
-  draw();
-  box.append(list, add);
-  return box;
+  const text = el("textarea", "input sitesbox");
+  text.value = sites.join("\n");
+  text.rows = Math.max(6, sites.length + 1);
+  text.spellcheck = false;
+  text.setAttribute("aria-label", "Allowed sites, one per line");
+  box.append(text, el("p", "muted", "One site per line, such as example.com; each includes its subdomains. With no lines, a stick keeps the list its image came with."));
+  // A line left as it was is kept as it was; a typed address is cut down to its site name.
+  const read = () => [...new Set(text.value.split("\n").map((line) => line.trim()).filter(Boolean)
+    .map((line) => (sites.includes(line) ? line : siteName(line.replace(/^\*\./, "")) || line)))];
+  return { box, text, read };
 }
-
-const siteDialog = document.getElementById("site-dialog");
-let siteDone = null;
-let siteReturn = null;
-let siteExact = false;
-// `exact` keeps the entry as typed, for the Hub to check: an extra allowed site may be "*.example.com",
-// and "www.example.com" and "example.com" are two different entries there.
-function openSiteDialog(done, exact = false) {
-  siteDone = done;
-  siteExact = exact;
-  document.getElementById("site-line").hidden = exact;
-  document.getElementById("site-exact-line").hidden = !exact;
-  document.getElementById("site-info").hidden = exact;
-  siteReturn = document.activeElement;
-  document.getElementById("site-help").hidden = true;
-  document.getElementById("site-info").setAttribute("aria-expanded", "false");
-  document.getElementById("site-input").value = "";
-  document.getElementById("site-msg").textContent = "";
-  siteDialog.showModal();
-  document.getElementById("site-input").focus();
-}
-document.getElementById("site-x").addEventListener("click", () => siteDialog.close());
-closeOnBackdrop(siteDialog);
-siteDialog.addEventListener("close", () => { if (siteReturn && siteReturn.isConnected) siteReturn.focus(); });
-document.getElementById("site-info").addEventListener("click", (event) => {
-  const help = document.getElementById("site-help");
-  help.hidden = !help.hidden;
-  event.currentTarget.setAttribute("aria-expanded", String(!help.hidden));
-});
-document.getElementById("site-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const typed = document.getElementById("site-input").value;
-  const name = siteExact ? typed.trim().toLowerCase() : siteName(typed);
-  if (!siteExact && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) {
-    document.getElementById("site-msg").textContent = "This does not appear to be a valid site name. Please use a format such as example.com.";
-    return;
-  }
-  siteDone(name);
-  siteDialog.close();
-});
 
 function choice(values, current) {
   const select = el("select", "input");
@@ -1847,8 +3041,7 @@ function profileForm(profile) {
   const round = el("input", "input"); round.value = contest.contest_id || "";
   const team = el("input", "input"); team.value = settings.team || "";
   const site = el("input", "input"); site.value = settings.site || "";
-  const sites = [...(settings.allowed_domains || [])];
-  const domains = siteList(sites);
+  const domains = siteList(settings.allowed_domains || []);
   const mode = choice(RECORDING_CHOICES, recording.mode || "off");
   const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
@@ -1857,7 +3050,7 @@ function profileForm(profile) {
     profileField("Profile name", name), profileField("Contest name", contestName),
     ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
     profileField("Team", team), profileField("Site", site),
-    profileField("Allowed sites", domains), profileField("Screen recording", mode),
+    profileField("Allowed sites", domains.box), profileField("Screen recording", mode),
     profileField("Wi-Fi network name", ssid),
   );
   const blocked = el("label", "check");
@@ -1881,7 +3074,7 @@ function profileForm(profile) {
     }
     settings.team = team.value.trim();
     settings.site = site.value.trim();
-    settings.allowed_domains = sites;
+    settings.allowed_domains = domains.read();
     recording.mode = mode.value;
     settings.block_bluetooth = bluetooth.checked;
     if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
@@ -2027,11 +3220,602 @@ function contestTiles(members, data) {
   return tiles;
 }
 
+function juryReportLinks(name) {
+  const row = el("div", "row");
+  const url = contestUrl(name) + "/report";
+  row.append(link("Printable jury report", url), link("Download CSV", url + ".csv"), link("Download PDF", url + ".pdf"), link("Download JSON", url + ".json"));
+  return row;
+}
+
+// Optional CSV `handle,name[,team]` for the page and the report. Textual only: nothing is checked against it.
+function namesUpload(name) {
+  const row = el("div", "row");
+  const label = el("label", "hint", "Names CSV (handle,name,team) ");
+  const input = el("input");
+  input.type = "file";
+  input.accept = ".csv,text/csv,text/plain";
+  const status = el("span", "muted");
+  status.setAttribute("role", "status");
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    status.textContent = "Uploading…";
+    try {
+      const response = await fetch(contestUrl(name) + "/names", { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file });
+      const body = await response.json().catch(() => ({}));
+      status.textContent = response.ok ? body.rows + " names saved." : body.error || "Could not save the names (HTTP " + response.status + ").";
+    } catch {
+      status.textContent = "Could not reach the Hub. Try again.";
+    }
+    input.value = "";
+  });
+  label.appendChild(input);
+  row.append(label, status);
+  return row;
+}
+
+function roomGroups(sticks, onlyProblems) {
+  const contests = new Map();
+  const rows = sticks.filter((stick) => !isInactive(stick)).map((stick) => {
+    const alert = openOffline(stick);
+    const status = stick.paused ? "Paused" : stick.online ? "Online" : "Offline";
+    const rank = alert || stick.warnings?.length || stick.self_test?.status === "red" || stick.last?.recorder === "low disk" ? 0
+      : status === "Offline" ? 1
+      : (stick.readiness && stick.readiness.status !== "ready") || ["none", "partial"].includes(stick.protection?.level)
+        || stick.self_test?.status === "amber" ? 2 : 3;
+    return { stick, status, alert, rank };
+  });
+  rows.sort((a, b) => a.rank - b.rank || teamName(a.stick).localeCompare(teamName(b.stick), undefined, { numeric: true }));
+  for (const row of rows) {
+    if (onlyProblems && row.rank === 3) continue;
+    const { stick } = row;
+    const contest = stick.readiness?.contest || stick.contest || "Unassigned";
+    const network = stick.readiness?.network || stick.venue_network || "Network not reported";
+    if (!contests.has(contest)) contests.set(contest, new Map());
+    const networks = contests.get(contest);
+    if (!networks.has(network)) networks.set(network, []);
+    networks.get(network).push(row);
+  }
+  return [...contests].flatMap(([contest, networks]) =>
+    [...networks].map(([network, members]) => ({ contest, network, members })));
+}
+
+function drawRoom() {
+  if (currentPage() !== "room") return;
+  const board = document.getElementById("room-board");
+  const groups = roomGroups(sticks, document.getElementById("room-problems").checked);
+  document.getElementById("room-updated").textContent = listedAt ? "Last updated " + listedAt.toLocaleTimeString() : "";
+  board.replaceChildren();
+  if (!groups.length) {
+    board.appendChild(!sticksLoaded ? skeleton(5) : el("p", "muted", "No sticks match this view."));
+    return;
+  }
+  let contest;
+  for (const group of groups) {
+    if (contest !== group.contest) {
+      contest = group.contest;
+      board.appendChild(el("h2", "ck-h2", contest));
+    }
+    board.appendChild(el("h3", "ck-h3", group.network));
+    const tiles = el("ul", "room-tiles");
+    for (const row of group.members) {
+      const { stick, status, alert } = row;
+      const tile = el("li", "ck-panel room-tile" + (row.rank < 3 ? " room-problem" : ""));
+      const state = { Online: "on", Offline: "off", Paused: "warn" }[status];
+      const name = el("strong", "", stick.bound_handle || teamName(stick));
+      const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
+      const badges = el("div", "row");
+      badges.append(el("span", "pill " + state, status), recorderPill(stick));
+      tile.append(name);
+      if (place) tile.appendChild(el("span", "muted", place));
+      tile.append(badges,
+        el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
+        el("span", "", "Self-test · " + selfTestText(stick.self_test)),
+        el("span", "", alert ? "1 open alert" : "0 open alerts"));
+      const deviceFlags = stick.device_status?.flags;
+      if (deviceFlags?.length) {
+        tile.appendChild(el("span", "", plural(deviceFlags.length, "device flag", "device flags")));
+        tile.appendChild(el("span", "muted", deviceFlags[0].text));
+      }
+      if (alert) {
+        const what = alert.hub_outage ? "Hub outage" : "Stick offline during the contest";
+        tile.appendChild(el("span", "muted", what + " · " + new Date(alert.from).toLocaleString()));
+      } else if (stick.warnings?.length && stick.warnings[0] !== deviceFlags?.[0]?.text) {
+        tile.appendChild(el("span", "muted", stick.warnings[0]));
+      }
+      tiles.appendChild(tile);
+    }
+    board.appendChild(tiles);
+  }
+}
+
+const healthData = document.getElementById("health-data");
+const healthIncidents = document.getElementById("health-incidents");
+let healthRequest = null;
+
+function clearHealth() {
+  healthRequest = null;
+  healthData.replaceChildren(skeleton(4));
+  healthIncidents.replaceChildren();
+  healthIncidents.hidden = true;
+}
+
+async function loadHealth(requested, generation, session) {
+  if (!isAdmin()) { healthIncidents.hidden = true; healthIncidents.replaceChildren(); }
+  if (healthRequest && healthRequest.generation === generation && Date.now() - healthRequest.at < 30000) return;
+  const request = { generation, at: Date.now() };
+  healthRequest = request;
+  try {
+    const response = await call("GET", "/api/v1/orgs/" + encodeURIComponent(requested) + "/health");
+    if (healthRequest !== request || generation !== navGen || session !== sessionEnds || requested !== org) return;
+    if (!response.ok) throw new Error("Health unavailable");
+    drawHealth(response.data, requested, session);
+  } catch (error) {
+    if (healthRequest === request && generation === navGen && session === sessionEnds && requested === org) {
+      healthData.replaceChildren(el("p", "bad", "The health data could not be loaded. This page will retry."));
+    }
+  }
+}
+
+function drawHealth(health, requested, session) {
+  // Only the operator's admins receive the Hub-wide block, and only they may edit public incidents.
+  const operator = health.version !== undefined;
+  healthIncidents.hidden = !operator;
+  if (!operator) healthIncidents.replaceChildren();
+  else if (!healthIncidents.childElementCount) healthIncidents.appendChild(incidentsPanel(requested, session));
+  const logged = (at) => at ? new Date(at).toLocaleString() : "None recorded";
+  const table = (heading, columns, rows, empty) => {
+    const section = el("section", "ck-panel stack health-panel");
+    section.append(el("h2", "ck-h2", heading),
+      rows.length ? plainProofTable(columns, rows.map((row) => [row])) : el("p", "muted", empty));
+    return section;
+  };
+  const platforms = el("section", "ck-panel stack health-panel");
+  if (operator) {
+    platforms.appendChild(el("h2", "ck-h2", "Hub and ingress"));
+    const facts = el("dl", "facts");
+    const { queue_counts: queue, last_hour: hour } = health;
+    for (const [label, value] of [
+      ["Hub version", health.version], ["Uptime", span(health.uptime_seconds)],
+      ["Ingress queueing", health.queueing ? "Enabled" : "Disabled"],
+      ["Queue depth", String(queue?.depth ?? "Unavailable")],
+      ["Dead letters", String(queue?.dead_letter ?? "Unavailable")],
+      ["Refused bodies in the past hour", String(hour.refused_bodies)],
+      ["Events in the past hour", String(hour.events)],
+      ["Completed uploads in the past hour", String(hour.uploads)],
+      ["Store errors in the past hour", String(hour.store_errors)],
+      ["Recording blob errors in the past hour", String(hour.blob_errors)],
+    ]) {
+      const pair = el("div");
+      pair.append(el("dt", "", label), el("dd", "", value));
+      facts.appendChild(pair);
+    }
+    platforms.append(facts, el("p", "muted", "Hub-wide counts since start-up, up to the past hour."));
+  }
+  healthData.replaceChildren(
+    ...(operator ? [platforms] : []),
+    table("Judge reads", ["Contest", "Judge", "Round", "Last successful read", "Lag"],
+      health.judges.map((judge) => [judge.contest, judge.judge, String(judge.round_id), logged(judge.last_success),
+        judge.lag_seconds === null ? "Unavailable" : span(judge.lag_seconds)]), "No judge rounds are linked to this organization’s contests."),
+    table("Sticks", ["Stick", "Last heartbeat", "Last completed upload"],
+      health.sticks.map((stick) => [stick.team ? stick.team + " · " + stick.stick_id : stick.stick_id,
+        logged(stick.last_heartbeat), logged(stick.last_upload)]), "No sticks in this organization."),
+  );
+}
+
+function incidentsPanel(requested, session) {
+  const panel = el("details", "ck-panel stack health-panel");
+  panel.appendChild(el("summary", "ck-h2", "Public incidents"));
+  const form = el("form", "stack");
+  const status = el("p", "muted");
+  status.setAttribute("role", "status");
+  const open = el("ul", "ck-list");
+  const title = el("input");
+  title.required = true;
+  title.maxLength = 100;
+  const text = el("input");
+  text.required = true;
+  text.maxLength = 500;
+  const fields = el("fieldset");
+  fields.appendChild(el("legend", "", "Affected components"));
+  const checks = [];
+  for (const [key, name] of [
+    ["hub", "Hub"], ["stick_reports", "Stick reports"], ["recording_uploads", "Recording uploads"],
+    ["judge_reads", "Judge reads"], ["downloads", "Image and Forge downloads"], ["website", "Website"],
+  ]) {
+    const label = el("label", "check");
+    const check = el("input");
+    check.type = "checkbox";
+    check.value = key;
+    checks.push(check);
+    label.append(check, document.createTextNode(" " + name));
+    fields.appendChild(label);
+  }
+
+  const titleLabel = el("label", "stack", "Title");
+  titleLabel.appendChild(title);
+  const textLabel = el("label", "stack", "Public update");
+  textLabel.appendChild(text);
+  const submit = el("button", "btn pri", "Publish incident");
+  submit.type = "submit";
+  form.append(titleLabel, textLabel, fields, submit);
+  panel.append(el("p", "muted", "Publish service updates on the public status page. Keep organization and contestant details out."), open, form, status);
+
+  const stillHere = () => panel.isConnected && org === requested && session === sessionEnds && isAdmin();
+  let pending = false;
+  async function incidents() {
+    const response = await call("GET", "/status.json");
+    if (!response.ok || !Array.isArray(response.data?.incidents)) throw new Error("Public incidents could not be read.");
+    const revision = response.headers.get("X-CK-Incidents-Revision");
+    if (!revision) throw new Error("Public incidents are unavailable.");
+    return { latest: response.data.incidents, revision };
+  }
+
+  function show(incidents) {
+    open.replaceChildren();
+    for (const incident of incidents.filter((entry) => !entry.end)) {
+      const row = el("li", "row");
+      row.append(el("span", "", incident.title + " · " + new Date(incident.start).toLocaleString()),
+        act("Mark resolved", "incident:" + incident.start, () => {
+          void update((latest) => {
+            const match = latest.find((entry) => entry.title === incident.title && entry.start === incident.start && !entry.end);
+            if (!match) throw new Error("This incident has already changed. Reopen this panel to refresh.");
+            match.end = new Date().toISOString();
+          });
+        }));
+      open.appendChild(row);
+    }
+    if (!open.childElementCount) open.appendChild(el("li", "muted", "No open incidents."));
+  }
+
+  async function update(change) {
+    if (pending || !stillHere()) return;
+    pending = true;
+    submit.disabled = true;
+    status.textContent = "Publishing…";
+    try {
+      const { latest, revision } = await incidents();
+      if (!stillHere()) return;
+      change(latest);
+      const response = await call("PUT", "/api/v1/orgs/" + encodeURIComponent(requested) + "/status/incidents", latest,
+        { "X-CK-Incidents-Revision": revision });
+      if (response.status === 412) throw new Error("Another administrator changed the incidents. Reopen this panel and try again.");
+      if (!response.ok) throw new Error("The incident update could not be published.");
+      if (stillHere()) {
+        show(latest);
+        status.textContent = "Published to the public status page.";
+      }
+      return true;
+    } catch (error) {
+      status.textContent = error.message || "The incident update could not be published.";
+      return false;
+    } finally {
+      submit.disabled = false;
+      pending = false;
+    }
+  }
+
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || pending) return;
+    try {
+      const { latest } = await incidents();
+      if (stillHere() && !pending) show(latest);
+    } catch (error) {
+      status.textContent = "Public incidents are unavailable.";
+    }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const incident = {
+      title: title.value.trim(),
+      text: text.value.trim(),
+      start: new Date().toISOString(),
+      end: null,
+      components: checks.filter((check) => check.checked).map((check) => check.value),
+    };
+    if (!incident.title || !incident.text || !incident.components.length) {
+      status.textContent = "Enter a title and update, and select at least one affected component.";
+      return;
+    }
+    if (await update((latest) => latest.push(incident))) form.reset();
+  });
+  return panel;
+}
+
+function readinessBoard(name) {
+  const box = el("div", "stack");
+  box.appendChild(el("h4", "", "Readiness board"));
+  const networks = new Map();
+  const rank = { failing: 0, warning: 1, ready: 2 };
+  for (const stick of sticks) {
+    const readiness = stick.readiness;
+    if (isInactive(stick) || readiness?.contest !== name) continue;
+    const network = readiness.network || "Network not reported";
+    if (!networks.has(network)) networks.set(network, []);
+    networks.get(network).push(stick);
+  }
+  if (!networks.size) {
+    box.appendChild(el("p", "muted", "No active sticks assigned."));
+    return box;
+  }
+  const groups = [...networks].map(([network, members]) => [
+    network, members.sort((a, b) => rank[a.readiness.status] - rank[b.readiness.status]),
+  ]);
+  groups.sort((a, b) => rank[a[1][0].readiness.status] - rank[b[1][0].readiness.status]
+    || a[0].localeCompare(b[0]));
+  const labels = { failing: ["Failing", "off"], warning: ["Warning", "warn"], ready: ["Ready", "on"] };
+  for (const [network, members] of groups) {
+    box.appendChild(el("h5", "", network));
+    const list = el("ul", "chiplist");
+    for (const stick of members) {
+      const [label, tone] = labels[stick.readiness.status];
+      const item = el("li");
+      item.append(el("span", "pill " + tone, label), el("strong", "", withPerson(stick)),
+        document.createTextNode(stick.readiness.issues.join(" · ")));
+      list.appendChild(item);
+    }
+    box.appendChild(list);
+  }
+  return box;
+}
+
+async function uploadContestDoc(base, file, limit, chunkSize, progress) {
+  if (!file.size || file.size > limit) throw new Error("Choose a non-empty file under " + bytesText(limit) + ".");
+  const blocks = [];
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    const bytes = await file.slice(offset, offset + chunkSize).arrayBuffer();
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    blocks.push(Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join(""));
+  }
+  const start = await call("POST", base, { filename: file.name, size: file.size, blocks });
+  if (!start.ok) throw new Error(start.data?.error || "Could not start the upload.");
+  if (start.data.ready) return;
+  const url = base + "/" + encodeURIComponent(start.data.id);
+  for (let i = 0; i < blocks.length; i++) {
+    progress("Uploading " + bytesText(Math.min(file.size, (i + 1) * chunkSize)) + " of " + bytesText(file.size) + "…");
+    const result = await fetch(url + "/chunks/" + i, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file.slice(i * chunkSize, (i + 1) * chunkSize),
+    });
+    if (!result.ok) throw new Error("The upload was interrupted. Select the same file to retry.");
+  }
+  progress("Checking the document…");
+  const done = await call("POST", url + "/complete");
+  if (!done.ok) throw new Error(done.data?.error || "Could not finish the upload. Select the same file to retry.");
+}
+
+async function editContestDocs(contest) {
+  const orgUrl = "/api/v1/orgs/" + encodeURIComponent(org);
+  const base = orgUrl + "/docs";
+  const url = contestUrl(contest.name) + "/docs";
+  const dialog = el("dialog", "ck-dialog");
+  dialog.setAttribute("aria-label", "Documents for contestants");
+  const content = el("div", "ck-dialog-body ck-stack");
+  const title = el("h2", "ck-h2", "Documents for contestants");
+  const status = el("div", "muted");
+  status.setAttribute("role", "status");
+  status.appendChild(skeleton(2));
+  const choices = el("div", "stack");
+  const row = el("div", "row");
+  const close = el("button", "btn sm", "Close");
+  close.type = "button";
+  close.addEventListener("click", () => dialog.close());
+  row.appendChild(close);
+  content.append(title, status, choices, row);
+  dialog.appendChild(content);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  try {
+    let [catalog, selected] = await Promise.all([call("GET", base), call("GET", url)]);
+    if (!catalog.ok || !selected.ok) throw new Error("Could not load the document library.");
+    const selectedFiles = selected.data.packages;
+    const picked = new Set(selectedFiles.map((file) => file.id));
+    const show = () => {
+      const library = new Map(catalog.data.packages.map((file) => [file.id, file]));
+      for (const file of selectedFiles) {
+        if (picked.has(file.id) && !library.has(file.id)) library.set(file.id, file);
+      }
+      choices.replaceChildren();
+      for (const file of library.values()) {
+        const option = el("div", "row");
+        const label = el("label", "row");
+        const check = el("input");
+        check.type = "checkbox";
+        check.checked = picked.has(file.id);
+        check.addEventListener("change", () => {
+          if (check.checked && picked.size >= catalog.data.max_picks) {
+            check.checked = false;
+            status.textContent = "Choose at most " + catalog.data.max_picks + " documents.";
+            return;
+          }
+          if (check.checked) picked.add(file.id);
+          else picked.delete(file.id);
+        });
+        const details = [];
+        for (const language of file.languages || []) {
+          details.push(({ c: "C", cpp: "C++", python3: "Python" })[language]);
+        }
+        details.push(bytesText(file.size));
+        if (file.version) details.push(file.version);
+        if (file.license) details.push(file.license);
+        if (file.attribution) details.push(file.attribution);
+        label.append(check, el("span", "", file.name + " (" + details.join(" · ") + ")"));
+        option.appendChild(label);
+        const saved = selectedFiles.find((selected) => selected.id === file.id);
+        if (saved) {
+          const link = el("a", "", "Download");
+          link.href = saved.url;
+          option.appendChild(link);
+        }
+        choices.appendChild(option);
+      }
+      status.textContent = catalog.data.curated_unavailable
+        ? "Curated packages are temporarily unavailable."
+        : library.size ? "" : "The library is empty.";
+    };
+    const file = el("input", "input");
+    file.type = "file";
+    file.accept = ".pdf,.html,.htm,.txt,.tar.zst";
+    file.setAttribute("aria-label", "Organisation document to upload");
+    const upload = el("button", "btn sm", "Upload");
+    const save = el("button", "btn sm", "Save documents");
+    upload.type = save.type = "button";
+    file.addEventListener("change", () => { upload.disabled = !file.files.length; });
+    upload.disabled = true;
+    upload.addEventListener("click", async () => {
+      const documentFile = file.files[0];
+      if (!documentFile) return;
+      upload.disabled = save.disabled = file.disabled = true;
+      status.textContent = "Checking the file…";
+      try {
+        await uploadContestDoc(base, documentFile, catalog.data.max_bytes, catalog.data.chunk_size,
+          (text) => { status.textContent = text; });
+        const updated = await call("GET", base);
+        if (!updated.ok) throw new Error("Document uploaded. Reopen the library to see it.");
+        catalog = updated;
+        file.value = "";
+        show();
+        status.textContent = "Document uploaded. Select it to include it in this contest.";
+      } catch (error) {
+        status.textContent = error.message || "Could not upload the document.";
+      } finally {
+        upload.disabled = !file.files.length;
+        save.disabled = file.disabled = false;
+      }
+    });
+    save.addEventListener("click", async () => {
+      upload.disabled = save.disabled = file.disabled = true;
+      try {
+        const result = await call("PUT", url, { ids: [...picked] });
+        if (!result.ok) throw new Error(result.data?.error || "Could not save the selected documents.");
+        dialog.close();
+      } catch (error) {
+        status.textContent = error.message || "Could not save the selected documents.";
+      } finally {
+        upload.disabled = !file.files.length;
+        save.disabled = file.disabled = false;
+      }
+    });
+    row.prepend(file, upload, save);
+    show();
+  } catch (error) {
+    status.textContent = error.message || "Could not load the document library.";
+  }
+}
+
+
+// Confirmation after a deletion, in English and Romanian. It names only what the deletion removes.
+const DELETION_DONE = [
+  ["en", ["Deletion completed.", "The records of this contestant in this contest \u2014 the events, self-test results, evidence references, recording and screenshot upload records, evidence logs, organiser notes, contest roster binding, name list entry, judge submissions, heartbeat, boot and offline records and dispute export files listed above \u2014 have been permanently removed from active systems. Anything not listed above (for example media without a capture time) is not covered. An anonymized count-only deletion entry has been logged for audit purposes. Isolated ransomware-protection copies expire automatically and permanently within 7 days (database backups) and 14 days (recording storage soft-delete) and cannot be accessed during that period."]],
+  ["ro", ["\u0218tergere finalizat\u0103.", "Datele acestui concurent din acest concurs \u2014 evenimentele, rezultatele auto-testelor, referin\u021bele de dovezi, \u00eenregistr\u0103rile \u0219i capturile de ecran, jurnalele de dovezi, notele organizatorului, asocierea cu lista concursului, \u00eenregistrarea din lista de nume, submisiile juriului, semnalele de via\u021b\u0103 (heartbeat), pornirile, perioadele offline \u0219i fi\u0219ierele de export pentru dispute, enumerate mai sus \u2014 au fost eliminate definitiv din sistemele active. Ce nu este enumerat mai sus (de exemplu media f\u0103r\u0103 moment de captur\u0103) nu este acoperit. \u00cen jurnalul de audit s-a p\u0103strat exclusiv o \u00eenregistrare anonimizat\u0103 cu num\u0103rul de elemente \u0219terse. Copiile izolate de protec\u021bie expir\u0103 automat \u0219i definitiv \u00een 7 zile (copiile bazei de date) \u0219i 14 zile (stocarea \u00eenregistr\u0103rilor) \u0219i nu pot fi accesate \u00een acest interval."]],
+];
+
+function previewContestantData(name) {
+  const url = contestUrl(name) + "/contestant-deletion-preview";
+  const dialog = el("dialog", "ck-dialog");
+  dialog.setAttribute("aria-label", "Preview contestant data");
+  const content = el("div", "ck-dialog-body ck-stack");
+  const form = el("form", "row");
+  const mode = el("select", "input");
+  mode.setAttribute("aria-label", "Find contestant by");
+  mode.append(new Option("Stick ID", "stick_id"), new Option("Bound judge handle", "handle"));
+  const value = el("input", "input");
+  value.required = true;
+  value.maxLength = 200;
+  value.setAttribute("aria-label", "Stick ID or bound judge handle");
+  const show = el("button", "btn sm", "Preview");
+  const close = el("button", "btn sm", "Close");
+  close.type = "button";
+  close.addEventListener("click", () => dialog.close());
+  form.append(mode, value, show, close);
+  const status = el("p", "muted");
+  status.setAttribute("role", "status");
+  const list = el("ul", "stack");
+  const erase = el("form", "stack");
+  erase.hidden = true;
+  const code = el("input", "input");
+  code.required = true;
+  code.inputMode = "numeric";
+  code.autocomplete = "one-time-code";
+  code.maxLength = 8;
+  code.setAttribute("aria-label", "Authenticator code");
+  code.placeholder = "Authenticator code";
+  const remove = el("button", "btn sm", "Delete this contestant permanently");
+  erase.append(
+    el("p", "", "This removes exactly the records counted above. It cannot be undone from the Hub; copies in database backups (7 days) and recording storage (14 days) expire on their own, so it is fully gone after 14 days. Only the contest owner can do it, with a fresh code from the authenticator app."),
+    code,
+    remove,
+  );
+  let selected = null;
+  const labels = {
+    events: "Other events", self_test_results: "Self-test results", evidence_refs: "Evidence references",
+    recording_uploads: "Recorded video upload records", screenshot_uploads: "Screenshot upload records", evidence_logs: "Evidence logs",
+    organizer_notes: "Organiser notes", dispute_exports: "Dispute export files", roster_bindings: "Contest roster bindings",
+    contest_names: "Name list entries", judge_submissions: "Judge submissions", heartbeats: "Heartbeat records", boots: "Boot records", offline_spans: "Offline periods",
+  };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    list.replaceChildren();
+    show.disabled = true;
+    status.textContent = "Counting contest records…";
+    try {
+      const result = await call("POST", url, { [mode.value]: value.value.trim() });
+      if (!result.ok) throw new Error(result.data?.error || "Could not load the preview.");
+      for (const [kind, label] of Object.entries(labels)) {
+        list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
+      }
+      status.textContent = "Counts cover Hub records attributed to this contest.";
+      selected = { [mode.value]: value.value.trim() };
+      erase.hidden = false;
+    } catch (error) {
+      status.textContent = error.message || "Could not load the preview.";
+    } finally {
+      show.disabled = false;
+    }
+  });
+  erase.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!selected) return;
+    remove.disabled = true;
+    status.textContent = "Deleting…";
+    try {
+      const result = await call("POST", contestUrl(name) + "/contestant-deletion", selected, { "X-CK-TOTP": code.value.trim() });
+      if (!result.ok) throw new Error(result.data?.error || "Could not delete the contestant.");
+      list.replaceChildren();
+      for (const [kind, label] of Object.entries(labels)) {
+        if (kind in result.data.counts) list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
+      }
+      erase.hidden = true;
+      selected = null;
+      code.value = "";
+      status.replaceChildren(...DELETION_DONE.map(([lang, text]) => {
+        const p = el("p", "");
+        p.lang = lang;
+        p.append(el("strong", "", text[0]), " " + text[1]);
+        return p;
+      }));
+    } catch (error) {
+      status.textContent = error.message || "Could not delete the contestant.";
+    } finally {
+      remove.disabled = false;
+    }
+  });
+  content.append(el("h2", "ck-h2", "Preview contestant data"), form, status, list, erase);
+  dialog.appendChild(content);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+
 function contestCard(contest) {
   const card = el("div", "card well stack");
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const head = el("div", "row");
   head.appendChild(el("h3", "", contest.name));
+  if (contest.rehearsal) head.appendChild(el("span", "pill warn", "Rehearsal"));
   head.appendChild(el("span", "grow"));
   if (isAdmin()) {
     const key = org + ":" + contest.name;
@@ -2061,15 +3845,15 @@ function contestCard(contest) {
   if (several && isAdmin()) card.appendChild(el("p", "hint", "Choose the one round to keep."));
   let first = null;
   for (const round of contest.rounds) {
-    const key = contestKey(round.round_id, round.judge);
+    const key = contestKey(round.round_id, round.judge, contest.name);
     const cached = contestViews.get(key);
-    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge);
+    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge, contest.name);
     const data = cached && cached.data;
     first = first || data;
     const top = roundLine(round, data);
     if (isAdmin()) {
       top.appendChild(el("span", "grow"));
-      const id = key + ":" + contest.name;
+      const id = key;
       const asked = keepingRound === id;
       const drop = el("button", "btn sm" + (asked ? " danger" : ""), !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
       drop.type = "button";
@@ -2085,7 +3869,20 @@ function contestCard(contest) {
     }
     card.appendChild(top);
   }
-  card.appendChild(contestTiles(members, first));
+  card.append(juryReportLinks(contest.name), contestTiles(members, first));
+  if (isAdmin()) {
+    const label = el("label", "check", " Rehearsal: a practice run. Rules and alerts work as in a real contest; the report says rehearsal.");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = !!contest.rehearsal;
+    check.addEventListener("change", () => { void saveContest(contest.name, (c) => c && ({ ...c, rehearsal: check.checked })); });
+    label.prepend(check);
+    card.appendChild(label);
+  }
+  if (isAdmin()) card.appendChild(namesUpload(contest.name));
+  if (!contest.ends_at || Date.parse(contest.ends_at) > Date.now()) {
+    card.appendChild(readinessBoard(contest.name));
+  }
   if (members.length) {
     const list = el("ul", "chiplist");
     for (const s of members) {
@@ -2099,9 +3896,20 @@ function contestCard(contest) {
   } else {
     card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
   }
-  card.appendChild(el("h4", "", "Extra allowed sites for every stick of the contest"));
-  card.appendChild(sitesEditor({ contest: contest.name }, ownSites(siteLists.contests, contest.name)));
-  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge));
+  card.appendChild(contestSites(contest.name, members));
+  if (isAdmin()) {
+    // Opened on request, so a page of many contests does not fetch every contest's notes.
+    const show = el("button", "btn sm", openContestNotes.has(contest.name) ? "Hide notes" : "Notes");
+    show.type = "button";
+    show.addEventListener("click", () => {
+      if (!openContestNotes.delete(contest.name)) openContestNotes.add(contest.name);
+      render();
+    });
+    card.appendChild(show);
+    if (openContestNotes.has(contest.name)) card.appendChild(notesPanel(contestNotes(contest.name)));
+  }
+  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge, contest.name));
+  if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   if (isAdmin() && !contest.rounds.length) {
     const form = el("form", "row");
     const judge = el("select", "input");
@@ -2130,7 +3938,24 @@ function contestCard(contest) {
     for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
     pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
     card.appendChild(pick);
-  } else if (contest.default_profile_id) {
+    // The languages the stick has a notice in (NOTICE_LANGUAGES in contests.rs); English is first.
+    const language = el("select", "input");
+    language.setAttribute("aria-label", "Language the stick shows first");
+    for (const [code, label] of [["", "English (default)"], ["ro", "Romanian"], ...(contest.notice_language && contest.notice_language !== "ro" ? [[contest.notice_language, contest.notice_language]] : [])]) language.appendChild(new Option(label, code, false, (contest.notice_language || "") === code));
+    language.addEventListener("change", () => { language.blur(); return saveContest(contest.name, (c) => c && ({ ...c, notice_language: language.value || null })); });
+    card.appendChild(language);
+    const docs = el("button", "btn sm", "Documents for contestants");
+    docs.type = "button";
+    docs.addEventListener("click", () => void editContestDocs(contest));
+    card.appendChild(docs);
+    const preview = el("button", "btn sm", "Preview contestant data");
+    preview.type = "button";
+    preview.addEventListener("click", () => previewContestantData(contest.name));
+    card.appendChild(preview);
+  } else if (contest.notice_language) {
+    card.appendChild(el("p", "muted", "Stick language: " + contest.notice_language));
+  }
+  if (!isAdmin() && contest.default_profile_id) {
     card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
   }
   // Only to a current admin: a demoted user keeps the cached listing until the next load.
@@ -2148,7 +3973,7 @@ function drawOverview() {
     return a;
   };
   const tiles = [
-    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline"),
+    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline, " + live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length + " offline alerts"),
     tile("/contests", "Contests", String(contests.length), contests.reduce((n, c) => n + c.rounds.length, 0) + " judge rounds"),
   ];
   if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
@@ -2164,8 +3989,8 @@ function drawOverviewContests(live) {
   const rows = contests.map((contest) => {
     const members = live.filter((s) => s.contest === contest.name);
     const round = contest.rounds[0];
-    const cached = round && contestViews.get(contestKey(round.round_id, round.judge));
-    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge);
+    const cached = round && contestViews.get(contestKey(round.round_id, round.judge, contest.name));
+    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge, contest.name);
     const window = cached && cached.data && cached.data.round;
     const row = el("a", "card well row");
     row.href = "/contests";
@@ -2185,9 +4010,10 @@ function drawOverviewContests(live) {
 // The latest things done in the organization, for admins, who are the ones the Hub tells.
 function drawOverviewActivity() {
   const box = document.getElementById("overview-activity");
-  if (!isAdmin() || !activity.length) { box.replaceChildren(); return; }
+  const entries = worthTelling();
+  if (!isAdmin() || !entries.length) { box.replaceChildren(); return; }
   const list = el("ul", "ck-list");
-  for (const entry of [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
+  for (const entry of entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
     list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
   }
   box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
@@ -2197,10 +4023,12 @@ function drawContests() {
   const box = document.getElementById("contests");
   // A redraw every few seconds must not throw away what the admin is typing.
   const active = document.activeElement;
-  if (box.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
-  box.replaceChildren(...contests.map(contestCard));
+  if (box.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
+  // Until the first answer: a skeleton, kept in place so the shimmer does not restart at every redraw.
+  const waiting = !contestsLoaded && !contests.length;
+  if (waiting) { if (!box.querySelector(".skel")) box.replaceChildren(skeleton(3)); } else box.replaceChildren(...contests.map(contestCard));
   document.getElementById("contest-form").hidden = !isAdmin();
-  document.getElementById("contests-empty").hidden = contests.length > 0 || isAdmin();
+  document.getElementById("contests-empty").hidden = waiting || contests.length > 0 || isAdmin();
 }
 
 document.getElementById("contest-form").addEventListener("submit", async (event) => {
@@ -2214,7 +4042,7 @@ document.getElementById("contest-form").addEventListener("submit", async (event)
     return;
   }
   // The name stays in the box when the contest was not saved.
-  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] }) && input.value === name) input.value = "";
+  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [], rehearsal: false }) && input.value === name) input.value = "";
 });
 
 // Escape closes an open confirmation in the stick details or people list and restores focus.
@@ -2274,7 +4102,7 @@ function drawSticks() {
   }
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
   document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
-  document.getElementById("hero-note").textContent = !sticksLoaded ? "Loading…" : counts.all === 0
+  document.getElementById("hero-note").textContent = !sticksLoaded ? "" : counts.all === 0
     ? "No sticks yet. Create them in Keeper Forge."
     : [
       counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
@@ -2287,23 +4115,7 @@ function drawSticks() {
   navCount.setAttribute("aria-label", counts.attn + " need a look");
   drawTools();
 
-  const list = document.getElementById("attn-list");
-  list.replaceChildren();
-  const problems = sticks.filter(needsLook).sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
-  list.hidden = problems.length === 0;
-  for (const stick of problems) {
-    const issue = issuesOf(stick)[0];
-    const item = el("div", "attn" + (issue.bad ? " bad" : ""));
-    item.appendChild(icon(ICON_WARN));
-    const why = el("div", "why");
-    why.appendChild(el("b", "", teamName(stick) + ": " + issue.text));
-    why.appendChild(el("span", "", issue.fix));
-    item.appendChild(why);
-    const view = act("View", "view-" + stick.stick_id, () => selectStick(stick.stick_id));
-    view.setAttribute("aria-label", "View " + teamName(stick));
-    item.appendChild(view);
-    list.appendChild(item);
-  }
+  drawAttention();
 
   const shown = sticks.filter(matches).sort((a, b) =>
     rank(a) - rank(b) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
@@ -2325,7 +4137,9 @@ function drawSticks() {
       box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); render(); });
       check.appendChild(box);
     }
-    cell(row, "").appendChild(statusPill(stick));
+    const pill = statusPill(stick);
+    pill.title = stateOf(stick);
+    cell(row, "").appendChild(pill);
     const name = cell(row, "");
     const pick = el("button", "ck-th-btn hub-rowbtn", stick.machine_number ? "Machine " + stick.machine_number : "Stick");
     pick.type = "button";
@@ -2335,20 +4149,24 @@ function drawSticks() {
     // The whole row opens the details; the button stays for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     name.appendChild(pick);
-    name.appendChild(document.createTextNode(" "));
-    name.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
+    if (stick.protection) {
+      const note = el("span", "ck-muted", " reports " + { full: "full", partial: "partial", none: "no" }[stick.protection.level] + " protection, fingerprint " + stick.protection.fingerprint_sha256.slice(0, 8));
+      note.title = "The stick's own word; a changed system could say anything.";
+      name.appendChild(note);
+    }
+    if (stick.self_test && stick.self_test.status !== "green") name.appendChild(el("span", stick.self_test.status === "red" ? "bad" : "ck-muted", " self-test " + stick.self_test.status + (stick.self_test.this_boot ? "" : " (earlier start-up)")));
     cell(row, withPerson(stick));
-    cell(row, stick.site || "—", stick.site ? "" : "ck-muted");
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
-    const state = cell(row, stateOf(stick), "ck-muted");
+    const state = cell(row, "", "ck-td-num");
     if (!isInactive(stick)) {
-      const talk = el("button", "ck-th-btn hub-rowbtn", "Messages");
+      const talk = el("button", "ck-th-btn hub-rowbtn", "");
+      talk.appendChild(icon(ICON_MAIL));
+      talk.title = "Messages";
       talk.type = "button";
       talk.dataset.key = "talk:" + stick.stick_id;
       talk.setAttribute("aria-label", "Messages of " + teamName(stick));
       talk.addEventListener("click", (event) => { event.stopPropagation(); navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)); });
-      state.appendChild(document.createTextNode(" "));
       state.appendChild(talk);
       if (unreadMessages(stick)) {
         const dot = el("span", "msg-unread");
@@ -2368,7 +4186,7 @@ function drawSticks() {
   drawBulk(shown, visible);
   const empty = document.getElementById("empty");
   empty.hidden = shown.length > 0;
-  empty.textContent = !sticksLoaded ? "Loading sticks…" : sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
+  if (!sticksLoaded) { if (!empty.firstElementChild) empty.replaceChildren(skeleton(5)); } else empty.textContent = sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
   if (currentPage() !== "sticks" && currentPage() !== "overview") return;
   const current = sticks.find((s) => s.stick_id === selected);
@@ -2380,6 +4198,8 @@ function currentPage() {
   if (location.pathname === "/download/image") return "downloads";
   if (location.pathname === "/people") return "people";
   if (location.pathname === "/sticks") return "sticks";
+  if (location.pathname === "/room") return "room";
+  if (location.pathname === "/health") return "health";
   if (location.pathname === "/messages") return "messages";
   if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
@@ -2388,7 +4208,7 @@ function currentPage() {
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "messages", "actions", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "room", "health", "messages", "actions", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -2399,12 +4219,23 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
-// What organizers call each Linux; a family not listed shows its own name capitalised.
+// What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
 const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
 const isDevBuild = (image) => image.version.includes("-");
+// The Linux the Hub recommends: only its newest release gets the Recommended pill, and it is listed first.
+const RECOMMENDED_FAMILY = "debian";
+let recommendedImage = null;
+
+// The newest stable image of the recommended Linux across all hardware profiles, or null.
+function pickRecommended(images) {
+  const newer = (a, b) => a.version.localeCompare(b.version, undefined, { numeric: true }) > 0;
+  return images
+    .filter((image) => image.family === RECOMMENDED_FAMILY && !isDevBuild(image))
+    .reduce((best, image) => (!best || newer(image, best) ? image : best), null);
+}
 
 // The version may end in a build date: keeper-os-0.3.0-dev.20261130.2 was built on 30 Nov 2026.
 function imageDate(image) {
@@ -2416,7 +4247,7 @@ function imageDate(image) {
 function imageItem(image) {
   const item = el("section", "card");
   const linux = LINUX_NAMES[image.family] || image.family.charAt(0).toUpperCase() + image.family.slice(1);
-  const recommended = image.latest && !isDevBuild(image);
+  const recommended = image === recommendedImage;
   const head = el("div", "row");
   head.appendChild(el("h2", "", "Keeper OS " + image.version));
   if (recommended) head.appendChild(el("span", "pill on", "Recommended"));
@@ -2439,7 +4270,7 @@ function imageItem(image) {
 
 async function loadImageDownloads() {
   imageRetry.hidden = true;
-  imageStatus.textContent = "Loading images…";
+  imageStatus.replaceChildren(skeleton(2));
   try {
     const result = await call("GET", "/api/v1/images");
     if (result.status === 401) { downloadsLoaded = false; location.reload(); return; }
@@ -2447,7 +4278,9 @@ async function loadImageDownloads() {
     if (!result.ok || !Array.isArray(images)) throw new Error("The image list is unavailable");
     downloadsLoaded = true;
     imageStatus.textContent = images.length ? "" : "No Keeper OS images are available yet.";
-    const newest = images.filter((image) => image.latest);
+    recommendedImage = pickRecommended(images);
+    const newest = images.filter((image) => image.latest)
+      .sort((a, b) => (b === recommendedImage) - (a === recommendedImage));
     const older = images.filter((image) => !image.latest);
     imageList.replaceChildren(...newest.map(imageItem));
     imageOlderList.replaceChildren(...older.map(imageItem));
@@ -2594,12 +4427,15 @@ function show(next) {
   frame.classList.toggle("ck-frame--centered", !inApp);
   document.getElementById("login-center").hidden = next !== "login";
   document.getElementById("forge-center").hidden = next !== "forge";
-  for (const name of ["overview", "sticks", "messages", "actions", "contests", "profiles"]) document.getElementById("view-" + name).hidden = next !== name;
+  if (next !== "room" && document.fullscreenElement?.id === "view-room") {
+    void document.exitFullscreen().catch(() => {});
+  }
+  for (const name of DATA_PAGES) document.getElementById("view-" + name).hidden = next !== name;
   document.getElementById("view-people").hidden = next !== "people";
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["room", "nav-room"], ["health", "nav-health"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -2626,16 +4462,22 @@ let confirmingRole = null;
 const changingRole = new Set();
 let peopleData = null;
 
-async function call(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    cache: "no-store",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+async function call(method, path, body, headers = {}) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      cache: "no-store",
+      headers: body ? { "Content-Type": "application/json", ...headers } : headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (error) {
+    // A network failure is an answer too: callers release their buttons and show it, and the outcome is unknown.
+    return { ok: false, status: 0, data: { error: "The Hub did not answer, so the outcome is unknown. Check before trying again." }, headers: new Headers() };
+  }
   let data = null;
   try { data = await response.json(); } catch (error) { /* no body, or not JSON */ }
-  return { ok: response.ok, status: response.status, data };
+  return { ok: response.ok, status: response.status, data, headers: response.headers };
 }
 
 function notice(text, good) {
@@ -2645,6 +4487,42 @@ function notice(text, good) {
   box.hidden = false;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => { box.hidden = true; }, 20000);
+}
+
+// The owner accepts the current Terms of Service and DPA once; the Hub keeps who, which version and when.
+const termsDone = new Set(); // organizations known to have accepted
+let termsFor = null; // the organization being asked or shown
+async function checkTerms(slug) {
+  // The banner belongs to one organization: drop it before looking at another.
+  if (termsFor !== slug) document.getElementById("terms-banner")?.remove();
+  if (termsDone.has(slug) || termsFor === slug) return;
+  termsFor = slug;
+  const base = "/api/v1/orgs/" + encodeURIComponent(slug) + "/terms";
+  let seen;
+  try { seen = await call("GET", base); } catch (error) { if (termsFor === slug) termsFor = null; return; }
+  if (termsFor !== slug) return; // another organization was opened meanwhile
+  if (!seen.ok || !seen.data) { termsFor = null; return; }
+  const { tos_version, dpa_version } = seen.data.current;
+  if (seen.data.accepted.some((a) => a.tos_version === tos_version && a.dpa_version === dpa_version)) { termsDone.add(slug); termsFor = null; return; }
+  const banner = el("div", "ck-note ck-note--error");
+  banner.id = "terms-banner";
+  const label = el("label", "");
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  label.append(check, " I accept the Terms of Service and the Data Processing Agreement (version " + tos_version + ") for this organization.");
+  const button = el("button", "ck-btn", "Accept");
+  button.type = "button";
+  button.disabled = true;
+  check.addEventListener("change", () => { button.disabled = !check.checked; });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    let r;
+    try { r = await call("POST", base, { tos_version, dpa_version, language: "en" }); } catch (error) { r = { ok: false, status: 0, data: { error: "The Hub did not answer, so the acceptance may not be saved. Try again." } }; }
+    if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = !check.checked; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
+  });
+  banner.append(label, " ", button);
+  document.getElementById("terms-banner")?.remove();
+  document.getElementById("notice").insertAdjacentElement("afterend", banner);
 }
 
 // Account and organization of each invitation already tried by itself, so a failing one is left to the button.
@@ -2856,6 +4734,8 @@ async function loadPeople() {
   document.getElementById("people-denied").hidden = admin;
   if (!admin || !org) { peopleData = null; return; }
   const requestedOrg = org;
+  const memberList = document.getElementById("members");
+  if (!peopleData && !memberList.querySelector(".skel")) memberList.replaceChildren(skeleton(3));
   const roles = rolesBelow(myRole).reverse();
   const base = "/api/v1/orgs/" + encodeURIComponent(org);
   const [members, invitations] = await Promise.all([call("GET", base + "/members"), call("GET", base + "/invitations")]);
@@ -2951,10 +4831,20 @@ async function refresh() {
       sessionEnds += 1;
       autoAccepted.clear();
       // The unsent draft and the chosen sticks are not for the next account to see.
-      Object.assign(msg, { open: null, picked: new Set(), query: "", to: "stick", text: "", note: "", bad: false });
       replies.clear();
       threads.clear();
+      // Nor are the recordings and their pictures.
+      recordingLists.clear();
+      evidenceLists.clear();
+      recordingViews.clear();
+      thumbs.clear();
+      // An open stick or picture would stay on top of the sign-in page.
+      mediaDialog.close();
+      detailDialog.close();
+      document.getElementById("media-box").replaceChildren();
+      document.getElementById("detail").replaceChildren();
       resetBatch();
+      clearHealth();
       drawMyInvitations([]);
       downloadsLoaded = false;
       peopleData = null;
@@ -2964,8 +4854,9 @@ async function refresh() {
       sticksLoaded = false;
       activity = [];
       contests = [];
-      siteLists = { contests: {}, sticks: {} };
-      siteErrors.clear();
+      contestsOrg = null;
+      siteLists = noSites();
+      editors.clear();
       profiles = [];
       contestsLoaded = false;
       drawTools();
@@ -3018,14 +4909,19 @@ async function refresh() {
     select.value = org || "";
     // The account too: another tab may have signed someone else in before this one saw a 401.
     if (org !== activityOrg || account.email !== myEmail) {
+      sticks = [];
+      sticksLoaded = false;
+      listedAt = null;
       activity = [];
       activityOrg = org;
-      confirmingClear = false;
+      if (account.email !== myEmail) evidenceLists.clear(); // a late answer for the old account finds its entry gone and is dropped
+      clearHealth();
       // Also where the picker was not used: an invitation, or an organization that is gone.
       resetBatch();
     }
     const current = orgs.find((o) => o.slug === org);
     myRole = current ? current.role : null;
+    if (myRole === "owner") void checkTerms(org); else { termsFor = null; document.getElementById("terms-banner")?.remove(); }
     myEmail = account.email;
     document.getElementById("org-name").textContent = current ? current.name : "No organization yet";
     const who = account.email + (current ? " · " + capital(current.role) : "");
@@ -3035,6 +4931,7 @@ async function refresh() {
     document.getElementById("nav-profiles").hidden = !isAdmin();
     // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
     if (!sticksLoaded) drawSticks();
+    drawRoom();
     show(page);
     // Not waited for: the page does not depend on the log. It never rejects.
     void loadActivity().then(drawTools);
@@ -3059,6 +4956,7 @@ async function refresh() {
       sticks = [];
       sticksLoaded = true; // no organization, so there is nothing to wait for
       if (DATA_PAGES.has(page)) render();
+      if (page === "health") healthData.replaceChildren();
       if (page === "people") await loadPeople();
       if (myGen !== navGen) return;
       problem.textContent = "You are not yet a member of any organization. Please ask an owner to add you.";
@@ -3072,6 +4970,12 @@ async function refresh() {
       problem.hidden = true;
       return;
     }
+    if (page === "health") {
+      refreshFailed = false;
+      problem.hidden = true;
+      await loadHealth(org, myGen, session);
+      return;
+    }
     const requested = org;
     const asked = ++listsAsked;
     const response = await fetch("/api/v1/orgs/" + encodeURIComponent(org) + "/sticks", { cache: "no-store" });
@@ -3083,12 +4987,15 @@ async function refresh() {
     listShown = asked;
     sticks = loadedSticks;
     sticksLoaded = true;
+    announceOffline(sticks);
     listedAt = new Date();
     recordNews();
     drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
-    if (page === "sticks" || page === "overview") render();
+    if (page === "sticks" || page === "overview" || page === "room") render();
+    // Whatever changed the organization, its contests are loaded again.
+    if (contestsOrg !== org) contestsLoaded = false;
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
     if (!contestsLoaded) {
       const asked = org;
@@ -3096,6 +5003,10 @@ async function refresh() {
       // An organization switched meanwhile has its own load to make.
       if (asked === org) contestsLoaded = loaded;
     }
+    // The Hub works out contest end times after it answers, so a list may still lack some: asked again,
+    // but not at every poll. Not while a save is under way.
+    if (contestsLoaded && !savesPending && Date.now() - contestsAt > ENDS_RETRY_MS
+      && contests.some((c) => c.rounds && c.rounds.length && !c.ends_at)) await loadContests();
     // Every time, not once like the contests: another admin may be changing them during the round.
     await loadSites();
     if (myGen !== navGen) return;
@@ -3109,6 +5020,7 @@ async function refresh() {
     const what = /^HTTP \d+$/.test(error.message) ? "The Hub returned an error (" + error.message + ")." : "The Hub could not be reached.";
     const list = listedAt ? "The list below was received at " + listedAt.toLocaleTimeString() + "." : "No list has been received yet.";
     showProblem(problem, what + " " + (DATA_PAGES.has(page) ? list : "This page will retry automatically."));
+    if (page === "room") document.getElementById("room-updated").textContent = what + " " + list;
     if (page === "sticks" && !listedAt) document.getElementById("empty").hidden = true;
   }
 }
@@ -3119,9 +5031,9 @@ document.getElementById("org").addEventListener("change", (event) => {
   org = picked.slug;
   resetBatch();
   activity = [];
-  confirmingClear = false;
   contests = [];
-  siteLists = { contests: {}, sticks: {} };
+  contestsOrg = null;
+  siteLists = noSites();
   profiles = [];
   editingProfile = null;
   contestsLoaded = false;
@@ -3129,10 +5041,13 @@ document.getElementById("org").addEventListener("change", (event) => {
   confirmingRole = null;
   peopleData = null;
   listedAt = null;
+  clearHealth();
   sticks = [];
   sticksLoaded = false;
+  // Another organization's open alerts are not news either.
+  alertsKnown = null;
   // Show the cleared list now, not the old rows until the Hub answers.
-  if (currentPage() === "sticks" || currentPage() === "overview") render();
+  if (["sticks", "overview", "room"].includes(currentPage())) render();
   navGen += 1;
   void refresh();
 });
@@ -3170,6 +5085,7 @@ function setMode(next) {
     help.textContent = m.help || "";
   }
   setPasswordShown(false);
+  document.getElementById("code-row").hidden = true;
   document.getElementById("login-submit").textContent = m.button;
   document.getElementById("to-forgot").hidden = next !== "login";
   document.getElementById("new-here").hidden = next !== "login";
@@ -3202,7 +5118,7 @@ document.getElementById("login").addEventListener("submit", async (event) => {
   if (m.pass !== null && !password) { say("Please enter your password.", false); document.getElementById("pass").focus(); return; }
   const body = mode === "forgot" ? { email }
     : mode === "reset" ? { token: resetToken, password }
-    : { email, password };
+    : { email, password, code: document.getElementById("code").value.trim() || undefined };
   const submit = document.getElementById("login-submit");
   submit.disabled = true;
   let response;
@@ -3214,8 +5130,9 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     return;
   }
   submit.disabled = false;
-  document.getElementById("pass").value = "";
-  if (mode === "login" && response.ok) { await refresh(); return; }
+  let waitingForCode = false;
+  if (response.ok) document.getElementById("pass").value = "";
+  if (mode === "login" && response.ok) { document.getElementById("code-row").hidden = true; document.getElementById("code").value = ""; await refresh(); return; }
   if (response.ok) {
     const done = m.done;
     if (mode === "reset") { resetToken = null; setMode("login"); }
@@ -3228,8 +5145,15 @@ document.getElementById("login").addEventListener("submit", async (event) => {
     // The Hub answers plain text when it cannot reach its database (503): show that instead of a guess.
     // Plain text is read as text first, because a bare word such as "Failed" is not JSON but "42" would be.
     if ((response.headers.get("content-type") || "").toLowerCase().startsWith("text/plain")) said = (await response.text()).trim() || generic;
-    else said = (await response.json()).error || generic;
+    else {
+      const data = await response.json();
+      said = data.error || generic;
+      // The password was right: ask for the code and keep the email.
+      if (data.totp_required) { waitingForCode = true; document.getElementById("code-row").hidden = false; document.getElementById("code").value = ""; document.getElementById("code").focus(); }
+    }
   } catch (error) { /* the body could not be read or is not what was expected: keep the generic message */ }
+  // The password stays while the form waits for the code, so the second step is one field.
+  if (!waitingForCode) document.getElementById("pass").value = "";
   say(said, false);
 });
 
@@ -3326,7 +5250,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/room", "/health", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -3348,6 +5272,25 @@ document.getElementById("search").addEventListener("input", (event) => {
   render();
 });
 
+const roomView = document.getElementById("view-room");
+const roomFullscreen = document.getElementById("room-fullscreen");
+const roomScreenMessage = document.getElementById("room-screen-message");
+roomFullscreen.hidden = !document.fullscreenEnabled;
+roomFullscreen.addEventListener("click", async () => {
+  roomScreenMessage.hidden = true;
+  try {
+    if (document.fullscreenElement === roomView) await document.exitFullscreen();
+    else await roomView.requestFullscreen();
+  } catch (error) {
+    roomScreenMessage.textContent = "The browser could not change full-screen mode.";
+    roomScreenMessage.hidden = false;
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  roomFullscreen.textContent = document.fullscreenElement === roomView ? "Exit full screen" : "Full screen";
+});
+document.getElementById("room-problems").addEventListener("change", drawRoom);
+
 function setFilter(value) {
   filter = value;
   pageNo = 0;
@@ -3366,7 +5309,8 @@ setInterval(() => {
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
-  const live = sticks.filter((s) => !isInactive(s));
+  // Sticks of an ended contest are left out of the counters, as of the bell.
+  const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
   const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
@@ -3374,21 +5318,38 @@ function drawTools() {
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
   const events = newsRows();
-  const unread = events.filter((item) => item.unread).length;
+  const items = attention();
+  const read = readItems();
+  const unread = events.filter((item) => item.unread).length + items.filter((item) => !read.has(item.key)).length;
   const count = document.getElementById("notif-count");
   count.hidden = unread === 0;
   count.textContent = unread;
   document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
-  const issues = notices();
   const menu = document.getElementById("notif-menu");
-  // The offline time in an issue ticks, so the signature changes with it, as before.
-  const clearable = isAdmin() && activity.length > 0;
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), issues, clearable, confirmingClear]);
+  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label])]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
-  menu.replaceChildren(el("h2", "menu-head", "Notifications"));
-  if (!events.length && !issues.length) menu.append(el("p", "muted menu-empty", "There is nothing new."));
+  // What needs a person comes first, in colour; the record of what happened follows.
+  menu.replaceChildren(el("h2", "menu-head", "Needs attention"));
+  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
+  for (const item of items.slice(0, BELL_LIMIT)) {
+    const [, words, tone] = attentionKind(item.kind);
+    const row = el("button", "menu-item attn-item attn-" + item.kind);
+    row.type = "button";
+    row.setAttribute("role", "menuitem");
+    row.append(el("span", "pill " + tone, words), el("b", "", item.title), el("span", "attn-sub", [when(item.at), item.label].filter(Boolean).join(" · ")));
+    row.addEventListener("click", () => { closeMenus(); item.run(); });
+    menu.append(row);
+  }
+  if (items.length > BELL_LIMIT) {
+    const all = el("button", "menu-item", "See all " + items.length + " on the overview");
+    all.type = "button";
+    all.setAttribute("role", "menuitem");
+    all.addEventListener("click", () => { closeMenus(); navigate("/"); });
+    menu.append(all);
+  }
+  if (events.length) menu.append(el("h2", "menu-head", "Recent activity"));
   const add = (id, text) => {
     const row = el("button", "menu-item", text);
     row.type = "button";
@@ -3402,26 +5363,12 @@ function drawTools() {
     menu.append(row);
   };
   for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text);
-  if (issues.length) menu.append(el("h2", "menu-head", "Needs a look now"));
-  for (const item of issues) add(item.id, item.text);
-  const clear = clearable ? el("button", "menu-item", confirmingClear ? "Yes, delete everything" : "Delete all activity…") : null;
-  if (clear) {
-    clear.type = "button";
-    clear.setAttribute("role", "menuitem");
-    clear.addEventListener("click", (event) => {
-      // The menu is redrawn under the pointer, which must not count as a click outside it.
-      event.stopPropagation();
-      void clearActivity();
-    });
-    menu.append(clear);
-  }
-  if (hadFocus) (clear && confirmingClear ? clear : document.getElementById("notif-btn")).focus();
+  if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
 // The activity log the Hub keeps, for admins and owners.
 let activity = [];
 let activityOrg = null;
-let confirmingClear = false;
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
 const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
@@ -3445,43 +5392,25 @@ async function loadActivity() {
   if (kept.activityRead === undefined) writeNews({ ...kept, activityRead: newestActivity() });
 }
 
-async function clearActivity() {
-  if (!confirmingClear) {
-    confirmingClear = true;
-    drawTools();
-    return;
-  }
-  confirmingClear = false;
-  const gen = navGen;
-  const target = org;
-  let result;
-  try {
-    result = await call("DELETE", activityPath());
-  } catch (error) {
-    notice("Could not reach the Hub, so the log may or may not have been deleted.", false);
-    drawTools();
-    return;
-  }
-  // Logged out or moved to another organization meanwhile: nothing here is about it any more.
-  if (gen !== navGen || org !== target) return;
-  if (result.ok) {
-    writeNews({ ...readNews(), events: [] });
-    // Gone on the Hub, so gone here even if the new list cannot be read, and an answer to a
-    // question asked before must not bring it back.
-    activity = [];
-    logShown = logsAsked + 1;
-    await loadActivity();
-  } else {
-    notice((result.data && result.data.error) || "The Hub refused (" + result.status + ").", false);
-  }
-  drawTools();
+// Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
+const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;
+const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
+
+// A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
+// notifying, as they go offline while the room packs up. Their own pages still show everything.
+const QUIET_AFTER_MS = 30 * 60 * 1000;
+function contestOver(stick) {
+  const contest = stick && contestsOrg === org && contests.find((c) => c.name === stick.contest);
+  return !!(contest && contest.ends_at && Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS);
 }
+const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
 
 // The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
 function newsRows() {
   const kept = readNews();
-  if (!isAdmin()) return kept.events;
-  const logged = activity.map((entry) => {
+  const events = kept.events.filter((item) => !stickOver(item.id));
+  if (!isAdmin()) return events;
+  const logged = worthTelling().filter((entry) => !stickOver(entry.stick_id)).map((entry) => {
     const at = Date.parse(entry.at);
     return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what,
       unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail };
@@ -3494,13 +5423,140 @@ function newsRows() {
   const inLog = (item) => !!item.logged
     && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
       && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
-  return kept.events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
+  return events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
 }
 
-function notices() {
+// What needs a person now, worked out from the sticks as they are: the bell and the overview show the
+// same list, worst first.
+const ATTENTION = [
+  // [kind, pill, tone, filter]
+  ["blocked", "Blocked site", "off", "Blocked sites"],
+  ["bluetooth", "Bluetooth", "off", "Bluetooth"],
+  ["verify", "Verify contestant", "warn", "Verify"],
+  ["warning", "Warning", "warn", "Warnings"],
+  ["message", "Message", "info", "Messages"],
+  ["offline", "Offline", "new", "Offline"],
+];
+const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
+let attentionShow = "all";
+const BELL_LIMIT = 30;
+const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
+
+function openStick(id) {
+  if (currentPage() !== "overview") navigate("/sticks");
+  detailTab = "overview";
+  evidenceLists.clear();
+  selectStick(id);
+}
+
+function attentionOf(stick) {
+  if (isInactive(stick) || contestOver(stick)) return [];
   const list = [];
-  for (const stick of sticks) for (const issue of issuesOf(stick)) list.push({ id: stick.stick_id, text: teamName(stick) + ": " + issue.text });
+  const name = teamName(stick);
+  const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
+  // `mark` says which occurrence this is, so a new one counts as unread again.
+  const add = (kind, mark, at, title, detail, label = "Open stick", run = () => openStick(stick.stick_id)) =>
+    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, title, detail, label, run });
+  const [alert, ...earlier] = stick.network_alerts || [];
+  if (alert) {
+    const picture = alert.recording_id ? "Screenshot taken" : alert.screenshot ? "Screenshot on its way" : "No screenshot";
+    const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
+    const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
+    add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
+  }
+  const [radio, ...earlierRadio] = stick.bluetooth_alerts || [];
+  if (radio) {
+    const detail = [earlierRadio.length ? earlierRadio.length + " earlier" : "", place].filter(Boolean).join(" · ");
+    const see = radio.recording_id ? () => showMedia({ kind: "snapshot", file: radio.screenshot }, recordingUrl(radio.recording_id)) : undefined;
+    add("bluetooth", radio.at, radio.at, name + ": " + radio.what, detail, see && "See screenshot", see);
+  }
+  if (stick.account_switched) {
+    for (const judge of new Set(stick.accounts.map((a) => a.judge))) {
+      const used = stick.accounts.filter((a) => a.judge === judge);
+      if (used.length < 2) continue;
+      add("verify", judge + ":" + used.map((a) => a.handle).join(","), used.map((a) => a.first_seen).sort().pop(),
+        name + ": a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
+    }
+  }
+  // The Hub's warning about two accounts says what the "verify" item above already says.
+  const said = (warning) => stick.account_switched && /^More than one .* account was used/.test(warning);
+  // The network flag is one of the warnings already.
+  for (const warning of stick.warnings.filter((w) => !said(w))) {
+    add("warning", warning, null, name + ": " + warning, fixFor(warning));
+  }
+  if (unreadMessages(stick)) {
+    add("message", stick.last_message_at, stick.last_message_at, name + " wrote to you", place,
+      "Reply", () => navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)));
+  }
+  if (isOffline(stick)) {
+    add("offline", stick.last.received_at, stick.last.received_at, name + " stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "));
+  }
   return list;
+}
+
+function attention() {
+  const rank = (item) => ATTENTION.indexOf(attentionKind(item.kind));
+  return sticks.flatMap(attentionOf).sort((a, b) => rank(a) - rank(b) || b.at - a.at);
+}
+
+// Which items were read is kept in this browser, as their keys; they hold no names of people.
+const readKey = () => "ck-attn:" + myEmail + ":" + org;
+const readFallback = new Map();
+
+function readItems() {
+  if (readFallback.has(readKey())) return readFallback.get(readKey());
+  try {
+    const kept = JSON.parse(localStorage.getItem(readKey()));
+    if (Array.isArray(kept)) return new Set(kept);
+  } catch (error) { /* storage blocked or damaged: nothing counts as read */ }
+  return new Set();
+}
+
+function markAttentionRead() {
+  const keys = attention().map((item) => item.key);
+  try {
+    localStorage.setItem(readKey(), JSON.stringify(keys));
+    readFallback.delete(readKey());
+  } catch (error) { readFallback.set(readKey(), new Set(keys)); }
+}
+
+// The list on the overview, with a filter for each kind.
+function drawAttention() {
+  const box = document.getElementById("attn-list");
+  box.hidden = !sticksLoaded;
+  box.replaceChildren();
+  const items = attention();
+  const read = readItems();
+  if (!items.some((item) => item.kind === attentionShow)) attentionShow = "all";
+  const head = el("div", "attn-head");
+  head.appendChild(el("h2", "ck-h2 grow", "Needs attention"));
+  if (items.some((item) => !read.has(item.key))) {
+    head.appendChild(act("Mark all as read", "attn-read", () => { markAttentionRead(); render("act:attn-show:" + attentionShow); }));
+  }
+  box.appendChild(head);
+  if (!items.length) { box.appendChild(el("p", "muted", "Nothing needs attention.")); return; }
+  const bar = el("div", "cmd-bar");
+  for (const [kind, , , filterName] of [["all", "", "", "All"], ...ATTENTION]) {
+    const found = kind === "all" ? items.length : items.filter((item) => item.kind === kind).length;
+    if (!found) continue;
+    const button = act(filterName + " · " + found, "attn-show:" + kind, () => { attentionShow = kind; render(); }, attentionShow === kind ? "btn sm pri" : "btn sm");
+    button.setAttribute("aria-pressed", String(attentionShow === kind));
+    bar.appendChild(button);
+  }
+  box.appendChild(bar);
+  const list = el("ul", "attn-rows");
+  for (const item of items.filter((i) => attentionShow === "all" || i.kind === attentionShow)) {
+    const [, words, tone] = attentionKind(item.kind);
+    const fresh = !read.has(item.key);
+    const row = list.appendChild(el("li", "card attn-row attn-" + item.kind + (fresh ? " unread" : "")));
+    const text = el("div", "attn-text");
+    text.append(el("b", "", item.title), el("span", "attn-sub", item.detail));
+    if (fresh) text.appendChild(el("span", "sr", "Unread"));
+    const open = act(item.label, "attn-open:" + item.key, item.run);
+    open.setAttribute("aria-label", item.label + ": " + item.title);
+    row.append(el("span", "pill " + tone, words), text, el("span", "attn-sub", when(item.at)), open);
+  }
+  box.appendChild(list);
 }
 
 // What changed since the list this browser saw last. With nothing seen before there is nothing to
@@ -3562,8 +5618,9 @@ function writeNews(news) {
 // Team names and user names must not stay behind on a shared computer.
 function forgetNews() {
   for (const key in newsUnsaved) delete newsUnsaved[key];
+  readFallback.clear();
   try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:")) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:") || key.startsWith("ck-attn:")) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
 }
 
@@ -3600,7 +5657,6 @@ function closeMenus() {
   }
   notifMenu.hidden = true;
   notifBtn.setAttribute("aria-expanded", "false");
-  confirmingClear = false;
   document.getElementById("gresults").hidden = true;
 }
 notifBtn.addEventListener("click", () => {
@@ -3608,7 +5664,7 @@ notifBtn.addEventListener("click", () => {
   closeMenus();
   notifMenu.hidden = !open;
   notifBtn.setAttribute("aria-expanded", String(open));
-  if (open) markNewsRead();
+  if (open) { markNewsRead(); markAttentionRead(); render(); }
 });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
@@ -3726,7 +5782,7 @@ function drawBoard(shown) {
   board.replaceChildren();
   if (shownView !== "board") return;
   if (!sticksLoaded) {
-    board.appendChild(el("p", "ck-muted", "Loading sticks…"));
+    board.appendChild(skeleton(5));
     return;
   }
   const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
@@ -3745,7 +5801,6 @@ function drawBoard(shown) {
       card.type = "button";
       const top = el("span", "hub-split");
       top.appendChild(el("span", "hub-strong", stick.machine_number ? "Machine " + stick.machine_number : "Stick"));
-      top.appendChild(el("span", "ck-mono ck-muted", stick.stick_id.slice(0, 8)));
       if (unreadMessages(stick)) {
         const dot = el("span", "msg-unread");
         dot.setAttribute("role", "img");
@@ -3754,7 +5809,7 @@ function drawBoard(shown) {
       }
       card.appendChild(top);
       card.appendChild(el("span", "", teamName(stick)));
-      card.appendChild(el("span", "ck-hint", [stick.site, stateOf(stick), stick.last ? ago(stick.last.seconds_ago) : ""].filter(Boolean).join(" · ")));
+      card.appendChild(el("span", "ck-hint", [stateOf(stick), stick.last ? ago(stick.last.seconds_ago) : ""].filter(Boolean).join(" · ")));
       card.addEventListener("click", () => selectStick(stick.stick_id));
       column.appendChild(card);
     }
@@ -3811,6 +5866,28 @@ document.getElementById("acct-btn").addEventListener("click", () => {
   toggleMenu(document.getElementById("acct-btn"), document.getElementById("acct-menu"));
 });
 document.getElementById("acct-appearance").addEventListener("click", () => { closeMenus(); document.querySelector("#settings-host .set-btn").click(); });
+document.getElementById("acct-totp").addEventListener("click", async () => {
+  closeMenus();
+  const failed = (r) => notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false);
+  try {
+    const me = await call("GET", "/api/v1/me");
+    if (me.data && me.data.totp) {
+      const code = window.prompt("Two-factor sign-in is on. Enter a code from your authenticator app to turn it off:");
+      if (code === null) return;
+      const r = await call("POST", "/api/v1/totp/disable", { code: code.trim() });
+      if (r.ok) { notice("Two-factor sign-in is off. Please log in again.", true); await refresh(); } else failed(r);
+      return;
+    }
+    const begun = await call("POST", "/api/v1/totp/begin");
+    if (!begun.ok) { failed(begun); return; }
+    const password = window.prompt("Your password:");
+    if (password === null) return;
+    const code = window.prompt("Add this key to your authenticator app (time based, 6 digits):\n\n" + begun.data.secret + "\n\nThen enter the code it shows. Turning this on logs you out everywhere.");
+    if (code === null) return;
+    const r = await call("POST", "/api/v1/totp/enable", { password, pending: begun.data.pending, code: code.trim() });
+    if (r.ok) { notice("Two-factor sign-in is on. Please log in again.", true); await refresh(); } else failed(r);
+  } catch (error) { notice("Could not reach the Hub. Please try again.", false); }
+});
 document.getElementById("acct-logout").addEventListener("click", () => { closeMenus(); document.getElementById("logout").click(); });
 
 // Narrow screens: the navigation slides over the page.
@@ -3836,16 +5913,27 @@ document.getElementById("density").addEventListener("click", (event) => {
   document.getElementById("sticks-table").dataset.density = compact ? "compact" : "comfortable";
 });
 document.getElementById("act-refresh").addEventListener("click", () => refresh());
+function csvCell(value) {
+  const text = String(value ?? "");
+  // Spreadsheet apps can discard leading whitespace before interpreting a formula.
+  const prefix = /^[\t\r\n]|^\s*[=+\-@%|＝＋－＠]/u.test(text) ? "'" : "";
+  return '"' + prefix + text.replace(/"/g, '""') + '"';
+}
+
+function saveCsv(lines, filename) {
+  const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  // Revoking at once cancels the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 document.getElementById("act-export").addEventListener("click", () => {
-  const cellText = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
-  const lines = [["Machine", "Stick", "Team", "Room", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
+  const lines = [["Machine", "Stick", "Team", "Status", "Last seen (s)", "Submissions", "State"].join(",")];
   for (const stick of sticks.filter(matches)) {
-    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.site, stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(cellText).join(","));
+    lines.push([stick.machine_number, stick.stick_id, teamName(stick), stick.online ? "online" : "offline", stick.last ? stick.last.seconds_ago : "", stick.submissions, stateOf(stick)].map(csvCell).join(","));
   }
-  const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "sticks.csv";
-  link.click();
-  URL.revokeObjectURL(url);
+  saveCsv(lines, "sticks.csv");
 });

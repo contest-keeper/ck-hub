@@ -21,8 +21,10 @@ pub(super) async fn sticks_of(
 }
 
 pub(super) async fn list_sticks(hub: Arc<Hub>, access: Access) -> Response {
-    match tokio::task::spawn_blocking(move || hub.sticks(&access.organization.id)).await {
-        Ok(Ok(sticks)) => Json(sticks).into_response(),
+    match tokio::task::spawn_blocking(move || hub.sticks_cached_ahead(&access.organization.id))
+        .await
+    {
+        Ok(Ok(sticks)) => Json(&*sticks).into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()
@@ -173,6 +175,30 @@ pub(super) fn stick_change(
     }
 }
 
+pub(super) async fn devices_of(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Viewer).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    match tokio::task::spawn_blocking(move || hub.devices_of(&access.organization.id, &id)).await {
+        Ok(Ok(Some(view))) => (
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(view),
+        )
+            .into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
+        Ok(Err(error)) => {
+            tracing::error!("{error}");
+            unavailable()
+        }
+        Err(_) => unavailable(),
+    }
+}
+
 pub(super) async fn network_of(
     State(hub): State<Arc<Hub>>,
     Path((slug, id)): Path<(String, String)>,
@@ -207,10 +233,11 @@ pub(super) async fn submissions_of(
     }
 }
 
-/// `?judge=vjudge` asks for a `VJudge` contest; without it the contest is a Codeforces one.
+/// The judge round, optionally scoped to a named organizer contest.
 #[derive(serde::Deserialize)]
 pub(super) struct ContestQuery {
     judge: Option<String>,
+    organizer_contest: Option<String>,
 }
 
 pub(super) async fn contest_submissions_of(
@@ -230,7 +257,12 @@ pub(super) async fn contest_submissions_of(
                 return (StatusCode::NOT_FOUND, "The contest was not found.").into_response();
             };
             match tokio::task::spawn_blocking(move || {
-                hub.contest_submissions(&access.organization.id, kind, contest)
+                hub.contest_submissions_for(
+                    &access.organization.id,
+                    kind,
+                    contest,
+                    query.organizer_contest.as_deref(),
+                )
             })
             .await
             {
@@ -247,11 +279,11 @@ pub(super) async fn contest_submissions_of(
 }
 
 pub(super) async fn show_submissions(hub: Arc<Hub>, access: Access, id: String) -> Response {
-    match tokio::task::spawn_blocking(move || hub.submissions_of(&access.organization.id, &id))
+    match tokio::task::spawn_blocking(move || hub.submissions_cached(&access.organization.id, &id))
         .await
     {
-        Ok(Ok(Some(view))) => Json(view).into_response(),
-        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
+        Ok(Ok(view)) if view.is_some() => Json(&*view).into_response(),
+        Ok(Ok(_)) => (StatusCode::NOT_FOUND, "The stick was not found.").into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()

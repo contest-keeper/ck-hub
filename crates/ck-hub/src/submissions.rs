@@ -12,11 +12,12 @@ use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
 use crate::codeforces::{CodeforcesError, STATUS_PAGE};
+use crate::evidence::{Evidence, WeakReason};
 use crate::judge::{
     EventKey, JudgeKind, JudgeSubmission, SubmitEvent, submit_event, without_ranking_repeats,
 };
-use crate::matcher::{Verdict, match_submissions};
-use crate::store::StoredEvent;
+use crate::matcher::match_with_evidence;
+use crate::store::{BoundHandle, Round, StoredEvent};
 
 /// How far apart the stick's report and the judge's clock may be for the same submit.
 pub(crate) const WINDOW: Duration = Duration::seconds(30);
@@ -27,12 +28,12 @@ pub(crate) const NOTHING_KEPT: &str = "no judge submissions are kept for the con
 pub(crate) const GRACE: Duration = Duration::seconds(120);
 /// The judge allows about one call every two seconds, so only the latest contests and people are
 /// asked about.
-const MAX_CONTESTS: usize = 2;
-const MAX_HANDLES: usize = 2;
+const MAX_CONTESTS: usize = 8;
+const MAX_HANDLES: usize = 8;
 const MAX_ROWS: usize = 200;
 /// How far before its arrival a report's own time is believed. A stick that was offline sends late;
 /// a stick with a wrong clock must not pull weeks of an account's history into the comparison.
-const MAX_LATE: Duration = Duration::hours(24);
+pub(crate) const MAX_LATE: Duration = Duration::hours(24);
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SubmissionsView {
@@ -55,6 +56,14 @@ pub struct SubmissionsView {
     /// The same for `VJudge`, when this stick was used there. The fields above are Codeforces.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vjudge: Option<Box<SubmissionsView>>,
+    /// Problems and messages opened on the judges, marked by whether they concern the stick's
+    /// contest. Set by the Hub on the top view only.
+    pub activity: Vec<crate::account_watch::ActivityRow>,
+    /// Everything the accounts used on the stick submitted on this judge, in any contest, newest
+    /// first. Set by the Hub; empty when the judge gives no history.
+    pub history: Vec<crate::account_watch::HistoryRow>,
+    /// Said when the judge could not give the history of some account: the list may be short.
+    pub history_note: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -97,11 +106,68 @@ pub struct JudgeRow {
     #[serde(with = "time::serde::rfc3339")]
     pub submitted_at: OffsetDateTime,
     pub from_stick: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub weak_reasons: Vec<WeakReason>,
     /// Seconds between the stick's clock and the judge's, when a stick reported it.
     pub time_gap_s: Option<i64>,
     /// A stick reported it, but its time is further from the judge's than [`WINDOW`].
     pub time_off: bool,
     pub suspect: bool,
+    /// Why it is a suspect, for the page to badge; `None` when it is not one.
+    pub reason: Option<Reason>,
+    pub detail: Option<String>,
+}
+
+/// Why a judge submission does not match what the sticks reported.
+#[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// No stick reported it: made from somewhere else with the same account.
+    NotReported,
+    /// A stick reported it, but its time is not the judge's.
+    TimeOff,
+    /// A stick reported it with weak evidence.
+    WeakMatch,
+    /// Made with an account used on a stick, but in a contest that is not the stick's.
+    OtherContest,
+}
+
+impl Reason {
+    /// The reason of a row, and a sentence saying it.
+    #[must_use]
+    pub fn of(
+        from_stick: bool,
+        time_off: bool,
+        gap_s: Option<i64>,
+        weak: &[WeakReason],
+    ) -> (Option<Self>, Option<String>) {
+        let (reason, mut detail) = match (from_stick, time_off) {
+            (false, _) => (
+                Some(Self::NotReported),
+                Some(
+                    "No stick reported this submission: it was made from somewhere else."
+                        .to_owned(),
+                ),
+            ),
+            (true, true) => (
+                Some(Self::TimeOff),
+                Some(format!(
+                    "The stick reported it {} seconds away from the judge's time.",
+                    gap_s.unwrap_or(0).abs()
+                )),
+            ),
+            (true, false) if !weak.is_empty() => (Some(Self::WeakMatch), None),
+            (true, false) => (None, None),
+        };
+        for why in weak {
+            let text = detail.get_or_insert_with(String::new);
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(why.text());
+        }
+        (reason, detail)
+    }
 }
 
 /// Handles are letters, digits and a few signs. Anything else is not asked about or linked to.
@@ -127,9 +193,11 @@ fn contest_id(payload: &Value) -> Option<u64> {
     }
 }
 
-/// The contest in a Codeforces path like `/contest/2285/problem/A`.
+/// The contest in a Codeforces path like `/contest/2285/problem/A` or `/gym/105000/problem/A`.
 fn contest_of_path(path: &str) -> Option<u64> {
-    let rest = path.strip_prefix("/contest/")?;
+    let rest = path
+        .strip_prefix("/contest/")
+        .or_else(|| path.strip_prefix("/gym/"))?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
@@ -161,22 +229,101 @@ fn stick_submission(
 
 /// When what an event tells happened: the stick's time, so a report held through an outage does not
 /// move the moment to its arrival, but never later than that arrival.
-fn happened_at(item: &StoredEvent) -> OffsetDateTime {
+pub(crate) fn happened_at(item: &StoredEvent) -> OffsetDateTime {
     item.event
         .sent_at
         .as_offset_date_time()
         .clamp(item.received_at - MAX_LATE, item.received_at)
 }
 
+/// Accounts actually reported on this judge during this stick's assigned round.
+pub(crate) fn roster_sightings(
+    stored: &[StoredEvent],
+    round: Round,
+    (start, end): (OffsetDateTime, OffsetDateTime),
+) -> Vec<BoundHandle> {
+    let mut seen: Vec<_> = stored
+        .iter()
+        .filter_map(|item| {
+            let at = happened_at(item);
+            let event = &item.event;
+            let source = event.kind;
+            // Another judge or round's event cannot change this contest's roster.
+            if !(start..end).contains(&at)
+                || !matches!(source, EventKind::Login | EventKind::Submission)
+                || crate::stick_sessions::weak_event(item.integrity.as_deref())
+                || JudgeKind::of_payload(&event.payload) != Some(round.judge)
+                || contest_id(&event.payload).is_some_and(|id| id != round.round_id)
+            {
+                return None;
+            }
+            let handle = text(&event.payload, ["handle", "username"]).filter(|h| is_handle(h))?;
+            Some((
+                at,
+                item.received_at,
+                &event.boot_id,
+                event.seq,
+                handle,
+                source,
+            ))
+        })
+        .collect();
+    seen.sort_by(|a, b| (&a.0, &a.1, a.2, a.3).cmp(&(&b.0, &b.1, b.2, b.3)));
+    seen.into_iter()
+        .map(|(at, _, _, _, handle, source)| BoundHandle { handle, at, source })
+        .collect()
+}
+
+/// The contest of a network entry for a page of a Codeforces contest or gym.
+fn codeforces_contest(entry: &Value) -> Option<u64> {
+    let host = entry.get("host").and_then(Value::as_str).unwrap_or("");
+    let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
+    host.starts_with("codeforces.com")
+        .then(|| contest_of_path(path))
+        .flatten()
+}
+
+/// A network payload cut to what [`who_and_where`] reads: the host and path of the entries that
+/// name a Codeforces contest, in order.
+pub(crate) fn slim_network(payload: &Value) -> Value {
+    let entries: Vec<Value> = payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| codeforces_contest(entry).is_some())
+        .map(|entry| serde_json::json!({ "host": entry["host"], "path": entry["path"] }))
+        .collect();
+    // Nothing to keep is no payload at all: the common case costs no allocation.
+    if entries.is_empty() {
+        Value::Null
+    } else {
+        serde_json::json!({ "entries": entries })
+    }
+}
+
+/// The Codeforces contests the pages of a network payload belong to, each once.
+pub(crate) fn network_contests(payload: &Value) -> Vec<u64> {
+    let mut contests: Vec<u64> = payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(codeforces_contest)
+        .collect();
+    contests.sort_unstable();
+    contests.dedup();
+    contests
+}
+
 /// Who logged in on the stick, with when they first did, and the contests it was used in, the most
 /// recent last.
-fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
+fn who_and_where<'a>(
+    stored: impl IntoIterator<Item = &'a StoredEvent>,
+) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
     let mut handles: Vec<(String, OffsetDateTime)> = Vec::new();
-    let mut contests: Vec<u64> = Vec::new();
-    let mut seen = |contest: u64| {
-        contests.retain(|known| *known != contest);
-        contests.push(contest);
-    };
+    let mut submission_contests: Vec<u64> = Vec::new();
+    let mut network_contests: Vec<u64> = Vec::new();
     for item in stored {
         let payload = &item.event.payload;
         match item.event.kind {
@@ -184,16 +331,26 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                 if let Some(handle) = text(payload, ["handle", "username"])
                     && is_handle(&handle)
                 {
-                    match handles.iter_mut().find(|(known, _)| *known == handle) {
-                        // The first time a person was seen is what later submissions are compared from.
-                        Some(entry) => entry.1 = entry.1.min(happened_at(item)),
-                        None => handles.push((handle, happened_at(item))),
+                    let at = happened_at(item);
+                    // The first time a person was seen is what later submissions are compared from,
+                    // while moving a re-seen handle to the end keeps active accounts under the cap.
+                    match handles
+                        .iter()
+                        .position(|(known, _)| known.eq_ignore_ascii_case(&handle))
+                    {
+                        Some(index) => {
+                            let (known, first) = handles.remove(index);
+                            handles.push((known, first.min(at)));
+                        }
+                        None => handles.push((handle, at)),
                     }
                 }
                 if item.event.kind == EventKind::Submission
                     && let Some(contest) = contest_id(payload)
                 {
-                    seen(contest);
+                    submission_contests.retain(|known| *known != contest);
+                    submission_contests.push(contest);
+                    network_contests.retain(|known| *known != contest);
                 }
             }
             EventKind::Network => {
@@ -201,18 +358,21 @@ fn who_and_where(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<
                     continue;
                 };
                 for entry in entries {
-                    let host = entry.get("host").and_then(Value::as_str).unwrap_or("");
-                    let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
-                    if host.starts_with("codeforces.com")
-                        && let Some(contest) = contest_of_path(path)
+                    if let Some(contest) = codeforces_contest(entry)
+                        && !submission_contests.contains(&contest)
                     {
-                        seen(contest);
+                        network_contests.retain(|known| *known != contest);
+                        network_contests.push(contest);
                     }
                 }
             }
             _ => {}
         }
     }
+    // Keep passive page loads before submission contests so `compared` (newest first, capped at
+    // `MAX_CONTESTS`) never lets browsing evict a contest where the stick actually submitted.
+    let mut contests = network_contests;
+    contests.extend(submission_contests);
     (handles, contests)
 }
 
@@ -239,15 +399,15 @@ type Covered = HashMap<(u64, String), Coverage>;
 
 /// The submissions the stick reported, one per submit. `asked` is what the judge was asked and
 /// answered for; a submit is "not on the judge" only inside it.
-fn stick_submissions(
-    stored: &[StoredEvent],
+fn stick_submissions<'a>(
+    stored: impl IntoIterator<Item = &'a StoredEvent>,
     events: &[SubmitEvent],
     explained: &HashMap<EventKey, Option<u64>>,
     asked: Option<Asked>,
 ) -> Vec<StickSubmission> {
     let mut submissions = Vec::new();
     for item in stored
-        .iter()
+        .into_iter()
         .filter(|s| s.event.kind == EventKind::Submission)
     {
         let key = (
@@ -392,23 +552,24 @@ fn ask_judge(
 /// person in a contest from the judge; `None` when no judge is set up.
 #[cfg(test)]
 fn view(stored: &[StoredEvent], ask: Option<&Ask>, now: OffsetDateTime) -> SubmissionsView {
-    view_of(JudgeKind::Codeforces, stored, ask, now)
+    view_of(JudgeKind::Codeforces, stored, ask, now, &Evidence::new())
 }
 
 /// The events of a stick that say something about `kind`.
-fn of_judge(kind: JudgeKind, all: &[StoredEvent]) -> Vec<StoredEvent> {
+fn of_judge(kind: JudgeKind, all: &[StoredEvent]) -> Vec<&StoredEvent> {
     all.iter()
         .filter(|item| match item.event.kind {
             // What the proxy carried is the pages of codeforces.com.
             EventKind::Network => kind == JudgeKind::Codeforces,
             _ => JudgeKind::of_payload(&item.event.payload) == Some(kind),
         })
-        .cloned()
         .collect()
 }
 
 /// The people and contests a stick is compared on: the latest few, newest first.
-fn compared(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
+fn compared<'a>(
+    stored: impl IntoIterator<Item = &'a StoredEvent>,
+) -> (Vec<(String, OffsetDateTime)>, Vec<u64>) {
     let (mut handles, mut contests) = who_and_where(stored);
     handles.reverse();
     handles.truncate(MAX_HANDLES);
@@ -419,7 +580,7 @@ fn compared(stored: &[StoredEvent]) -> (Vec<(String, OffsetDateTime)>, Vec<u64>)
 
 /// Everyone who signed in, or submitted, on a stick with these events on this judge, in lower case.
 pub(crate) fn people_of(kind: JudgeKind, all: &[StoredEvent]) -> impl Iterator<Item = String> {
-    who_and_where(&of_judge(kind, all))
+    who_and_where(of_judge(kind, all))
         .0
         .into_iter()
         .map(|(handle, _)| handle.to_lowercase())
@@ -428,7 +589,7 @@ pub(crate) fn people_of(kind: JudgeKind, all: &[StoredEvent]) -> impl Iterator<I
 /// Every (handle, contest) of `kind` the comparison of this stick asks a judge about, so the
 /// follower asks about the same ones.
 pub(crate) fn pairs_of(kind: JudgeKind, all: &[StoredEvent]) -> Vec<(String, u64)> {
-    let (handles, contests) = compared(&of_judge(kind, all));
+    let (handles, contests) = compared(of_judge(kind, all));
     handles
         .iter()
         .flat_map(|(handle, _)| contests.iter().map(|contest| (handle.clone(), *contest)))
@@ -437,17 +598,27 @@ pub(crate) fn pairs_of(kind: JudgeKind, all: &[StoredEvent]) -> Vec<(String, u64
 
 /// [`view`] for one judge. Contest numbers repeat between judges, so only the events of this judge
 /// are read.
-pub fn view_of(
+pub(crate) fn view_of(
     kind: JudgeKind,
     all: &[StoredEvent],
     ask: Option<&Ask>,
     now: OffsetDateTime,
+    evidence: &Evidence,
 ) -> SubmissionsView {
-    let mine = of_judge(kind, all);
-    let stored = &mine[..];
-    let (handles, contests) = compared(stored);
+    view_with_grace(kind, all, ask, now, evidence).0
+}
 
-    let all_events: Vec<SubmitEvent> = stored.iter().filter_map(submit_event).collect();
+pub(crate) fn view_with_grace(
+    kind: JudgeKind,
+    all: &[StoredEvent],
+    ask: Option<&Ask>,
+    now: OffsetDateTime,
+    evidence: &Evidence,
+) -> (SubmissionsView, Option<OffsetDateTime>, usize) {
+    let stored = of_judge(kind, all);
+    let (handles, contests) = compared(stored.iter().copied());
+
+    let all_events: Vec<SubmitEvent> = stored.iter().copied().filter_map(submit_event).collect();
     // A submission the stick saw refused cannot explain one on the judge.
     let events: Vec<SubmitEvent> = all_events
         .iter()
@@ -455,6 +626,109 @@ pub fn view_of(
         .cloned()
         .collect();
     let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &events);
+    dedup_judged(&mut judged);
+
+    let verdicts = match_with_evidence(&judged, &events, WINDOW, evidence);
+    let by_key: HashMap<&EventKey, &SubmitEvent> =
+        events.iter().map(|event| (&event.key, event)).collect();
+    let mut explained: HashMap<EventKey, Option<u64>> = HashMap::new();
+    let mut rows: Vec<JudgeRow> = Vec::new();
+    for (submission, verdict) in judged.iter().zip(&verdicts) {
+        if let Some(key) = verdict.key() {
+            explained.insert(key.clone(), submission.submission_id);
+        }
+        let matched = verdict.key().and_then(|key| by_key.get(key).copied());
+        let from_stick = matched.is_some();
+        let gap = matched.map(|event| event.at - submission.submitted_at);
+        let weak_reasons = verdict.weak_reasons();
+        let time_gap_s = gap.map(Duration::whole_seconds);
+        // An id that matches does not excuse a time that does not: both are checked, on the whole
+        // duration, as the matcher does, not on the seconds shown.
+        let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
+        let (reason, detail) = Reason::of(from_stick, time_off, time_gap_s, weak_reasons);
+        rows.push(JudgeRow {
+            submission_id: submission.submission_id,
+            stick_submission_id: matched.and_then(|event| event.submission_id),
+            contest_id: submission.contest_id,
+            problem: submission.problem_index.clone(),
+            handles: submission.handles.clone(),
+            submitted_at: submission.submitted_at,
+            from_stick,
+            weak_reasons: weak_reasons.to_vec(),
+            time_gap_s,
+            time_off,
+            suspect: reason.is_some(),
+            reason,
+            detail,
+        });
+    }
+    let suspect = rows.iter().filter(|r| r.suspect).count();
+    // The cached stick list tracks disagreements with the judge. Evidence weight also depends
+    // on continuity data that can change without a new submission or a fresh judge read.
+    let disagreements = rows.iter().filter(|r| r.time_off || !r.from_stick).count();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
+    rows.truncate(MAX_ROWS);
+
+    let mut submissions = stick_submissions(
+        stored.iter().copied(),
+        &all_events,
+        &explained,
+        ask.is_some().then_some(Asked {
+            covered: &covered,
+            now,
+        }),
+    );
+    let not_on_judge = submissions.iter().filter(|s| s.not_on_judge).count();
+    submissions.reverse();
+    submissions.truncate(MAX_ROWS);
+
+    let next_grace_at = ask
+        .is_some()
+        .then(|| next_grace_deadline(&events, &explained, &covered, now))
+        .flatten();
+    let view = SubmissionsView {
+        kind,
+        site: kind.site(),
+        vjudge: None,
+        activity: Vec::new(),
+        history: Vec::new(),
+        history_note: None,
+        submissions,
+        judge: rows,
+        suspect,
+        not_on_judge,
+        contests,
+        handles: handles.into_iter().map(|(handle, _)| handle).collect(),
+        judge_note: note,
+    };
+    (view, next_grace_at, disagreements + not_on_judge)
+}
+
+/// Earliest instant at which an unexplained covered submission will pass its grace window.
+fn next_grace_deadline(
+    events: &[SubmitEvent],
+    explained: &HashMap<EventKey, Option<u64>>,
+    covered: &HashMap<(u64, String), Coverage>,
+    now: OffsetDateTime,
+) -> Option<OffsetDateTime> {
+    events
+        .iter()
+        .filter(|event| {
+            !explained.contains_key(&event.key)
+                && now - event.at <= WINDOW + GRACE
+                && covered
+                    .get(&(event.contest_id, event.handle.to_lowercase()))
+                    .is_some_and(|c| {
+                        c.from.is_none_or(|from| event.at - WINDOW >= from)
+                            && c.to - event.at >= WINDOW
+                    })
+        })
+        .map(|event| event.at + WINDOW + GRACE)
+        .min()
+}
+
+/// Sort judge rows deterministically and collapse duplicate rows.
+fn dedup_judged(judged: &mut Vec<JudgeSubmission>) {
     judged.sort_by(|a, b| {
         (
             a.contest_id,
@@ -477,72 +751,6 @@ pub fn view_of(
             && a.submission_id == b.submission_id
             && (a.submission_id.is_some() || a == b)
     });
-
-    let verdicts = match_submissions(&judged, &events, WINDOW);
-    let by_key: HashMap<&EventKey, &SubmitEvent> =
-        events.iter().map(|event| (&event.key, event)).collect();
-    let mut explained: HashMap<EventKey, Option<u64>> = HashMap::new();
-    let mut rows: Vec<JudgeRow> = Vec::new();
-    for (submission, verdict) in judged.iter().zip(&verdicts) {
-        if let Verdict::Matched(key) = verdict {
-            explained.insert(key.clone(), submission.submission_id);
-        }
-        let from_stick = matches!(verdict, Verdict::Matched(_));
-        let gap = match verdict {
-            Verdict::Matched(key) => by_key
-                .get(key)
-                .map(|event| event.at - submission.submitted_at),
-            Verdict::Unmatched => None,
-        };
-        let time_gap_s = gap.map(Duration::whole_seconds);
-        // An id that matches does not excuse a time that does not: both are checked, on the whole
-        // duration, as the matcher does, not on the seconds shown.
-        let time_off = gap.is_some_and(|gap| gap.abs() > WINDOW);
-        rows.push(JudgeRow {
-            submission_id: submission.submission_id,
-            stick_submission_id: match verdict {
-                Verdict::Matched(key) => by_key.get(key).and_then(|event| event.submission_id),
-                Verdict::Unmatched => None,
-            },
-            contest_id: submission.contest_id,
-            problem: submission.problem_index.clone(),
-            handles: submission.handles.clone(),
-            submitted_at: submission.submitted_at,
-            from_stick,
-            time_gap_s,
-            time_off,
-            suspect: !from_stick || time_off,
-        });
-    }
-    let suspect = rows.iter().filter(|r| r.suspect).count();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
-    rows.truncate(MAX_ROWS);
-
-    let mut submissions = stick_submissions(
-        stored,
-        &all_events,
-        &explained,
-        ask.is_some().then_some(Asked {
-            covered: &covered,
-            now,
-        }),
-    );
-    let not_on_judge = submissions.iter().filter(|s| s.not_on_judge).count();
-    submissions.reverse();
-    submissions.truncate(MAX_ROWS);
-
-    SubmissionsView {
-        kind,
-        site: kind.site(),
-        vjudge: None,
-        submissions,
-        judge: rows,
-        suspect,
-        not_on_judge,
-        contests,
-        handles: handles.into_iter().map(|(handle, _)| handle).collect(),
-        judge_note: note,
-    }
 }
 
 #[cfg(test)]
@@ -552,6 +760,47 @@ mod tests {
 
     use super::*;
 
+    /// The stick sends the network payload: slimming any shape of it never panics and keeps exactly
+    /// the Codeforces contests the full payload names, in order.
+    #[test]
+    fn slimming_hostile_network_payloads_keeps_their_contests() {
+        let contests = |payload: &Value| -> Vec<u64> {
+            payload
+                .get("entries")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(codeforces_contest)
+                .collect()
+        };
+        let long = "é".repeat(300);
+        let payloads = [
+            json!(null),
+            json!("text"),
+            json!(7),
+            json!([1, 2]),
+            json!({}),
+            json!({"entries": "not a list"}),
+            json!({"entries": {"host": "codeforces.com", "path": "/contest/1"}}),
+            json!({"entries": [1, null, "x", [], {}]}),
+            json!({"entries": [
+                {"host": 5, "path": "/contest/2"},
+                {"host": "codeforces.com", "path": 3},
+                {"host": "codeforces.com"},
+                {"host": "codeforces.com", "path": "/contest/99999999999999999999999"},
+                {"host": long, "path": long},
+                {"host": format!("codeforces.com{long}"), "path": format!("/gym/104{long}")},
+                {"host": "codeforces.com", "path": "/contest/1900/problem/A"},
+                {"host": "codeforces.com:443", "path": "/contest/1901"},
+            ]}),
+        ];
+        for payload in &payloads {
+            let slim = slim_network(payload);
+            assert_eq!(contests(&slim), contests(payload), "{payload}");
+        }
+        assert_eq!(contests(&slim_network(&payloads[8])), [104, 1900, 1901]);
+    }
+
     fn at(seconds: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).expect("time")
     }
@@ -560,6 +809,7 @@ mod tests {
         StoredEvent {
             received_at: at(seconds),
             integrity: None,
+            online_keyed: false,
             event: Event {
                 stick_id: StickId::parse("03c9f556").expect("id"),
                 boot_id: "boot-1".to_owned(),
@@ -592,6 +842,46 @@ mod tests {
         )
     }
 
+    #[test]
+    fn roster_sightings_start_with_the_first_in_window_report_for_this_round() {
+        let mut first = submit(2, 20, "A", true);
+        first.event.payload["username"] = json!("Decoy");
+        let later = stored(3, 25, EventKind::Login, json!({"username": "real"}));
+        let repeated = stored(4, 28, EventKind::Login, json!({"username": "DECOY"}));
+        let mut unrelated = submit(5, 12, "A", true);
+        unrelated.event.payload["contest_id"] = json!(777);
+        let wrong_judge = stored(
+            6,
+            14,
+            EventKind::Login,
+            json!({"platform": "vjudge", "username": "different"}),
+        );
+        let events = [
+            later,
+            first,
+            repeated,
+            login(0),
+            unrelated,
+            wrong_judge,
+            login(40),
+        ];
+        let round = Round {
+            judge: JudgeKind::Codeforces,
+            round_id: 2285,
+        };
+        let seen = roster_sightings(&events, round, (at(10), at(40)));
+        assert_eq!(
+            seen.iter()
+                .map(|s| (s.handle.as_str(), s.at, s.source))
+                .collect::<Vec<_>>(),
+            [
+                ("Decoy", at(20), EventKind::Submission),
+                ("real", at(25), EventKind::Login),
+                ("DECOY", at(28), EventKind::Login),
+            ],
+        );
+    }
+
     fn judged(id: u64, problem: &str, seconds: i64) -> JudgeSubmission {
         JudgeSubmission {
             submission_id: Some(id),
@@ -603,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn a_judge_submission_with_no_stick_report_is_a_suspect_and_a_matched_one_is_not() {
+    fn a_missing_report_and_a_weak_match_are_both_suspect() {
         let stored = vec![
             login(0),
             submit(2, 100, "A", true),
@@ -629,7 +919,8 @@ mod tests {
         assert!(seen.judge[0].suspect);
         assert_eq!(seen.judge[1].submission_id, Some(20));
         assert!(seen.judge[1].from_stick);
-        assert_eq!(seen.suspect, 1);
+        assert_eq!(seen.judge[1].reason, Some(Reason::WeakMatch));
+        assert_eq!(seen.suspect, 2);
         assert_eq!(seen.judge_note, None);
 
         // The stick's list: newest first, the refused one has no judge counterpart.
@@ -736,7 +1027,7 @@ mod tests {
         assert_eq!((a.submission_id, a.judge_id), (Some(900), None));
         assert!(!seen.submissions[0].on_judge);
         assert_eq!(seen.not_on_judge, 0, "a ranking leaves submissions out");
-        assert_eq!(seen.suspect, 1, "the one at 900 s is on no stick");
+        assert_eq!(seen.suspect, 2, "one missing report and one weak match");
         assert_eq!(seen.judge[1].stick_submission_id, Some(900));
     }
 
@@ -839,7 +1130,13 @@ mod tests {
                 submitted_at: at(100),
             }])
         };
-        let seen = view_of(JudgeKind::Vjudge, &events, Some(&ask), at(10_000));
+        let seen = view_of(
+            JudgeKind::Vjudge,
+            &events,
+            Some(&ask),
+            at(10_000),
+            &Evidence::new(),
+        );
         assert_eq!(seen.kind, JudgeKind::Vjudge);
         assert_eq!(
             seen.submissions.len(),
@@ -847,7 +1144,7 @@ mod tests {
             "the Codeforces submit is not VJudge's"
         );
         assert_eq!(seen.submissions[0].judge_id, Some(77));
-        assert_eq!(seen.suspect, 0);
+        assert_eq!(seen.suspect, 1);
         assert!(
             !seen.judge[0].time_off,
             "the judge's own time agrees exactly"
@@ -918,5 +1215,75 @@ mod tests {
         };
         let seen = view(&[odd], Some(&ask), at(10_000));
         assert_eq!(seen.handles.len(), 0);
+    }
+
+    #[test]
+    fn handles_merge_case_insensitively_and_network_pages_never_evict_submission_contests() {
+        let mut events = vec![
+            stored(
+                1,
+                0,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "Ana"}),
+            ),
+            stored(
+                2,
+                10,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "ana"}),
+            ),
+            submit(3, 20, "A", true),
+        ];
+        // Open more than `MAX_CONTESTS` passive gym/contest pages afterwards.
+        for offset in 0..10_u64 {
+            let path = if offset % 2 == 0 {
+                format!("/gym/{}/problem/A", 105_000 + offset)
+            } else {
+                format!("/contest/{}/problem/A", 3000 + offset)
+            };
+            events.push(stored(
+                4 + offset,
+                30 + i64::try_from(offset).expect("small"),
+                EventKind::Network,
+                json!({"entries": [{"host": "codeforces.com", "path": path}]}),
+            ));
+        }
+        let (handles, contests) = compared(&events);
+        assert_eq!(handles.len(), 1);
+        assert_eq!(handles[0].0, "Ana");
+        assert_eq!(handles[0].1, at(0));
+
+        // Logging in with a case variant after 8 other handles keeps Ana in the compared window
+        // with her original spelling and earliest timestamp.
+        let mut sequence = vec![stored(
+            1,
+            0,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": "Ana"}),
+        )];
+        for i in 0..8_u64 {
+            sequence.push(stored(
+                2 + i,
+                1 + i64::try_from(i).expect("small"),
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": format!("user_{i}")}),
+            ));
+        }
+        sequence.push(stored(
+            10,
+            20,
+            EventKind::Submission,
+            json!({"platform": "codeforces", "username": "ana", "contest_id": "2285",
+                   "problem": "A", "accepted": true}),
+        ));
+        let (promoted_handles, _) = compared(&sequence);
+        assert_eq!(promoted_handles.len(), MAX_HANDLES);
+        assert_eq!(promoted_handles[0], ("Ana".to_owned(), at(0)));
+        assert_eq!(contests.len(), MAX_CONTESTS);
+        assert_eq!(contests[0], 2285, "submission contest stays first");
+        assert!(
+            contests.contains(&105_008),
+            "gym contest is parsed from /gym/<id>"
+        );
     }
 }

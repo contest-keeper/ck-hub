@@ -5,6 +5,7 @@
 //! An enrolment record keeps the hash of the code and, after a claim, the public stick id.
 //! Logs and errors contain neither the code nor the token.
 
+use crate::lock::Locked;
 use ck_protocol::{StickId, Token};
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
@@ -23,8 +24,8 @@ pub const MAX_LIFETIME_MINUTES: i64 = 30 * 24 * 60;
 /// Codes one person may mint in a minute.
 pub const MAX_MINTS_PER_MINUTE: u32 = 30;
 
-/// Failed attempts the Hub takes from everyone together in a minute. The code is far too random to
-/// guess, so this only keeps a flood of guesses from costing database work.
+/// Failed attempts the Hub takes for one enrolment attempt key in a minute. The code is far too
+/// random to guess, and per-key limiting stops repeated retries without locking out other sticks.
 pub const MAX_FAILED_PER_MINUTE: u32 = 30;
 
 /// Codes made and used long ago are removed when a new one is made. Kept past [`MAX_LIFETIME_MINUTES`]
@@ -166,6 +167,14 @@ fn hash_of(normalized: &str) -> String {
     ck_crypto::sha256_hex(normalized.as_bytes())
 }
 
+fn attempt_key(code: &str, stick_id: Option<&str>) -> String {
+    let normalized_or_raw = normalized(code).unwrap_or_else(|| code.trim().to_owned());
+    match stick_id {
+        Some(stick) => hash_of(&format!("{normalized_or_raw}\n{stick}")),
+        None => hash_of(&normalized_or_raw),
+    }
+}
+
 /// A new code: 20 characters from a fresh random secret, written in groups of four.
 fn new_code() -> (String, String) {
     let secret = ck_crypto::generate_stick_token();
@@ -275,12 +284,16 @@ impl Hub {
             )));
         }
         let now = (self.clock)();
-        window_count(&self.enrol_mints, &creator.id, now, MAX_MINTS_PER_MINUTE)?;
+        self.rate_limiter("mint", MAX_MINTS_PER_MINUTE, 60).check(
+            &creator.id,
+            now,
+            EnrolError::RateLimited,
+        )?;
         if let Some(hardware) = &spec.hardware {
             check_hardware(hardware)?;
         }
         if let Some(stick_id) = &spec.stick_id {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             if registry.find(stick_id).is_some() {
                 return Err(EnrolError::Conflict(
@@ -327,13 +340,15 @@ impl Hub {
     /// [`EnrolError::RateLimited`] when too many attempts failed lately.
     pub fn enrol(&self, code: &str) -> Result<Enrolment, EnrolError> {
         let now = (self.clock)();
-        let hash = self.hash_for_attempt(code, now)?;
+        let key = attempt_key(code, None);
+        let hash = self.hash_for_attempt(code, &key, now)?;
         let token = ck_crypto::generate_stick_token();
         // A taken id is a one in four billion chance; try again a few times before giving up.
         for _ in 0..3 {
             let id = new_stick_id();
             match self.store.redeem_enrolment_code(&hash, now, &id, &token)? {
                 Redemption::Done(stick) => {
+                    self.enrol_limiter().clear(&key);
                     let what = format!("a new stick enrolled for \"{}\"", stick.team);
                     self.note(&stick.organization, "", what, Some(id.as_str()));
                     return Ok(Enrolment {
@@ -345,7 +360,7 @@ impl Hub {
                         machine_number: stick.machine_number,
                     });
                 }
-                Redemption::Invalid => return Err(self.failed_attempt(now)),
+                Redemption::Invalid => return Err(self.failed_attempt(&key, now)),
                 Redemption::IdTaken => {}
             }
         }
@@ -361,16 +376,17 @@ impl Hub {
         token: String,
     ) -> Result<StickId, EnrolError> {
         let now = (self.clock)();
-        let hash = self.hash_for_attempt(code, now)?;
-        let id = StickId::parse(stick_id).map_err(|_| self.failed_attempt(now))?;
+        let key = attempt_key(code, Some(stick_id));
+        let hash = self.hash_for_attempt(code, &key, now)?;
+        let id = StickId::parse(stick_id).map_err(|_| self.failed_attempt(&key, now))?;
         if !valid_token(&token) {
-            return Err(self.failed_attempt(now));
+            return Err(self.failed_attempt(&key, now));
         }
         {
-            let mut registry = self.registry.lock().expect("registry lock");
+            let mut registry = self.registry.locked();
             registry.refresh();
             if registry.find(&id).is_some() {
-                return Err(self.failed_attempt(now));
+                return Err(self.failed_attempt(&key, now));
             }
         }
         match self
@@ -378,59 +394,36 @@ impl Hub {
             .claim_enrolment_code(&hash, now, &id, &Token::new(token))?
         {
             Redemption::Done(stick) => {
+                self.enrol_limiter().clear(&key);
                 let what = format!("the stick of \"{}\" booted for the first time", stick.team);
                 self.note(&stick.organization, "", what, Some(id.as_str()));
                 Ok(id)
             }
-            Redemption::Invalid | Redemption::IdTaken => Err(self.failed_attempt(now)),
+            Redemption::Invalid | Redemption::IdTaken => Err(self.failed_attempt(&key, now)),
         }
     }
 
-    fn hash_for_attempt(&self, code: &str, now: OffsetDateTime) -> Result<String, EnrolError> {
-        self.refuse_when_flooded(now)?;
-        let plain = normalized(code).ok_or_else(|| self.failed_attempt(now))?;
+    fn enrol_limiter(&self) -> crate::limiter::RateLimiter<'_> {
+        self.rate_limiter("enrol-failed", MAX_FAILED_PER_MINUTE, 60)
+    }
+
+    fn hash_for_attempt(
+        &self,
+        code: &str,
+        key: &str,
+        now: OffsetDateTime,
+    ) -> Result<String, EnrolError> {
+        if self.enrol_limiter().blocked(key, now) {
+            return Err(EnrolError::RateLimited);
+        }
+        let plain = normalized(code).ok_or_else(|| self.failed_attempt(key, now))?;
         Ok(hash_of(&plain))
     }
 
-    fn refuse_when_flooded(&self, now: OffsetDateTime) -> Result<(), EnrolError> {
-        let failed = self.enrol_failures.lock().expect("enrol failures lock");
-        match *failed {
-            (since, count)
-                if (now - since).whole_seconds() < 60 && count >= MAX_FAILED_PER_MINUTE =>
-            {
-                Err(EnrolError::RateLimited)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn failed_attempt(&self, now: OffsetDateTime) -> EnrolError {
-        let mut failed = self.enrol_failures.lock().expect("enrol failures lock");
-        if (now - failed.0).whole_seconds() >= 60 {
-            *failed = (now, 0);
-        }
-        failed.1 += 1;
+    fn failed_attempt(&self, key: &str, now: OffsetDateTime) -> EnrolError {
+        self.enrol_limiter().count(key, now);
         EnrolError::Invalid
     }
-}
-
-/// Counts one more in the person's current minute; refuses past `max`.
-pub(crate) fn window_count(
-    rates: &std::sync::Mutex<std::collections::HashMap<String, (OffsetDateTime, u32)>>,
-    key: &str,
-    now: OffsetDateTime,
-    max: u32,
-) -> Result<(), EnrolError> {
-    let mut rates = rates.lock().expect("enrol rates lock");
-    let (since, count) = rates.entry(key.to_owned()).or_insert((now, 0));
-    if (now - *since).whole_seconds() >= 60 {
-        (*since, *count) = (now, 0);
-    }
-    *count += 1;
-    if *count > max {
-        return Err(EnrolError::RateLimited);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -350,7 +350,9 @@ impl Hub {
     }
 
     pub fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
-        self.store.delete_profile(organization, id)
+        let deleted = self.store.delete_profile(organization, id)?;
+        self.views_changed(organization);
+        Ok(deleted)
     }
 }
 

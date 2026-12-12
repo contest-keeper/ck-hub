@@ -1,5 +1,7 @@
 //! Talking to the Codeforces API.
 
+use crate::lock::Locked;
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -16,6 +18,9 @@ pub enum CodeforcesError {
     Malformed(String),
     #[error("Codeforces refused the request: {0}")]
     Refused(String),
+    /// The judge said too many calls were made: try again later. Never a refusal of the contest.
+    #[error("the judge asked to wait: {0}")]
+    Limited(String),
     #[error("the request failed: {0}")]
     Request(String),
 }
@@ -32,6 +37,8 @@ struct Answer {
 #[serde(rename_all = "camelCase")]
 struct Row {
     id: u64,
+    /// Absent for a submission outside any contest (a user's own history); that is contest 0.
+    #[serde(default)]
     contest_id: u64,
     creation_time_seconds: i64,
     problem: Problem,
@@ -53,18 +60,28 @@ struct Member {
     handle: String,
 }
 
+/// What Codeforces says when calls come too fast (its API help page: "Call limit exceeded").
+const CALL_LIMIT: &str = "Call limit exceeded";
+
+/// A `FAILED` answer: a rate limit, which passes, or a refusal, which stays.
+fn failed(comment: Option<String>, status: String) -> CodeforcesError {
+    match comment {
+        Some(comment) if comment.contains(CALL_LIMIT) => CodeforcesError::Limited(comment),
+        comment => CodeforcesError::Refused(comment.unwrap_or(status)),
+    }
+}
+
 /// Reads the answer of `contest.status`. Codeforces lists the newest submission first.
 ///
 /// # Errors
-/// [`CodeforcesError::Refused`] when Codeforces says `FAILED`, [`CodeforcesError::Malformed`]
+/// [`CodeforcesError::Limited`] when Codeforces says calls come too fast,
+/// [`CodeforcesError::Refused`] when it says `FAILED` for anything else, [`CodeforcesError::Malformed`]
 /// when the body is not the expected JSON.
 pub fn parse_status(body: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
     let answer: Answer = serde_json::from_str(body)
         .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
     if answer.status != "OK" {
-        return Err(CodeforcesError::Refused(
-            answer.comment.unwrap_or(answer.status),
-        ));
+        return Err(failed(answer.comment, answer.status));
     }
     let mut submissions = Vec::with_capacity(answer.result.len());
     for row in answer.result {
@@ -95,7 +112,7 @@ struct Standings {
     contest: ContestInfo,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ContestInfo {
     /// Absent for a contest that has not been scheduled.
@@ -103,23 +120,56 @@ struct ContestInfo {
     duration_seconds: Option<i64>,
 }
 
+impl ContestInfo {
+    fn window(self) -> Option<RoundWindow> {
+        RoundWindow::from_seconds(self.start_time_seconds?, self.duration_seconds?)
+    }
+}
+
+#[derive(Deserialize)]
+struct ContestList {
+    status: String,
+    comment: Option<String>,
+    result: Option<Vec<ListedContest>>,
+}
+
+#[derive(Deserialize)]
+struct ListedContest {
+    id: u64,
+    #[serde(flatten)]
+    contest: ContestInfo,
+}
+
+type ContestIndex = HashMap<u64, ContestInfo>;
+
+fn parse_contest_list(body: &str) -> Result<ContestIndex, CodeforcesError> {
+    let list: ContestList = serde_json::from_str(body)
+        .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
+    if list.status != "OK" {
+        return Err(failed(list.comment, list.status));
+    }
+    let entries = list
+        .result
+        .ok_or_else(|| CodeforcesError::Malformed("the contest list has no result".to_owned()))?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| (entry.id, entry.contest))
+        .collect())
+}
+
 /// Reads the answer of `contest.standings` for when the contest runs.
 ///
 /// # Errors
-/// [`CodeforcesError::Refused`] when Codeforces says `FAILED`, [`CodeforcesError::Malformed`]
+/// [`CodeforcesError::Limited`] when Codeforces says calls come too fast,
+/// [`CodeforcesError::Refused`] when it says `FAILED` for anything else, [`CodeforcesError::Malformed`]
 /// when the body is not the expected JSON.
 pub fn parse_round(body: &str) -> Result<Option<RoundWindow>, CodeforcesError> {
     let answer: StandingsAnswer = serde_json::from_str(body)
         .map_err(|error| CodeforcesError::Malformed(error.to_string()))?;
     if answer.status != "OK" {
-        return Err(CodeforcesError::Refused(
-            answer.comment.unwrap_or(answer.status),
-        ));
+        return Err(failed(answer.comment, answer.status));
     }
-    let info = answer.result.map(|result| result.contest);
-    Ok(info.and_then(|info| {
-        RoundWindow::from_seconds(info.start_time_seconds?, info.duration_seconds?)
-    }))
+    Ok(answer.result.and_then(|result| result.contest.window()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -164,8 +214,8 @@ const CALL_GAP: Duration = Duration::from_secs(2);
 
 /// Waits until `gap` has passed since the last turn taken from `last`, and takes the next one.
 /// Callers queue on the lock.
-fn wait_turn(last: &Mutex<Option<Instant>>, gap: Duration) {
-    let mut last = last.lock().expect("turn lock");
+pub(crate) fn wait_turn(last: &Mutex<Option<Instant>>, gap: Duration) {
+    let mut last = last.locked();
     if let Some(at) = *last {
         std::thread::sleep(gap.saturating_sub(at.elapsed()));
     }
@@ -178,6 +228,8 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     credentials: Option<(String, String)>,
+    /// `None` remembers a failed read, so a Codeforces outage is not retried by every page load.
+    contest_lists: Mutex<HashMap<bool, (Instant, Option<ContestIndex>)>>,
 }
 
 impl Client {
@@ -194,6 +246,7 @@ impl Client {
             agent,
             base: base.trim_end_matches('/').to_owned(),
             credentials,
+            contest_lists: Mutex::default(),
         }
     }
 
@@ -233,6 +286,22 @@ impl Client {
         ])
     }
 
+    /// The newest submissions of one person, in any contest or none. One call: the newest
+    /// [`HISTORY_ROWS`] are read.
+    ///
+    /// # Errors
+    /// The same as [`Client::status`].
+    pub fn history(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        parse_status(&self.call(
+            "user.status",
+            &[
+                ("handle", handle.to_owned()),
+                ("from", "1".to_owned()),
+                ("count", HISTORY_ROWS.to_string()),
+            ],
+        )?)
+    }
+
     fn contest_status(
         &self,
         params: &[(&str, String)],
@@ -245,6 +314,19 @@ impl Client {
     /// # Errors
     /// [`CodeforcesError::Request`] when the call fails, otherwise what [`parse_round`] says.
     pub fn round(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
+        match self.standings_window(contest_id) {
+            // Codeforces limits the standings endpoint for public rounds, even with credentials.
+            Err(error @ CodeforcesError::Refused(_)) => self
+                .contest_info(contest_id, false)
+                .ok()
+                .flatten()
+                .map(ContestInfo::window)
+                .ok_or(error),
+            answer => answer,
+        }
+    }
+
+    fn standings_window(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         parse_round(&self.call(
             "contest.standings",
             &[
@@ -255,9 +337,81 @@ impl Client {
         )?)
     }
 
+    /// The judge's public list and its gym list (with the configured credentials when present)
+    /// distinguish public rounds from gym, mashup and restricted rounds. A failed list is not
+    /// evidence that a contest is private.
+    fn venue_only(&self, contest_id: u64) -> Option<bool> {
+        let public = self.contest_info(contest_id, false);
+        if matches!(public, Ok(Some(_))) {
+            return Some(false);
+        }
+        if self
+            .contest_info(contest_id, true)
+            .is_ok_and(|gym| gym.is_some())
+        {
+            return Some(true);
+        }
+        if public.is_ok()
+            && self.credentials.is_some()
+            && self
+                .standings_window(contest_id)
+                .is_ok_and(|window| window.is_some())
+        {
+            return Some(true);
+        }
+        None
+    }
+
+    fn contest_info(&self, id: u64, gym: bool) -> Result<Option<ContestInfo>, CodeforcesError> {
+        let failed = || CodeforcesError::Request("cannot reach Codeforces".to_owned());
+        if let Some((at, list)) = self.contest_lists.locked().get(&gym) {
+            match list {
+                Some(list) if at.elapsed() < Duration::from_mins(10) => {
+                    return Ok(list.get(&id).copied());
+                }
+                None if at.elapsed() < Duration::from_mins(1) => return Err(failed()),
+                _ => {}
+            }
+        }
+        // The lock is not held across the request, so one slow call cannot queue the others.
+        let started = Instant::now();
+        let params = [("gym", gym.to_string())];
+        let list = self
+            .call_as(
+                "contest.list",
+                &params,
+                self.credentials.as_ref().filter(|_| gym),
+            )
+            .and_then(|body| parse_contest_list(&body));
+        let mut lists = self.contest_lists.locked();
+        match list {
+            Ok(list) => {
+                let found = list.get(&id).copied();
+                lists.insert(gym, (Instant::now(), Some(list)));
+                Ok(found)
+            }
+            Err(error) => {
+                // A request that began later may already have stored a good list: keep it.
+                if !matches!(lists.get(&gym), Some((at, Some(_))) if *at > started) {
+                    lists.insert(gym, (Instant::now(), None));
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// The body of one API call, signed when there are credentials.
     fn call(&self, method: &str, params: &[(&str, String)]) -> Result<String, CodeforcesError> {
-        let query = match &self.credentials {
+        self.call_as(method, params, self.credentials.as_ref())
+    }
+
+    fn call_as(
+        &self,
+        method: &str,
+        params: &[(&str, String)],
+        credentials: Option<&(String, String)>,
+    ) -> Result<String, CodeforcesError> {
+        let query = match credentials {
             Some((key, secret)) => {
                 let now = OffsetDateTime::now_utc();
                 let rand = format!("{:06}", now.nanosecond() % 1_000_000);
@@ -291,6 +445,8 @@ impl Client {
 
 /// How many submissions one call to the judge returns. A full answer may have left older ones out.
 pub(crate) const STATUS_PAGE: u64 = 100;
+/// How many of a person's newest submissions, in any contest or none, are read: the last fifty.
+pub(crate) const HISTORY_ROWS: u64 = 50;
 
 /// Where the submissions of a person in a contest come from. The Codeforces client is the real one;
 /// tests use a fake.
@@ -305,6 +461,11 @@ pub trait Judge: Send + Sync {
         handle: &str,
     ) -> Result<Vec<JudgeSubmission>, CodeforcesError>;
 
+    /// Whether this round's participant list belongs to the venue, when the judge confirms it.
+    fn venue_only(&self, _contest_id: u64) -> Option<bool> {
+        None
+    }
+
     /// When the contest runs, if the judge says. The default says nothing, so a fake judge need
     /// not know about rounds.
     ///
@@ -312,6 +473,17 @@ pub trait Judge: Send + Sync {
     /// The judge cannot be asked or does not answer as expected.
     fn round_of(&self, _contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         Ok(None)
+    }
+
+    /// Everything `handle` submitted anywhere, newest first; a submission outside any contest has
+    /// contest 0. The default says the judge cannot tell.
+    ///
+    /// # Errors
+    /// The judge cannot be asked, does not answer as expected, or has no such list.
+    fn history_of(&self, _handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        Err(CodeforcesError::Request(
+            "the judge gives no history".to_owned(),
+        ))
     }
 }
 
@@ -326,6 +498,14 @@ impl Judge for Client {
 
     fn round_of(&self, contest_id: u64) -> Result<Option<RoundWindow>, CodeforcesError> {
         self.round(contest_id)
+    }
+
+    fn venue_only(&self, contest_id: u64) -> Option<bool> {
+        self.venue_only(contest_id)
+    }
+
+    fn history_of(&self, handle: &str) -> Result<Vec<JudgeSubmission>, CodeforcesError> {
+        self.history(handle)
     }
 }
 
@@ -355,6 +535,20 @@ mod tests {
          "author":{"members":[{"handle":"petr"}]}}]}"#;
 
     #[test]
+    fn a_submission_without_a_contest_is_contest_zero_and_does_not_spoil_the_rest() {
+        let body = r#"{"status":"OK","result":[
+            {"id":2,"creationTimeSeconds":1800000100,"problem":{"index":"A"},
+             "author":{"members":[{"handle":"ana"}]}},
+            {"id":1,"contestId":7,"creationTimeSeconds":1800000000,"problem":{"index":"B"},
+             "author":{"members":[{"handle":"ana"}]}}]}"#;
+        let rows = parse_status(body).expect("parsed");
+        assert_eq!(
+            rows.iter().map(|r| r.contest_id).collect::<Vec<_>>(),
+            [0, 7]
+        );
+    }
+
+    #[test]
     fn reads_submissions_newest_first() {
         let submissions = parse_status(BODY).expect("parsed");
         assert_eq!(submissions.len(), 2);
@@ -369,6 +563,67 @@ mod tests {
         let error = parse_status(r#"{"status":"FAILED","comment":"contestId: not found"}"#)
             .expect_err("refused");
         assert!(error.to_string().contains("contestId: not found"));
+    }
+
+    #[test]
+    fn a_rate_limit_is_not_a_refusal() {
+        let limited = r#"{"status":"FAILED","comment":"Call limit exceeded"}"#;
+        assert!(matches!(
+            parse_status(limited),
+            Err(CodeforcesError::Limited(_))
+        ));
+        assert!(matches!(
+            parse_round(limited),
+            Err(CodeforcesError::Limited(_))
+        ));
+        let private = r#"{"status":"FAILED","comment":"contestId: You have no access"}"#;
+        assert!(matches!(
+            parse_status(private),
+            Err(CodeforcesError::Refused(_))
+        ));
+        assert!(matches!(
+            parse_status(r#"{"status":"FAILED"}"#),
+            Err(CodeforcesError::Refused(why)) if why == "FAILED"
+        ));
+    }
+
+    #[test]
+    fn roster_scope_distinguishes_public_gym_and_unknown_rounds() {
+        let client = Client::new("http://127.0.0.1:0", None);
+        let public = parse_contest_list(
+            r#"{"status":"OK","result":[{"id":7,"startTimeSeconds":1800000000,"durationSeconds":3600}]}"#,
+        ).expect("public list");
+        let gym = parse_contest_list(r#"{"status":"OK","result":[{"id":8}]}"#).expect("gym list");
+        assert_eq!(
+            public[&7].window(),
+            RoundWindow::from_seconds(1_800_000_000, 3600)
+        );
+        *client.contest_lists.locked() = HashMap::from([
+            (false, (Instant::now(), Some(public))),
+            (true, (Instant::now(), Some(gym))),
+        ]);
+        assert_eq!(client.venue_only(7), Some(false));
+        assert_eq!(client.venue_only(8), Some(true));
+        assert_eq!(client.venue_only(9), None);
+    }
+
+    #[test]
+    fn a_failed_contest_list_is_remembered_for_a_minute() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            // Each connection is dropped unanswered, so the call fails.
+            for _ in listener.incoming().flatten() {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let client = Client::new(&base, None);
+        assert!(client.contest_info(7, false).is_err());
+        // The remembered failure answers without another request.
+        assert!(client.contest_info(7, false).is_err());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

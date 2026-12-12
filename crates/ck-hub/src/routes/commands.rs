@@ -8,6 +8,17 @@ use super::{
     Response, Role, State, StatusCode, denied, json, require_in, unavailable,
 };
 
+/// A pause that did not come through the pause buttons would lock a stick without the Hub knowing
+/// the organiser approved it.
+const PAUSE_ONLY: &str = "Use the pause buttons to pause or resume.";
+
+fn is_pause(action: &ck_protocol::Action) -> bool {
+    matches!(
+        action,
+        ck_protocol::Action::Pause { .. } | ck_protocol::Action::Resume
+    )
+}
+
 pub(super) async fn commands_of(
     State(hub): State<Arc<Hub>>,
     Path((slug, id)): Path<(String, String)>,
@@ -90,6 +101,9 @@ pub(super) async fn queue_command(
         Ok(body) => body,
         Err(error) => return bad(format!("The command could not be read: {error}")),
     };
+    if is_pause(&body.action) {
+        return bad(PAUSE_ONLY.to_owned());
+    }
     let result = tokio::task::spawn_blocking(move || {
         // The kind only: the text of a message does not belong in the log.
         let kind = action_type(&body.action).replace('_', " ");
@@ -252,6 +266,9 @@ pub(super) async fn send_batch_in(
             );
         }
     };
+    if body.actions.iter().any(is_pause) {
+        return refuse(StatusCode::BAD_REQUEST, PAUSE_ONLY.to_owned());
+    }
     let targets = match (body.contest, body.stick_ids.is_empty()) {
         (Some(name), true) if !name.trim().is_empty() => Targets::Contest(name),
         (None, false) => Targets::Sticks(body.stick_ids),

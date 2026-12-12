@@ -1,13 +1,21 @@
 //! The real program, started the way a deployment starts it. The other tests build a Hub in
 //! code, so they never run `main`.
 
+use std::process::Command;
+
+#[cfg(feature = "cosmos-emulator")]
 use std::io::{Read, Write};
+#[cfg(feature = "cosmos-emulator")]
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+#[cfg(feature = "cosmos-emulator")]
+use std::process::{Child, Stdio};
+#[cfg(feature = "cosmos-emulator")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "cosmos-emulator")]
 struct Running(Child);
 
+#[cfg(feature = "cosmos-emulator")]
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -15,6 +23,7 @@ impl Drop for Running {
     }
 }
 
+#[cfg(feature = "cosmos-emulator")]
 fn status_of(address: &str) -> Option<String> {
     let mut stream = TcpStream::connect(address).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
@@ -26,9 +35,46 @@ fn status_of(address: &str) -> Option<String> {
     answer.lines().next().map(str::to_owned)
 }
 
-/// Started with no database setting, the program keeps its data in memory and still answers.
+/// Started with no database setting, the program stops at once and says where the database goes:
+/// there is no store to fall back on.
 #[test]
-fn the_program_starts_without_a_database_and_answers() {
+fn the_program_without_a_database_stops_and_says_so() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ck-hub"))
+        .args(["--listen", "127.0.0.1:0"])
+        .env_remove("CK_COSMOS_ENDPOINT")
+        .output()
+        .expect("run the program");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("CK_COSMOS_ENDPOINT"));
+}
+
+/// Started on a database, the program answers. Skipped without the emulator, as the store tests are.
+#[cfg(feature = "cosmos-emulator")]
+#[test]
+fn the_program_starts_on_a_database_and_answers() {
+    let (Ok(endpoint), Ok(key)) = (
+        std::env::var("CK_TEST_COSMOS_ENDPOINT"),
+        std::env::var("CK_TEST_COSMOS_KEY"),
+    ) else {
+        assert!(
+            std::env::var("CK_TEST_COSMOS_REQUIRED").as_deref() != Ok("1"),
+            "CK_TEST_COSMOS_REQUIRED=1 but CK_TEST_COSMOS_ENDPOINT or CK_TEST_COSMOS_KEY is not set"
+        );
+        eprintln!("skipped: no Cosmos DB emulator");
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let container = format!("startup-{}-{stamp}", std::process::id());
+    ck_hub::CosmosStore::create_emulator_container(
+        &endpoint,
+        &key,
+        "West Europe",
+        "ckhub-test",
+        &container,
+    )
+    .expect("a container");
     // A free port: ask the system for one and let it go.
     let port = TcpListener::bind("127.0.0.1:0")
         .expect("a free port")
@@ -38,24 +84,48 @@ fn the_program_starts_without_a_database_and_answers() {
     let address = format!("127.0.0.1:{port}");
     let child = Command::new(env!("CARGO_BIN_EXE_ck-hub"))
         .args(["--listen", &address])
+        .args([
+            "--cosmos-endpoint",
+            &endpoint,
+            "--cosmos-region",
+            "West Europe",
+        ])
+        .args([
+            "--cosmos-database",
+            "ckhub-test",
+            "--cosmos-container",
+            &container,
+        ])
+        .env("CK_COSMOS_KEY", &key)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("start the program");
     let mut running = Running(child);
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let answered = loop {
         if let Some(status) = running.0.try_wait().expect("check the program") {
-            panic!("the program stopped by itself with {status}");
+            break Err(format!("the program stopped by itself with {status}"));
         }
         if let Some(line) = status_of(&address) {
-            assert!(line.contains("200"), "{line}");
-            return;
+            break Ok(line);
         }
-        assert!(Instant::now() < deadline, "the program never answered");
+        if Instant::now() >= deadline {
+            break Err("the program never answered".to_owned());
+        }
         std::thread::sleep(Duration::from_millis(200));
-    }
+    };
+    drop(running);
+    let _ = ck_hub::CosmosStore::delete_emulator_container(
+        &endpoint,
+        &key,
+        "West Europe",
+        "ckhub-test",
+        &container,
+    );
+    let line = answered.expect("the program answers");
+    assert!(line.contains("200"), "{line}");
 }
 
 /// The program says which release it is: the one release-please wrote, so a deployment can be checked.

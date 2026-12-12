@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
-use ck_hub::{Hub, Mail, Mailer, MemoryMailer, MemoryStore, PasswordCost, Registry, Role, Store};
+use ck_hub::{Hub, Mail, Mailer, MemoryMailer, PasswordCost, Registry, Role, Store};
 use ck_hub::{link_base, token_after};
 use time::OffsetDateTime;
+
+use crate::cosmos_fixture::TestCosmos;
 
 const PASSWORD: &str = "correct horse battery";
 const HUB: &str = "https://hub.example";
@@ -16,9 +18,9 @@ const HOSTILE_NAME: &str =
     "<script>alert(1)</script>\r\nBcc: x@example.net\r\n\r\n\u{202e}\"'><a href=//evil>";
 
 /// Every kind of mail once, sent by the Hub itself.
-fn every_mail(owner: &str, name: &str, legal: Option<&str>) -> Vec<Mail> {
+fn every_mail(owner: &str, name: &str, legal: Option<&str>) -> Option<Vec<Mail>> {
     let mailer = Arc::new(MemoryMailer::default());
-    let store = Arc::new(MemoryStore::default());
+    let store = Arc::new(TestCosmos::new()?);
     let mut hub = Hub::new(
         Registry::empty(),
         Arc::clone(&store) as Arc<dyn Store>,
@@ -47,6 +49,8 @@ fn every_mail(owner: &str, name: &str, legal: Option<&str>) -> Vec<Mail> {
         .expect("member");
     store.set_staff(&user.id, true).expect("staff");
     let session = hub.login(owner, PASSWORD).expect("login").0;
+    // Staff need two-factor on; the session was opened before, so it is unaffected.
+    store.set_totp(&user.id, Some("sealed")).expect("totp");
 
     hub.register_account("new@example.org", PASSWORD)
         .expect("verify");
@@ -65,7 +69,7 @@ fn every_mail(owner: &str, name: &str, legal: Option<&str>) -> Vec<Mail> {
         "a brand new password",
     )
     .expect("changed");
-    mailer.sent()
+    Some(mailer.sent())
 }
 
 /// The addresses the HTML links to.
@@ -77,13 +81,23 @@ fn targets(html: &str) -> Vec<&str> {
 }
 
 #[test]
-fn every_mail_is_bilingual_links_only_to_the_configured_addresses_and_loads_nothing() {
-    let mails = every_mail("owner@example.org", "Example School", Some(LEGAL));
+fn every_mail_is_english_only_links_only_to_the_configured_addresses_and_loads_nothing() {
+    let Some(mails) = every_mail("owner@example.org", "Example School", Some(LEGAL)) else {
+        return;
+    };
     assert_eq!(mails.len(), 7, "one of each kind");
     for mail in &mails {
         let subject = &mail.subject;
         assert!(mail.html.contains("lang=\"en\""), "{subject}");
-        assert!(mail.html.contains("lang=\"ro\""), "{subject}");
+        assert!(!mail.html.contains("lang=\"ro\""), "{subject}");
+        for romanian in ["Aveți", "Ați", "Confidențialitate", "Termeni", " / "] {
+            assert!(
+                !mail.subject.contains(romanian)
+                    && !mail.body.contains(romanian)
+                    && !mail.html.contains(romanian),
+                "{subject}: {romanian}"
+            );
+        }
         assert_eq!(mail.reply_to.as_deref(), Some(SUPPORT), "{subject}");
         assert!(mail.body.contains(SUPPORT), "{subject}");
         for target in targets(&mail.html) {
@@ -109,7 +123,10 @@ fn every_mail_is_bilingual_links_only_to_the_configured_addresses_and_loads_noth
             assert!(!mail.html.contains(loads), "{subject}: {loads}");
         }
     }
-    for mail in every_mail("owner@example.org", "Example School", None) {
+    let Some(mails) = every_mail("owner@example.org", "Example School", None) else {
+        return;
+    };
+    for mail in mails {
         assert!(!mail.body.contains("/privacy/"), "{}", mail.subject);
         assert!(!mail.html.contains("/privacy/"), "{}", mail.subject);
     }
@@ -117,7 +134,9 @@ fn every_mail_is_bilingual_links_only_to_the_configured_addresses_and_loads_noth
 
 #[test]
 fn hostile_names_and_addresses_add_no_markup_and_no_lines() {
-    let mails = every_mail(HOSTILE_OWNER, HOSTILE_NAME, Some(LEGAL));
+    let Some(mails) = every_mail(HOSTILE_OWNER, HOSTILE_NAME, Some(LEGAL)) else {
+        return;
+    };
     let mut named = 0;
     for mail in &mails {
         let subject = &mail.subject;
@@ -149,10 +168,13 @@ fn hostile_names_and_addresses_add_no_markup_and_no_lines() {
 
 #[test]
 fn a_changed_password_is_told_even_when_the_mail_limit_is_used_up_and_nothing_prints_a_token() {
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let mailer = Arc::new(MemoryMailer::default());
     let hub = Hub::new(
         Registry::empty(),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(OffsetDateTime::now_utc),
     )

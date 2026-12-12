@@ -10,8 +10,7 @@ Every flag also has an environment variable where noted. See also [accounts](acc
   region the Hub runs in, like `West Europe`); `--cosmos-database` (`CK_COSMOS_DATABASE`, default
   `ckhub`) and `--cosmos-container` (`CK_COSMOS_CONTAINER`, default `hub`) name where the data is. The
   Hub signs in with the managed identity whose client id is in `AZURE_CLIENT_ID`, or, when that is not
-  set, with the developer tools (`az login`). Without a Cosmos address everything is kept in memory and
-  lost when the Hub stops, and it says so in its log. Every `ck-hub` command that needs the data
+  set, with the developer tools (`az login`). Without a Cosmos address the Hub does not start. Every `ck-hub` command that needs the data
   (`create-user`, `create-org`, `add-member`, `make-staff`, `revoke-staff`, `import-registry`) takes the
   same Cosmos settings. A build with the `cosmos-emulator` feature (local tests only, never a release)
   also reads `CK_COSMOS_KEY`, the account key of the local emulator. See [non-relational-store.md](non-relational-store.md)
@@ -38,6 +37,10 @@ Every flag also has an environment variable where noted. See also [accounts](acc
   matched by its run id and by VJudge's own submit time, which the stick reads from VJudge, so the stick's clock
   does not matter. Contest numbers are kept apart per judge; `GET .../contests/{id}/submissions?judge=vjudge`
   is the VJudge contest view.
+- `--refuse-untagged-signatures` (or `CK_REFUSE_UNTAGGED_SIGNATURES=true`) makes the Hub refuse a stick's report, heartbeat
+  or event signed without the version 2 tag (`401`). Off by default, because sticks built before the tag sign
+  without it; turn it on once every stick in the field is tagged. Chunk, status and completion requests of an
+  upload have no tag and are not affected.
 - `--log` adds one line per heartbeat, accepted or refused. It never holds a secret or a signature.
 
 
@@ -57,6 +60,8 @@ The emulator needs a short while to start accepting requests after `docker run` 
 
 Without the variables those tests print `skipped: ...` (run `cargo test --features cosmos-emulator -- --nocapture` to see it) and
 pass. Set `CK_TEST_COSMOS_REQUIRED=1` to make a missing emulator a failure.
+CI does that in the `cosmos` job of `.github/workflows/pr.yml`, which starts the emulator and fails when it does
+not answer.
 
 Events are append-only in the store, so every test uses ids no earlier run used.
 

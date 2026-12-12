@@ -10,8 +10,12 @@ use std::collections::HashSet;
 use time::OffsetDateTime;
 
 use super::{ATTEMPTS, CosmosStore, EventDoc, failed, from_micros, micros, stored_event};
+use crate::documentation::DocFile;
 use crate::judge::{JudgeSubmission, SubmitEvent, submit_event};
-use crate::store::{Contest, NewProfile, Profile, ProfileSummary, Round, StoreError, Wallpaper};
+use crate::lock::Locked;
+use crate::store::{
+    Contest, NewProfile, Profile, ProfileSummary, RosterName, Round, StoreError, Wallpaper,
+};
 
 /// A document is limited to 2 MB, a wallpaper to 5 MB: the picture is kept as base64 text in
 /// chunks of this many characters, in documents of their own.
@@ -51,6 +55,14 @@ struct ContestDoc {
     name: String,
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
+    #[serde(default)]
+    rehearsal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    docs: Vec<DocFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    names: Vec<RosterName>,
 }
 
 /// Id `js:<judge>:<contest>:<submission>`: the id is what keeps a submission once.
@@ -101,15 +113,23 @@ fn contest_password_id(name: &str) -> String {
 }
 
 fn profile_doc_id(id: &str) -> String {
-    format!("prof:{id}")
+    super::hashed_id("prof", id, "")
 }
 
+/// The id of a contest: its name's bytes in hexadecimal, which is a safe id for any name but longer
+/// than Cosmos's 255 characters from 124 bytes on (a name may have 200 characters). Such a name is
+/// kept under `contest-h:` and the SHA-256 of its bytes instead; a shorter one keeps its id.
 fn contest_doc_id(name: &str) -> String {
     use std::fmt::Write;
-    name.bytes().fold(String::from("contest:"), |mut id, byte| {
+    let id = name.bytes().fold(String::from("contest:"), |mut id, byte| {
         let _ = write!(id, "{byte:02x}");
         id
-    })
+    });
+    if id.len() <= super::MAX_ID_CHARS {
+        id
+    } else {
+        format!("contest-h:{}", ck_crypto::sha256_hex(name.as_bytes()))
+    }
 }
 
 impl CosmosStore {
@@ -267,33 +287,144 @@ impl CosmosStore {
         organization: &str,
         contest: &Contest,
     ) -> Result<(), StoreError> {
-        let doc = ContestDoc {
-            id: contest_doc_id(&contest.name),
-            pk: organization.to_owned(),
-            kind: "contest".to_owned(),
-            name: contest.name.clone(),
-            default_profile_id: contest.default_profile_id.clone(),
-            rounds: contest.rounds.clone(),
-        };
-        self.upsert_doc(organization, &doc.id, &doc)
+        let id = contest_doc_id(&contest.name);
+        for _ in 0..ATTEMPTS {
+            let existing = self.read::<ContestDoc>(organization, &id)?;
+            let doc = ContestDoc {
+                id: id.clone(),
+                pk: organization.to_owned(),
+                kind: "contest".to_owned(),
+                name: contest.name.clone(),
+                default_profile_id: contest.default_profile_id.clone(),
+                rounds: contest.rounds.clone(),
+                rehearsal: contest.rehearsal,
+                notice_language: contest.notice_language.clone(),
+                // A profile or round edit must preserve document choices made concurrently.
+                docs: existing
+                    .as_ref()
+                    .map_or_else(Vec::new, |(old, _)| old.docs.clone()),
+                names: existing
+                    .as_ref()
+                    .map_or_else(Vec::new, |(old, _)| old.names.clone()),
+            };
+            let saved = if let Some((_, etag)) = existing {
+                self.replace_doc(organization, &id, &doc, etag)?
+            } else {
+                self.create_doc(organization, &id, &doc)?
+            };
+            if saved {
+                return Ok(());
+            }
+        }
+        Err(failed("the contest changed too many times"))
+    }
+
+    pub(super) fn x_contest_docs(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<Option<Vec<DocFile>>, StoreError> {
+        Ok(self
+            .read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map(|(doc, _)| doc.docs))
+    }
+
+    pub(super) fn x_save_contest_docs(
+        &self,
+        organization: &str,
+        name: &str,
+        files: &[DocFile],
+    ) -> Result<bool, StoreError> {
+        let id = contest_doc_id(name);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<ContestDoc>(organization, &id)? else {
+                return Ok(false);
+            };
+            doc.docs = files.to_vec();
+            if self.replace_doc(organization, &id, &doc, etag)? {
+                return Ok(true);
+            }
+        }
+        Err(failed("the contest changed too many times"))
+    }
+
+    pub(super) fn x_contest_names(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<Vec<RosterName>, StoreError> {
+        Ok(self
+            .read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map_or_else(Vec::new, |(doc, _)| doc.names))
+    }
+
+    pub(super) fn x_save_contest_names(
+        &self,
+        organization: &str,
+        name: &str,
+        names: &[RosterName],
+    ) -> Result<bool, StoreError> {
+        let id = contest_doc_id(name);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<ContestDoc>(organization, &id)? else {
+                return Ok(false);
+            };
+            doc.names = names.to_vec();
+            if self.replace_doc(organization, &id, &doc, etag)? {
+                return Ok(true);
+            }
+        }
+        Err(failed("the contest changed too many times"))
+    }
+
+    /// Drops one handle from a contest's name list. Read, filter and replace share one etag, so a name
+    /// added meanwhile is not overwritten. `false` when the handle was not listed.
+    pub(super) fn x_remove_contest_name(
+        &self,
+        organization: &str,
+        name: &str,
+        handle: &str,
+    ) -> Result<bool, StoreError> {
+        let id = contest_doc_id(name);
+        for _ in 0..ATTEMPTS {
+            let Some((mut doc, etag)) = self.read::<ContestDoc>(organization, &id)? else {
+                return Ok(false);
+            };
+            let before = doc.names.len();
+            doc.names
+                .retain(|listed| !listed.handle.eq_ignore_ascii_case(handle));
+            if doc.names.len() == before {
+                return Ok(false);
+            }
+            if self.replace_doc(organization, &id, &doc, etag)? {
+                return Ok(true);
+            }
+        }
+        Err(failed("the contest changed too many times"))
     }
 
     pub(super) fn x_contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
         let mut all: Vec<Contest> = self
             .query_docs::<ContestDoc>(
                 organization,
-                "SELECT * FROM c WHERE STARTSWITH(c.id, 'contest:')",
+                "SELECT * FROM c WHERE c.kind = 'contest'",
                 &[],
             )?
             .into_iter()
-            .map(|doc| Contest {
-                name: doc.name,
-                default_profile_id: doc.default_profile_id,
-                rounds: doc.rounds,
-            })
+            .map(contest_from_doc)
             .collect();
         all.sort_by_key(|c| (c.name.to_lowercase(), c.name.clone()));
         Ok(all)
+    }
+
+    pub(super) fn x_contest(
+        &self,
+        organization: &str,
+        name: &str,
+    ) -> Result<Option<Contest>, StoreError> {
+        Ok(self
+            .read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map(|(doc, _)| contest_from_doc(doc)))
     }
 
     pub(super) fn x_delete_contest(
@@ -301,6 +432,13 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<bool, StoreError> {
+        // Notes go only after the contest did, so a failed delete costs a kept contest nothing.
+        let deleted = self.delete_contest_docs(organization, name)?;
+        self.x_delete_contest_notes(organization, name)?;
+        Ok(deleted)
+    }
+
+    fn delete_contest_docs(&self, organization: &str, name: &str) -> Result<bool, StoreError> {
         let contest_id = contest_doc_id(name);
         let password_id = contest_password_id(name);
         // Both go in one step, so a failed delete never costs a kept contest its password.
@@ -363,29 +501,15 @@ impl CosmosStore {
                     .map(|s| judge_doc_id(judge, s)),
             );
         }
-        let mut added = 0;
-        for submission in submissions {
-            let id = judge_doc_id(judge, submission);
-            if kept.contains(&id) {
-                continue;
-            }
-            let doc = SubmissionDoc {
-                id: id.clone(),
-                pk: organization.to_owned(),
-                kind: "judge_submission".to_owned(),
-                judge: judge.to_owned(),
-                contest_id: submission.contest_id,
-                submission_id: submission.submission_id,
-                handles: submission.handles.clone(),
-                problem_index: submission.problem_index.clone(),
-                submitted_us: micros(submission.submitted_at),
-                received_us: micros(received_at),
-            };
-            if self.create_doc(organization, &id, &doc)? {
-                added += 1;
-            }
-        }
-        Ok(added)
+        store_judge_submissions(
+            &self.judge_revisions,
+            organization,
+            judge,
+            submissions,
+            &kept,
+            received_at,
+            |id, doc| self.create_doc(organization, id, doc),
+        )
     }
 
     pub(super) fn x_judge_submissions(
@@ -430,5 +554,142 @@ impl CosmosStore {
             found.extend(submit_event(&stored_event(doc)?));
         }
         Ok(found)
+    }
+}
+
+fn contest_from_doc(doc: ContestDoc) -> Contest {
+    Contest {
+        name: doc.name,
+        default_profile_id: doc.default_profile_id,
+        rounds: doc.rounds,
+        rehearsal: doc.rehearsal,
+        notice_language: doc.notice_language,
+    }
+}
+
+fn store_judge_submissions(
+    revisions: &std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    organization: &str,
+    judge: &str,
+    submissions: &[JudgeSubmission],
+    kept: &HashSet<String>,
+    received_at: OffsetDateTime,
+    mut create: impl FnMut(&str, &SubmissionDoc) -> Result<bool, StoreError>,
+) -> Result<usize, StoreError> {
+    let mut added = 0;
+    for submission in submissions {
+        let id = judge_doc_id(judge, submission);
+        if kept.contains(&id) {
+            continue;
+        }
+        let doc = SubmissionDoc {
+            id: id.clone(),
+            pk: organization.to_owned(),
+            kind: "judge_submission".to_owned(),
+            judge: judge.to_owned(),
+            contest_id: submission.contest_id,
+            submission_id: submission.submission_id,
+            handles: submission.handles.clone(),
+            problem_index: submission.problem_index.clone(),
+            submitted_us: micros(submission.submitted_at),
+            received_us: micros(received_at),
+        };
+        match create(&id, &doc) {
+            Ok(true) => {
+                added += 1;
+                *revisions
+                    .locked()
+                    .entry(organization.to_owned())
+                    .or_insert(0) += 1;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                // An error after transmission may still have committed the document.
+                *revisions
+                    .locked()
+                    .entry(organization.to_owned())
+                    .or_insert(0) += 1;
+                return Err(error);
+            }
+        }
+    }
+    Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contest_name_over_123_bytes_is_a_hash_and_a_shorter_one_does_not_move() {
+        assert_eq!(contest_doc_id("Alpha"), "contest:416c706861");
+        let fits = contest_doc_id(&"x".repeat(123));
+        assert_eq!(fits.len(), 8 + 246);
+        assert!(fits.starts_with("contest:78"));
+        for name in ["x".repeat(124), "é".repeat(200)] {
+            let id = contest_doc_id(&name);
+            assert_eq!(id.len(), "contest-h:".len() + 64, "{}", name.len());
+            assert_eq!(id, contest_doc_id(&name));
+        }
+        assert_ne!(
+            contest_doc_id(&"x".repeat(124)),
+            contest_doc_id(&"x".repeat(125))
+        );
+    }
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    fn sample_submission(id: u64) -> JudgeSubmission {
+        JudgeSubmission {
+            submission_id: Some(id),
+            contest_id: 2285,
+            handles: vec!["ana".to_owned()],
+            problem_index: "A".to_owned(),
+            submitted_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time"),
+        }
+    }
+
+    #[test]
+    fn partial_failure_advances_judge_revision_and_duplicates_do_not() {
+        let revisions = Mutex::new(HashMap::new());
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let kept = HashSet::new();
+        let subs = [sample_submission(1), sample_submission(2)];
+
+        // First submission persists (+1) and second fails with ambiguous commit state (+1).
+        let mut calls = 0usize;
+        let err = store_judge_submissions(
+            &revisions,
+            "org-a",
+            "codeforces",
+            &subs,
+            &kept,
+            now,
+            |_id, _doc| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(true)
+                } else {
+                    Err(StoreError("transient error".to_owned()))
+                }
+            },
+        )
+        .expect_err("second create fails");
+        assert!(err.to_string().contains("transient"));
+        assert_eq!(revisions.locked().get("org-a").copied(), Some(2));
+
+        // Duplicate-only retry leaves revision unchanged.
+        let added = store_judge_submissions(
+            &revisions,
+            "org-a",
+            "codeforces",
+            &[sample_submission(1)],
+            &kept,
+            now,
+            |_id, _doc| Ok(false),
+        )
+        .expect("duplicate retry");
+        assert_eq!(added, 0);
+        assert_eq!(revisions.locked().get("org-a").copied(), Some(2));
     }
 }

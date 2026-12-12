@@ -12,8 +12,8 @@ use ck_protocol::{ENROLMENT_SCHEMA, EnrolmentConfig, SCHEMA, StickConfig, StickI
 use serde::Deserialize;
 
 use crate::accounts::Account;
-use crate::enrol::{EnrolError, window_count};
 use crate::hub::Hub;
+use crate::lock::Locked;
 use crate::store::StoreError;
 
 /// The agent reads at most this much of a settings file, so signing more is useless.
@@ -39,7 +39,7 @@ pub enum SignError {
 }
 
 /// The stick a settings file is for, read from a file of a version the Hub knows.
-fn stick_of(bytes: &[u8]) -> Result<StickId, SignError> {
+fn stick_and_recipient(bytes: &[u8]) -> Result<(StickId, Option<String>), SignError> {
     #[derive(Deserialize)]
     struct Head {
         schema: u32,
@@ -48,10 +48,10 @@ fn stick_of(bytes: &[u8]) -> Result<StickId, SignError> {
     let head: Head = serde_json::from_slice(bytes).map_err(unreadable)?;
     match head.schema {
         ENROLMENT_SCHEMA => serde_json::from_slice::<EnrolmentConfig>(bytes)
-            .map(|config| config.stick_id)
+            .map(|config| (config.stick_id, config.settings.data_recipient))
             .map_err(unreadable),
         SCHEMA => serde_json::from_slice::<StickConfig>(bytes)
-            .map(|config| config.stick_id)
+            .map(|config| (config.stick_id, config.settings.data_recipient))
             .map_err(unreadable),
         other => Err(SignError::BadRequest(format!(
             "Settings of version {other} cannot be signed."
@@ -93,18 +93,31 @@ impl Hub {
                 "The settings file is too large.".to_owned(),
             ));
         }
-        let stick = stick_of(bytes)?;
+        let (stick, recipient) = stick_and_recipient(bytes)?;
         let now = (self.clock)();
-        window_count(&self.sign_rates, &signer.id, now, MAX_SIGNATURES_PER_MINUTE).map_err(
-            |error| match error {
-                EnrolError::RateLimited => SignError::RateLimited,
-                _ => SignError::BadRequest(error.to_string()),
-            },
-        )?;
+        self.rate_limiter("sign", MAX_SIGNATURES_PER_MINUTE, 60)
+            .check(&signer.id, now, SignError::RateLimited)?;
         if let Some((owner, known)) = self.store.stick(&stick)?
             && (owner != organization || known.deleted_at.is_some())
         {
             return Err(SignError::NotYours);
+        }
+        // Guard: sticks in the registry file belong only to the default organization.
+        let in_registry = {
+            let mut registry = self.registry.locked();
+            registry.refresh();
+            registry.find(&stick).is_some()
+        };
+        if in_registry && organization != self.default_org_id()? {
+            return Err(SignError::NotYours);
+        }
+        // A signed settings file must not send the organization's recordings to another key.
+        if let Some(recipient) = recipient
+            && self.organization_data_recipient(organization)?.as_deref() != Some(&recipient)
+        {
+            return Err(SignError::BadRequest(
+                "The data recipient must belong to this organization.".to_owned(),
+            ));
         }
         let signature = key.sign(bytes);
         tracing::info!(

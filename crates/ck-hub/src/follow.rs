@@ -4,6 +4,7 @@
 //! somewhere else shows up too. What the judge says is kept, and the stick list compares it with
 //! what the sticks reported.
 
+use crate::lock::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -73,8 +74,7 @@ impl Hub {
         }
         self.follows
             .0
-            .lock()
-            .expect("follows lock")
+            .locked()
             .sticks
             .entry((organization.to_owned(), stored.event.stick_id.clone()))
             .or_default()
@@ -115,7 +115,7 @@ impl Hub {
             handle: handle.to_lowercase(),
         };
         let now = (self.clock)();
-        let people = &mut self.follows.0.lock().expect("follows lock").people;
+        let people = &mut self.follows.0.locked().people;
         // Those whose time is up must not keep a new one out.
         if people.len() >= MAX_FOLLOWED {
             people.retain(|_, times| now - times.active < FOLLOW_FOR);
@@ -169,7 +169,7 @@ impl Hub {
     /// same people and contests its comparison uses.
     fn read_a_changed_stick(&self, now: OffsetDateTime) -> Result<(), StoreError> {
         let next = {
-            let sticks = &mut self.follows.0.lock().expect("follows lock").sticks;
+            let sticks = &mut self.follows.0.locked().sticks;
             let next = sticks.iter_mut().find(|(_, (changed, read))| {
                 *changed && read.is_none_or(|read| now - read >= ASK_AGAIN)
             });
@@ -185,7 +185,7 @@ impl Hub {
             Ok(stored) => stored,
             Err(error) => {
                 // Still to be read. Only the mark: an event may have set it again meanwhile.
-                let sticks = &mut self.follows.0.lock().expect("follows lock").sticks;
+                let sticks = &mut self.follows.0.locked().sticks;
                 if let Some(state) = sticks.get_mut(&(organization, stick)) {
                     state.0 = true;
                 }
@@ -205,7 +205,7 @@ impl Hub {
         let now = (self.clock)();
         self.read_a_changed_stick(now)?;
         let next = {
-            let people = &mut self.follows.0.lock().expect("follows lock").people;
+            let people = &mut self.follows.0.locked().people;
             people.retain(|_, times| now - times.active < FOLLOW_FOR);
             let next = people
                 .iter()

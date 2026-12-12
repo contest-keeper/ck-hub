@@ -10,16 +10,13 @@ use ck_crypto::ConfigSigningKey;
 use ck_hub::{
     AcsMailer, AzureBlobs, CodeforcesClient, ConsoleMailer, CosmosAuth, CosmosStore,
     CreateUserError, DEFAULT_RETENTION_DAYS, Delegation, Download, Hub, JudgeKind,
-    MIN_PASSWORD_LENGTH, Mailer, MemoryStore, NewStick, OrganizationError, PasswordCost,
-    RegisterError, Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers,
-    add_member, create_organization, create_user, register_sticks, router,
+    MIN_PASSWORD_LENGTH, Mailer, NewStick, OrganizationError, PasswordCost, RegisterError,
+    Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
+    create_user, register_sticks, router,
 };
-use ck_hub::{Inbox, Ingress, ingress_router, link_base};
+use ck_hub::{Inbox, Ingress, VERSION, ingress_router, link_base};
 use clap::{Args, Parser, Subcommand};
 use time::OffsetDateTime;
-
-/// The released version. release-please raises `version.txt`, not the version in `Cargo.toml`.
-const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 
 #[derive(Parser)]
 #[command(
@@ -94,6 +91,13 @@ struct ServeArgs {
     /// Base64 of 32 bytes: encrypts the Wi-Fi passwords kept in profiles. Without it none is kept.
     #[arg(long, env = "CK_SECRET_KEY", hide_env_values = true)]
     secret_key: Option<String>,
+    /// Versionless Azure Key Vault URL for org-data-kek, which wraps stick and organization keys.
+    #[arg(long, env = "CK_ORG_DATA_KEK_URL")]
+    org_data_kek_url: Option<String>,
+    /// Refuse untagged (version 1) stick signatures on reports and events. Off by default: Wave 6
+    /// turns it on when every stick signs with the tag
+    #[arg(long, env = "CK_REFUSE_UNTAGGED_SIGNATURES")]
+    refuse_untagged_signatures: bool,
     /// A file to add one line to for every heartbeat, accepted or not. No secrets go in it
     #[arg(long)]
     log: Option<PathBuf>,
@@ -101,6 +105,9 @@ struct ServeArgs {
     /// like `https://<namespace>.servicebus.windows.net/<queue>`. Read with the managed identity
     #[arg(long, env = "CK_QUEUE_URL")]
     queue_url: Option<String>,
+    /// Optional Azure resource ID of that queue for the organiser health dashboard.
+    #[arg(long, env = "CK_QUEUE_RESOURCE_ID")]
+    queue_resource_id: Option<String>,
     #[command(flatten)]
     download: DownloadArgs,
     #[command(flatten)]
@@ -122,6 +129,9 @@ struct ServeArgs {
     /// The secret the proxy in front of this Hub sends, so its client address is believed
     #[arg(long, env = "CK_INGRESS_SECRET", hide_env_values = true)]
     ingress_secret: Option<String>,
+    /// The bearer secret the scaler reads `/api/v1/contest-mode` with. Without it that route is 404.
+    #[arg(long, env = "CK_CONTEST_MODE_TOKEN", hide_env_values = true)]
+    contest_mode_token: Option<String>,
     /// The address people reach this Hub at, for the links in mail, such as
     /// <https://hub.dev.contestkeeper.com>
     #[arg(long, env = "CK_PUBLIC_URL")]
@@ -232,8 +242,8 @@ struct VjudgeArgs {
 #[allow(clippy::struct_field_names)]
 #[derive(Args)]
 struct DatabaseArgs {
-    /// The address of the Cosmos DB account, like `https://ckhub.documents.azure.com:443/`. Without
-    /// it the Hub keeps everything in memory and forgets it when it stops
+    /// The address of the Cosmos DB account, like `https://ckhub.documents.azure.com:443/`. The Hub
+    /// and its commands need it
     #[arg(long, env = "CK_COSMOS_ENDPOINT")]
     cosmos_endpoint: Option<String>,
     /// The Azure region the Hub runs in, like `West Europe`. Required with the Cosmos address
@@ -256,12 +266,6 @@ struct DatabaseArgs {
     cosmos_key: Option<String>,
 }
 
-/// Where the Hub keeps its data, as the settings choose it.
-enum Backend {
-    Memory,
-    Cosmos(CosmosSettings),
-}
-
 struct CosmosSettings {
     endpoint: String,
     region: String,
@@ -271,7 +275,7 @@ struct CosmosSettings {
 }
 
 impl DatabaseArgs {
-    fn backend(self) -> Result<Backend, String> {
+    fn settings(self) -> Result<CosmosSettings, String> {
         let endpoint = self.cosmos_endpoint.filter(|e| !e.trim().is_empty());
         let region = self.cosmos_region.filter(|r| !r.trim().is_empty());
         match endpoint {
@@ -289,15 +293,15 @@ impl DatabaseArgs {
                 // The emulator key wins; it exists only in a build made for local tests.
                 #[cfg(feature = "cosmos-emulator")]
                 let auth = self.cosmos_key.map_or(auth, CosmosAuth::Key);
-                Ok(Backend::Cosmos(CosmosSettings {
+                Ok(CosmosSettings {
                     endpoint,
                     region,
                     database: self.cosmos_database,
                     container: self.cosmos_container,
                     auth,
-                }))
+                })
             }
-            None => Ok(Backend::Memory),
+            None => Err(NEEDS_DATABASE.to_owned()),
         }
     }
 }
@@ -320,6 +324,9 @@ struct CreateOrgArgs {
     /// The email of the account that becomes the owner
     #[arg(long)]
     owner: String,
+    /// Versionless Azure Key Vault URL for org-data-kek.
+    #[arg(long, env = "CK_ORG_DATA_KEK_URL")]
+    org_data_kek_url: Option<String>,
     #[command(flatten)]
     database: DatabaseArgs,
 }
@@ -396,23 +403,17 @@ async fn connect_cosmos(settings: CosmosSettings) -> Result<CosmosStore, String>
     .map_err(|e| e.to_string())
 }
 
-/// The store a one-off command works on: never memory, which would forget the work.
-async fn open_backend(backend: Backend) -> Result<Box<dyn Store>, String> {
-    match backend {
-        Backend::Cosmos(settings) => Ok(Box::new(connect_cosmos(settings).await?)),
-        Backend::Memory => Err(NEEDS_DATABASE.to_owned()),
-    }
+/// The store a one-off command works on.
+async fn open_backend(settings: CosmosSettings) -> Result<Box<dyn Store>, String> {
+    Ok(Box::new(connect_cosmos(settings).await?))
 }
 
 const NEEDS_DATABASE: &str =
-    "this needs a database: pass --cosmos-endpoint or set CK_COSMOS_ENDPOINT";
+    "the Hub needs a database: pass --cosmos-endpoint or set CK_COSMOS_ENDPOINT";
 
 async fn make_user(args: CreateUserArgs) -> Result<(), String> {
     // Checked before the password is asked for.
-    let backend = args.database.backend()?;
-    if matches!(backend, Backend::Memory) {
-        return Err(NEEDS_DATABASE.to_owned());
-    }
+    let settings = args.database.settings()?;
 
     // Typed at a prompt without echo, twice. It is never read from an argument or the environment,
     // so it does not end up in a shell history or a process list.
@@ -426,7 +427,7 @@ async fn make_user(args: CreateUserArgs) -> Result<(), String> {
         return Err("the two passwords are not the same".to_owned());
     }
 
-    let store = open_backend(backend).await?;
+    let store = open_backend(settings).await?;
     let email = args.email.clone();
     let result = tokio::task::spawn_blocking(move || {
         let result = create_user(
@@ -464,7 +465,7 @@ async fn with_store<T: Send + 'static>(
     database: DatabaseArgs,
     work: impl FnOnce(&dyn Store) -> T + Send + 'static,
 ) -> Result<T, String> {
-    let store = open_backend(database.backend()?).await?;
+    let store = open_backend(database.settings()?).await?;
     tokio::task::spawn_blocking(move || {
         let result = work(store.as_ref());
         // Dropped on this blocking thread, where closing the connection is safe.
@@ -493,12 +494,24 @@ fn organization_problem(error: &OrganizationError) -> String {
 async fn make_org(args: CreateOrgArgs) -> Result<(), String> {
     let name = args.name.unwrap_or_else(|| args.slug.clone());
     let (slug, owner) = (args.slug, args.owner);
+    let client_id = args.database.cosmos_client_id.clone();
+    let store = open_backend(args.database.settings()?).await?;
     let made = {
         let (slug, owner) = (slug.clone(), owner.clone());
-        with_store(args.database, move |store| {
-            create_organization(store, &slug, &name, &owner)
+        tokio::task::spawn_blocking(move || {
+            let mut hub = Hub::new(
+                Registry::empty(),
+                store.into(),
+                None,
+                Box::new(OffsetDateTime::now_utc),
+            );
+            if let Some(url) = args.org_data_kek_url {
+                hub = hub.with_org_data_kek(&url, client_id)?;
+            }
+            Ok::<_, String>(hub.create_organization(&slug, &name, &owner))
         })
-        .await?
+        .await
+        .map_err(|error| error.to_string())??
     };
     match made {
         Ok(_) => {
@@ -564,7 +577,7 @@ async fn import_registry(args: ImportRegistryArgs) -> Result<(), String> {
     let file: File = serde_json::from_str(&text)
         .map_err(|e| format!("{} is not a registry file: {e}", args.file.display()))?;
 
-    let store = open_backend(args.database.backend()?).await?;
+    let store = open_backend(args.database.settings()?).await?;
     let slug = args.org;
     let result = tokio::task::spawn_blocking(move || {
         let result = match store.organization_by_slug(&slug) {
@@ -668,6 +681,9 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         );
     }
     let reply_to = reply_to(&args.mail_reply_to)?;
+    let org_data_kek_client_id = args.database.cosmos_client_id.clone();
+    // A missing database is reported before any file is opened.
+    let settings = args.database.settings()?;
     // Sticks come from the database, from this file, or from both. A Hub that has neither knows no
     // stick, and every heartbeat is refused.
     let registry = match &args.registry {
@@ -687,39 +703,28 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         ),
         None => None,
     };
-    let backend = args.database.backend()?;
-    let has_database = !matches!(backend, Backend::Memory);
-    let store: Arc<dyn Store> = match backend {
-        // Cosmos DB has no schema to migrate and no row security: organizations are kept apart by the
-        // partition key, and the store keeps its own small runtime.
-        Backend::Cosmos(settings) => {
-            let store = Arc::new(connect_cosmos(settings).await?);
-            // The store owns a runtime, which panics when it is dropped inside an async task, and
-            // the Hub's tasks and threads may hold the last reference at shutdown. This reference
-            // is never given back: the process is ending, and the operating system frees it.
-            Box::leak(Box::new(Arc::clone(&store)));
-            store
-        }
-        Backend::Memory => {
-            tracing::warn!(
-                "no database: everything is kept in memory, no organizer account exists, and the data                  is lost when the Hub stops"
-            );
-            Arc::new(MemoryStore::default())
-        }
+    // Cosmos DB has no schema to migrate and no row security: organizations are kept apart by the
+    // partition key, and the store keeps its own small runtime.
+    let (store, metrics): (Arc<dyn Store>, _) = {
+        let store = Arc::new(connect_cosmos(settings).await?);
+        let metrics = store.metrics();
+        // The store owns a runtime, which panics when it is dropped inside an async task, and
+        // the Hub's tasks and threads may hold the last reference at shutdown. This reference
+        // is never given back: the process is ending, and the operating system frees it.
+        Box::leak(Box::new(Arc::clone(&store)));
+        (store, metrics)
     };
-    if args.registry.is_none() && !has_database {
-        tracing::warn!(
-            "no database and no --registry: the Hub knows no stick and refuses every heartbeat"
-        );
-    }
     let watchers = round_watchers(&store, &args.codeforces);
     start_contest_watchers(&watchers, &store, &args.codeforces, &args.vjudge).await?;
-    let mut hub =
-        Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc)).with_watchers(watchers);
+    let mut hub = Hub::new(registry, store, log, Box::new(OffsetDateTime::now_utc))
+        .with_metrics(metrics)
+        .with_watchers(watchers)
+        .with_view_cache();
     if let Some(account) = &args.download.download_account {
         let (download, recordings) = storage_containers(&args.download, account)?;
         hub = hub
             .with_images(Arc::new(StorageImages::new(download.clone())))
+            .with_curated_docs(Arc::new(AzureBlobs::new(download.clone())))
             .with_download(download)
             .with_recordings(
                 Arc::new(AzureBlobs::new(recordings)),
@@ -735,6 +740,15 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     hub = hub.with_support(reply_to);
     if let Some(key) = settings_signing_key(args.config_signing_key.as_deref())? {
         hub = hub.with_config_signing_key(key);
+    }
+    hub = hub.with_refused_untagged_signatures(args.refuse_untagged_signatures);
+    if let Some(url) = args.org_data_kek_url {
+        hub = hub.with_org_data_kek(&url, org_data_kek_client_id)?;
+    } else {
+        // Without it no stick can open a session, and their heartbeats are refused with no other hint.
+        tracing::warn!(
+            "CK_ORG_DATA_KEK_URL is not set: sticks that announce a session are refused"
+        );
     }
     let secret_key = args
         .secret_key
@@ -753,15 +767,52 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         None,
     )));
     hub = hub.with_vjudge(Arc::new(VjudgeClient::new("https://vjudge.net")));
+    if let Some(token) = args.contest_mode_token.filter(|token| !token.is_empty()) {
+        hub = hub.with_contest_mode_token(token);
+    }
     if let Some(secret) = args.ingress_secret.filter(|secret| !secret.is_empty()) {
         hub = hub.with_ingress_secret(secret);
+    } else {
+        // Without it every stick looks like it is on the proxy's network, so the network flag never fires.
+        tracing::warn!("no ingress secret is set: the network-change flag needs it");
+    }
+    let inbox = args
+        .queue_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .map(|queue| configured_inbox(queue, args.download.storage_client_id.clone()))
+        .transpose()?;
+    if let Some(inbox) = &inbox {
+        hub = hub.with_inbox(Arc::clone(inbox), args.queue_resource_id.as_deref());
     }
     let hub = Arc::new(hub);
     start_recording_purge(&hub);
     start_archive_purge(&hub);
+    start_every_ten_seconds(
+        &hub,
+        "refusal-flush",
+        "the refusal counts were not all written",
+        Hub::flush_refusals,
+    );
+    start_every_ten_seconds(
+        &hub,
+        "history-save",
+        "the stick histories were not all saved",
+        Hub::save_folds,
+    );
+    // Opens and closes the `offline` alerts of sticks inside their contest window.
+    start_every_ten_seconds(
+        &hub,
+        "silence-watch",
+        "the offline alerts were not checked",
+        Hub::check_silence,
+    );
     start_following(&hub);
-    if let Some(queue) = args.queue_url.as_deref().filter(|url| !url.is_empty()) {
-        start_inbox(&hub, queue, args.download.storage_client_id.clone())?;
+    if let Some(inbox) = inbox {
+        start_dead_letter_purge(&inbox);
+        inbox
+            .start(Arc::clone(&hub))
+            .map_err(|error| format!("the queue cannot be read: {error}"))?;
     }
 
     let listener = tokio::net::TcpListener::bind(args.listen)
@@ -831,8 +882,7 @@ async fn run_ingress(args: IngressArgs) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Empties the queue of messages that waited while the Hub could not be reached.
-fn start_inbox(hub: &Arc<Hub>, queue: &str, client_id: Option<String>) -> Result<(), String> {
+fn configured_inbox(queue: &str, client_id: Option<String>) -> Result<Arc<Inbox>, String> {
     // The identity's token goes with every request.
     if !queue.starts_with("https://") {
         return Err("CK_QUEUE_URL must be an https address".to_owned());
@@ -843,9 +893,7 @@ fn start_inbox(hub: &Arc<Hub>, queue: &str, client_id: Option<String>) -> Result
     ) else {
         return Err("CK_QUEUE_URL needs a managed identity (IDENTITY_ENDPOINT)".to_owned());
     };
-    Inbox::new(queue, identity, header, client_id)
-        .start(Arc::clone(hub))
-        .map_err(|error| format!("the queue cannot be read: {error}"))
+    Ok(Arc::new(Inbox::new(queue, identity, header, client_id)))
 }
 
 /// Asks the judges about the people sticks saw submit, one at a time, because Codeforces allows
@@ -901,12 +949,50 @@ fn start_recording_purge(hub: &Arc<Hub>) {
     }
 }
 
+/// Runs `job` every 10 seconds on a thread of its own, because the store blocks. A failure is
+/// logged as `what` and the next round tries again.
+fn start_every_ten_seconds(
+    hub: &Arc<Hub>,
+    name: &str,
+    what: &'static str,
+    job: fn(&Hub) -> Result<(), StoreError>,
+) {
+    let hub = Arc::clone(hub);
+    let started = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                if let Err(error) = job(&hub) {
+                    tracing::warn!("{what}: {error}");
+                }
+            }
+        });
+    if let Err(error) = started {
+        tracing::error!("{name} cannot start: {error}");
+    }
+}
+
+/// The wait before the first clean-up: 2 to 5 minutes from `random`, so it does not land on the start-up
+/// and the sticks' catch-up after a restart or deploy.
+fn first_cleanup_delay(random: u64) -> Duration {
+    Duration::from_secs(120 + random % 181)
+}
+
+/// The pause between two sticks or organizations in the clean-up: 500 sticks add 125 s to an hour.
+const CLEANUP_PAUSE: Duration = Duration::from_millis(250);
+
 /// Deletes archived sticks whose time is up and other expired data, every hour, on a thread of its own.
 fn start_archive_purge(hub: &Arc<Hub>) {
     let hub = Arc::clone(hub);
+    ck_hub::set_cleanup_pause(CLEANUP_PAUSE);
     let started = std::thread::Builder::new()
         .name("archive-purge".into())
         .spawn(move || {
+            let mut random = [0_u8; 8];
+            // Without random bytes the wait is the shortest one.
+            let _ = getrandom::fill(&mut random);
+            std::thread::sleep(first_cleanup_delay(u64::from_le_bytes(random)));
             loop {
                 if let Err(error) = hub.purge_activity() {
                     tracing::error!("{error}");
@@ -919,11 +1005,39 @@ fn start_archive_purge(hub: &Arc<Hub>) {
                     Ok(removed) => tracing::info!("deleted {removed} archived sticks"),
                     Err(error) => tracing::error!("{error}"),
                 }
+                match hub.run_retention() {
+                    Ok(0) => {}
+                    Ok(removed) => tracing::info!("retention deleted {removed} documents"),
+                    Err(error) => tracing::error!("{error}"),
+                }
                 std::thread::sleep(Duration::from_secs(3600));
             }
         });
     if let Err(error) = started {
         tracing::error!("the archived stick clean-up cannot start: {error}");
+    }
+}
+
+/// How long a dead-lettered message may stay, from when its stick sent it. The queue holds a message
+/// 14 days before setting it aside, so this leaves about two weeks to look at the alert.
+const DEAD_LETTER_DAYS: i64 = 30;
+
+/// Deletes dead-lettered queue messages past [`DEAD_LETTER_DAYS`], every hour, on a thread of its own.
+fn start_dead_letter_purge(inbox: &Arc<Inbox>) {
+    let inbox = Arc::clone(inbox);
+    let started = std::thread::Builder::new()
+        .name("dead-letter-purge".into())
+        .spawn(move || {
+            loop {
+                let cutoff = OffsetDateTime::now_utc() - time::Duration::days(DEAD_LETTER_DAYS);
+                if let Err(error) = inbox.purge_dead_letters(cutoff) {
+                    tracing::error!("the dead-letter queue was not purged: {error}");
+                }
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        });
+    if let Err(error) = started {
+        tracing::error!("the dead-letter purge cannot start: {error}");
     }
 }
 
@@ -941,7 +1055,7 @@ fn round_watchers(store: &Arc<dyn Store>, codeforces: &CodeforcesArgs) -> Arc<Wa
                 "https://codeforces.com",
                 credentials.clone(),
             )),
-            JudgeKind::Vjudge => Box::new(VjudgeClient::new("https://vjudge.net")),
+            JudgeKind::Vjudge => Box::new(VjudgeClient::new("https://vjudge.net").paced()),
         }),
     ))
 }
@@ -1051,6 +1165,17 @@ fn storage_containers(args: &DownloadArgs, account: &str) -> Result<(Download, D
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_first_cleanup_waits_two_to_five_minutes() {
+        for random in [0, 180, 181, 12345, u64::MAX] {
+            let delay = first_cleanup_delay(random);
+            assert!(delay >= Duration::from_secs(120) && delay <= Duration::from_secs(300));
+        }
+        assert_eq!(first_cleanup_delay(0), Duration::from_secs(120));
+        assert_eq!(first_cleanup_delay(180), Duration::from_secs(300));
+        assert_eq!(first_cleanup_delay(181), Duration::from_secs(120));
+    }
+
     fn settings(endpoint: Option<&str>, region: Option<&str>) -> DatabaseArgs {
         DatabaseArgs {
             cosmos_endpoint: endpoint.map(str::to_owned),
@@ -1064,23 +1189,18 @@ mod tests {
     }
 
     #[test]
-    fn no_settings_keep_the_memory_store() {
-        assert!(matches!(
-            settings(None, None).backend(),
-            Ok(Backend::Memory)
-        ));
-        // A region alone chooses nothing.
-        assert!(matches!(
-            settings(None, Some("West Europe")).backend(),
-            Ok(Backend::Memory)
-        ));
+    fn no_database_setting_is_refused() {
+        for region in [None, Some("West Europe")] {
+            let error = settings(None, region).settings().err().unwrap_or_default();
+            assert!(error.contains("CK_COSMOS_ENDPOINT"), "{error}");
+        }
     }
 
     #[test]
     fn cosmos_needs_its_region() {
         for region in [None, Some(" ")] {
             let error = settings(Some("https://c"), region)
-                .backend()
+                .settings()
                 .err()
                 .unwrap_or_default();
             assert!(error.contains("CK_COSMOS_REGION"), "{error}");
@@ -1089,9 +1209,7 @@ mod tests {
 
     #[test]
     fn the_endpoint_and_region_choose_cosmos() {
-        let Ok(Backend::Cosmos(chosen)) =
-            settings(Some("https://c"), Some("West Europe")).backend()
-        else {
+        let Ok(chosen) = settings(Some("https://c"), Some("West Europe")).settings() else {
             panic!("Cosmos DB was not chosen");
         };
         assert_eq!(chosen.region, "West Europe");
@@ -1103,7 +1221,7 @@ mod tests {
 
         let mut with_identity = settings(Some("https://c"), Some("West Europe"));
         with_identity.cosmos_client_id = Some("id".to_owned());
-        let Ok(Backend::Cosmos(chosen)) = with_identity.backend() else {
+        let Ok(chosen) = with_identity.settings() else {
             panic!("Cosmos DB was not chosen");
         };
         assert!(matches!(

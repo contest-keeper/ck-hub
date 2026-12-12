@@ -11,6 +11,8 @@ pub const VERIFY_LIFETIME_HOURS: i64 = 24;
 pub const RESET_LIFETIME_MINUTES: i64 = 60;
 /// Accounts nobody confirmed are removed after this long.
 pub const UNVERIFIED_LIFETIME_HOURS: i64 = 48;
+/// How long a confirmed sign-up waits for approval before it is removed.
+pub const PENDING_LIFETIME_DAYS: i64 = 30;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SignupError {
@@ -168,14 +170,14 @@ impl Hub {
             .mark_email_verified(&user_id, now)
             .map_err(failed)?;
         if let Some(user) = self.store.user(&user_id).map_err(failed)? {
-            self.accounts.clear(&login_key(&user.email));
+            self.accounts.limiter.clear(&login_key(&user.email));
         }
         Ok(())
     }
 
     /// For someone who tried to sign up with an address that already has an account.
     fn mail_notice(&self, user: &User, now: OffsetDateTime) {
-        if !self.accounts.mail_allowed(&user.email, now) {
+        if !self.accounts.signup_mail_allowed(&user.email, now) {
             return;
         }
         self.send(&user.email, &Letter::AlreadyRegistered);
@@ -187,8 +189,13 @@ impl Hub {
         purpose: TokenPurpose,
         now: OffsetDateTime,
     ) -> Result<(), SignupError> {
-        // Over the limit nothing is sent and nothing says so.
-        if !self.accounts.mail_allowed(&user.email, now) {
+        // Over the limit nothing is sent and nothing says so. A sign-up is open to anyone, so its
+        // mail has a smaller share of the day.
+        let allowed = match purpose {
+            TokenPurpose::Verify => self.accounts.signup_mail_allowed(&user.email, now),
+            TokenPurpose::Reset => self.accounts.mail_allowed(&user.email, now),
+        };
+        if !allowed {
             return Ok(());
         }
         let token = ck_crypto::generate_stick_token();

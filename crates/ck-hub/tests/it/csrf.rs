@@ -5,19 +5,23 @@
 use std::fs;
 use std::sync::Arc;
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, router};
+use ck_hub::{Hub, PasswordCost, Registry, router};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-/// Method and path of every route that changes something.
+/// Methods checked by the guard, including previews whose selectors are in the body.
 pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/heartbeat"),
     ("POST", "/api/v1/events"),
     ("POST", "/api/v1/enrol"),
     ("POST", "/api/v1/enrol/claim"),
+    ("POST", "/api/v1/totp/begin"),
+    ("POST", "/api/v1/totp/enable"),
+    ("POST", "/api/v1/totp/disable"),
     ("POST", "/api/v1/forge/connect"),
     ("POST", "/api/v1/forge/token"),
     ("POST", "/api/v1/forge/pairings"),
@@ -27,12 +31,34 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
     ("POST", "/api/v1/login"),
     ("POST", "/api/v1/logout"),
     ("POST", "/api/v1/orgs/o/config-hashes"),
+    ("POST", "/api/v1/orgs/o/sticks/x/notes"),
+    ("PUT", "/api/v1/orgs/o/sticks/x/evidence/f.log"),
     ("POST", "/api/v1/orgs/o/config-signatures"),
+    ("POST", "/api/v1/orgs/o/docs"),
+    ("PUT", "/api/v1/orgs/o/docs/d/chunks/0"),
+    ("POST", "/api/v1/orgs/o/docs/d/complete"),
+    ("PUT", "/api/v1/orgs/o/contests/c/docs"),
+    (
+        "POST",
+        "/api/v1/orgs/o/contests/c/contestant-deletion-preview",
+    ),
+    (
+        "POST",
+        "/api/v1/orgs/o/contests/c/contestant-dispute-export",
+    ),
+    ("POST", "/api/v1/orgs/o/contests/c/contestant-deletion"),
+    ("PUT", "/api/v1/orgs/o/contests/c/names"),
     ("PUT", "/api/v1/orgs/o/contests/c"),
     ("PUT", "/api/v1/orgs/o/profiles/p/settings"),
     ("DELETE", "/api/v1/orgs/o/contests/c"),
     ("POST", "/api/v1/orgs/o/allowed-sites"),
-    ("DELETE", "/api/v1/orgs/o/activity"),
+    ("PUT", "/api/v1/orgs/o/retention"),
+    ("PUT", "/api/v1/orgs/o/privacy-notice"),
+    ("POST", "/api/v1/orgs/o/terms"),
+    ("POST", "/api/v1/orgs/o/contests/c/notes"),
+    ("POST", "/api/v1/orgs/o/sticks/x/pause"),
+    ("DELETE", "/api/v1/orgs/o/sticks/x/pause"),
+    ("POST", "/api/v1/orgs/o/pauses"),
     ("POST", "/api/v1/orgs/o/enrolment-codes"),
     ("POST", "/api/v1/orgs/o/hardware-writes"),
     ("POST", "/api/v1/orgs/o/invitations"),
@@ -63,19 +89,36 @@ pub(crate) const STATE_CHANGING: &[(&str, &str)] = &[
 
 /// Paths that only answer GET, so nothing can be forged through them.
 pub(crate) const READ_ONLY: &[&str] = &[
+    "/api/v1/orgs/{slug}/activity",
     "/api/v1/staff/accounts",
     "/api/v1/config-signing-key",
+    "/api/v1/contest-mode",
     "/api/v1/images",
     "/api/v1/me",
     "/api/v1/orgs/{slug}/commands/{command_id}",
     "/api/v1/orgs/{slug}/commands/{command_id}/screenshot",
     "/api/v1/orgs/{slug}/contests",
+    "/api/v1/orgs/{slug}/docs",
+    "/api/v1/orgs/{slug}/contests/{contest}/docs",
+    "/api/v1/orgs/{slug}/contests/{contest}/docs/{id}",
+    "/api/v1/orgs/{slug}/data-recipient",
+    "/api/v1/orgs/{slug}/health",
     "/api/v1/orgs/{slug}/allowed-sites",
+    "/api/v1/orgs/{slug}/retention",
+    "/api/v1/orgs/{slug}/privacy-notice",
+    "/api/v1/orgs/{slug}/terms",
+    "/api/v1/orgs/{slug}/contests/{contest}/notes",
+    "/api/v1/orgs/{slug}/contests/{contest}/report",
+    "/api/v1/orgs/{slug}/contests/{contest}/report.json",
+    "/api/v1/orgs/{slug}/contests/{contest}/report.csv",
+    "/api/v1/orgs/{slug}/contests/{contest}/report.pdf",
     "/api/v1/orgs/{slug}/contests/{contest}/submissions",
     "/api/v1/orgs/{slug}/members",
     "/api/v1/orgs/{slug}/profiles",
     "/api/v1/orgs/{slug}/profiles/{id}",
     "/api/v1/orgs/{slug}/recordings/{recording_id}/view",
+    "/api/v1/orgs/{slug}/sticks/{id}/devices",
+    "/api/v1/orgs/{slug}/sticks/{id}/evidence",
     "/api/v1/orgs/{slug}/sticks/{id}/messages",
     "/api/v1/orgs/{slug}/sticks/{id}/network",
     "/api/v1/orgs/{slug}/sticks/{id}/recordings",
@@ -86,13 +129,14 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "/api/v1/recordings/{id}",
 ];
 
-fn app() -> (TempDir, Router) {
+fn app() -> Option<(TempDir, Router)> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(dir.path().join("registry.json"), r#"{"sticks":[]}"#).expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
     let hub = Hub::new(
         registry,
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(|| time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")),
     )
@@ -100,7 +144,7 @@ fn app() -> (TempDir, Router) {
         memory_kib: 8,
         passes: 1,
     });
-    (dir, router(Arc::new(hub)))
+    Some((dir, router(Arc::new(hub))))
 }
 
 async fn status(app: &Router, request: Request<Body>) -> StatusCode {
@@ -120,7 +164,7 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
 
 #[tokio::test]
 async fn a_request_from_another_origin_is_refused_on_every_state_changing_route() {
-    let (_dir, app) = app();
+    let Some((_dir, app)) = app() else { return };
     for (method, path) in STATE_CHANGING {
         for origin in [
             "https://evil.example",
@@ -143,7 +187,7 @@ async fn a_request_from_another_origin_is_refused_on_every_state_changing_route(
 
 #[tokio::test]
 async fn a_cookie_request_that_is_not_json_is_refused_on_every_state_changing_route() {
-    let (_dir, app) = app();
+    let Some((_dir, app)) = app() else { return };
     for (method, path) in STATE_CHANGING {
         for content_type in [
             Some("text/plain"),
@@ -172,7 +216,7 @@ async fn a_cookie_request_that_is_not_json_is_refused_on_every_state_changing_ro
 
 #[tokio::test]
 async fn the_hubs_own_origin_and_clients_without_one_still_get_through() {
-    let (_dir, app) = app();
+    let Some((_dir, app)) = app() else { return };
     for origin in [Some("https://hub.example"), None] {
         let mut builder = request("POST", "/api/v1/login")
             .header("content-type", "application/json")
@@ -193,7 +237,7 @@ async fn the_hubs_own_origin_and_clients_without_one_still_get_through() {
 
 #[tokio::test]
 async fn the_origin_may_be_named_by_a_proxy_or_by_an_http2_authority() {
-    let (_dir, app) = app();
+    let Some((_dir, app)) = app() else { return };
     let body = r#"{"email":"a@b.c","password":"x"}"#;
     let forwarded = Request::post("/api/v1/login")
         .header("host", "ca-hub.internal")
@@ -221,7 +265,7 @@ async fn the_origin_may_be_named_by_a_proxy_or_by_an_http2_authority() {
 
 #[tokio::test]
 async fn a_cookie_request_with_a_form_type_is_refused_even_without_a_length() {
-    let (_dir, app) = app();
+    let Some((_dir, app)) = app() else { return };
     let forged = request("POST", "/api/v1/orgs/o/sticks")
         .header("cookie", "ck_session=anything")
         .header("content-type", "text/plain")
@@ -235,7 +279,7 @@ async fn a_cookie_request_with_a_form_type_is_refused_even_without_a_length() {
 
 #[tokio::test]
 async fn no_listed_method_is_refused_as_not_allowed() {
-    let (_dir, app) = app();
+    let Some((_dir, app)) = app() else { return };
     for (method, path) in STATE_CHANGING {
         let probe = request(method, path)
             .header("content-type", "application/json")

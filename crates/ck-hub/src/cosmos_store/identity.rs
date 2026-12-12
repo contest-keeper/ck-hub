@@ -28,6 +28,8 @@ struct UserDoc {
     // Missing in accounts made before approval existed: those stay able to log in.
     #[serde(default)]
     pending: bool,
+    #[serde(default)]
+    totp: Option<String>,
 }
 
 /// Id `email:<lower case address>`: its existence is what keeps an address to one account.
@@ -47,6 +49,8 @@ struct OrgDoc {
     org_id: String,
     slug: String,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_key: Option<crate::OrganizationDataKey>,
 }
 
 /// Id `slug:<slug>`: its existence keeps a slug to one organization.
@@ -127,6 +131,24 @@ fn lower(email: &str) -> String {
     email.to_ascii_lowercase()
 }
 
+/// The id of the document that claims an address: `email:` and the address in lower case, with
+/// the characters Cosmos refuses in an id written as `%XX` (see `id_part`).
+fn email_id(email: &str) -> String {
+    super::hashed_id("email", &lower(email), "")
+}
+
+/// The id an address had before the characters Cosmos refuses were escaped (`email:` and the
+/// address as it is), when that differs from [`email_id`] and Cosmos could have stored it. That is
+/// only an address with a literal `%` and two hexadecimal digits, such as `a%2Fb@x.org`: any
+/// other address either has the same id or could never be stored.
+fn legacy_email_id(email: &str) -> Option<String> {
+    let raw = format!("email:{}", lower(email));
+    let storable = !raw
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '?' | '#' | '\t' | '\n' | '\r'));
+    (storable && raw != email_id(email)).then_some(raw)
+}
+
 fn user_from(doc: UserDoc) -> Result<User, StoreError> {
     Ok(User {
         id: doc.user_id,
@@ -136,6 +158,7 @@ fn user_from(doc: UserDoc) -> Result<User, StoreError> {
         created_at: from_micros(doc.created_us)?,
         is_platform_staff: doc.staff,
         pending: doc.pending,
+        totp: doc.totp,
     })
 }
 
@@ -204,13 +227,20 @@ impl CosmosStore {
             created_us: micros(user.created_at),
             staff: false,
             pending: user.pending,
+            totp: None,
         };
         let email = EmailDoc {
-            id: format!("email:{}", lower(&user.email)),
+            id: email_id(&user.email),
             pk: GLOBAL.to_owned(),
             kind: "email".to_owned(),
             user_id,
         };
+        // An address claimed under its legacy id is taken, though the escaped id is free.
+        if let Some(legacy) = legacy_email_id(&user.email)
+            && self.read::<EmailDoc>(GLOBAL, &legacy)?.is_some()
+        {
+            return Ok(None);
+        }
         // The email document is created first and with the account in one batch: when the address
         // is taken, nothing of the account is kept.
         let batch = TransactionalBatch::new(GLOBAL.to_owned())
@@ -228,9 +258,23 @@ impl CosmosStore {
         }
     }
 
+    /// The document that claims `email` and its id: under the escaped id, or else under the legacy
+    /// one an older version wrote.
+    fn email_claim(&self, email: &str) -> Result<Option<(EmailDoc, String)>, StoreError> {
+        let id = email_id(email);
+        if let Some((doc, _)) = self.read::<EmailDoc>(GLOBAL, &id)? {
+            return Ok(Some((doc, id)));
+        }
+        let Some(legacy) = legacy_email_id(email) else {
+            return Ok(None);
+        };
+        Ok(self
+            .read::<EmailDoc>(GLOBAL, &legacy)?
+            .map(|(doc, _)| (doc, legacy)))
+    }
+
     pub(super) fn x_user_by_email(&self, email: &str) -> Result<Option<User>, StoreError> {
-        let Some((found, _)) = self.read::<EmailDoc>(GLOBAL, &format!("email:{}", lower(email)))?
-        else {
+        let Some((found, _)) = self.email_claim(email)? else {
             return Ok(None);
         };
         self.x_user(&found.user_id)
@@ -246,6 +290,7 @@ impl CosmosStore {
         &self,
         slug: &str,
         name: &str,
+        data_key: Option<&crate::OrganizationDataKey>,
     ) -> Result<Option<Organization>, StoreError> {
         let org_id = new_id();
         let org = OrgDoc {
@@ -255,6 +300,7 @@ impl CosmosStore {
             org_id: org_id.clone(),
             slug: slug.to_owned(),
             name: name.to_owned(),
+            data_key: data_key.cloned(),
         };
         let claim = SlugDoc {
             id: format!("slug:{slug}"),
@@ -276,6 +322,26 @@ impl CosmosStore {
         }
     }
 
+    pub(super) fn x_organization_data_key(
+        &self,
+        organization: &str,
+    ) -> Result<Option<crate::OrganizationDataKey>, StoreError> {
+        Ok(self
+            .read::<OrgDoc>(GLOBAL, &format!("org:{organization}"))?
+            .and_then(|(doc, _)| doc.data_key))
+    }
+
+    pub(super) fn x_set_organization_data_key_if_missing(
+        &self,
+        organization: &str,
+        key: &crate::OrganizationDataKey,
+    ) -> Result<crate::OrganizationDataKey, StoreError> {
+        self.update_doc::<OrgDoc, _>(GLOBAL, &format!("org:{organization}"), |doc| {
+            doc.data_key.get_or_insert_with(|| key.clone()).clone()
+        })?
+        .ok_or_else(|| failed("the organization no longer exists"))
+    }
+
     pub(super) fn x_ensure_organization(
         &self,
         slug: &str,
@@ -285,7 +351,7 @@ impl CosmosStore {
             return Ok(found);
         }
         // Another writer may have made it between the two steps.
-        match self.x_create_organization(slug, name)? {
+        match self.x_create_organization(slug, name, None)? {
             Some(made) => Ok(made),
             None => self
                 .x_organization_by_slug(slug)?
@@ -520,42 +586,76 @@ impl CosmosStore {
             &[("@before", micros(before).into())],
         )?;
         for user in stale {
-            // Read again and deleted only as read: an address confirmed since the query keeps its
-            // account. The account and its address go in one batch, so no address stays taken.
-            let Some((now, etag)) = self.read::<UserDoc>(GLOBAL, &user.id)? else {
-                continue;
-            };
-            if now.verified_us.is_some() {
-                continue;
-            }
-            let unchanged =
-                BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
-            let mut batch =
-                TransactionalBatch::new(GLOBAL.to_owned()).delete_item(user.id, Some(unchanged));
-            // Everything that must not outlive the account goes in the same batch, so a failure
-            // leaves the account to be found again. Sessions need no such care: an unconfirmed
-            // account cannot sign in, and a session ends by itself.
-            let email = format!("email:{}", lower(&user.email));
-            if self.read::<EmailDoc>(GLOBAL, &email)?.is_some() {
-                batch = batch.delete_item(email, None);
-            }
-            let tokens: Vec<TokenDoc> = self.query_docs(
-                GLOBAL,
-                "SELECT * FROM c WHERE c.kind = 'tok' AND c.user_id = @user",
-                &[("@user", user.user_id.as_str().into())],
-            )?;
-            for token in tokens {
-                batch = batch.delete_item(token.id, None);
-            }
-            for purpose in [TokenPurpose::Verify, TokenPurpose::Reset] {
-                let current = format!("tokof:{}:{}", user.user_id, purpose.as_str());
-                if self.read::<TokenOfDoc>(GLOBAL, &current)?.is_some() {
-                    batch = batch.delete_item(current, None);
-                }
-            }
-            if !self.commit(batch)? {
+            self.delete_user_if(&user, |now| now.verified_us.is_none())?;
+        }
+        Ok(())
+    }
+
+    /// Accounts still waiting for approval since before `before`, which nobody asked for: no
+    /// membership and no open invitation. A bound on how long a sign-up nobody approved is kept.
+    pub(super) fn x_delete_stale_pending_users_before(
+        &self,
+        before: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        let stale: Vec<UserDoc> = self.query_docs(
+            GLOBAL,
+            "SELECT * FROM c WHERE c.kind = 'user' AND c.pending = true AND c.staff = false \
+             AND c.created_us < @before",
+            &[("@before", micros(before).into())],
+        )?;
+        for user in stale {
+            // An account that got an invitation or a membership can log in, so it is kept.
+            if !self.x_open_invitations_for(&user.email, now)?.is_empty()
+                || !self.x_memberships(&user.user_id)?.is_empty()
+            {
                 continue;
             }
+            self.delete_user_if(&user, |now| now.pending && !now.staff)?;
+        }
+        Ok(())
+    }
+
+    /// Removes an account with its address claim, tokens and sessions, unless `still` says the
+    /// account changed since it was queried.
+    fn delete_user_if(
+        &self,
+        user: &UserDoc,
+        still: impl Fn(&UserDoc) -> bool,
+    ) -> Result<(), StoreError> {
+        // Read again and deleted only as read: an address confirmed or approved since the query
+        // keeps its account. The account and its address go in one batch, so no address stays taken.
+        let Some((now, etag)) = self.read::<UserDoc>(GLOBAL, &user.id)? else {
+            return Ok(());
+        };
+        if !still(&now) {
+            return Ok(());
+        }
+        let unchanged =
+            BatchDeleteOptions::default().with_precondition(Precondition::if_match(etag));
+        let mut batch = TransactionalBatch::new(GLOBAL.to_owned())
+            .delete_item(user.id.clone(), Some(unchanged));
+        // Everything that must not outlive the account goes in the same batch, so a failure
+        // leaves the account to be found again. Sessions need no such care: an unconfirmed or
+        // unapproved account cannot sign in, and a session ends by itself.
+        if let Some((_, email)) = self.email_claim(&user.email)? {
+            batch = batch.delete_item(email, None);
+        }
+        let tokens: Vec<TokenDoc> = self.query_docs(
+            GLOBAL,
+            "SELECT * FROM c WHERE c.kind = 'tok' AND c.user_id = @user",
+            &[("@user", user.user_id.as_str().into())],
+        )?;
+        for token in tokens {
+            batch = batch.delete_item(token.id, None);
+        }
+        for purpose in [TokenPurpose::Verify, TokenPurpose::Reset] {
+            let current = format!("tokof:{}:{}", user.user_id, purpose.as_str());
+            if self.read::<TokenOfDoc>(GLOBAL, &current)?.is_some() {
+                batch = batch.delete_item(current, None);
+            }
+        }
+        if self.commit(batch)? {
             self.x_delete_sessions_of(&user.user_id)?;
         }
         Ok(())
@@ -656,7 +756,7 @@ impl CosmosStore {
     ) -> Result<bool, StoreError> {
         // The organization is read from the document first: another organization's invitation
         // with this id must not be touched.
-        match self.read::<InvitationDoc>(GLOBAL, &format!("inv:{id}"))? {
+        match self.read::<InvitationDoc>(GLOBAL, &super::hashed_id("inv", id, ""))? {
             Some((doc, _)) if doc.org_id == organization_id => self.delete_doc(GLOBAL, &doc.id),
             _ => Ok(false),
         }
@@ -776,6 +876,13 @@ impl CosmosStore {
             .map(|_| ())
     }
 
+    pub(super) fn x_set_totp(&self, user_id: &str, sealed: Option<&str>) -> Result<(), StoreError> {
+        self.update_doc::<UserDoc, _>(GLOBAL, &user_key(user_id), |user| {
+            user.totp = sealed.map(str::to_owned);
+        })
+        .map(|_| ())
+    }
+
     pub(super) fn x_pending_users(&self) -> Result<Vec<User>, StoreError> {
         let mut waiting: Vec<UserDoc> = self.query_docs(
             GLOBAL,
@@ -813,5 +920,190 @@ impl CosmosStore {
             .collect();
         all.sort_by(|a, b| a.slug.cmp(&b.slug));
         Ok(all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_over_the_limit_is_a_hash_and_a_shorter_one_does_not_move() {
+        let fits = format!("{}@x.org", "a".repeat(249 - 6));
+        assert_eq!(fits.chars().count(), 249);
+        assert_eq!(email_id(&fits), format!("email:{fits}"));
+        for length in [250, 254, 400] {
+            let long = format!("{}@x.org", "A".repeat(length - 6));
+            let id = email_id(&long);
+            assert_eq!(id.chars().count(), "email-h:".len() + 64, "{length}");
+            assert_eq!(id, email_id(&long.to_ascii_lowercase()), "{length}");
+            assert_ne!(id, email_id(&format!("b{long}")));
+        }
+        // An escape that makes the id longer counts, and the tail of an event id is kept.
+        let escaped = format!("{}/@x.org", "a".repeat(241));
+        assert!(email_id(&escaped).starts_with("email-h:"));
+        let stick = ck_protocol::StickId::parse("stick-a").expect("id");
+        let id = super::super::event_id(&stick, &"b".repeat(300), 7);
+        assert!(id.starts_with("ev:stick-a-h:") && id.ends_with(":00000000000000000007"));
+        assert!(id.chars().count() <= 255);
+    }
+
+    #[test]
+    fn an_ordinary_address_keeps_the_id_it_always_had() {
+        assert_eq!(
+            email_id("Ana.Pop+x@Example.org"),
+            "email:ana.pop+x@example.org"
+        );
+        assert_eq!(
+            email_id("o'brien_ünï@example.org"),
+            "email:o'brien_ünï@example.org"
+        );
+        // A `%` that is no escape stays.
+        assert_eq!(email_id("50%off@example.org"), "email:50%off@example.org");
+    }
+
+    #[test]
+    fn only_an_address_with_a_percent_escape_has_a_legacy_id() {
+        assert_eq!(legacy_email_id("ana@example.org"), None);
+        assert_eq!(legacy_email_id("a/b@example.org"), None);
+        assert_eq!(legacy_email_id("50%off@example.org"), None);
+        assert_eq!(
+            legacy_email_id("A%2Fb@example.org").as_deref(),
+            Some("email:a%2fb@example.org")
+        );
+        // Both a refused character and an escape: it could never have been stored.
+        assert_eq!(legacy_email_id("a/%2Fb@example.org"), None);
+    }
+
+    #[test]
+    fn the_characters_cosmos_refuses_are_escaped_and_no_two_addresses_share_an_id() {
+        assert_eq!(
+            email_id("a/b\\c?d#e@x.org"),
+            "email:a%2Fb%5Cc%3Fd%23e@x.org"
+        );
+        assert_eq!(email_id("a\tb@x.org"), "email:a%09b@x.org");
+        // Other control characters are fine for Cosmos and keep the id they had.
+        assert_eq!(email_id("a\u{7}b@x.org"), "email:a\u{7}b@x.org");
+        // `/` written as an escape in the address is not the same address as `/`.
+        assert_ne!(email_id("a%2Fb@x.org"), email_id("a/b@x.org"));
+        assert_eq!(email_id("a%2Fb@x.org"), "email:a%252fb@x.org");
+        assert_eq!(email_id("é/@x.org"), "email:é%2F@x.org");
+    }
+}
+
+/// What an older version wrote: a claim under the address as it was, which a literal `%XX` in the
+/// address keeps from being the escaped id. Needs the emulator (see docs/configuration.md).
+#[cfg(all(test, feature = "cosmos-emulator"))]
+mod legacy_claims {
+    use super::*;
+    use crate::store::NewUser;
+
+    #[test]
+    fn an_address_claimed_under_its_legacy_id_is_still_found_taken_and_swept() {
+        let (Ok(endpoint), Ok(key)) = (
+            std::env::var("CK_TEST_COSMOS_ENDPOINT"),
+            std::env::var("CK_TEST_COSMOS_KEY"),
+        ) else {
+            assert!(
+                std::env::var("CK_TEST_COSMOS_REQUIRED").as_deref() != Ok("1"),
+                "CK_TEST_COSMOS_REQUIRED=1 but CK_TEST_COSMOS_ENDPOINT or CK_TEST_COSMOS_KEY is not set"
+            );
+            eprintln!("skipped: no Cosmos DB emulator");
+            return;
+        };
+        let nanos = OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let container = format!("legacy-{}-{nanos}", std::process::id());
+        CosmosStore::create_emulator_container(
+            &endpoint,
+            &key,
+            "West Europe",
+            "ckhub-test",
+            &container,
+        )
+        .expect("container");
+        let store = CosmosStore::connect(
+            &endpoint,
+            "West Europe",
+            "ckhub-test",
+            &container,
+            super::super::CosmosAuth::Key(key.clone()),
+        )
+        .expect("connect");
+
+        let address = "A%2Fb@example.org";
+        let new = |at| NewUser {
+            email: address.to_owned(),
+            password_hash: "hash".to_owned(),
+            email_verified_at: None,
+            created_at: OffsetDateTime::from_unix_timestamp(at).expect("time"),
+            pending: false,
+        };
+        let user = store
+            .x_create_user(new(10))
+            .expect("write")
+            .expect("a new account");
+        // Move its claim to the id an older version used.
+        let legacy = legacy_email_id(address).expect("a legacy id");
+        assert_ne!(legacy, email_id(address));
+        assert!(
+            store
+                .delete_doc(GLOBAL, &email_id(address))
+                .expect("delete")
+        );
+        let claim = EmailDoc {
+            id: legacy.clone(),
+            pk: GLOBAL.to_owned(),
+            kind: "email".to_owned(),
+            user_id: user.id.clone(),
+        };
+        assert!(
+            store
+                .create_doc(GLOBAL, &legacy, &claim)
+                .expect("legacy claim")
+        );
+
+        let found = store
+            .x_user_by_email(address)
+            .expect("read")
+            .expect("found");
+        assert_eq!(found.id, user.id);
+        assert!(
+            store
+                .x_user_by_email("a%2fB@EXAMPLE.org")
+                .expect("read")
+                .is_some()
+        );
+        assert!(
+            store.x_create_user(new(11)).expect("write").is_none(),
+            "the address is taken, though the escaped id is free"
+        );
+        assert!(
+            store
+                .read::<EmailDoc>(GLOBAL, &email_id(address))
+                .expect("read")
+                .is_none()
+        );
+
+        // The sweep of an unconfirmed account removes the claim it really has.
+        store
+            .x_delete_unverified_users_before(
+                OffsetDateTime::from_unix_timestamp(100).expect("time"),
+            )
+            .expect("swept");
+        assert!(store.x_user(&user.id).expect("read").is_none());
+        assert!(
+            store
+                .read::<EmailDoc>(GLOBAL, &legacy)
+                .expect("read")
+                .is_none()
+        );
+        drop(store);
+        let _ = CosmosStore::delete_emulator_container(
+            &endpoint,
+            &key,
+            "West Europe",
+            "ckhub-test",
+            &container,
+        );
     }
 }

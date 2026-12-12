@@ -143,7 +143,13 @@ pub(super) async fn sign(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
         );
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.sign_stick_settings(&access.organization.id, &access.account, &config)
+        let signed = hub.sign_stick_settings(&access.organization.id, &access.account, &config);
+        if signed.is_ok() {
+            // The config signing key is a key action: the log says who used it.
+            let what = "signed a stick settings file".to_owned();
+            hub.note(&access.organization.id, &access.account.email, what, None);
+        }
+        signed
     })
     .await;
     match result {

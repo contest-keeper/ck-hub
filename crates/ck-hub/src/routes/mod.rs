@@ -1,20 +1,25 @@
 //! The HTTP side: turns requests into calls on the [`Hub`] and the Hub's answers into responses.
 
-use std::sync::Arc;
+use std::io::Write;
+use std::sync::{Arc, OnceLock};
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
+    ACCEPT_ENCODING, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING,
+    CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, VARY,
 };
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use ck_protocol::{HEARTBEAT_PATH, SIGNATURE_HEADER, STICK_HEADER};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::accounts::{
     Access, AccessError, Account, LoginError, MIN_PASSWORD_LENGTH, SESSION_LIFETIME_HOURS,
@@ -37,25 +42,38 @@ mod accounts;
 mod activity;
 mod commands;
 mod contests;
+mod dashboard_health;
+mod docs;
 mod downloads;
 mod enrolment;
+mod evidence;
+mod notes;
 mod organizations;
+mod pause;
+mod privacy;
 mod profiles;
 mod recordings;
 mod reports;
+mod retention;
 mod sites;
+mod status;
 mod sticks;
+mod terms;
+mod totp;
 
 use accounts::{
     SESSION_COOKIE, TokenBody, accepted_mail, bad_link, bad_request, forge_connect, forge_token,
     login, logout, me, no_mail, pairing_answer, pairing_poll, pairing_start, password_reset,
     password_reset_confirm, sign_up, verify_email,
 };
-use activity::{activity_in, delete_activity_in};
+use activity::activity_in;
 use commands::{
     commands_of, one_command, send_batch_in, send_command_in, send_messages_in, thread_of,
 };
-use contests::{MAX_CONTEST_BODY_BYTES, contests_of, remove_contest, save_contest};
+use contests::{
+    Format, MAX_CONTEST_BODY_BYTES, MAX_NAMES_BODY_BYTES, contest_mode, contests_of, jury,
+    remove_contest, save_contest, save_names,
+};
 use downloads::{
     download_forge, download_forge_macos, download_image, download_source_offer, list_images,
 };
@@ -63,11 +81,15 @@ use enrolment::{
     MAX_SIGN_REQUEST_BYTES, claim_enrolment, config_hash_in, config_signing_key, enrol,
     hardware_write_in, mint_code_in, sign_config_in,
 };
+use evidence::{evidence_of, upload_evidence};
+use notes::{add_contest_note_in, add_note_in, contest_notes_of, notes_of};
 use organizations::{
-    accept_invitation, accept_own_invitation, invitations_of, invite, members_of, remove_member,
-    revoke_invitation, set_member_role, staff_approve_account, staff_create_organization,
-    staff_organizations, staff_pending_accounts,
+    accept_invitation, accept_own_invitation, data_recipient, invitations_of, invite, members_of,
+    remove_member, revoke_invitation, set_member_role, staff_approve_account,
+    staff_create_organization, staff_organizations, staff_pending_accounts,
 };
+use pause::{end_pause_in, start_contest_pause_in, start_pause_in};
+use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
     edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
     remove_profile, save_profile,
@@ -77,11 +99,14 @@ use recordings::{
     view_recording, view_screenshot,
 };
 use reports::{event, heartbeat};
+use retention::{MAX_RETENTION_BODY_BYTES, retention_of, save_retention};
 use sites::{MAX_SITES_BODY_BYTES, allowed_sites_of, change_sites_in};
 use sticks::{
-    MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, network_of,
-    register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
+    MAX_REGISTRY_BYTES, archive_stick, contest_submissions_of, delete_stick, devices_of,
+    network_of, register_in, restore_stick, retire_credential_in, sticks_of, submissions_of,
 };
+#[allow(unused_imports)]
+use totp::{require_totp, totp_begin, totp_disable, totp_enable};
 
 pub(crate) use recordings::streamed;
 
@@ -94,6 +119,7 @@ const APP_JS: &str = include_str!("../page/app.js");
 const APP_CSS: &str = include_str!("../page/app.css");
 /// The Contest Keeper icon, the same file as the favicon of the website.
 const LOGO_SVG: &str = include_str!("../page/logo.svg");
+const JURY_REPORT_CSS: &str = include_str!("../page/jury-report.css");
 /// The design handoff's tokens and components, and the fonts it names.
 const CK_CSS: &str = include_str!("../page/ck.css");
 const FONTS: [(&str, &[u8]); 4] = [
@@ -118,23 +144,60 @@ const FONTS: [(&str, &[u8]); 4] = [
 /// Where sticks send events. The stick's agent uses the same address.
 pub(crate) const EVENTS_PATH: &str = "/api/v1/events";
 
+/// The body limit of a report: only the events route may carry a large Devices report.
+pub(crate) fn report_limit(events: bool) -> usize {
+    if events {
+        MAX_EVENT_BYTES
+    } else {
+        MAX_BODY_BYTES
+    }
+}
+
 /// A heartbeat is a few hundred bytes. Anything much bigger is not one.
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// Fits 128 devices with three 80-character UTF-8 fields each, leaving 96 KiB of the
+/// Basic-tier Service Bus message quota for broker and request properties.
+pub(crate) const MAX_EVENT_BYTES: usize = ck_protocol::MAX_DEVICES_EVENT_BYTES;
+
+/// Reserve the larger envelope for device inventories. Every body still needs its signature.
+pub(crate) fn event_body_fits(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        kind: ck_protocol::EventKind,
+    }
+
+    body.len() <= MAX_BODY_BYTES
+        || (body.len() <= MAX_EVENT_BYTES
+            && serde_json::from_slice::<Kind>(body)
+                .is_ok_and(|event| event.kind == ck_protocol::EventKind::Devices))
+}
 
 /// Every address the Hub answers, in one list.
 #[allow(clippy::too_many_lines)]
 pub fn router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route("/", get(page))
+        .route("/healthz", get(healthz))
+        .route(crate::status::PROBES_ROUTE, get(status::dependency))
+        .route(
+            crate::status::INCIDENTS_ROUTE,
+            axum::routing::put(status::authorize_incidents),
+        )
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
+        .route("/assets/jury-report.css", get(jury_report_css))
         .route("/assets/app.css", get(app_css))
         .route("/assets/ck.css", get(ck_css))
         .route("/favicon.svg", get(logo_svg))
+        .route("/robots.txt", get(robots_txt))
         .route("/assets/fonts/{name}", get(font))
         .route("/forge/connect", get(page))
         .route("/code", get(page))
         .route("/sticks", get(page))
+        .route("/room", get(page))
+        .route("/health", get(page))
+        .route("/api/v1/orgs/{slug}/health", get(dashboard_health::health))
         .route("/messages", get(page))
         .route("/actions", get(page))
         .route("/contests", get(page))
@@ -148,9 +211,14 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/download/image/{id}/source-offer",
             get(download_source_offer),
         )
+        .route("/api/v1/contest-mode", get(contest_mode))
         .route("/api/v1/images", get(list_images))
+        .route(ck_protocol::SESSION_PATH, post(reports::stick_session))
         .route(HEARTBEAT_PATH, post(heartbeat))
-        .route(EVENTS_PATH, post(event))
+        .route(
+            EVENTS_PATH,
+            post(event).layer(DefaultBodyLimit::max(MAX_EVENT_BYTES)),
+        )
         .route(
             "/api/v1/orgs/{slug}/sticks",
             get(sticks_of)
@@ -178,17 +246,32 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/api/v1/orgs/{slug}/invitations/{id}",
             delete(revoke_invitation),
         )
-        .route(
-            "/api/v1/orgs/{slug}/activity",
-            get(activity_in).delete(delete_activity_in),
-        )
+        .route("/api/v1/orgs/{slug}/activity", get(activity_in))
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/commands",
             get(commands_of).post(send_command_in),
         )
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/notes",
+            get(notes_of).post(add_note_in),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/notes",
+            get(contest_notes_of).post(add_contest_note_in),
+        )
+        .route("/api/v1/orgs/{slug}/sticks/{id}/evidence", get(evidence_of))
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/evidence/{file}",
+            axum::routing::put(upload_evidence),
+        )
         .route("/api/v1/orgs/{slug}/sticks/{id}/messages", get(thread_of))
         .route("/api/v1/orgs/{slug}/messages", post(send_messages_in))
         .route("/api/v1/orgs/{slug}/batches", post(send_batch_in))
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/pause",
+            post(start_pause_in).delete(end_pause_in),
+        )
+        .route("/api/v1/orgs/{slug}/pauses", post(start_contest_pause_in))
         .route(
             "/api/v1/orgs/{slug}/commands/{command_id}",
             get(one_command),
@@ -217,6 +300,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(view_screenshot),
         )
         .route("/api/v1/config-signing-key", get(config_signing_key))
+        .route("/api/v1/orgs/{slug}/data-recipient", get(data_recipient))
         .route(
             "/api/v1/orgs/{slug}/config-signatures",
             post(sign_config_in).layer(DefaultBodyLimit::max(MAX_SIGN_REQUEST_BYTES)),
@@ -244,14 +328,89 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_SITES_BODY_BYTES)),
         )
         // `{contest}` above is a judge's round number; here it is the contest's name.
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/contestant-deletion-preview",
+            post(retention::contestant_preview).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/contestant-dispute-export",
+            post(retention::contestant_dispute_export).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/contestant-deletion",
+            post(retention::delete_contestant).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/v1/orgs/{slug}/contests", get(contests_of))
+        .route(
+            "/api/v1/orgs/{slug}/docs",
+            get(docs::catalog)
+                .post(docs::start)
+                .layer(DefaultBodyLimit::max(docs::METADATA_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/docs/{id}/chunks/{index}",
+            axum::routing::put(docs::put_block),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/docs/{id}/complete",
+            post(docs::complete),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/docs",
+            get(docs::picks)
+                .put(docs::save_picks)
+                .layer(DefaultBodyLimit::max(docs::METADATA_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/docs/{id}",
+            get(docs::download),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report",
+            jury(Format::Html),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report.json",
+            jury(Format::Json),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report.csv",
+            jury(Format::Csv),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{contest}/report.pdf",
+            jury(Format::Pdf),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/contests/{name}/names",
+            axum::routing::put(save_names).layer(DefaultBodyLimit::max(MAX_NAMES_BODY_BYTES)),
+        )
         .route(
             "/api/v1/orgs/{slug}/contests/{name}",
             axum::routing::put(save_contest)
                 .layer(DefaultBodyLimit::max(MAX_CONTEST_BODY_BYTES))
                 .delete(remove_contest),
         )
+        .route(
+            "/api/v1/orgs/{slug}/retention",
+            get(retention_of)
+                .put(save_retention)
+                .layer(DefaultBodyLimit::max(MAX_RETENTION_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/terms",
+            get(terms::terms_of)
+                .post(terms::accept_terms)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/privacy-notice",
+            get(privacy_notice_of)
+                .put(save_privacy_notice)
+                .layer(DefaultBodyLimit::max(MAX_PRIVACY_BODY_BYTES)),
+        )
         .route("/api/v1/orgs/{slug}/sticks/{id}/network", get(network_of))
+        .route("/api/v1/orgs/{slug}/sticks/{id}/devices", get(devices_of))
         .route("/api/v1/orgs/{slug}/members", get(members_of))
         .route(
             "/api/v1/orgs/{slug}/members/{user_id}",
@@ -274,6 +433,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(me))
+        .route("/api/v1/totp/begin", post(totp_begin))
+        .route("/api/v1/totp/enable", post(totp_enable))
+        .route("/api/v1/totp/disable", post(totp_disable))
         .route("/api/v1/forge/connect", post(forge_connect))
         .route("/api/v1/forge/token", post(forge_token))
         .route("/api/v1/forge/pairings", post(pairing_start))
@@ -324,6 +486,8 @@ async fn security_headers(mut response: Response) -> Response {
                 .expect("a valid header"),
         );
     }
+    // An organiser dashboard behind a sign-in: no search engine should list it.
+    headers.insert("x-robots-tag", "noindex, nofollow".parse().expect("valid"));
     headers.insert("x-content-type-options", "nosniff".parse().expect("valid"));
     headers.insert("x-frame-options", "DENY".parse().expect("valid"));
     // A browser that has seen the Hub once never asks it over plain HTTP again, where the first
@@ -339,7 +503,7 @@ async fn page(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
     let legal = legal_nav(hub.legal_url.as_deref());
     (
         [(CACHE_CONTROL, "no-store")],
-        Html(PAGE.replace("<!--legal-links-->", &legal)),
+        Html(versioned(PAGE).replace("<!--legal-links-->", &legal)),
     )
 }
 
@@ -377,29 +541,96 @@ fn not_found_page() -> Response {
     (
         StatusCode::NOT_FOUND,
         [(CACHE_CONTROL, "no-store")],
-        Html(NOT_FOUND_PAGE),
+        Html(versioned(NOT_FOUND_PAGE)),
     )
         .into_response()
 }
 
-async fn theme_js() -> impl IntoResponse {
-    asset("text/javascript; charset=utf-8", THEME_JS)
+/// For the readiness probe only: whether the database answers. Liveness stays on `/`, so a
+/// database outage takes the Hub out of rotation instead of making Azure restart it in a loop.
+async fn healthz(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
+    let ready = tokio::task::spawn_blocking(move || hub.store_ready())
+        .await
+        .unwrap_or(false);
+    let (status, text) = if ready {
+        (StatusCode::OK, "ok")
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the database does not answer",
+        )
+    };
+    (status, [(CACHE_CONTROL, "no-store")], text)
 }
 
-async fn app_js() -> impl IntoResponse {
-    asset("text/javascript; charset=utf-8", APP_JS)
+async fn theme_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        THEME_JS,
+        &GZ,
+    )
 }
 
-async fn app_css() -> impl IntoResponse {
-    asset("text/css; charset=utf-8", APP_CSS)
+async fn app_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        APP_JS,
+        &GZ,
+    )
 }
 
-async fn logo_svg() -> impl IntoResponse {
-    asset("image/svg+xml", LOGO_SVG)
+async fn robots_txt() -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        "User-agent: *\nDisallow: /\n",
+    )
 }
 
-async fn ck_css() -> impl IntoResponse {
-    asset("text/css; charset=utf-8", CK_CSS)
+async fn jury_report_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        JURY_REPORT_CSS,
+        &GZ,
+    )
+}
+
+async fn app_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        APP_CSS,
+        &GZ,
+    )
+}
+
+async fn ck_css(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/css; charset=utf-8",
+        CK_CSS,
+        &GZ,
+    )
+}
+
+async fn logo_svg(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(&headers, query.as_deref(), "image/svg+xml", LOGO_SVG, &GZ)
 }
 
 /// One of the four font files the stylesheet names; any other name is not found.
@@ -417,11 +648,79 @@ async fn font(Path(name): Path<String>) -> Response {
     }
 }
 
-fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
-    (
-        [(CONTENT_TYPE, content_type), (CACHE_CONTROL, "no-store")],
-        body,
-    )
+/// Fingerprint of the page files. The page names its files with it (`?v=`), so a file can be kept
+/// for a year and a new build still gets fresh ones.
+pub(crate) fn asset_version() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| {
+        let mut hash = Sha256::new();
+        for file in [THEME_JS, APP_JS, APP_CSS, CK_CSS, LOGO_SVG, JURY_REPORT_CSS] {
+            hash.update(file.as_bytes());
+        }
+        let digest = hash.finalize();
+        format!(
+            "{:016x}",
+            u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"))
+        )
+    })
+}
+
+fn versioned(html: &str) -> String {
+    html.replace("?v=@v", &format!("?v={}", asset_version()))
+}
+
+/// A file of the page: kept by the browser for a year, and sent gzipped to a browser that accepts
+/// it. Compressed once, on first use. Only these files are compressed, never the page or an API
+/// answer, which can carry tokens next to text a visitor chose (BREACH).
+fn asset(
+    request: &HeaderMap,
+    query: Option<&str>,
+    content_type: &'static str,
+    body: &'static str,
+    gzipped: &'static OnceLock<Bytes>,
+) -> Response {
+    let accepts = request
+        .get_all(ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';');
+            parts
+                .next()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("gzip"))
+                && parts.all(|param| {
+                    let param = param.trim().to_ascii_lowercase();
+                    param
+                        .strip_prefix("q=")
+                        .is_none_or(|q| q.parse::<f32>().is_ok_and(|q| q > 0.0))
+                })
+        });
+    // Only a request that names this build's files is kept for a year; an old or missing `?v=`
+    // (a stale page, a rolling deploy, the browser's own favicon request) must be asked again.
+    let current = query.is_some_and(|q| {
+        q.split('&')
+            .any(|pair| pair == format!("v={}", asset_version()))
+    });
+    let cache = if current {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let headers = [
+        (CONTENT_TYPE, content_type),
+        (CACHE_CONTROL, cache),
+        (VARY, "Accept-Encoding"),
+    ];
+    if !accepts {
+        return (headers, body).into_response();
+    }
+    let packed = gzipped.get_or_init(|| {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(body.as_bytes()).expect("write to memory");
+        Bytes::from(gz.finish().expect("finish in memory"))
+    });
+    (headers, [(CONTENT_ENCODING, "gzip")], packed.clone()).into_response()
 }
 
 /// The stick keeps what it could not send and tries again later.
@@ -434,6 +733,14 @@ fn unavailable() -> Response {
 }
 
 /// The stick id and the signature, as owned text so they can move to the blocking thread.
+pub(crate) fn session_headers(headers: &HeaderMap) -> crate::stick_sessions::SessionHeaders {
+    crate::stick_sessions::SessionHeaders::read(|name| {
+        headers
+            .get(name)
+            .map(|value| value.to_str().unwrap_or_default().to_owned())
+    })
+}
+
 fn auth_headers(headers: &HeaderMap) -> (Option<String>, Option<String>) {
     let get = |name: &str| {
         headers

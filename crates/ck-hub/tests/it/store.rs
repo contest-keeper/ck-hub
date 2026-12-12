@@ -7,12 +7,13 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ck_hub::{
-    Hub, MemoryStore, NewUser, PasswordCost, Registry, Removal, Role, RoleChange, SiteScope, Store,
-    TokenPurpose,
+    ApprovedPause, Hole, HoleState, Hub, JudgeKind, NewEvents, NewUser, OfflineSpan,
+    ParticipantsOutcome, ParticipantsRead, PasswordCost, RefusalCounts, RefusalHour, Registry,
+    Removal, Role, RoleChange, SiteScope, Store, TokenPurpose,
 };
 use ck_protocol::{
-    Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus, RecordingMode,
-    StickId, Token,
+    Event, EventHead, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecorderStatus,
+    RecordingMode, StickId, Token,
 };
 use time::OffsetDateTime;
 
@@ -49,7 +50,17 @@ fn heartbeat(stick: &str, boot: &str, seq: u64) -> Heartbeat {
         screenshot: false,
         recording_control: false,
         allowed_sites_sha256: None,
+        firewall: None,
+        identity_required: None,
+        event_head: None,
         config_trust: None,
+        connectivity: None,
+        capabilities: Vec::new(),
+        contest_window_sha256: None,
+        queue: None,
+        protection: None,
+        clock_offset_ms: None,
+        devices_sha256: None,
     }
 }
 
@@ -81,24 +92,6 @@ fn boot_spans_contract(store: &dyn Store, org: &str, a_id: &StickId) {
     assert_eq!(late[0].boot_id, "boot-2");
 }
 
-/// What every store must do.
-fn the_store_contract(store: &dyn Store) {
-    let id = unique();
-    let org = store
-        .create_organization(&format!("{id}-contract"), "Contract")
-        .expect("write")
-        .expect("a new organization")
-        .id;
-    let a = format!("{id}-a");
-    let b = format!("{id}-b");
-    let a_id = StickId::parse(&a).expect("id");
-
-    heartbeats_and_events_contract(store, &org, &a, &b);
-    sticks_contract(store, &org, &a_id);
-    retirement_contract(store, &org, &a_id);
-    identity_contract(store);
-}
-
 /// Heartbeats and events: what the Cosmos DB store implements first, so it runs this alone.
 fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str) {
     let org = org.to_owned();
@@ -107,10 +100,17 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
     // Heartbeats: the latest one is kept and they are counted, for each stick on its own.
     assert!(store.last_heartbeat(&org, &a_id).expect("read").is_none());
     store
+        .put_site_list(&org, &SiteScope::StickFirewall(a.clone()), Some(&[]))
+        .expect("write");
+    store
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
         .expect("write");
     let mut capable = heartbeat(&a, "boot-1", 2);
     capable.screen_unlock = true;
+    capable.event_head = Some(EventHead {
+        seq: 2,
+        hash: "ab".repeat(32),
+    });
     store
         .record_heartbeat(&org, capable.clone(), time(2))
         .expect("write");
@@ -156,7 +156,7 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
     // Events: kept whole, in the order received, for each stick on its own.
     assert!(store.events(&org, &a_id).expect("read").is_empty());
     store
-        .append_event(&org, event(&a, 1, "ana"), time(10), None)
+        .append_event(&org, event(&a, 1, "ana"), time(10), None, false)
         .expect("write");
     store
         .append_event(
@@ -164,10 +164,11 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
             event(&a, 2, "bob"),
             time(11),
             Some("a note".to_owned()),
+            false,
         )
         .expect("write");
     store
-        .append_event(&org, event(&b, 1, "cris"), time(12), None)
+        .append_event(&org, event(&b, 1, "cris"), time(12), None, false)
         .expect("write");
     let events = store.events(&org, &a_id).expect("read");
     assert_eq!(events.len(), 2);
@@ -192,6 +193,7 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
 fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
     // Sticks: added once, never replaced, and read back whole.
     let new = |token: &str| ck_hub::Stick {
+        sessions: ck_hub::StickSessions::default(),
         stick_id: a_id.clone(),
         token: Token::new(token),
         credential_scope: None,
@@ -265,7 +267,7 @@ fn identity_contract(store: &dyn Store) {
         "capitals do not matter"
     );
     let kept = store
-        .user_by_email(&email.to_uppercase())
+        .user_by_email(&email.to_ascii_uppercase())
         .expect("read")
         .expect("a user");
     assert_eq!(
@@ -332,15 +334,6 @@ fn identity_contract(store: &dyn Store) {
     sessions_contract(store, &id, &user.id);
     verification_contract(store);
     invitations_contract(store);
-}
-
-fn concurrent_heartbeats(store: &dyn Store) {
-    let id = unique();
-    let org = store
-        .ensure_organization(&id, "Heartbeat race")
-        .expect("organization")
-        .id;
-    concurrent_heartbeats_in(store, &org);
 }
 
 fn concurrent_heartbeats_in(store: &dyn Store, org: &str) {
@@ -438,6 +431,217 @@ fn retirement_contract(store: &dyn Store, org: &str, existing: &StickId) {
     assert_eq!(owner, org);
     assert_eq!(retired.retired_at, Some(time(43)));
     assert_eq!(retired.machine_number, file.machine_number);
+}
+
+/// What Cosmos refuses in a document id (`/`, `\`, `?`, `#`) must not stop an address, or a boot id a
+/// stick names, from being stored and found again.
+/// An address of exactly `length` characters, made unique by `id` and filled with `fill`.
+fn address_of(length: usize, id: &str, fill: &str) -> String {
+    let tail = "@example.org";
+    let head = format!("{id}-{fill}");
+    let pad = length - head.chars().count() - tail.len();
+    format!("{head}{}{tail}", fill.repeat(pad))
+}
+
+fn hostile_ids_contract(store: &dyn Store) {
+    let id = unique();
+    // A name too long to be an id anywhere is simply not found, as on the memory store.
+    assert!(
+        store
+            .user_by_email(&"x".repeat(60_000))
+            .expect("a long name is not a failure")
+            .is_none()
+    );
+    let addresses = [
+        format!("{id}-a/b@example.org"),
+        format!("{id}-a\\b@example.org"),
+        format!("{id}-a?b@example.org"),
+        format!("{id}-a#b@example.org"),
+        format!("{id}-a\u{7}b@example.org"),
+        format!("{id}-<img/src=x/onerror=alert(1)>&\"'@example.org"),
+        format!("{id}-a%2Fb@example.org"),
+        format!("{id}-a%b@example.org"),
+        format!("{id}-ordinary@example.org"),
+        // `email:` and the address is at most 255 characters up to an address of 249: a longer one
+        // is kept under a hash, and an escape that makes the id longer counts too.
+        address_of(249, &id, "a"),
+        address_of(250, &id, "a"),
+        address_of(254, &id, "a"),
+        address_of(254, &id, "b"),
+        address_of(250, &id, "é"),
+        address_of(249, &id, "/"),
+    ];
+    let mut ids = Vec::new();
+    for email in &addresses {
+        let user = store
+            .create_user(NewUser {
+                email: email.clone(),
+                password_hash: "hash".to_owned(),
+                email_verified_at: None,
+                created_at: time(10),
+                pending: false,
+            })
+            .expect("write")
+            .unwrap_or_else(|| panic!("{email} is a new account"));
+        let found = store
+            .user_by_email(&email.to_ascii_uppercase())
+            .expect("read")
+            .unwrap_or_else(|| panic!("{email} is found again"));
+        assert_eq!(found.id, user.id, "{email}");
+        // The same address again is taken, and the lookalike addresses are not it.
+        assert!(
+            store
+                .create_user(NewUser {
+                    email: email.clone(),
+                    password_hash: "hash".to_owned(),
+                    email_verified_at: None,
+                    created_at: time(11),
+                    pending: false,
+                })
+                .expect("write")
+                .is_none()
+        );
+        ids.push(user.id);
+    }
+    ids.sort();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        addresses.len(),
+        "each address is its own account"
+    );
+    hostile_boot_and_lookup_ids_contract(store, &id);
+}
+
+/// The new events of the organization, and of the stick, are found by the time they were stored.
+fn events_since_contract(store: &dyn Store, org: &str, stick: &StickId) {
+    let all = store.events_since(org, stick, None).expect("read");
+    assert_eq!(all.len(), 6);
+    assert!(all.windows(2).all(|pair| pair[0].ord < pair[1].ord));
+    let newest = all
+        .iter()
+        .filter_map(|kept| kept.stored_us)
+        .max()
+        .expect("a time");
+    assert_eq!(
+        store
+            .sticks_with_events_since(org, 0)
+            .expect("read")
+            .get(stick),
+        Some(&NewEvents { newest, count: 6 })
+    );
+    // The window counts only the events stored after its start.
+    assert_eq!(
+        store
+            .sticks_with_events_since(org, newest - 1)
+            .expect("read")
+            .get(stick)
+            .map(|news| news.count),
+        Some(1)
+    );
+    assert!(
+        store
+            .sticks_with_events_since(org, newest)
+            .expect("read")
+            .is_empty()
+    );
+    assert!(
+        store
+            .events_since(org, stick, Some(newest))
+            .expect("read")
+            .is_empty()
+    );
+    let last = all
+        .iter()
+        .find(|kept| kept.stored_us == Some(newest))
+        .expect("an event");
+    let from_before = store
+        .events_since(org, stick, Some(newest - 1))
+        .expect("read");
+    assert!(from_before.iter().any(|kept| kept.ord == last.ord));
+}
+
+/// A boot id comes from the stick, and a command, recording or profile name from a request: all may
+/// hold the characters Cosmos refuses in an id.
+fn hostile_boot_and_lookup_ids_contract(store: &dyn Store, id: &str) {
+    let org = store
+        .create_organization(&format!("{id}-ids"), "ids")
+        .expect("write")
+        .expect("a new organization");
+    let stick = StickId::parse("stick-a").expect("id");
+    for (n, boot) in [
+        "boot/1", "boot\\1", "boot?1", "boot#1", "boot%2F1", "boot%2f1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = n as u64 + 1;
+        store
+            .record_heartbeat(&org.id, heartbeat("stick-a", boot, seq), time(5))
+            .unwrap_or_else(|error| panic!("{boot}: {error:?}"));
+        assert_eq!(
+            store
+                .heartbeat_seq_of_boot(&org.id, &stick, boot)
+                .expect("read"),
+            Some(seq),
+            "{boot}"
+        );
+        assert!(
+            store
+                .boot_spans(&org.id, &stick, time(0))
+                .expect("read")
+                .iter()
+                .any(|span| span.boot_id == boot),
+            "{boot} is listed"
+        );
+        let mut stored = event("stick-a", 1, "ana");
+        boot.clone_into(&mut stored.boot_id);
+        assert!(
+            store
+                .append_event(&org.id, stored, time(6), None, false)
+                .unwrap_or_else(|error| panic!("{boot}: {error:?}")),
+            "{boot}"
+        );
+    }
+    assert_eq!(store.events(&org.id, &stick).expect("read").len(), 6);
+    // The reads of the whole organization agree with the reads of the stick.
+    let mut one = store.boot_spans(&org.id, &stick, time(0)).expect("read");
+    let mut all = store
+        .boot_spans_of_sticks(&org.id, time(0))
+        .expect("read")
+        .remove(&stick)
+        .expect("the stick's boots");
+    one.sort_by(|a, b| a.boot_id.cmp(&b.boot_id));
+    all.sort_by(|a, b| a.boot_id.cmp(&b.boot_id));
+    assert_eq!(one, all);
+    events_since_contract(store, &org.id, &stick);
+    assert_eq!(
+        store
+            .last_heartbeats(&org.id)
+            .expect("read")
+            .get(&stick)
+            .map(|seen| seen.count),
+        store
+            .last_heartbeat(&org.id, &stick)
+            .expect("read")
+            .map(|seen| seen.count)
+    );
+
+    // A name taken from a request or a stick's report is looked up without an error.
+    for name in ["a/b", "a\\b", "a?b", "a#b", "a%2Fb"] {
+        assert!(
+            store.command(&org.id, name).expect("read").is_none(),
+            "{name}"
+        );
+        assert!(
+            store.recording(&org.id, name).expect("read").is_none(),
+            "{name}"
+        );
+        assert!(
+            store.profile(&org.id, name).expect("read").is_none(),
+            "{name}"
+        );
+    }
 }
 
 fn verification_contract(store: &dyn Store) {
@@ -642,6 +846,7 @@ fn organizations_are_kept_apart(store: &dyn Store) {
     let stick = format!("{id}-s");
     let stick_id = StickId::parse(&stick).expect("id");
     let new = ck_hub::Stick {
+        sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-of-some-length"),
         credential_scope: None,
@@ -675,7 +880,7 @@ fn heartbeats_and_events_are_kept_apart(store: &dyn Store, one: &str, two: &str,
         .record_heartbeat(one, heartbeat(stick, "boot-1", 1), time(1))
         .expect("write");
     store
-        .append_event(one, event(stick, 1, "ana"), time(2), None)
+        .append_event(one, event(stick, 1, "ana"), time(2), None, false)
         .expect("write");
 
     assert!(
@@ -803,20 +1008,26 @@ fn judge_contract(store: &dyn Store) {
     };
     let (a, b) = (format!("{id}-ja"), format!("{id}-jb"));
     store
-        .append_event(&org, submit(&a, 1, "codeforces"), time(20), None)
+        .append_event(&org, submit(&a, 1, "codeforces"), time(20), None, false)
         .expect("write");
     store
-        .append_event(&org, event(&a, 2, "login"), time(21), None)
+        .append_event(&org, event(&a, 2, "login"), time(21), None, false)
         .expect("write");
     store
-        .append_event(&org, submit(&b, 1, "kilonova"), time(22), None)
+        .append_event(&org, submit(&b, 1, "kilonova"), time(22), None, false)
         .expect("write");
     store
-        .append_event(&org, submit(&b, 2, "codeforces"), time(23), None)
+        .append_event(&org, submit(&b, 2, "codeforces"), time(23), None, false)
         .expect("write");
     let elsewhere = format!("{id}-jc");
     store
-        .append_event(&other, submit(&elsewhere, 1, "codeforces"), time(24), None)
+        .append_event(
+            &other,
+            submit(&elsewhere, 1, "codeforces"),
+            time(24),
+            None,
+            false,
+        )
         .expect("write");
 
     let seen = store.submission_events(&org).expect("read");
@@ -915,6 +1126,7 @@ fn profiles_contract(store: &dyn Store) {
 }
 
 /// Contests are kept per organization, by name; saving again replaces.
+#[allow(clippy::too_many_lines)]
 fn contests_contract(store: &dyn Store) {
     let id = unique();
     let make = |tag: &str| {
@@ -929,6 +1141,8 @@ fn contests_contract(store: &dyn Store) {
         name: name.to_owned(),
         default_profile_id: profile.map(str::to_owned),
         rounds: Vec::new(),
+        rehearsal: false,
+        notice_language: None,
     };
 
     store
@@ -946,6 +1160,65 @@ fn contests_contract(store: &dyn Store) {
         vec![contest("Alpha", Some("p-2")), contest("beta/2", None)],
         "one per name, sorted without regard to case"
     );
+    let rehearsal = ck_hub::Contest {
+        rehearsal: true,
+        ..contest("Zed", None)
+    };
+    store.put_contest(&one, &rehearsal).expect("write");
+    assert_eq!(
+        store.contest(&one, "Zed").expect("read"),
+        Some(rehearsal),
+        "the rehearsal flag is kept"
+    );
+    assert!(
+        !store
+            .contest(&one, "Alpha")
+            .expect("read")
+            .expect("kept")
+            .rehearsal
+    );
+    store.delete_contest(&one, "Zed").expect("remove");
+    assert_eq!(store.contests(&two).expect("read"), Vec::new());
+    // The notice language is kept with the contest, replaced by a save and cleared by `None`.
+    let romanian = ck_hub::Contest {
+        notice_language: Some("ro".to_owned()),
+        ..contest("Alpha", Some("p-2"))
+    };
+    store.put_contest(&one, &romanian).expect("write");
+    assert_eq!(store.contests(&one).expect("read")[0], romanian);
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    assert_eq!(store.contests(&one).expect("read")[0].notice_language, None);
+    // A name is kept under its bytes in hexadecimal, which is an id of 255 characters at 123 bytes:
+    // a longer name (up to 200 characters) is kept under a hash instead.
+    for name in ["x".repeat(123), "y".repeat(124), "é".repeat(200)] {
+        let long = contest(&name, Some("p-long"));
+        store.put_contest(&two, &long).expect("a long name is kept");
+        store.put_contest(&two, &long).expect("and replaced");
+        assert_eq!(
+            store
+                .contests(&two)
+                .expect("read")
+                .iter()
+                .filter(|c| c.name == name)
+                .count(),
+            1,
+            "{} bytes",
+            name.len()
+        );
+        assert_eq!(
+            store
+                .contest_password(&two, &name, "LONGPW23")
+                .expect("write"),
+            "LONGPW23"
+        );
+        assert!(
+            store.delete_contest(&two, &name).expect("write"),
+            "{} bytes",
+            name.len()
+        );
+    }
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
     let password = |org: &str, fresh: &str| store.contest_password(org, "Alpha", fresh);
     assert_eq!(password(&one, "FIRST234").expect("write"), "FIRST234");
@@ -1134,6 +1407,19 @@ fn recordings_contract(store: &dyn Store) {
         .expect("kept");
     assert_eq!(done.completed_at, Some(time(30)));
     assert_eq!(done.expires_at, Some(time(100)));
+    assert_eq!(
+        store
+            .last_recording_upload(&one.id, &stick)
+            .expect("last upload"),
+        Some(time(30)),
+        "newer but unfinished recordings do not change the last upload"
+    );
+    assert_eq!(
+        store
+            .last_recording_upload(&two.id, &stick)
+            .expect("last upload"),
+        None
+    );
 
     // Due: a complete one past its expiry, and an unfinished one older than the cutoff.
     let due = |now: i64, cutoff: i64| {
@@ -1174,27 +1460,54 @@ fn allowed_sites_contract(store: &dyn Store) {
     let contest = SiteScope::Contest(format!("{id} / ? #"));
     let stick = SiteScope::Stick(format!("{id} / ? #"));
     let list = vec!["a.example.org".to_owned(), "b.example.org".to_owned()];
-    store.put_site_list(&one, &contest, &list).expect("write");
     store
-        .put_site_list(&one, &stick, &list[..1])
+        .put_site_list(&one, &contest, Some(&list))
         .expect("write");
-    assert_eq!(store.site_list(&one, &contest).expect("read"), list);
-    assert_eq!(store.site_list(&one, &stick).expect("read"), list[..1]);
+    store
+        .put_site_list(&one, &stick, Some(&list[..1]))
+        .expect("write");
     assert_eq!(
-        store.site_list(&two, &contest).expect("read"),
-        Vec::<String>::new()
+        store.site_list(&one, &contest).expect("read"),
+        Some(list.clone())
     );
+    assert_eq!(
+        store.site_list(&one, &stick).expect("read"),
+        Some(list[..1].to_vec())
+    );
+    assert_eq!(store.site_list(&two, &contest).expect("read"), None);
     assert_eq!(store.site_lists(&one).expect("read").len(), 2);
     assert_eq!(store.site_lists(&two).expect("read"), []);
     store
-        .put_site_list(&one, &contest, &list[1..])
+        .put_site_list(&one, &contest, Some(&list[1..]))
         .expect("replace");
-    assert_eq!(store.site_list(&one, &contest).expect("read"), list[1..]);
-    store.put_site_list(&one, &contest, &[]).expect("remove");
+    assert_eq!(
+        store.site_list(&one, &contest).expect("read"),
+        Some(list[1..].to_vec())
+    );
+    store.put_site_list(&one, &contest, None).expect("remove");
     store
-        .put_site_list(&one, &contest, &[])
+        .put_site_list(&one, &contest, None)
         .expect("remove again");
     assert_eq!(store.site_lists(&one).expect("read").len(), 1);
+    // An empty firewall list is a list (it blocks everything), not the lack of one.
+    for whole in [
+        SiteScope::ContestFirewall(format!("{id} / ? #")),
+        SiteScope::StickFirewall(format!("{id} / ? #")),
+    ] {
+        store.put_site_list(&one, &whole, Some(&[])).expect("write");
+        assert_eq!(
+            store.site_list(&one, &whole).expect("read"),
+            Some(Vec::new())
+        );
+        assert!(
+            store
+                .site_lists(&one)
+                .expect("read")
+                .contains(&(whole.clone(), Vec::new()))
+        );
+        store.put_site_list(&one, &whole, None).expect("remove");
+        assert_eq!(store.site_list(&one, &whole).expect("read"), None);
+    }
 }
 
 fn activity_contract(store: &dyn Store) {
@@ -1263,6 +1576,33 @@ fn commands_contract(store: &dyn Store) {
         result,
         refusal,
     };
+
+    // Commands queued at the same instant (a batch, with a clock that has not moved) come back in
+    // the order they were queued, not in the order of their ids.
+    let three = make("three");
+    for name in ["z1", "y2", "x3", "w4", "v5"] {
+        store
+            .queue_command(&three.id, command(name, 40, 500))
+            .expect("write");
+    }
+    let queued: Vec<String> = store
+        .pending_commands(&three.id, &stick, time(41))
+        .expect("read")
+        .iter()
+        .map(|c| c.id().strip_prefix(&id).expect("ours").to_owned())
+        .collect();
+    assert_eq!(queued, ["z1", "y2", "x3", "w4", "v5"]);
+    // A command created earlier but queued later still comes first, as its time says.
+    store
+        .queue_command(&three.id, command("early", 30, 500))
+        .expect("write");
+    let queued: Vec<String> = store
+        .pending_commands(&three.id, &stick, time(41))
+        .expect("read")
+        .iter()
+        .map(|c| c.id().strip_prefix(&id).expect("ours").to_owned())
+        .collect();
+    assert_eq!(queued, ["early", "z1", "y2", "x3", "w4", "v5"]);
 
     store
         .queue_command(&one.id, command("a", 0, 300))
@@ -1977,6 +2317,396 @@ fn hardware_contract(store: &dyn Store) {
     assert_eq!(store.hardware(&two).expect("read")[0].write_count, 1);
 }
 
+fn refusals_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let stick = StickId::parse(&format!("{id}-a")).expect("id");
+    let hour = |n: i64| time(n * 3600);
+    let counts = |bad_signature: u64, queued: u64| RefusalCounts {
+        bad_signature,
+        queued,
+        ..RefusalCounts::default()
+    };
+    store
+        .add_refusals(&one, &stick, hour(2), counts(1, 0))
+        .expect("write");
+    store
+        .add_refusals(&one, &stick, hour(2), counts(2, 1))
+        .expect("added to the same hour");
+    store
+        .add_refusals(&one, &stick, hour(1), counts(0, 4))
+        .expect("write");
+    store
+        .add_refusals(&two, &stick, hour(2), counts(9, 9))
+        .expect("another organization");
+
+    let found = store.refusals(&one, &stick, hour(1)).expect("read");
+    assert_eq!(
+        found,
+        vec![
+            RefusalHour {
+                hour: hour(1),
+                counts: counts(0, 4)
+            },
+            RefusalHour {
+                hour: hour(2),
+                counts: counts(3, 1)
+            },
+        ]
+    );
+    let later = store.refusals(&one, &stick, hour(2)).expect("read");
+    assert_eq!(later.len(), 1);
+
+    store.delete_refusals_before(&one, hour(2)).expect("delete");
+    let kept = store.refusals(&one, &stick, hour(0)).expect("read");
+    assert_eq!(
+        kept.iter().map(|row| row.hour).collect::<Vec<_>>(),
+        [hour(2)]
+    );
+    assert_eq!(
+        store.refusals(&two, &stick, hour(0)).expect("read").len(),
+        1,
+        "another organization keeps its counts"
+    );
+}
+
+fn participants_read_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read"),
+        None
+    );
+    let refused = ParticipantsRead {
+        judge: JudgeKind::Codeforces,
+        contest_id: 7,
+        last_success_at: None,
+        read_at: time(1),
+        outcome: ParticipantsOutcome::refused("contestId: You have no access to this contest"),
+    };
+    store.put_participants_read(&one, &refused).expect("write");
+    let known = ParticipantsRead {
+        read_at: time(2),
+        outcome: ParticipantsOutcome::Known,
+        ..refused.clone()
+    };
+    // The same contest on the other judge, and in another organization, are kept apart.
+    let other_judge = ParticipantsRead {
+        judge: JudgeKind::Vjudge,
+        ..refused.clone()
+    };
+    store
+        .put_participants_read(&one, &other_judge)
+        .expect("write");
+    store.put_participants_read(&two, &known).expect("write");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read"),
+        Some(refused)
+    );
+
+    store.put_participants_read(&one, &known).expect("replaced");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read"),
+        Some(known.clone())
+    );
+    let refused_after_success = ParticipantsRead {
+        read_at: time(4),
+        last_success_at: None,
+        outcome: ParticipantsOutcome::refused("a later refusal"),
+        ..known.clone()
+    };
+    store
+        .put_participants_read(&one, &refused_after_success)
+        .expect("refusal kept");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 7)
+            .expect("read")
+            .expect("present")
+            .last_success(),
+        Some(known.read_at)
+    );
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Vjudge, 7)
+            .expect("read"),
+        Some(other_judge)
+    );
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 8)
+            .expect("read"),
+        None
+    );
+
+    // A refusal built without `refused` is kept safe all the same.
+    let leaky = ParticipantsRead {
+        judge: JudgeKind::Codeforces,
+        contest_id: 9,
+        last_success_at: None,
+        read_at: time(3),
+        outcome: ParticipantsOutcome::Refused {
+            reason: "failed contest.standings?contestId=9&apiKey=k".to_owned(),
+        },
+    };
+    store.put_participants_read(&one, &leaky).expect("write");
+    assert_eq!(
+        store
+            .participants_read(&one, JudgeKind::Codeforces, 9)
+            .expect("read")
+            .map(|read| read.outcome),
+        Some(ParticipantsOutcome::refused("the judge refused"))
+    );
+}
+
+fn holes_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let stick = StickId::parse(&format!("{id}-a")).expect("id");
+    // The longest boot id a stick may send.
+    let long_boot = "b".repeat(64);
+    let hole = |boot: &str, from: u64, to: u64| Hole {
+        stick_id: stick.clone(),
+        boot_id: boot.to_owned(),
+        found_from: from,
+        from_seq: from,
+        to_seq: to,
+        attempts: 0,
+        last_asked: time(10),
+        state: HoleState::Open,
+    };
+    let first = hole("boot-1", 5, 9);
+    assert!(store.add_hole(&one, &first).expect("write"));
+    assert!(
+        !store.add_hole(&one, &hole("boot-1", 5, 7)).expect("write"),
+        "one hole per stick, boot and start"
+    );
+    assert!(
+        store
+            .add_hole(&one, &hole(&long_boot, 2, 2))
+            .expect("write")
+    );
+    // A boot that extends another sorts after it, whatever the ids do.
+    for (boot, from) in [("boot-1-x", 1), ("boot-1", 20)] {
+        assert!(
+            store
+                .add_hole(&one, &hole(boot, from, from))
+                .expect("write")
+        );
+    }
+    assert!(store.add_hole(&two, &first).expect("another organization"));
+
+    let asked = Hole {
+        from_seq: 6,
+        attempts: 1,
+        last_asked: time(80),
+        ..first.clone()
+    };
+    assert!(store.replace_hole(&one, &first, &asked).expect("write"));
+    assert!(
+        !store.replace_hole(&one, &first, &asked).expect("write"),
+        "a writer that read the old one loses"
+    );
+    let lost = Hole {
+        state: HoleState::Lost,
+        ..asked.clone()
+    };
+    assert!(store.replace_hole(&one, &asked, &lost).expect("write"));
+
+    assert_eq!(
+        store.holes(&one, &stick, false).expect("read"),
+        [
+            hole(&long_boot, 2, 2),
+            lost,
+            hole("boot-1", 20, 20),
+            hole("boot-1-x", 1, 1)
+        ]
+    );
+    assert_eq!(
+        store.holes(&one, &stick, true).expect("read"),
+        [
+            hole(&long_boot, 2, 2),
+            hole("boot-1", 20, 20),
+            hole("boot-1-x", 1, 1)
+        ],
+        "only the open ones"
+    );
+    assert_eq!(store.holes(&two, &stick, true).expect("read"), [first]);
+    let other = StickId::parse(&format!("{id}-b")).expect("id");
+    assert_eq!(store.holes(&one, &other, false).expect("read"), []);
+}
+
+fn event_of_boot_contract(store: &dyn Store) {
+    let id = unique();
+    let (org, stick) = (format!("{id}-org"), format!("{id}-a"));
+    let stick_id = StickId::parse(&stick).expect("id");
+    let kept = event(&stick, 3, "alice");
+    store
+        .append_event(&org, kept.clone(), time(5), None, false)
+        .expect("write");
+    let found = store
+        .event_of_boot(&org, &stick_id, "boot-1", 3)
+        .expect("read")
+        .expect("kept");
+    assert_eq!((found.event, found.received_at), (kept, time(5)));
+    for (boot, seq) in [("boot-1", 2), ("boot-2", 3)] {
+        assert!(
+            store
+                .event_of_boot(&org, &stick_id, boot, seq)
+                .expect("read")
+                .is_none()
+        );
+    }
+    assert!(
+        store
+            .event_of_boot(&format!("{id}-other"), &stick_id, "boot-1", 3)
+            .expect("read")
+            .is_none(),
+        "another organization's partition"
+    );
+}
+
+fn pause_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let (a, b) = (
+        StickId::parse(&format!("{id}-a")).expect("id"),
+        StickId::parse(&format!("{id}-b")).expect("id"),
+    );
+    let pause = |stick: &StickId, from: i64, until: i64| ApprovedPause {
+        stick_id: stick.clone(),
+        from: time(from),
+        until: time(until),
+        ended_at: None,
+        reason: Some("bathroom".to_owned()),
+        by_email: "owner@example.org".to_owned(),
+    };
+    assert!(store.add_pause(&one, &pause(&a, 10, 100)).expect("write"));
+    assert!(
+        !store.add_pause(&one, &pause(&a, 10, 200)).expect("write"),
+        "one pause per stick and start"
+    );
+    assert!(store.add_pause(&one, &pause(&b, 10, 100)).expect("write"));
+    assert!(
+        store
+            .add_pause(&two, &pause(&a, 10, 100))
+            .expect("another organization")
+    );
+
+    // Ending one stick's pause changes neither the other stick's nor another organization's.
+    assert!(!store.end_pause(&one, &a, time(5)).expect("not yet running"));
+    assert!(store.end_pause(&one, &a, time(40)).expect("write"));
+    assert!(!store.end_pause(&one, &a, time(50)).expect("already ended"));
+    let all = store.pauses(&one, time(0)).expect("read");
+    let of = |stick: &StickId| all.iter().find(|p| p.stick_id == *stick).expect("pause");
+    assert_eq!(of(&a).end(), time(40));
+    assert!(of(&a).covers(time(39)) && !of(&a).covers(time(40)));
+    assert_eq!(of(&b).end(), time(100));
+    let other = store.pauses(&two, time(0)).expect("read");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].end(), time(100));
+    // Only the pauses that are not over before `since`.
+    assert_eq!(store.pauses(&one, time(150)).expect("read"), []);
+    // `a` was planned until 100 but ended at 40: at 50 it is over, `b` is not.
+    let at_50 = store.pauses(&one, time(50)).expect("read");
+    assert_eq!(at_50.len(), 1);
+    assert_eq!(at_50[0].stick_id, b);
+}
+
+fn offline_contract(store: &dyn Store) {
+    let id = unique();
+    let (one, two) = (format!("{id}-one"), format!("{id}-two"));
+    let stick = StickId::parse(&format!("{id}-a")).expect("id");
+    let span = |from: i64| OfflineSpan {
+        stick_id: stick.clone(),
+        from: time(from),
+        to: None,
+        hub_outage: false,
+    };
+    assert!(store.open_offline(&one, &span(10)).expect("write"));
+    assert!(
+        !store.open_offline(&one, &span(20)).expect("write"),
+        "one open silence per stick"
+    );
+    assert!(
+        store
+            .open_offline(&two, &span(10))
+            .expect("another organization")
+    );
+    assert_eq!(store.open_offline_spans(&one).expect("read"), [span(10)]);
+
+    let closed = store
+        .close_offline(&one, &stick, time(70), true)
+        .expect("write")
+        .expect("it was open");
+    assert_eq!((closed.to, closed.hub_outage), (Some(time(70)), true));
+    assert_eq!(
+        store
+            .close_offline(&one, &stick, time(80), false)
+            .expect("write"),
+        None,
+        "nothing open any more"
+    );
+    assert_eq!(store.open_offline_spans(&one).expect("read"), []);
+
+    assert!(store.open_offline(&one, &span(100)).expect("a new one"));
+    // Another stick of the same organization is in the answer too: the caller groups them.
+    let other = StickId::parse(&format!("{id}-b")).expect("id");
+    assert!(
+        store
+            .open_offline(
+                &one,
+                &OfflineSpan {
+                    stick_id: other.clone(),
+                    ..span(50)
+                }
+            )
+            .expect("write")
+    );
+    let all = store.offline_spans(&one, time(0)).expect("read");
+    assert!(all.iter().any(|s| s.stick_id == other));
+    assert!(
+        store
+            .close_offline(&one, &other, time(60), false)
+            .expect("write")
+            .is_some()
+    );
+    let shown: Vec<_> = all.into_iter().filter(|s| s.stick_id == stick).collect();
+    assert_eq!(
+        shown.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(),
+        [(time(100), None), (time(10), Some(time(70)))],
+        "newest first"
+    );
+    // An open one is shown however old it is; a closed one only from `since`.
+    assert_eq!(
+        store
+            .offline_spans(&one, time(200))
+            .expect("read")
+            .iter()
+            .filter(|s| s.stick_id == stick)
+            .count(),
+        1
+    );
+
+    store
+        .delete_offline_before(&one, time(200))
+        .expect("delete");
+    let kept: Vec<_> = store
+        .offline_spans(&one, time(0))
+        .expect("read")
+        .into_iter()
+        .filter(|s| s.stick_id == stick)
+        .collect();
+    assert_eq!(kept.len(), 1, "the open one stays");
+    assert_eq!(store.open_offline_spans(&two).expect("read").len(), 1);
+}
+
 fn expected_config_contract(store: &dyn Store) {
     let id = unique();
     let make = |tag: &str| {
@@ -2011,6 +2741,7 @@ fn expected_config_contract(store: &dyn Store) {
 
     // Deleting an archived stick deletes what was recorded for it.
     let new = ck_hub::Stick {
+        sessions: ck_hub::StickSessions::default(),
         stick_id: stick.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
         credential_scope: None,
@@ -2055,6 +2786,7 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
     let a_id = StickId::parse(&a).expect("id");
     let b_id = StickId::parse(&b).expect("id");
     let stick = |stick_id: &StickId| ck_hub::Stick {
+        sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
         credential_scope: None,
@@ -2076,21 +2808,24 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .put_site_list(
                 &org,
                 &SiteScope::Stick(id.clone()),
-                &["a.example.org".to_owned()],
+                Some(&["a.example.org".to_owned()]),
             )
+            .expect("write");
+        store
+            .put_site_list(&org, &SiteScope::StickFirewall(id.clone()), Some(&[]))
             .expect("write");
     }
     store
         .record_heartbeat(&org, heartbeat(&a, "boot-1", 1), time(1))
         .expect("write");
     store
-        .append_event(&org, event(&a, 1, "ana"), time(2), None)
+        .append_event(&org, event(&a, 1, "ana"), time(2), None, false)
         .expect("write");
     store
         .record_heartbeat(&org, heartbeat(&b, "boot-1", 1), time(1))
         .expect("write");
     store
-        .append_event(&org, event(&b, 1, "bob"), time(2), None)
+        .append_event(&org, event(&b, 1, "bob"), time(2), None, false)
         .expect("write");
     let token = Token::new("a-secret-token-of-the-stick");
     if with_commands {
@@ -2209,13 +2944,18 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             .is_none()
     );
     assert!(store.events(&org, &a_id).expect("read").is_empty());
-    assert_eq!(
-        store.site_lists(&org).expect("read"),
-        [(
+    // Only the other stick's lists are left.
+    let left = store.site_lists(&org).expect("read");
+    assert_eq!(left.len(), 2, "{left:?}");
+    for kept in [
+        (
             SiteScope::Stick(b.clone()),
-            vec!["a.example.org".to_owned()]
-        )]
-    );
+            vec!["a.example.org".to_owned()],
+        ),
+        (SiteScope::StickFirewall(b.clone()), Vec::new()),
+    ] {
+        assert!(left.contains(&kept), "{left:?}");
+    }
     if with_commands {
         assert_eq!(
             store.commands_of(&org, &a_id, 10).expect("read"),
@@ -2339,40 +3079,53 @@ fn last_owner_contract(store: Arc<dyn Store>) {
     }
 }
 
-/// The same event twice is kept once, and the second call says so.
-fn repeat_event_contract(store: &dyn Store) {
-    let org = store
-        .ensure_organization(&unique(), "Repeat")
-        .expect("organization")
-        .id;
-    repeat_event_contract_in(store, &org);
-}
-
 fn repeat_event_contract_in(store: &dyn Store, org: &str) {
     let stick = StickId::parse("stick-repeat").expect("id");
     let mut first = event("stick-repeat", 1, "ana");
     first.boot_id = unique();
     assert!(
         store
-            .append_event(org, first.clone(), time(0), None)
+            .append_event(org, first.clone(), time(0), None, false)
             .expect("first")
     );
     assert!(
         !store
-            .append_event(org, first, time(1), None)
+            .append_event(org, first, time(1), None, false)
             .expect("repeat")
     );
     assert_eq!(store.events(org, &stick).expect("read").len(), 1);
     assert_eq!(store.event_count(org, &stick).expect("count"), 1);
 }
 
-/// What waited in the queue is stored after newer messages, but belongs where it was received.
-fn late_arrival_contract(store: &dyn Store) {
+/// The count the Hub holds against its per-stick event budget adds up the boots of one stick, and
+/// leaves out the events of another stick and of another organization.
+fn event_count_contract(store: &dyn Store) {
     let org = store
-        .ensure_organization(&unique(), "Late")
+        .ensure_organization(&unique(), "Count")
         .expect("organization")
         .id;
-    late_arrival_contract_in(store, &org);
+    let other_org = store
+        .ensure_organization(&unique(), "Other count")
+        .expect("organization")
+        .id;
+    let stick = StickId::parse("stick-count").expect("id");
+    let (boot_a, boot_b) = (unique(), unique());
+    for (organization, name, boot, seq) in [
+        (&org, "stick-count", &boot_a, 1),
+        (&org, "stick-count", &boot_a, 2),
+        (&org, "stick-count", &boot_b, 1),
+        (&org, "stick-near", &boot_a, 1),
+        (&other_org, "stick-count", &boot_a, 1),
+    ] {
+        let mut sent = event(name, seq, "ana");
+        sent.boot_id.clone_from(boot);
+        assert!(
+            store
+                .append_event(organization, sent, time(0), None, false)
+                .expect("append")
+        );
+    }
+    assert_eq!(store.event_count(&org, &stick).expect("count"), 3);
 }
 
 fn late_arrival_contract_in(store: &dyn Store, org: &str) {
@@ -2380,7 +3133,7 @@ fn late_arrival_contract_in(store: &dyn Store, org: &str) {
     let stick = StickId::parse(&id).expect("id");
     for (seq, received) in [(2, 20), (1, 10)] {
         store
-            .append_event(org, event(&id, seq, "ana"), time(received), None)
+            .append_event(org, event(&id, seq, "ana"), time(received), None, false)
             .expect("kept");
     }
     let order: Vec<u64> = store
@@ -2438,30 +3191,6 @@ fn late_arrival_contract_in(store: &dyn Store, org: &str) {
     assert_eq!((span.first_seen, span.last_seen), (time(5), time(30)));
 }
 
-#[test]
-fn the_memory_store_keeps_its_contract() {
-    late_arrival_contract(&MemoryStore::default());
-    repeat_event_contract(&MemoryStore::default());
-    last_owner_contract(Arc::new(MemoryStore::default()));
-    enrolment_contract(&MemoryStore::default());
-    scoped_enrolment_contract(&MemoryStore::default());
-    preregistered_enrolment_contract(&MemoryStore::default());
-    recoverable_enrolment_contract(&MemoryStore::default());
-    concurrent_heartbeats(&MemoryStore::default());
-    activity_contract(&MemoryStore::default());
-    allowed_sites_contract(&MemoryStore::default());
-    commands_contract(&MemoryStore::default());
-    recordings_contract(&MemoryStore::default());
-    profiles_contract(&MemoryStore::default());
-    contests_contract(&MemoryStore::default());
-    the_store_contract(&MemoryStore::default());
-    judge_contract(&MemoryStore::default());
-    organizations_are_kept_apart(&MemoryStore::default());
-    archive_contract(&MemoryStore::default(), true);
-    hardware_contract(&MemoryStore::default());
-    expected_config_contract(&MemoryStore::default());
-}
-
 /// The local Cosmos DB emulator, or `None` (with a reason on stderr) to skip. With
 /// `CK_TEST_COSMOS_REQUIRED=1` a missing endpoint fails the test instead, so CI cannot pass
 /// silently. For example `CK_TEST_COSMOS_ENDPOINT=http://127.0.0.1:8081/` with the emulator's
@@ -2501,6 +3230,8 @@ fn cosmos_store() -> Option<ck_hub::CosmosStore> {
 #[test]
 fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     let Some(store) = cosmos_store() else { return };
+    // What the readiness probe reads: an id nobody writes, which must still count as an answer.
+    store.ping().expect("the database answers");
     let id = unique();
     // The partition is the organization id; Cosmos DB needs no organization row for it yet.
     let org = format!("{id}-org");
@@ -2514,12 +3245,20 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     recoverable_enrolment_contract(&store);
     hardware_contract(&store);
     expected_config_contract(&store);
+    refusals_contract(&store);
+    participants_read_contract(&store);
+    offline_contract(&store);
+    pause_contract(&store);
+    holes_contract(&store);
+    event_of_boot_contract(&store);
     // The commands and recordings part of the archive contract waits for their group.
     archive_contract(&store, true);
     late_arrival_contract_in(&store, &format!("{id}-late"));
     repeat_event_contract_in(&store, &format!("{id}-repeat"));
+    event_count_contract(&store);
     concurrent_heartbeats_in(&store, &format!("{id}-race"));
     identity_contract(&store);
+    hostile_ids_contract(&store);
     profiles_contract(&store);
     big_wallpaper_contract(&store, &format!("{id}-wall"));
     contests_contract(&store);

@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, router};
+use ck_hub::{Hub, PasswordCost, Registry, router};
 use tower::ServiceExt;
 
+use crate::cosmos_fixture::TestCosmos;
 use crate::csrf::{READ_ONLY, STATE_CHANGING};
 
 /// Routes anyone may call: they take no session. Each says why.
@@ -38,6 +39,8 @@ const PUBLIC: &[&str] = &[
     "/api/v1/config-signing-key",
     // The list of images is public: the download itself needs a session.
     "/api/v1/images",
+    // The scaler's own bearer token, not a session: 404 when the Hub has none, 401 for a wrong one.
+    "/api/v1/contest-mode",
 ];
 
 /// Routes a stick calls with its own signature, which an empty request does not carry.
@@ -51,7 +54,7 @@ const STICK_SIGNED: &[&str] = &[
 ];
 
 /// Every field any route reads, so a body is never what stops the request before the session check.
-const BODY: &str = r#"{"email":"a@b.example","password":"a long enough password","role":"admin","slug":"x","name":"x","owner_email":"a@b.example","token":"x","code":"x","port":1,"state":"x"}"#;
+const BODY: &str = r#"{"email":"a@b.example","password":"a long enough password","role":"admin","slug":"x","name":"x","owner_email":"a@b.example","token":"x","code":"x","pending":"x","port":1,"state":"x"}"#;
 
 fn concrete(path: &str) -> String {
     let mut out = String::new();
@@ -67,11 +70,14 @@ fn concrete(path: &str) -> String {
 
 #[tokio::test]
 async fn every_route_that_is_not_public_refuses_a_request_without_credentials() {
+    let Some(store) = TestCosmos::new().map(Arc::new) else {
+        return;
+    };
     let dir = tempfile::TempDir::new().expect("temp dir");
     fs::write(dir.path().join("registry.json"), r#"{"sticks":[]}"#).expect("registry");
     let hub = Hub::new(
         Registry::open(dir.path().join("registry.json")).expect("open"),
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(|| time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")),
     )

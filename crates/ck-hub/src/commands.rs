@@ -5,13 +5,15 @@
 
 use ck_protocol::command::MAX_LIFETIME_S;
 use ck_protocol::{
-    AckResult, Action, Command, CommandAck, Event, Refusal, SignedCommand, StickId, Timestamp,
+    AckResult, Action, Command, CommandAck, Event, Heartbeat, Refusal, SignedCommand, StickId,
+    Timestamp, capability,
 };
 use serde::Serialize;
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::Account;
 use crate::hub::Hub;
+use crate::sites::is_list;
 use crate::store::StoreError;
 
 /// What a sender gets when they ask for no lifetime.
@@ -41,9 +43,39 @@ pub(crate) struct Features {
     pub screenshot: bool,
     pub recording_control: bool,
     pub allowed_sites: bool,
+    pub firewall: bool,
+    /// Bit `i` is set when the stick lists `capability::ALL[i]`.
+    pub capabilities: u32,
 }
 
+// Every known capability needs its own bit.
+const _: () = assert!(capability::ALL.len() <= u32::BITS as usize);
+
 impl Features {
+    /// What the heartbeat says the stick can do.
+    pub(crate) fn of(heartbeat: &Heartbeat) -> Self {
+        let listed = |name: &str| heartbeat.capabilities.iter().any(|c| c == name);
+        Self {
+            screen_unlock: heartbeat.screen_unlock,
+            screenshot: heartbeat.screenshot,
+            recording_control: heartbeat.recording_control,
+            allowed_sites: heartbeat.allowed_sites_sha256.is_some(),
+            firewall: heartbeat.firewall.is_some() && heartbeat.allowed_sites_sha256.is_some(),
+            capabilities: capability::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| listed(name))
+                .fold(0, |bits, (at, _)| bits | 1 << at),
+        }
+    }
+
+    pub(crate) fn lists(self, name: &str) -> bool {
+        capability::ALL
+            .iter()
+            .position(|known| *known == name)
+            .is_some_and(|at| self.capabilities & (1 << at) != 0)
+    }
+
     /// Whether the stick can run `action`. An older agent would discard a whole reply holding an
     /// action it does not know.
     fn allow(self, action: &Action) -> bool {
@@ -66,7 +98,14 @@ impl Features {
             Action::SetAllowedSites { .. } if !self.allowed_sites => {
                 Some("This stick has not reported support for allowed sites.")
             }
-            _ => None,
+            Action::ReplaceAllowedSites { .. } | Action::ResetAllowedSites if !self.firewall => {
+                Some("This stick has not reported support for editing its firewall.")
+            }
+            // An action from a newer protocol goes only to a stick that lists its capability.
+            _ => action
+                .capability()
+                .filter(|name| !self.lists(name))
+                .map(|_| "This stick has not reported support for this command."),
         }
     }
 }
@@ -194,6 +233,15 @@ pub fn action_type(action: &Action) -> &'static str {
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
         Action::SetAllowedSites { .. } => "set_allowed_sites",
+        Action::ReplaceAllowedSites { .. } => "replace_allowed_sites",
+        Action::ResetAllowedSites => "reset_allowed_sites",
+        Action::SetIdentityRequired { .. } => "set_identity_required",
+        Action::Resend { .. } => "resend",
+        Action::SelfTest => "self_test",
+        Action::Pause { .. } => "pause",
+        Action::Resume => "resume",
+        Action::SetContestWindow { .. } => "set_contest_window",
+        Action::Note { .. } => "note",
         _ => "other",
     }
 }
@@ -242,9 +290,33 @@ impl Hub {
         lifetime_seconds: Option<i64>,
         limited: bool,
     ) -> Result<CommandView, CommandError> {
+        self.queue_command_as(
+            organization,
+            sender,
+            stick,
+            action,
+            lifetime_seconds,
+            limited,
+            new_command_id(),
+        )
+    }
+
+    /// [`Hub::queue_command_for`] with the id chosen by the caller, who needs it before the command
+    /// is queued (a note is stored with it first).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_command_as(
+        &self,
+        organization: &str,
+        sender: &Account,
+        stick: &str,
+        action: Action,
+        lifetime_seconds: Option<i64>,
+        limited: bool,
+        command_id: String,
+    ) -> Result<CommandView, CommandError> {
         // The Hub sends this one itself from the kept lists; one sent by hand would be undone at the
         // next heartbeat, and a stick that does not know it would drop the whole reply.
-        if matches!(action, Action::SetAllowedSites { .. }) {
+        if is_list(&action) {
             return Err(CommandError::BadRequest(
                 "Allowed sites are set on the contest or the stick, not sent as a command."
                     .to_owned(),
@@ -266,14 +338,11 @@ impl Hub {
                 | Action::Screenshot
                 | Action::StartRecording
                 | Action::StopRecording
-        ) {
+        ) || action.capability().is_some()
+        {
             let seen = self.store.last_heartbeat(organization, &id)?;
-            let features = seen.map_or_else(Features::default, |seen| Features {
-                screen_unlock: seen.heartbeat.screen_unlock,
-                screenshot: seen.heartbeat.screenshot,
-                recording_control: seen.heartbeat.recording_control,
-                allowed_sites: seen.heartbeat.allowed_sites_sha256.is_some(),
-            });
+            let features =
+                seen.map_or_else(Features::default, |seen| Features::of(&seen.heartbeat));
             if let Some(why) = features.missing(&action) {
                 return Err(CommandError::BadRequest(why.to_owned()));
             }
@@ -286,7 +355,7 @@ impl Hub {
         }
         let issued_at = now.replace_nanosecond(0).unwrap_or(now);
         let command = Command {
-            id: new_command_id(),
+            id: command_id,
             stick_id: id.clone(),
             issued_at: Timestamp::from(issued_at),
             expires_at: Timestamp::from(issued_at + Duration::seconds(lifetime)),
@@ -303,12 +372,12 @@ impl Hub {
         // The Hub's own site lists take no place from what people send.
         let waiting = open
             .iter()
-            .filter(|c| !matches!(c.signed.command.action, Action::SetAllowedSites { .. }))
+            .filter(|c| !is_list(&c.signed.command.action))
             .count();
         if waiting >= MAX_OPEN_PER_STICK {
             return Err(CommandError::TooManyOpen);
         }
-        let signed = ck_crypto::sign_command(&token, command);
+        let signed = sign_for_delivery(&token, command);
         let stored = StoredCommand {
             signed,
             sent_by_user_id: sender.id.clone(),
@@ -320,6 +389,7 @@ impl Hub {
             finished_at: None,
         };
         self.store.queue_command(organization, stored.clone())?;
+        self.views_changed(organization);
         // Old history goes when a new command comes, so no job has to run for it.
         // The command is queued by now, so a failed clean-up must not report it as not sent.
         if let Err(error) = self
@@ -365,6 +435,7 @@ impl Hub {
         organization: &str,
         stick: &StickId,
         features: Features,
+        reported_added: Option<&str>,
     ) -> Result<Vec<SignedCommand>, StoreError> {
         let now = (self.clock)();
         let mut open = self.store.pending_commands(organization, stick, now)?;
@@ -385,19 +456,38 @@ impl Hub {
         open.retain(|command| features.allow(&command.signed.command.action));
         // A list that was replaced stays open until it expires; sending it would bring back sites
         // that were taken away. So only the list the stick should have now goes out, once.
-        let is_list =
-            |c: &StoredCommand| matches!(c.signed.command.action, Action::SetAllowedSites { .. });
-        if open.iter().any(is_list) {
-            // Not knowing the list holds back only the lists, never the other commands.
-            let wanted = self
-                .expected_sites(organization, stick)
-                .inspect_err(|error| tracing::error!("the allowed sites were not read: {error}"))
-                .ok();
-            let current = open
-                .iter()
-                .rfind(|c| matches!(&c.signed.command.action, Action::SetAllowedSites { sites } if Some(sites) == wanted.as_ref()))
-                .map(|c| c.id().to_owned());
-            open.retain(|c| !is_list(c) || current.as_deref() == Some(c.id()));
+        if open.iter().any(|c| is_list(&c.signed.command.action)) {
+            // Not knowing a list holds back only that list, never the other commands.
+            let sites = self.expected_sites(organization, stick);
+            // A reset queued earlier waits too, when the added list has changed since. One read of
+            // the added list serves both, so a reply never pairs an old list with a newer reset.
+            let waits = sites.as_ref().map_or(true, |sites| {
+                !crate::sites::reports_added(sites, reported_added)
+            });
+            let added = sites.map(|sites| Action::SetAllowedSites { sites });
+            let firewall = self
+                .expected_firewall(organization, stick)
+                .map(|wanted| (!(wanted == Action::ResetAllowedSites && waits)).then_some(wanted))
+                .transpose();
+            let current: Vec<String> = [Some(added), firewall]
+                .into_iter()
+                .flatten()
+                .filter_map(|wanted| {
+                    wanted
+                        .inspect_err(|error| {
+                            tracing::error!("the allowed sites were not read: {error}");
+                        })
+                        .ok()
+                })
+                .filter_map(|wanted| {
+                    open.iter()
+                        .rfind(|c| c.signed.command.action == wanted)
+                        .map(|c| c.id().to_owned())
+                })
+                .collect();
+            open.retain(|c| {
+                !is_list(&c.signed.command.action) || current.iter().any(|id| id == c.id())
+            });
         }
         let fresh: Vec<String> = open
             .iter()
@@ -408,7 +498,15 @@ impl Hub {
             self.store
                 .mark_commands_delivered(organization, &fresh, now)?;
         }
-        Ok(open.into_iter().map(|c| c.signed).collect())
+        let mut signed: Vec<SignedCommand> = open.into_iter().map(|c| c.signed).collect();
+        // Not kept with the others: it is made again from the hole when the stick asks next.
+        if features.lists(capability::RESEND) {
+            match self.resend_for_reply(organization, stick, now) {
+                Ok(resend) => signed.extend(resend),
+                Err(error) => tracing::error!("no resend was asked for: {error}"),
+            }
+        }
+        Ok(signed)
     }
 
     /// Closes the command an ack event names. An ack the Hub cannot place is dropped, never an
@@ -449,16 +547,21 @@ impl Hub {
         user: &str,
         now: OffsetDateTime,
     ) -> Result<(), CommandError> {
-        let mut rates = self.command_rates.lock().expect("command rates lock");
-        let (since, count) = rates.entry(user.to_owned()).or_insert((now, 0));
-        if (now - *since).whole_seconds() >= 60 {
-            (*since, *count) = (now, 0);
+        self.rate_limiter("command", MAX_PER_MINUTE, 60)
+            .check(user, now, CommandError::RateLimited)
+    }
+}
+
+/// Session commands are signed with the receiving heartbeat's key at delivery.
+pub(crate) fn sign_for_delivery(token: &ck_protocol::Token, command: Command) -> SignedCommand {
+    if token.expose().is_empty() {
+        SignedCommand {
+            command,
+            signature: String::new(),
+            tagged_signature: None,
         }
-        *count += 1;
-        if *count > MAX_PER_MINUTE {
-            return Err(CommandError::RateLimited);
-        }
-        Ok(())
+    } else {
+        ck_crypto::sign_command(token, command)
     }
 }
 

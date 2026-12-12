@@ -1,6 +1,7 @@
 //! The judge watchers of the contests' rounds: one thread per round, started when a contest lists
 //! it and stopped when no contest does.
 
+use crate::lock::Locked;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,7 @@ impl Watchers {
         Self {
             store,
             client,
-            interval: Duration::from_secs(30),
+            interval: Duration::from_secs(120),
             max_wait: Duration::from_secs(600),
             running: Mutex::new(HashMap::new()),
             sync_lock: Mutex::new(()),
@@ -50,7 +51,7 @@ impl Watchers {
     /// # Panics
     /// If the thread cannot be made.
     pub fn follow(&self, organization: &str, judge: JudgeKind, round: u64, pinned: bool) {
-        let mut running = self.running.lock().expect("watchers lock");
+        let mut running = self.running.locked();
         let key = (organization.to_owned(), judge, round);
         if let Some(existing) = running.get_mut(&key) {
             existing.pinned |= pinned;
@@ -84,7 +85,7 @@ impl Watchers {
     /// # Errors
     /// The store failing.
     pub fn sync(&self, organization: &str) -> Result<(), StoreError> {
-        let _one_at_a_time = self.sync_lock.lock().expect("sync lock");
+        let _one_at_a_time = self.sync_lock.locked();
         let wanted: HashSet<(JudgeKind, u64)> = self
             .store
             .contests(organization)?
@@ -95,8 +96,7 @@ impl Watchers {
             self.follow(organization, *judge, *round, false);
         }
         self.running
-            .lock()
-            .expect("watchers lock")
+            .locked()
             .retain(|(owner, judge, round), running| {
                 let keep =
                     owner != organization || running.pinned || wanted.contains(&(*judge, *round));
@@ -121,11 +121,9 @@ impl Watchers {
 
     #[cfg(test)]
     fn is_following(&self, organization: &str, judge: JudgeKind, round: u64) -> bool {
-        self.running.lock().expect("watchers lock").contains_key(&(
-            organization.to_owned(),
-            judge,
-            round,
-        ))
+        self.running
+            .locked()
+            .contains_key(&(organization.to_owned(), judge, round))
     }
 }
 
@@ -133,7 +131,7 @@ impl Watchers {
 mod tests {
     use super::*;
     use crate::codeforces::CodeforcesError;
-    use crate::store::{Contest, MemoryStore, Round};
+    use crate::store::{Contest, Round};
     use crate::watcher::Page;
 
     struct Empty;
@@ -163,7 +161,9 @@ mod tests {
     fn a_removed_round_stops_reading_pages() {
         let stop = AtomicBool::new(false);
         let judge = Removed(&stop, std::cell::Cell::new(0));
-        let store = MemoryStore::default();
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new() else {
+            return;
+        };
         let waits = (Duration::from_secs(30), Duration::from_secs(600));
         run(&judge, &store, "o", JudgeKind::Codeforces, 1, waits, &stop);
         assert_eq!(judge.1.get(), 1, "no page after the stop");
@@ -171,7 +171,9 @@ mod tests {
 
     #[test]
     fn rounds_follow_the_contests_and_flag_rounds_stay() {
-        let store = Arc::new(MemoryStore::default());
+        let Some(store) = crate::cosmos_fixture::TestCosmos::new().map(Arc::new) else {
+            return;
+        };
         let org = store
             .create_organization("o", "O")
             .expect("org")
@@ -182,6 +184,8 @@ mod tests {
             name: "RCPC".into(),
             default_profile_id: None,
             rounds,
+            rehearsal: false,
+            notice_language: None,
         };
         let round = |id| Round {
             judge: JudgeKind::Codeforces,

@@ -6,15 +6,27 @@ name: Warm caches
 on:
   push:
     branches: [develop]
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
   group: warm-cache
   cancel-in-progress: true
 
 jobs:
-  rust:
-    uses: contest-keeper/.github/.github/workflows/rust-ci.yml@main
+  # The job id must stay `check`: rust-cache keys on it, and the reusable Rust CI job that pull requests run is `check`.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features --no-run

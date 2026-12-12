@@ -8,10 +8,11 @@
 use std::fs;
 use std::sync::{Arc, LazyLock};
 
+use crate::cosmos_fixture::TestCosmos;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ck_hub::{Hub, MemoryStore, PasswordCost, Registry, router};
+use ck_hub::{Hub, PasswordCost, Registry, router};
 use ck_protocol::{SIGNATURE_HEADER, STICK_HEADER, Token};
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -25,9 +26,10 @@ struct Door {
 }
 
 /// One Hub for all the cases of all properties: it must survive them, so sharing it is the test.
-static DOOR: LazyLock<Door> = LazyLock::new(door);
+static DOOR: LazyLock<Option<Door>> = LazyLock::new(door);
 
-fn door() -> Door {
+fn door() -> Option<Door> {
+    let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     fs::write(
         dir.path().join("registry.json"),
@@ -41,7 +43,7 @@ fn door() -> Door {
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
     let hub = Hub::new(
         registry,
-        Arc::new(MemoryStore::default()),
+        store,
         None,
         Box::new(|| time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time")),
     )
@@ -49,10 +51,10 @@ fn door() -> Door {
         memory_kib: 8,
         passes: 1,
     });
-    Door {
+    Some(Door {
         _dir: dir,
         app: router(Arc::new(hub)),
-    }
+    })
 }
 
 impl Door {
@@ -117,7 +119,7 @@ proptest! {
         body in hostile_body(),
         path in prop_oneof![Just("/api/v1/heartbeat"), Just("/api/v1/events")],
     ) {
-        let door = &*DOOR;
+        let Some(door) = &*DOOR else { return Ok(()) };
         let signature = ck_crypto::sign(&Token::new(TOKEN), &body);
         let status = door.post(
             path,
@@ -135,7 +137,7 @@ proptest! {
         body in hostile_body(),
         path in prop_oneof![Just("/api/v1/heartbeat"), Just("/api/v1/events")],
     ) {
-        let door = &*DOOR;
+        let Some(door) = &*DOOR else { return Ok(()) };
         let status = door.post(
             path,
             &[(STICK_HEADER, stick), (SIGNATURE_HEADER, signature)],
@@ -151,7 +153,7 @@ proptest! {
         code in "[A-Za-z0-9-]{0,40}",
         path in prop_oneof![Just("/api/v1/enrol"), Just("/api/v1/enrol/claim")],
     ) {
-        let door = &*DOOR;
+        let Some(door) = &*DOOR else { return Ok(()) };
         let guess = serde_json::json!({ "code": code, "proof": code, "stick_id": "stick-a" })
             .to_string()
             .into_bytes();

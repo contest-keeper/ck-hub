@@ -42,7 +42,7 @@ impl CosmosStore {
         {
             Ok(_) => Ok(true),
             Err(error) if error.status().is_conflict() => Ok(false),
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(self.failed_operation(error)),
         }
     }
 
@@ -77,7 +77,7 @@ impl CosmosStore {
             {
                 Ok(false)
             }
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(self.failed_operation(error)),
         }
     }
 
@@ -89,7 +89,7 @@ impl CosmosStore {
         {
             Ok(_) => Ok(true),
             Err(error) if error.status().is_not_found() => Ok(false),
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(self.failed_operation(error)),
         }
     }
 
@@ -109,9 +109,13 @@ impl CosmosStore {
                 .container
                 .query_items::<T>(query, FeedScope::partition(pk.to_owned()), None)
                 .await
-                .map_err(failed)?;
+                .map_err(|error| self.failed_operation(error))?;
             let mut found = Vec::new();
-            while let Some(doc) = pages.try_next().await.map_err(failed)? {
+            while let Some(doc) = pages
+                .try_next()
+                .await
+                .map_err(|error| self.failed_operation(error))?
+            {
                 found.push(doc);
             }
             Ok(found)
