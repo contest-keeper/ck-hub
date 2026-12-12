@@ -5351,13 +5351,14 @@ mod tests {
         assert_eq!(thread.iter().filter(|item| item.from == "stick").count(), 2);
         hub.recordings_of_stick(&org, "stick-a")
             .expect("recordings");
-        // No panel read a stick's whole history.
+        // No panel read a stick's whole history: each of the two built from the kept events only
+        // asked the store for what came since.
         assert_eq!(
             store
                 .hooks
                 .event_reads
                 .load(std::sync::atomic::Ordering::Relaxed),
-            reads
+            reads + 2
         );
     }
 }
