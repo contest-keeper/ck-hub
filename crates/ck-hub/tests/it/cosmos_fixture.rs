@@ -38,6 +38,9 @@ macro_rules! store_methods {
         fn boot_first_seen(&self, organization: &str, stick: &StickId) -> Result<std::collections::HashMap<String, OffsetDateTime>, StoreError>;
         fn roster_events(&self, organization: &str, stick: &StickId) -> Result<Vec<StoredEvent>, StoreError>;
         fn bound_handle(&self, organization: &str, stick: &StickId, contest: &str, round: Round, first: Option<&BoundHandle>) -> Result<Option<BoundHandle>, StoreError>;
+        fn stick_fold(&self, organization: &str, stick: &StickId) -> Result<Option<String>, StoreError>;
+        fn put_stick_fold(&self, organization: &str, stick: &StickId, fold: &str) -> Result<(), StoreError>;
+        fn delete_stick_fold(&self, organization: &str, stick: &StickId) -> Result<(), StoreError>;
         fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;
         fn add_judge_submissions(&self, organization: &str, judge: &str, submissions: &[JudgeSubmission], received_at: OffsetDateTime) -> Result<usize, StoreError>;
         fn judge_revision(&self, organization: &str) -> Result<u64, StoreError>;

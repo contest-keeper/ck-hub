@@ -304,7 +304,16 @@ struct StickEvents {
     history: Option<StickHistory>,
     /// Forgotten (deleted stick or events): a read still holding it must not take budget for it.
     gone: bool,
+    /// Changed since it was last saved (see [`Hub::save_folds`]), and when that was.
+    dirty: bool,
+    saved: Option<std::time::Instant>,
 }
+
+/// How often a changed stick's history is saved. A save writes the whole history (a few hundred
+/// kilobytes after hours), and a restart reads only the events since the save, so seldom is enough.
+const FOLD_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+/// Most saves in one sweep, so the first sweep after a start does not write every stick at once.
+const FOLDS_PER_SWEEP: usize = 3;
 
 /// What the organization's query found: the sticks with events stored after `after`.
 struct NewSince {
@@ -1182,6 +1191,8 @@ impl Hub {
         }
         // No refusal flush runs meanwhile, so none writes this stick's counts back.
         let _no_flush = self.refusals.io.locked();
+        // Before the delete too: a save after it would bring back the events' folded copy.
+        self.forget_kept(|(org, kept)| org == organization && *kept == id);
         let deleted = self.store.delete_stick(organization, &id, (self.clock)());
         // Forget first: a delete that failed part way may have removed events, and the list only
         // notices events that were added.
@@ -2102,9 +2113,17 @@ impl Hub {
     /// What the judge last said about the contest, however long ago, without asking it. `None` when it was
     /// never asked or did not say.
     /// Drops the cached event count of a stick, after retention deleted some of its events.
-    pub(crate) fn forget_event_total(&self, stick: &StickId) {
+    ///
+    /// # Errors
+    /// [`StoreError`] when the saved history of the stick cannot be removed: it holds the deleted events.
+    pub(crate) fn forget_event_total(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<(), StoreError> {
         self.event_totals.locked().remove(stick);
         self.forget_kept(|(_, kept)| kept == stick);
+        self.store.delete_stick_fold(organization, stick)
     }
 
     pub(crate) fn known_round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
@@ -2592,6 +2611,69 @@ impl Hub {
         }
     }
 
+    /// Takes the stick's saved history, if there is one of this version that fits. Anything else
+    /// (nothing saved, another version, the store failing) leaves the state as it was: the events are
+    /// read in full.
+    fn restore_fold(&self, organization: &str, stick: &StickId, state: &mut StickEvents) -> bool {
+        let text = match self.store.stick_fold(organization, stick) {
+            Ok(Some(text)) => text,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!("a saved stick history cannot be read: {error}");
+                return false;
+            }
+        };
+        let Some((history, seen)) = StickHistory::from_fold(&text) else {
+            return false;
+        };
+        if state.gone
+            || seen.newest_stored.is_none()
+            || !self.take_room(history.bytes(), history.bytes())
+        {
+            return false;
+        }
+        state.history = Some(history);
+        state.seen = Some(seen);
+        state.saved = Some(std::time::Instant::now());
+        true
+    }
+
+    /// Saves the history of the sticks that changed since their last save, a few at a time. The
+    /// state stays locked while it is written: a deletion then cannot be followed by a save of the
+    /// events it removed.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the store refuses a save; the stick is tried again at the next sweep.
+    pub fn save_folds(&self) -> Result<(), StoreError> {
+        let handles: Vec<_> = self
+            .stick_events
+            .locked()
+            .iter()
+            .map(|(key, state)| (key.clone(), Arc::clone(state)))
+            .collect();
+        let mut saves = 0;
+        for ((organization, stick), handle) in handles {
+            let mut state = handle.locked();
+            let due = state.dirty
+                && !state.gone
+                && state.saved.is_none_or(|at| at.elapsed() >= FOLD_EVERY);
+            let (true, Some(history), Some(seen)) = (due, &state.history, &state.seen) else {
+                continue;
+            };
+            // Too large to save: it is rebuilt from the events, as before.
+            if let Some(text) = history.to_fold(seen) {
+                self.store.put_stick_fold(&organization, &stick, &text)?;
+                saves += 1;
+            }
+            state.dirty = false;
+            state.saved = Some(std::time::Instant::now());
+            if saves == FOLDS_PER_SWEEP {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn release(&self, state: &mut StickEvents) {
         state.gone = true;
         state.seen = None;
@@ -2690,11 +2772,17 @@ impl Hub {
         let mut state = handle.locked();
         // Without the organization's answer (`None`, logged) a stick seen before keeps what it has:
         // reading every stick in full then would add load just when the store is struggling.
+        let restored = state.seen.is_none() && self.restore_fold(organization, stick, &mut state);
         let read = match (&state.seen, news) {
+            // The organization's mark is 0 after a start and would read everything: read from the save.
+            (Some(seen), _) if restored => seen
+                .newest_stored
+                .map_or(Read::All, |at| Read::Since(at - self.stored_overlap_us)),
             (Some(seen), Some(news)) => seen.read_for(news.after, news.by_stick.get(stick)),
             (Some(_), None) => Read::Nothing,
             (None, _) => Read::All,
         };
+        state.dirty |= !matches!(read, Read::Nothing);
         let mut loaded = match read {
             Read::Nothing => None,
             // Only kept events can take in the new ones; a stick not kept reads all, as before.
@@ -3750,6 +3838,60 @@ mod tests {
         assert_eq!(second[0].current_user.as_deref(), Some("ana"));
     }
 
+    /// A Hub started after a save takes the saved history and reads only the events since it; a save
+    /// it cannot read is rebuilt from the events; deleting the events deletes the save.
+    #[test]
+    fn a_saved_history_spares_the_read_of_all_events_after_a_restart() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((dir, mut first, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let stick = StickId::parse("stick-a").expect("id");
+        let started = |store: &Arc<crate::cosmos_fixture::TestCosmos>| {
+            let registry = Registry::open(dir.path().join("registry.json")).expect("open");
+            let mut hub = Hub::new(registry, store.clone(), None, Box::new(move || t0));
+            hub.stored_overlap_us = 0;
+            hub
+        };
+        first.stored_overlap_us = 0;
+        let login = json!({"platform": "codeforces", "username": "ana"});
+        append_test_event(&store, &org, &stick, 1, EventKind::Login, login, t0);
+        let submission = json!({"platform": "codeforces", "username": "ana", "contest_id": 2285,
+                                "problem": "A", "accepted": true});
+        append_test_event(
+            &store,
+            &org,
+            &stick,
+            2,
+            EventKind::Submission,
+            submission,
+            t0,
+        );
+        assert_eq!(first.sticks(&org).expect("sticks")[0].events, 2);
+        first.save_folds().expect("save");
+        assert!(store.stick_fold(&org, &stick).expect("read").is_some());
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        append_test_event(&store, &org, &stick, 3, EventKind::Boot, json!({}), t0);
+        let docs = || store.hooks.event_docs.load(Ordering::Relaxed);
+        let before = docs();
+        let second = started(&store);
+        let listed = second.sticks(&org).expect("sticks");
+        assert_eq!(listed[0].events, 3);
+        assert_eq!(listed[0].current_user.as_deref(), Some("ana"));
+        assert_eq!(docs() - before, 1, "only the event since the save is read");
+
+        store.put_stick_fold(&org, &stick, "{}").expect("put");
+        let before = docs();
+        assert_eq!(started(&store).sticks(&org).expect("sticks")[0].events, 3);
+        assert_eq!(docs() - before, 3, "an unreadable save is rebuilt");
+
+        second.forget_event_total(&org, &stick).expect("forget");
+        assert!(store.stick_fold(&org, &stick).expect("read").is_none());
+    }
+
     #[test]
     fn a_list_aged_past_the_ttl_is_served_at_once_and_refreshed_on_a_thread() {
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
@@ -4657,6 +4799,54 @@ mod tests {
             );
             assert_eq!(got, expected, "seed {seed}");
         }
+    }
+
+    /// A saved history, restored and given the later events, summarises like a history that read
+    /// every event; a save of another version is not taken.
+    #[test]
+    fn a_restored_history_reads_like_a_full_one() {
+        let all = chained_events();
+        let (early, late) = all.split_at(all.len() / 2);
+        let summary = |history: &StickHistory| {
+            let tally = history.network.counts();
+            let summary = summarise(
+                &history.events,
+                &history.totals(),
+                Some("b1"),
+                &[],
+                tally,
+                (0, None),
+                &history.hashes,
+            );
+            format!(
+                "{summary:?} {:?} {:?}",
+                chain_warnings(&history.events, &history.hashes),
+                history.last_marker()
+            )
+        };
+        let mut saved = StickHistory::default();
+        saved.add(early.to_vec());
+        let seen = SeenEvents::of(early, STORED_OVERLAP_US);
+        let text = saved.to_fold(&seen).expect("fits");
+        let (mut restored, restored_seen) = StickHistory::from_fold(&text).expect("this version");
+        assert_eq!(restored_seen, seen);
+        assert_eq!(restored.bytes(), saved.bytes());
+        restored.add(late.to_vec());
+        let mut fresh = StickHistory::default();
+        fresh.add(all.clone());
+        assert_eq!(summary(&restored), summary(&fresh));
+        assert_eq!(restored.ords(), fresh.ords());
+        // A repeat of an event the save holds is skipped.
+        restored.add(early.to_vec());
+        assert_eq!(summary(&restored), summary(&fresh));
+        let other = text.replacen("\"version\":1", "\"version\":0", 1);
+        assert!(StickHistory::from_fold(&other).is_none());
+        assert!(StickHistory::from_fold("{").is_none());
+        assert!(
+            StickHistory::default()
+                .to_fold(&SeenEvents::default())
+                .is_none()
+        );
     }
 
     /// A page load of two contests replaces the older page loads of each: the history shrinks, which

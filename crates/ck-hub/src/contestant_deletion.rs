@@ -63,7 +63,7 @@ impl Hub {
         // Every name the preview shows is there, also with none, so the two can be compared.
         let mut counts = crate::contestant_preview::count_docs(&[]);
         let result = self.remove_docs(organization, &docs, &mut counts);
-        self.forget_event_total(&selected.stick);
+        let forgot = self.forget_event_total(organization, &selected.stick);
         if result.is_ok() {
             counts.insert(
                 "roster_bindings".to_owned(),
@@ -71,6 +71,7 @@ impl Hub {
             );
         }
         result?;
+        forgot?;
         if let Some(round) = selected.binding {
             self.store
                 .delete_roster_binding(organization, &selected.stick, name, round)?;
