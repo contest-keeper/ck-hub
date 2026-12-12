@@ -2648,9 +2648,10 @@ impl Hub {
             i64::try_from(start.unix_timestamp_nanos() / 1000).unwrap_or(0),
             i64::try_from(end.unix_timestamp_nanos() / 1000).unwrap_or(0),
         );
-        let ended = end + Duration::minutes(5) <= now;
+        // Final only once read after the window ended: a read taken while it ran misses its last heartbeats.
+        let settled = end + Duration::minutes(5);
         if let Some((read_at, moved)) = self.network_moves.locked().get(&key)
-            && (ended || now - *read_at < Duration::minutes(1))
+            && (*read_at >= settled || now - *read_at < Duration::minutes(1))
         {
             return *moved;
         }
