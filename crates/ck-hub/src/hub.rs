@@ -286,6 +286,9 @@ const ROUND_FOR: Duration = Duration::minutes(10);
 /// Upper bound on cached per-stick event summaries kept in memory.
 const MAX_STICK_SUMMARY_ENTRIES: usize = 10_000;
 
+/// Per (organization, stick, window start, window end in microseconds): when read, and the answer.
+type NetworkMoves = HashMap<(String, StickId, i64, i64), (OffsetDateTime, bool)>;
+
 type KeptStates = HashMap<(String, StickId), Arc<Mutex<StickEvents>>>;
 
 /// The bytes the kept events of all sticks may take, well under the Hub's 0.5 GiB, and of one
@@ -450,6 +453,11 @@ pub struct Hub {
     /// test narrows it).
     kept_bytes: Mutex<usize>,
     kept_budget: usize,
+    /// Whether a stick's heartbeats moved networks in a window, by (organization, stick, start, end
+    /// in microseconds): the answer and when it was read. Read from the store, which scans the
+    /// window's receipts, so the list reuses it rather than reading it per stick at each poll.
+    network_moves: Mutex<NetworkMoves>,
+    network_generation: std::sync::atomic::AtomicU64,
     /// Per organization: the newest `stored_us` any list read has seen.
     event_marks: Mutex<HashMap<String, i64>>,
     /// [`STORED_OVERLAP_US`]; a test of the read counts narrows it.
@@ -561,6 +569,8 @@ impl Hub {
             stick_events: Mutex::new(HashMap::new()),
             kept_bytes: Mutex::new(0),
             kept_budget: MAX_KEPT_BYTES,
+            network_moves: Mutex::new(HashMap::new()),
+            network_generation: std::sync::atomic::AtomicU64::new(0),
             event_marks: Mutex::new(HashMap::new()),
             stored_overlap_us: STORED_OVERLAP_US,
             refusals: RefusalBook::default(),
@@ -886,6 +896,7 @@ impl Hub {
     }
 
     /// `queued_at` is set for a message from the queue: when it was received.
+    #[allow(clippy::too_many_lines)] // Checks, store and follow-ups of one heartbeat, in order.
     fn check(
         &self,
         stick_header: Option<&str>,
@@ -962,13 +973,16 @@ impl Hub {
         let head = heartbeat.event_head.as_ref().map(|head| head.seq);
         // Events still waiting on the stick are on their way, not missing.
         let all_sent = heartbeat.queue.as_ref().is_none_or(|q| q.pending == 0);
-        if let Some(top) = self.store.record_heartbeat_from(
+        let newer = self.store.record_heartbeat_from(
             &organization,
             heartbeat,
             received_at,
             network,
             queued_at.is_some(),
-        )? {
+        )?;
+        // Even a refused (queued, older) heartbeat may have stored a receipt that changes the answer.
+        self.forget_network_checks(&organization, &id, network.is_some());
+        if let Some(top) = newer {
             // Not newer, but from the queue it still says the boot was alive then, which is what
             // shows one stick running in two places.
             if queued_at.is_some() {
@@ -2610,12 +2624,7 @@ impl Hub {
             .copied();
         // Always: a hole the stick gave up on is flagged with or without a window.
         let network_changed = window.is_some_and(|(start, end)| {
-            self.store
-                .heartbeat_network_changed(organization, &stick.stick_id, start, end)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "the heartbeat network history could not be read");
-                    false
-                })
+            self.network_changed_cached(organization, &stick.stick_id, (start, end), now)
         });
         flags::window_flags(&flags::Input {
             window,
@@ -2627,6 +2636,70 @@ impl Hub {
             roster,
             approved,
         })
+    }
+
+    /// A new receipt can change the answer either way (a late one lands between others): drop the
+    /// stick's cached answers, and bump the generation so a read already under way is not kept.
+    fn forget_network_checks(&self, organization: &str, stick: &StickId, new_receipt: bool) {
+        if !new_receipt {
+            return;
+        }
+        let mut cache = self.network_moves.locked();
+        self.network_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        cache.retain(|(org, cached, _, _), _| org != organization || cached != stick);
+    }
+
+    /// `heartbeat_network_changed`, kept for a minute while the window runs and for good once it
+    /// ended. shortcut: a receipt that arrives late (queued) for an ended window is not seen until
+    /// a restart; upgrade to a folded flag if that matters.
+    fn network_changed_cached(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        (start, end): (OffsetDateTime, OffsetDateTime),
+        now: OffsetDateTime,
+    ) -> bool {
+        let key = (
+            organization.to_owned(),
+            stick.clone(),
+            i64::try_from(start.unix_timestamp_nanos() / 1000).unwrap_or(0),
+            i64::try_from(end.unix_timestamp_nanos() / 1000).unwrap_or(0),
+        );
+        // Final only once read after the window ended: a read taken while it ran misses its last heartbeats.
+        let settled = end + Duration::minutes(5);
+        if let Some((read_at, moved)) = self.network_moves.locked().get(&key)
+            && (*read_at >= settled || now - *read_at < Duration::minutes(1))
+        {
+            return *moved;
+        }
+        let generation = self
+            .network_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let moved = match self
+            .store
+            .heartbeat_network_changed(organization, stick, start, end)
+        {
+            Ok(moved) => moved,
+            Err(error) => {
+                tracing::warn!(%error, "the heartbeat network history could not be read");
+                return false;
+            }
+        };
+        let mut cache = self.network_moves.locked();
+        // A receipt landed while this read ran: the answer may be stale, so do not keep it.
+        if self
+            .network_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != generation
+        {
+            return moved;
+        }
+        if cache.len() >= MAX_STICK_SUMMARY_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, (now, moved));
+        moved
     }
 
     fn stick_roster_flags(
@@ -3889,6 +3962,40 @@ mod tests {
             .expect("org")
             .id;
         Some((dir, hub, store, now, org))
+    }
+
+    /// The list must not scan a stick's heartbeat history at each poll: the network check of a
+    /// window reads the store once, then is served from memory.
+    #[test]
+    fn the_list_reads_the_network_history_of_a_window_once() {
+        use std::sync::atomic::Ordering;
+
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let stick = StickId::parse("stick-a").expect("id");
+        let window = (t0 - Duration::hours(1), t0 + Duration::hours(1));
+        let calls = || store.hooks.store_calls.load(Ordering::Relaxed);
+        let before = calls();
+        for _ in 0..5 {
+            hub.network_changed_cached(&org, &stick, window, t0);
+        }
+        assert_eq!(
+            calls() - before,
+            1,
+            "a running window is read once a minute"
+        );
+        hub.network_changed_cached(&org, &stick, window, t0 + Duration::minutes(2));
+        assert_eq!(calls() - before, 2);
+        let later = window.1 + Duration::hours(1);
+        hub.network_changed_cached(&org, &stick, window, later);
+        hub.network_changed_cached(&org, &stick, window, later + Duration::days(1));
+        assert_eq!(
+            calls() - before,
+            3,
+            "an ended window is read once, then kept"
+        );
     }
 
     #[test]
