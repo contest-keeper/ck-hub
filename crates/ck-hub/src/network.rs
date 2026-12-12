@@ -8,6 +8,7 @@
 //! read loosely here: a field that is missing or of another type is left empty.
 
 use std::collections::{HashMap, HashSet};
+use std::mem::size_of;
 
 use ck_protocol::EventKind;
 use serde::Serialize;
@@ -42,7 +43,7 @@ pub struct HostView {
     pub bytes: u64,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
 pub struct EntryView {
     /// Seconds since 1970, by the stick's clock.
     pub t: i64,
@@ -295,42 +296,118 @@ pub fn view(stored: &[StoredEvent]) -> NetworkView {
 #[cfg(test)]
 pub fn counts(stored: &[StoredEvent]) -> (usize, usize) {
     let mut tally = Tally::default();
-    for item in stored {
-        tally.add(item);
+    for (at, item) in stored.iter().enumerate() {
+        tally.add(item, &format!("{at:020}"));
     }
     tally.counts()
 }
 
-/// The list's two numbers built one event at a time, in any order, so a kept stick adds only its
-/// new events instead of going over all of them at every list (the same rule as [`counted`]).
+/// What the page of one stick says of its network events, built one event at a time in any order,
+/// so a kept stick adds only its new events instead of going over all of them at every read (the
+/// same rules as [`counted`] and [`view`]): [`Tally::view`] equals [`view`] over all the events,
+/// and [`Tally::counts`] is the list's two numbers.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Tally {
-    /// Counted entries other than refused tunnels, and how many of them were refused.
-    plain: usize,
-    plain_blocked: usize,
+    /// Every entry of every event, counted or not.
+    total: usize,
     /// Sites with a refused request that is not a tunnel: their refused tunnels are not counted.
     refused_sites: HashSet<String>,
-    /// Counted refused tunnels per site.
-    refused_tunnels: HashMap<String, usize>,
-    /// The memory the two collections hold, counted high, grown only by a site new to one of them.
+    /// Counted entries other than refused tunnels, per site.
+    sites: HashMap<String, Stat>,
+    /// Counted refused tunnels, per site; a site in `refused_sites` leaves them out.
+    tunnels: HashMap<String, Stat>,
+    /// The counted entries by request: the newest one, where it was, and how many times it was made.
+    #[serde(with = "as_list")]
+    lines: HashMap<Line, Seen>,
+    /// The memory the collections hold, counted high, grown only by a site or request new to one.
     held: usize,
 }
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+struct Stat {
+    requests: usize,
+    blocked: usize,
+    bytes: u64,
+}
+
+/// The requests as a list: a JSON object cannot have a tuple for a key.
+mod as_list {
+    use super::{Line, Seen};
+    use std::collections::HashMap;
+
+    pub fn serialize<S: serde::Serializer>(
+        lines: &HashMap<Line, Seen>,
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        out.collect_seq(lines)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<HashMap<Line, Seen>, D::Error> {
+        let list: Vec<(Line, Seen)> = serde::Deserialize::deserialize(input)?;
+        Ok(list.into_iter().collect())
+    }
+}
+
+/// A request as the page tells repeats apart: method, site, path, status, refused.
+type Line = (String, String, String, u64, bool);
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Seen {
+    /// The event's `ord` and the entry's place in it: later is newer.
+    at: (String, usize),
+    entry: EntryView,
+    count: usize,
+}
+
+/// The requests kept for the page, which lists [`MAX_ENTRIES`]: the newest are kept when more than
+/// `KEPT_LINES + KEPT_LINES / 4` distinct ones were made.
+///
+/// shortcut: a request dropped for being old and made again later restarts its count, and refused
+/// tunnels that a later refused request to their site hides can have pushed older pages out; raise
+/// it if venues show a stick with that many different pages.
+const KEPT_LINES: usize = MAX_ENTRIES;
 
 /// What one site kept in a set or map costs, counted high: its slot (twice, for the room a growing
 /// table leaves) and its name.
 fn site_bytes(host: &str) -> usize {
-    2 * (size_of::<String>() + size_of::<usize>() + 8) + host.len().next_multiple_of(16) + 16
+    2 * (size_of::<String>() + size_of::<Stat>() + 8) + host.len().next_multiple_of(16) + 16
+}
+
+/// What a request kept costs, counted high: its entry and key, and the order it was seen in.
+fn line_bytes(entry: &EntryView, ord: &str) -> usize {
+    let text = entry.method.len()
+        + entry.host.len()
+        + entry.path.len()
+        + entry.result.len()
+        + entry.content_type.len()
+        + entry.boot.len()
+        + ord.len();
+    2 * (size_of::<EntryView>() + size_of::<(Line, Seen)>() + text + 8 * 16)
+}
+
+/// A refused tunnel to a site that has a refused request: the page leaves it out.
+fn hidden(entry: &EntryView, refused_sites: &HashSet<String>) -> bool {
+    entry.blocked && entry.method == "CONNECT" && refused_sites.contains(&entry.host)
+}
+
+fn add_to(stat: &mut Stat, entry: &EntryView) {
+    stat.requests += 1;
+    stat.bytes = stat.bytes.saturating_add(entry.bytes);
+    stat.blocked += usize::from(entry.blocked);
 }
 
 impl Tally {
-    pub fn add(&mut self, item: &StoredEvent) {
+    pub fn add(&mut self, item: &StoredEvent, ord: &str) {
         if item.event.kind != EventKind::Network {
             return;
         }
         let Some(entries) = item.event.payload.get("entries").and_then(Value::as_array) else {
             return;
         };
-        for entry in entries {
+        for (place, entry) in entries.iter().enumerate() {
+            self.total += 1;
             let host = site(field(entry, "host"));
             let (blocked, tunnel) = (entry.blocked(), entry.method() == "CONNECT");
             if !useful_parts(&host, entry) {
@@ -340,17 +417,84 @@ impl Tally {
                 }
                 continue;
             }
+            let view = entry_of(entry, &item.event.boot_id);
             if blocked && tunnel {
-                if !self.refused_tunnels.contains_key(&host) {
-                    self.held += site_bytes(&host);
-                }
-                *self.refused_tunnels.entry(host).or_default() += 1;
-            } else {
-                if blocked {
-                    self.refuse_site(host);
-                }
-                self.plain += 1;
-                self.plain_blocked += usize::from(blocked);
+                self.stat_of(true, &host, &view);
+            } else if blocked {
+                self.refuse_site(host.clone());
+            }
+            if !(blocked && tunnel) {
+                self.stat_of(false, &host, &view);
+            }
+            self.see(view, (ord.to_owned(), place));
+        }
+        if self.lines.len() > KEPT_LINES + KEPT_LINES / 4 {
+            self.forget_old();
+        }
+    }
+
+    fn stat_of(&mut self, tunnels: bool, host: &str, entry: &EntryView) {
+        let held = &mut self.held;
+        let map = if tunnels {
+            &mut self.tunnels
+        } else {
+            &mut self.sites
+        };
+        if !map.contains_key(host) {
+            *held += site_bytes(host);
+        }
+        add_to(map.entry(host.to_owned()).or_default(), entry);
+    }
+
+    fn see(&mut self, entry: EntryView, at: (String, usize)) {
+        let key = (
+            entry.method.clone(),
+            entry.host.clone(),
+            entry.path.clone(),
+            entry.status,
+            entry.blocked,
+        );
+        if let Some(seen) = self.lines.get_mut(&key) {
+            seen.count += 1;
+            if seen.at < at {
+                self.held = (self.held + line_bytes(&entry, &at.0))
+                    .saturating_sub(line_bytes(&seen.entry, &seen.at.0));
+                seen.entry = entry;
+                seen.at = at;
+            }
+        } else {
+            self.held += line_bytes(&entry, &at.0);
+            self.lines.insert(
+                key,
+                Seen {
+                    at,
+                    entry,
+                    count: 1,
+                },
+            );
+        }
+    }
+
+    /// Drops the requests the page can no longer show (a refused tunnel to a site that has a
+    /// refused request stays hidden), then the oldest, down to [`KEPT_LINES`].
+    fn forget_old(&mut self) {
+        let refused = &self.refused_sites;
+        let mut newest: Vec<_> = self
+            .lines
+            .iter()
+            .map(|(key, seen)| (hidden(&seen.entry, refused), seen.at.clone(), key.clone()))
+            .collect();
+        newest.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let keep = newest
+            .iter()
+            .take(KEPT_LINES)
+            .filter(|line| !line.0)
+            .count();
+        for (_, _, key) in newest.split_off(keep) {
+            if let Some(seen) = self.lines.remove(&key) {
+                self.held = self
+                    .held
+                    .saturating_sub(line_bytes(&seen.entry, &seen.at.0));
             }
         }
     }
@@ -362,20 +506,82 @@ impl Tally {
         }
     }
 
-    /// The memory the tally holds beyond its own size, counted high.
+    /// The memory the tally holds beyond its own size, counted high. It can shrink.
     pub fn bytes(&self) -> usize {
         self.held
     }
 
+    /// The counted sites: the refused tunnels of a site with a refused request are left out.
+    fn counted_sites(&self) -> HashMap<&str, Stat> {
+        let mut all: HashMap<&str, Stat> = HashMap::new();
+        let tunnels = self
+            .tunnels
+            .iter()
+            .filter(|(host, _)| !self.refused_sites.contains(*host));
+        for (host, stat) in self.sites.iter().chain(tunnels) {
+            let sum = all.entry(host).or_default();
+            sum.requests += stat.requests;
+            sum.blocked += stat.blocked;
+            sum.bytes = sum.bytes.saturating_add(stat.bytes);
+        }
+        all
+    }
+
     /// All counted requests and the refused ones.
     pub fn counts(&self) -> (usize, usize) {
-        let tunnels: usize = self
-            .refused_tunnels
-            .iter()
-            .filter(|(host, _)| !self.refused_sites.contains(*host))
-            .map(|(_, n)| n)
-            .sum();
-        (self.plain + tunnels, self.plain_blocked + tunnels)
+        self.counted_sites()
+            .values()
+            .fold((0, 0), |(all, blocked), stat| {
+                (all + stat.requests, blocked + stat.blocked)
+            })
+    }
+
+    /// The page of the events taken in: what [`view`] says of all of them.
+    pub fn view(&self) -> NetworkView {
+        let sites = self.counted_sites();
+        let (requests, blocked, bytes) = sites.values().fold((0, 0, 0_u64), |(r, b, y), stat| {
+            (
+                r + stat.requests,
+                b + stat.blocked,
+                y.saturating_add(stat.bytes),
+            )
+        });
+        let mut hosts: Vec<HostView> = sites
+            .into_iter()
+            .map(|(host, stat)| HostView {
+                host: host.to_owned(),
+                requests: stat.requests,
+                blocked: stat.blocked,
+                bytes: stat.bytes,
+            })
+            .collect();
+        hosts.sort_by(|a, b| {
+            b.requests
+                .cmp(&a.requests)
+                .then_with(|| a.host.cmp(&b.host))
+        });
+        hosts.truncate(MAX_HOSTS);
+        let mut lines: Vec<&Seen> = self
+            .lines
+            .values()
+            .filter(|seen| !hidden(&seen.entry, &self.refused_sites))
+            .collect();
+        lines.sort_unstable_by(|a, b| b.at.cmp(&a.at));
+        lines.truncate(MAX_ENTRIES);
+        NetworkView {
+            requests,
+            hidden: self.total - requests,
+            blocked,
+            bytes,
+            hosts,
+            entries: lines
+                .into_iter()
+                .map(|seen| EntryView {
+                    count: seen.count,
+                    ..seen.entry.clone()
+                })
+                .collect(),
+        }
     }
 }
 
@@ -482,12 +688,12 @@ mod tests {
             },
         };
         let mut tally = Tally::default();
-        tally.add(&refused(1, &["a.example", "b.example"]));
+        tally.add(&refused(1, &["a.example", "b.example"]), "1");
         let two = tally.bytes();
         assert!(two > 0);
-        tally.add(&refused(2, &["a.example", "b.example"]));
+        tally.add(&refused(2, &["a.example", "b.example"]), "2");
         assert_eq!(tally.bytes(), two, "a site seen before costs nothing more");
-        tally.add(&refused(3, &["c.example"]));
+        tally.add(&refused(3, &["c.example"]), "3");
         assert!(tally.bytes() > two);
     }
 
@@ -532,9 +738,138 @@ mod tests {
         for order in [[&tunnels, &pages], [&pages, &tunnels]] {
             let mut tally = Tally::default();
             for item in order {
-                tally.add(item);
+                tally.add(item, &format!("{:020}", item.event.seq));
             }
             assert_eq!(tally.counts(), (seen.requests, seen.blocked));
+            assert_eq!(tally.view(), seen);
         }
+    }
+
+    /// The page built event by event is the page of all the events, in any arrival order: repeats
+    /// counted, the newest of a repeat shown, refused tunnels hidden once their site has a refused
+    /// request, hosts and entries cut like [`view`].
+    #[test]
+    fn the_tally_page_is_the_page_of_all_events_in_any_order() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let events: Vec<StoredEvent> = (1..=12_u64)
+            .map(|seq| {
+                let entries: Vec<Value> = (0..4_u64)
+                    .map(|i| {
+                        let n = seq * 4 + i;
+                        let host = format!("site{}.example", n % 7);
+                        let refused = n % 5 == 0;
+                        let tunnel = n % 3 == 0;
+                        json!({
+                            "t": 1_800_000_000 + n,
+                            "method": if tunnel { "CONNECT" } else { "GET" },
+                            "host": if tunnel { format!("{host}:443") } else { host },
+                            "path": format!("/p{}", n % 4),
+                            "status": if refused { 403 } else { 200 },
+                            "result": if refused { "TCP_DENIED" } else { "TCP_MISS" },
+                            "type": if n % 11 == 0 { "image/png" } else { "text/html" },
+                            "bytes": n * 10,
+                        })
+                    })
+                    .collect();
+                StoredEvent {
+                    received_at: at,
+                    integrity: None,
+                    online_keyed: false,
+                    event: Event {
+                        stick_id: StickId::parse("03c9f556").expect("id"),
+                        boot_id: format!("boot-{}", seq % 2),
+                        seq,
+                        prev_hash: String::new(),
+                        sent_at: at.into(),
+                        kind: EventKind::Network,
+                        payload: json!({ "entries": entries }),
+                    },
+                }
+            })
+            .collect();
+        let want = view(&events);
+        assert!(want.hidden > 0 && want.blocked > 0 && want.entries.iter().any(|e| e.count > 1));
+        for step in [1_usize, 5, 7, 11] {
+            let mut tally = Tally::default();
+            for i in 0..events.len() {
+                let item = &events[(i * step) % events.len()];
+                tally.add(item, &format!("{:020}", item.event.seq));
+            }
+            assert_eq!(tally.view(), want, "step {step}");
+            // Saved in the store and read back, it is the same page.
+            let saved = serde_json::to_string(&tally).expect("save");
+            let back: Tally = serde_json::from_str(&saved).expect("read");
+            assert_eq!(back.view(), want, "step {step}");
+            assert_eq!(tally.counts(), (want.requests, want.blocked));
+        }
+    }
+
+    #[test]
+    fn the_tally_forgets_the_oldest_requests_when_there_are_too_many() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let mut tally = Tally::default();
+        for seq in 0..3 * KEPT_LINES as u64 {
+            let item = StoredEvent {
+                received_at: at,
+                integrity: None,
+                online_keyed: false,
+                event: Event {
+                    stick_id: StickId::parse("03c9f556").expect("id"),
+                    boot_id: "boot-1".to_owned(),
+                    seq,
+                    prev_hash: String::new(),
+                    sent_at: at.into(),
+                    kind: EventKind::Network,
+                    payload: json!({"entries": [{"method": "GET", "host": "a.example",
+                        "path": format!("/{seq}"), "status": 200, "type": "text/html"}]}),
+                },
+            };
+            tally.add(&item, &format!("{seq:020}"));
+        }
+        assert!(tally.lines.len() <= KEPT_LINES + KEPT_LINES / 4);
+        let page = tally.view();
+        assert_eq!(page.requests, 3 * KEPT_LINES);
+        assert_eq!(page.entries.len(), MAX_ENTRIES);
+        assert_eq!(page.entries[0].path, format!("/{}", 3 * KEPT_LINES - 1));
+    }
+
+    #[test]
+    fn hidden_tunnels_do_not_take_the_place_of_shown_requests() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let item = |seq: u64, entries: Vec<Value>| StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload: json!({ "entries": entries }),
+            },
+        };
+        let page = |n: usize| {
+            json!({"method": "GET", "host": "a.example", "path": format!("/{n}"),
+            "status": 200, "type": "text/html"})
+        };
+        let tunnel = |n: usize| {
+            json!({"method": "CONNECT", "host": "bad.example", "path": format!("/{n}"),
+            "status": 403, "result": "TCP_DENIED", "type": "text/html"})
+        };
+        let mut all = vec![item(
+            0,
+            vec![json!({"method": "GET", "host": "bad.example", "path": "/",
+            "status": 403, "result": "TCP_DENIED", "type": "text/html"})],
+        )];
+        all.push(item(1, (0..MAX_ENTRIES).map(page).collect()));
+        all.push(item(2, (0..2 * MAX_ENTRIES).map(tunnel).collect()));
+        let mut tally = Tally::default();
+        for item in &all {
+            tally.add(item, &format!("{:020}", item.event.seq));
+        }
+        assert_eq!(tally.view(), view(&all));
+        assert_eq!(tally.view().entries.len(), MAX_ENTRIES);
     }
 }

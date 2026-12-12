@@ -327,8 +327,18 @@ fn classify(host: &str, method: &str, path: &str) -> Option<Page> {
 
 /// What was opened on the judges (problems, messages, profiles, submissions, standings, contests), newest first. `marked` are the (judge, contest)
 /// pairs of the stick's contest; with none, nothing is told as related or not.
+#[cfg(test)]
+fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<ActivityRow> {
+    activity_of(stored, &network::view(stored).entries, marked)
+}
+
+/// [`activity`] with the page's entries at hand, for `stored` without its network events.
 #[must_use]
-pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<ActivityRow> {
+pub fn activity_of(
+    stored: &[StoredEvent],
+    entries: &[network::EntryView],
+    marked: &[(JudgeKind, u64)],
+) -> Vec<ActivityRow> {
     let used = uses(stored);
     let related = |id: Option<u64>, judge, said: ContestRelation| match (said, id) {
         (ContestRelation::Yes, _) => Some(true),
@@ -380,8 +390,7 @@ pub fn activity(stored: &[StoredEvent], marked: &[(JudgeKind, u64)]) -> Vec<Acti
         })
         .collect();
     told.extend(
-        network::view(stored)
-            .entries
+        entries
             .iter()
             .filter(|entry| !entry.blocked)
             .filter_map(|entry| {
