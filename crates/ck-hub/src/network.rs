@@ -364,8 +364,9 @@ struct Seen {
 /// The requests kept for the page, which lists [`MAX_ENTRIES`]: the newest are kept when more than
 /// `KEPT_LINES + KEPT_LINES / 4` distinct ones were made.
 ///
-/// shortcut: a request dropped for being old and made again later restarts its count; raise it
-/// if venues show a stick with that many different pages.
+/// shortcut: a request dropped for being old and made again later restarts its count, and refused
+/// tunnels that a later refused request to their site hides can have pushed older pages out; raise
+/// it if venues show a stick with that many different pages.
 const KEPT_LINES: usize = MAX_ENTRIES;
 
 /// What one site kept in a set or map costs, counted high: its slot (twice, for the room a growing
@@ -393,7 +394,7 @@ fn hidden(entry: &EntryView, refused_sites: &HashSet<String>) -> bool {
 
 fn add_to(stat: &mut Stat, entry: &EntryView) {
     stat.requests += 1;
-    stat.bytes += entry.bytes;
+    stat.bytes = stat.bytes.saturating_add(entry.bytes);
     stat.blocked += usize::from(entry.blocked);
 }
 
@@ -521,7 +522,7 @@ impl Tally {
             let sum = all.entry(host).or_default();
             sum.requests += stat.requests;
             sum.blocked += stat.blocked;
-            sum.bytes += stat.bytes;
+            sum.bytes = sum.bytes.saturating_add(stat.bytes);
         }
         all
     }
@@ -538,8 +539,12 @@ impl Tally {
     /// The page of the events taken in: what [`view`] says of all of them.
     pub fn view(&self) -> NetworkView {
         let sites = self.counted_sites();
-        let (requests, blocked, bytes) = sites.values().fold((0, 0, 0), |(r, b, y), stat| {
-            (r + stat.requests, b + stat.blocked, y + stat.bytes)
+        let (requests, blocked, bytes) = sites.values().fold((0, 0, 0_u64), |(r, b, y), stat| {
+            (
+                r + stat.requests,
+                b + stat.blocked,
+                y.saturating_add(stat.bytes),
+            )
         });
         let mut hosts: Vec<HostView> = sites
             .into_iter()

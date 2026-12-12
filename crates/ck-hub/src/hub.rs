@@ -1536,13 +1536,28 @@ impl Hub {
             return Ok(None);
         };
         // The list's fold of the stick's events has the page; a stick it does not keep is read in full.
-        if let Some(view) = self.with_kept(organization, &id, |history| history.network.view())? {
+        if let Some(view) = self.kept_or_none(organization, &id, |history| history.network.view()) {
             return Ok(Some(view));
         }
         let stored = self
             .store
             .events_of_kinds(organization, &id, &[EventKind::Network])?;
         Ok(Some(network::view(&stored)))
+    }
+
+    /// [`Self::with_kept`], where a failed read of the store is the same as a stick not kept.
+    fn kept_or_none<T>(
+        &self,
+        organization: &str,
+        id: &StickId,
+        read: impl FnOnce(&StickHistory) -> T,
+    ) -> Option<T> {
+        self.with_kept(organization, id, read)
+            .inspect_err(
+                |error| tracing::warn!(%error, "the kept events could not be brought up to date"),
+            )
+            .ok()
+            .flatten()
     }
 
     /// Reads from the events the list keeps of the stick, after taking in what the store got since
@@ -1554,7 +1569,15 @@ impl Hub {
         id: &StickId,
         read: impl FnOnce(&StickHistory) -> T,
     ) -> Result<Option<T>, StoreError> {
-        let handle = self.kept_state(&(organization.to_owned(), id.clone()));
+        // A stick the list never kept has no state to make here.
+        let Some(handle) = self
+            .stick_events
+            .locked()
+            .get(&(organization.to_owned(), id.clone()))
+            .map(Arc::clone)
+        else {
+            return Ok(None);
+        };
         let mut state = handle.locked();
         // Events stored without a time (before the Hub recorded it) cannot be read since.
         let Some(after) = state.seen.as_ref().and_then(|seen| seen.newest_stored) else {
@@ -1582,7 +1605,7 @@ impl Hub {
         };
         // The list's fold has the page's network entries and keeps what else it reads (the kept page
         // loads are cut to what the judge proof reads); a stick it does not keep is read in full.
-        let kept = self.with_kept(organization, &id, |history| {
+        let kept = self.kept_or_none(organization, &id, |history| {
             let stored: Vec<_> = history
                 .events
                 .iter()
@@ -1594,7 +1617,7 @@ impl Hub {
                 history.first_seen.clone(),
                 history.network.view().entries,
             )
-        })?;
+        });
         let (stored, heard, entries) = if let Some(kept) = kept {
             kept
         } else {
