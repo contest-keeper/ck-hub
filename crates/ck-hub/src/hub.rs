@@ -286,6 +286,9 @@ const ROUND_FOR: Duration = Duration::minutes(10);
 /// Upper bound on cached per-stick event summaries kept in memory.
 const MAX_STICK_SUMMARY_ENTRIES: usize = 10_000;
 
+/// Per (organization, stick, window start, window end in microseconds): when read, and the answer.
+type NetworkMoves = HashMap<(String, StickId, i64, i64), (OffsetDateTime, bool)>;
+
 type KeptStates = HashMap<(String, StickId), Arc<Mutex<StickEvents>>>;
 
 /// The bytes the kept events of all sticks may take, well under the Hub's 0.5 GiB, and of one
@@ -453,7 +456,7 @@ pub struct Hub {
     /// Whether a stick's heartbeats moved networks in a window, by (organization, stick, start, end
     /// in microseconds): the answer and when it was read. Read from the store, which scans the
     /// window's receipts, so the list reuses it rather than reading it per stick at each poll.
-    network_moves: Mutex<HashMap<(String, StickId, i64, i64), (OffsetDateTime, bool)>>,
+    network_moves: Mutex<NetworkMoves>,
     /// Per organization: the newest `stored_us` any list read has seen.
     event_marks: Mutex<HashMap<String, i64>>,
     /// [`STORED_OVERLAP_US`]; a test of the read counts narrows it.
