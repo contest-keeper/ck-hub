@@ -4946,10 +4946,12 @@ mod tests {
         fresh.add(all.clone());
         assert_eq!(summary(&restored), summary(&fresh));
         assert_eq!(restored.ords(), fresh.ords());
+        assert_eq!(restored.network.view(), fresh.network.view());
         // A repeat of an event the save holds is skipped.
         restored.add(early.to_vec());
         assert_eq!(summary(&restored), summary(&fresh));
-        let other = text.replacen("\"version\":1", "\"version\":0", 1);
+        let other = text.replacen("\"version\":2", "\"version\":0", 1);
+        assert_ne!(other, text);
         assert!(StickHistory::from_fold(&other).is_none());
         assert!(StickHistory::from_fold("{").is_none());
         assert!(

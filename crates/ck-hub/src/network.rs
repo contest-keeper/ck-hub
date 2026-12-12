@@ -796,6 +796,10 @@ mod tests {
                 tally.add(item, &format!("{:020}", item.event.seq));
             }
             assert_eq!(tally.view(), want, "step {step}");
+            // Saved in the store and read back, it is the same page.
+            let saved = serde_json::to_string(&tally).expect("save");
+            let back: Tally = serde_json::from_str(&saved).expect("read");
+            assert_eq!(back.view(), want, "step {step}");
             assert_eq!(tally.counts(), (want.requests, want.blocked));
         }
     }
