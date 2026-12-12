@@ -108,7 +108,13 @@ pub(crate) fn contest_mode_of(
 ) -> ContestMode {
     let mut spans: Vec<(OffsetDateTime, OffsetDateTime)> = windows
         .iter()
-        .map(|w| (w.start - lead, w.end + grace))
+        // Saturating: a judge's far-future date must not panic the scaler's endpoint.
+        .map(|w| {
+            (
+                w.start.checked_sub(lead).unwrap_or(w.start),
+                w.end.checked_add(grace).unwrap_or(w.end),
+            )
+        })
         .collect();
     spans.sort();
     let mut until = None;
@@ -216,11 +222,15 @@ impl Hub {
         let mut with_rounds = Vec::new();
         for organization in self.store.organizations()? {
             for contest in self.store.contests(&organization.id)? {
-                let own = [
-                    self.contest_round_window(&contest),
-                    profile_window(&*self.store, &organization.id, &contest)?,
-                ];
-                unknown |= !contest.rounds.is_empty() && own.iter().all(Option::is_none);
+                // Each round on its own: a legacy contest with two rounds is not up in the hours between them.
+                let mut own: Vec<Option<RoundWindow>> = contest
+                    .rounds
+                    .iter()
+                    .map(|round| self.known_round_of(round.judge, round.round_id))
+                    .collect();
+                let profile = profile_window(&*self.store, &organization.id, &contest)?;
+                unknown |= profile.is_none() && own.iter().any(Option::is_none);
+                own.push(profile);
                 windows.extend(own.into_iter().flatten());
                 with_rounds.push(contest);
             }

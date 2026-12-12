@@ -339,7 +339,7 @@ pub(super) struct ModeQuery {
 /// route does not exist on a Hub that was not set up for it; 503 when a window is unknown.
 pub(super) async fn contest_mode(
     State(hub): State<Arc<Hub>>,
-    axum::extract::Query(query): axum::extract::Query<ModeQuery>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
     let Some(expected) = hub.contest_mode_token.as_deref() else {
@@ -353,6 +353,11 @@ pub(super) async fn contest_mode(
     if !crate::source::secret_matches(given.as_bytes(), expected.as_bytes()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // Parsed after the token check, so an unconfigured Hub answers 404 whatever the query says.
+    let Ok(axum::extract::Query(query)) = axum::extract::Query::<ModeQuery>::try_from_uri(&uri)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     // Minutes, kept within a day so a typo cannot hold the Hub up for good.
     let minutes = |given: Option<i64>, default| {
         time::Duration::minutes(given.unwrap_or(default).clamp(0, 1440))
