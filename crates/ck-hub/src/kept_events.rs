@@ -190,7 +190,8 @@ impl StickHistory {
             history: self,
         })
         .ok()?;
-        (text.len() <= FOLD_MAX_BYTES).then_some(text)
+        // The store holds it as a string, which escapes it again: the limit is on that form.
+        (serde_json::to_string(&text).ok()?.len() <= FOLD_MAX_BYTES).then_some(text)
     }
 
     /// What [`StickHistory::to_fold`] made; `None` for another version or a text that does not read.

@@ -1201,6 +1201,8 @@ impl Hub {
         self.forget_kept(|kept| *kept == key);
         let deleted = deleted?;
         if deleted {
+            // A fold made after the store collected the stick's documents is not in its sweep.
+            self.store.delete_stick_fold(organization, &id)?;
             self.sessions.forget_stick(&id);
             self.forget_refusals(organization, &id);
             self.views_changed(organization);
@@ -2120,10 +2122,17 @@ impl Hub {
         &self,
         organization: &str,
         stick: &StickId,
+        events_removed: bool,
     ) -> Result<(), StoreError> {
         self.event_totals.locked().remove(stick);
         self.forget_kept(|(_, kept)| kept == stick);
-        self.store.delete_stick_fold(organization, stick)
+        if !events_removed {
+            return Ok(());
+        }
+        let deleted = self.store.delete_stick_fold(organization, stick);
+        // A list read between the two may have restored the fold just deleted.
+        self.forget_kept(|(_, kept)| kept == stick);
+        deleted
     }
 
     pub(crate) fn known_round_of(&self, kind: JudgeKind, contest_id: u64) -> Option<RoundWindow> {
@@ -2787,7 +2796,13 @@ impl Hub {
             Read::Nothing => None,
             // Only kept events can take in the new ones; a stick not kept reads all, as before.
             Read::Since(after) if state.history.is_some() => {
-                self.read_since(organization, stick, &mut state, after)?
+                let read = self.read_since(organization, stick, &mut state, after);
+                if read.is_err() && restored {
+                    // Its cursor would skip the events between the save and the mark.
+                    self.release(&mut state);
+                    state.gone = false;
+                }
+                read?
             }
             Read::Since(_) | Read::All => self.read_all(organization, stick, &mut state)?,
         };
@@ -3888,7 +3903,9 @@ mod tests {
         assert_eq!(started(&store).sticks(&org).expect("sticks")[0].events, 3);
         assert_eq!(docs() - before, 3, "an unreadable save is rebuilt");
 
-        second.forget_event_total(&org, &stick).expect("forget");
+        second
+            .forget_event_total(&org, &stick, true)
+            .expect("forget");
         assert!(store.stick_fold(&org, &stick).expect("read").is_none());
     }
 
