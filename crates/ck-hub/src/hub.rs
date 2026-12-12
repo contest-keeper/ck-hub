@@ -457,6 +457,7 @@ pub struct Hub {
     /// in microseconds): the answer and when it was read. Read from the store, which scans the
     /// window's receipts, so the list reuses it rather than reading it per stick at each poll.
     network_moves: Mutex<NetworkMoves>,
+    network_generation: std::sync::atomic::AtomicU64,
     /// Per organization: the newest `stored_us` any list read has seen.
     event_marks: Mutex<HashMap<String, i64>>,
     /// [`STORED_OVERLAP_US`]; a test of the read counts narrows it.
@@ -569,6 +570,7 @@ impl Hub {
             kept_bytes: Mutex::new(0),
             kept_budget: MAX_KEPT_BYTES,
             network_moves: Mutex::new(HashMap::new()),
+            network_generation: std::sync::atomic::AtomicU64::new(0),
             event_marks: Mutex::new(HashMap::new()),
             stored_overlap_us: STORED_OVERLAP_US,
             refusals: RefusalBook::default(),
@@ -894,6 +896,7 @@ impl Hub {
     }
 
     /// `queued_at` is set for a message from the queue: when it was received.
+    #[allow(clippy::too_many_lines)] // Checks, store and follow-ups of one heartbeat, in order.
     fn check(
         &self,
         stick_header: Option<&str>,
@@ -970,13 +973,16 @@ impl Hub {
         let head = heartbeat.event_head.as_ref().map(|head| head.seq);
         // Events still waiting on the stick are on their way, not missing.
         let all_sent = heartbeat.queue.as_ref().is_none_or(|q| q.pending == 0);
-        if let Some(top) = self.store.record_heartbeat_from(
+        let newer = self.store.record_heartbeat_from(
             &organization,
             heartbeat,
             received_at,
             network,
             queued_at.is_some(),
-        )? {
+        )?;
+        // Even a refused (queued, older) heartbeat may have stored a receipt that changes the answer.
+        self.forget_network_checks(&organization, &id, network.is_some());
+        if let Some(top) = newer {
             // Not newer, but from the queue it still says the boot was alive then, which is what
             // shows one stick running in two places.
             if queued_at.is_some() {
@@ -987,7 +993,6 @@ impl Hub {
                 "sequence {seq} is not newer than {top}"
             )));
         }
-        self.forget_network_checks(&organization, &id, network.is_some());
         // A queued heartbeat is old news: what it says was made may have arrived since.
         // A head past what the Hub keeps of a boot is no hole it could ever fill.
         if let Some(head) = head.filter(|head| *head <= MAX_EVENTS_PER_BOOT)
@@ -2633,17 +2638,16 @@ impl Hub {
         })
     }
 
-    /// A new network receipt can turn a stick's "no move" into a move: drop those cached answers.
-    /// A move once seen stays a move.
+    /// A new receipt can change the answer either way (a late one lands between others): drop the
+    /// stick's cached answers, and bump the generation so a read already under way is not kept.
     fn forget_network_checks(&self, organization: &str, stick: &StickId, new_receipt: bool) {
         if !new_receipt {
             return;
         }
-        self.network_moves
-            .locked()
-            .retain(|(org, cached, _, _), (_, moved)| {
-                *moved || org != organization || cached != stick
-            });
+        let mut cache = self.network_moves.locked();
+        self.network_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        cache.retain(|(org, cached, _, _), _| org != organization || cached != stick);
     }
 
     /// `heartbeat_network_changed`, kept for a minute while the window runs and for good once it
@@ -2669,6 +2673,9 @@ impl Hub {
         {
             return *moved;
         }
+        let generation = self
+            .network_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
         let moved = match self
             .store
             .heartbeat_network_changed(organization, stick, start, end)
@@ -2680,6 +2687,14 @@ impl Hub {
             }
         };
         let mut cache = self.network_moves.locked();
+        // A receipt landed while this read ran: the answer may be stale, so do not keep it.
+        if self
+            .network_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != generation
+        {
+            return moved;
+        }
         if cache.len() >= MAX_STICK_SUMMARY_ENTRIES {
             cache.clear();
         }
