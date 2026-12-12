@@ -471,6 +471,21 @@ fn event_id(stick: &StickId, boot: &str, seq: u64) -> String {
     )
 }
 
+/// What the list kept of a stick's events, as one text ([`crate::kept_events::StickHistory::to_fold`]).
+/// Id `fold:<stick>`. A text, not nested JSON: its keys are many and Cosmos would index each one.
+#[derive(Serialize, Deserialize)]
+struct FoldDoc {
+    id: String,
+    pk: String,
+    /// So `delete_stick` finds it with the others.
+    stick: String,
+    fold: String,
+}
+
+fn fold_id(stick: &StickId) -> String {
+    format!("fold:{}", stick.as_str())
+}
+
 fn stored_event(doc: EventDoc) -> Result<StoredEvent, StoreError> {
     // An event stored before #314 has no record either way; it must not read as a weak match.
     // Its `integrity` still tells an offline-keyed or cloned one apart.
@@ -781,6 +796,36 @@ impl Store for CosmosStore {
                 })
             })
             .collect()
+    }
+
+    fn stick_fold(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .read::<FoldDoc>(organization, &fold_id(stick))?
+            .map(|(doc, _)| doc.fold))
+    }
+
+    fn put_stick_fold(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        fold: &str,
+    ) -> Result<(), StoreError> {
+        let id = fold_id(stick);
+        let doc = FoldDoc {
+            id: id.clone(),
+            pk: organization.to_owned(),
+            stick: stick.as_str().to_owned(),
+            fold: fold.to_owned(),
+        };
+        self.upsert_doc(organization, &id, &doc)
+    }
+
+    fn delete_stick_fold(&self, organization: &str, stick: &StickId) -> Result<(), StoreError> {
+        self.delete_doc(organization, &fold_id(stick)).map(|_| ())
     }
 
     fn holes_of_sticks(

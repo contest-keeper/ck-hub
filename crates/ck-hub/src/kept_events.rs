@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of;
 
 use ck_protocol::EventKind;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
@@ -23,7 +24,7 @@ pub(crate) fn event_marker(item: &StoredEvent) -> EventMarker {
 }
 
 /// What the list knows of a stick's events without holding them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeenEvents {
     pub(crate) len: u64,
     pub(crate) last: Option<EventMarker>,
@@ -90,7 +91,7 @@ impl SeenEvents {
 /// What the list keeps of one stick's events, in the store's order (by `ord`), each once, with its
 /// estimated size. A network event (most of a stick's events) is folded into counts and is kept
 /// itself only when a summary still reads it: see [`StickHistory::add`].
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 #[doc(hidden)]
 pub struct StickHistory {
     /// The `ord` of every event taken in, kept or not: a repeat is skipped by it.
@@ -104,6 +105,7 @@ pub struct StickHistory {
     /// The canonical hash of every event, by boot and seq: a noted event's `prev_hash` is checked
     /// against the closest earlier one. Computed here from the event as sent, so the stick cannot
     /// set it (a key in the payload could be sent).
+    #[serde(with = "hashes_text")]
     pub(crate) hashes: Hashes,
     /// When each boot was first heard of, over every event.
     pub(crate) first_seen: HashMap<String, OffsetDateTime>,
@@ -116,6 +118,88 @@ pub struct StickHistory {
 
 /// See [`StickHistory::hashes`].
 pub(crate) type Hashes = HashMap<String, BTreeMap<u64, [u8; 64]>>;
+
+/// A hash is hex text, so it is saved as text (serde has no array of 64).
+mod hashes_text {
+    use super::Hashes;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::{BTreeMap, HashMap};
+
+    pub(super) fn serialize<S: Serializer>(hashes: &Hashes, out: S) -> Result<S::Ok, S::Error> {
+        let text: HashMap<&String, BTreeMap<u64, String>> = hashes
+            .iter()
+            .map(|(boot, by_seq)| {
+                let by_seq = by_seq
+                    .iter()
+                    .map(|(seq, hash)| (*seq, String::from_utf8_lossy(hash).into_owned()))
+                    .collect();
+                (boot, by_seq)
+            })
+            .collect();
+        text.serialize(out)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Hashes, D::Error> {
+        let text = HashMap::<String, BTreeMap<u64, String>>::deserialize(input)?;
+        text.into_iter()
+            .map(|(boot, by_seq)| {
+                let by_seq = by_seq
+                    .into_iter()
+                    .map(|(seq, hash)| {
+                        let hash = hash.as_bytes().try_into().map_err(|_| {
+                            serde::de::Error::custom("a saved hash is not 64 bytes")
+                        })?;
+                        Ok((seq, hash))
+                    })
+                    .collect::<Result<_, D::Error>>()?;
+                Ok((boot, by_seq))
+            })
+            .collect()
+    }
+}
+
+/// The version of the saved form of a stick's history. A change to what [`StickHistory::add`] keeps or
+/// folds ([`read_for_itself`], `LATE_ARRIVAL`, `slim_network`, the tally) needs a bump, so a Hub
+/// started after it rebuilds the history from the events instead of taking the old one.
+const FOLD_VERSION: u32 = 1;
+/// Cosmos refuses an item over 2 MB: a larger history is not saved and is rebuilt from the events.
+const FOLD_MAX_BYTES: usize = 1_500_000;
+
+#[derive(Serialize)]
+struct FoldOut<'a> {
+    version: u32,
+    seen: &'a SeenEvents,
+    history: &'a StickHistory,
+}
+
+#[derive(Deserialize)]
+struct FoldIn {
+    version: u32,
+    seen: SeenEvents,
+    history: StickHistory,
+}
+
+impl StickHistory {
+    /// The history and what the list saw of it as one text, to keep in the store. `None` when it is
+    /// too large for one item, or nothing has a stored time to continue from.
+    pub(crate) fn to_fold(&self, seen: &SeenEvents) -> Option<String> {
+        seen.newest_stored?;
+        let text = serde_json::to_string(&FoldOut {
+            version: FOLD_VERSION,
+            seen,
+            history: self,
+        })
+        .ok()?;
+        // The store holds it as a string, which escapes it again: the limit is on that form.
+        (serde_json::to_string(&text).ok()?.len() <= FOLD_MAX_BYTES).then_some(text)
+    }
+
+    /// What [`StickHistory::to_fold`] made; `None` for another version or a text that does not read.
+    pub(crate) fn from_fold(text: &str) -> Option<(Self, SeenEvents)> {
+        let fold: FoldIn = serde_json::from_str(text).ok()?;
+        (fold.version == FOLD_VERSION).then_some((fold.history, fold.seen))
+    }
+}
 
 /// What every event adds to the history besides itself: its `ord` and its entry in `hashes`,
 /// counted high.

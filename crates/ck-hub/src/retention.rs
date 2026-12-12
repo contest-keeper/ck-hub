@@ -265,9 +265,13 @@ impl Hub {
                 self.store
                     .delete_stick_data_before(organization, &stick.stick_id, before, left);
             // Forget first: the pause must not keep a cached count at the cap, even after an error.
-            self.forget_event_total(&stick.stick_id);
+            let events_removed = removed
+                .as_ref()
+                .map_or(true, |counts| counts.values().any(|n| *n > 0));
+            let forgot = self.forget_event_total(organization, &stick.stick_id, events_removed);
             pace();
             add(counts, &removed?);
+            forgot?;
             let recordings = self.delete_old_recordings(
                 organization,
                 &stick.stick_id,

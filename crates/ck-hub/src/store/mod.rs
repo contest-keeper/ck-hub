@@ -498,7 +498,7 @@ pub struct NewEvents {
 }
 
 /// An event as the Hub received it, with what was wrong with its place in the chain, if anything.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StoredEvent {
     pub received_at: OffsetDateTime,
     pub event: Event,
@@ -742,6 +742,21 @@ pub trait Store: Send + Sync {
         stick: &StickId,
         stored_after: Option<i64>,
     ) -> Result<Vec<KeptEvent>, StoreError>;
+
+    /// The saved fold of the stick's history, as [`StickHistory::to_fold`](crate::kept_events::StickHistory) made it.
+    fn stick_fold(&self, organization: &str, stick: &StickId)
+    -> Result<Option<String>, StoreError>;
+
+    /// Keeps the fold of the stick's history, replacing the last one.
+    fn put_stick_fold(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        fold: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Removes the stick's saved fold, when its events are deleted. Not an error if there is none.
+    fn delete_stick_fold(&self, organization: &str, stick: &StickId) -> Result<(), StoreError>;
 
     /// Returns the stored event count and a marker for the latest event of `stick`.
     fn event_cursor(&self, organization: &str, stick: &StickId) -> Result<EventCursor, StoreError>;

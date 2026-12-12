@@ -788,6 +788,12 @@ async fn run(args: ServeArgs) -> Result<(), String> {
         "the refusal counts were not all written",
         Hub::flush_refusals,
     );
+    start_every_ten_seconds(
+        &hub,
+        "history-save",
+        "the stick histories were not all saved",
+        Hub::save_folds,
+    );
     // Opens and closes the `offline` alerts of sticks inside their contest window.
     start_every_ten_seconds(
         &hub,

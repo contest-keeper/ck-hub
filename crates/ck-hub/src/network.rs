@@ -303,7 +303,7 @@ pub fn counts(stored: &[StoredEvent]) -> (usize, usize) {
 
 /// The list's two numbers built one event at a time, in any order, so a kept stick adds only its
 /// new events instead of going over all of them at every list (the same rule as [`counted`]).
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Tally {
     /// Counted entries other than refused tunnels, and how many of them were refused.
     plain: usize,
