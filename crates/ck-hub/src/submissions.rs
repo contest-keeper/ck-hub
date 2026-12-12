@@ -302,6 +302,20 @@ pub(crate) fn slim_network(payload: &Value) -> Value {
     }
 }
 
+/// The Codeforces contests the pages of a network payload belong to, each once.
+pub(crate) fn network_contests(payload: &Value) -> Vec<u64> {
+    let mut contests: Vec<u64> = payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(codeforces_contest)
+        .collect();
+    contests.sort_unstable();
+    contests.dedup();
+    contests
+}
+
 /// Who logged in on the stick, with when they first did, and the contests it was used in, the most
 /// recent last.
 fn who_and_where<'a>(

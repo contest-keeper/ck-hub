@@ -312,6 +312,14 @@ pub struct Tally {
     refused_sites: HashSet<String>,
     /// Counted refused tunnels per site.
     refused_tunnels: HashMap<String, usize>,
+    /// The memory the two collections hold, counted high, grown only by a site new to one of them.
+    held: usize,
+}
+
+/// What one site kept in a set or map costs, counted high: its slot (twice, for the room a growing
+/// table leaves) and its name.
+fn site_bytes(host: &str) -> usize {
+    2 * (size_of::<String>() + size_of::<usize>() + 8) + host.len().next_multiple_of(16) + 16
 }
 
 impl Tally {
@@ -328,20 +336,35 @@ impl Tally {
             if !useful_parts(&host, entry) {
                 // Not counted, but a refused request still hides the refused tunnels to its site.
                 if blocked && !tunnel {
-                    self.refused_sites.insert(host);
+                    self.refuse_site(host);
                 }
                 continue;
             }
             if blocked && tunnel {
+                if !self.refused_tunnels.contains_key(&host) {
+                    self.held += site_bytes(&host);
+                }
                 *self.refused_tunnels.entry(host).or_default() += 1;
             } else {
                 if blocked {
-                    self.refused_sites.insert(host);
+                    self.refuse_site(host);
                 }
                 self.plain += 1;
                 self.plain_blocked += usize::from(blocked);
             }
         }
+    }
+
+    fn refuse_site(&mut self, host: String) {
+        let bytes = site_bytes(&host);
+        if self.refused_sites.insert(host) {
+            self.held += bytes;
+        }
+    }
+
+    /// The memory the tally holds beyond its own size, counted high.
+    pub fn bytes(&self) -> usize {
+        self.held
     }
 
     /// All counted requests and the refused ones.
@@ -438,6 +461,36 @@ mod tests {
 
     /// A kept stick adds its events as they come, a queued one possibly before older ones: a
     /// refused tunnel seen before the refused request to its site must still not be counted.
+    #[test]
+    fn the_tally_counts_the_memory_of_each_new_refused_site_once() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let refused = |seq: u64, hosts: &[&str]| StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot-1".to_owned(),
+                seq,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload: json!({ "entries": hosts.iter().flat_map(|host| [
+                    json!({"method": "CONNECT", "host": host, "path": "/", "result": "TCP_DENIED", "status": 403, "type": "text/html"}),
+                    json!({"method": "GET", "host": host, "path": "/", "result": "TCP_DENIED", "status": 403, "type": "text/html"}),
+                ]).collect::<Vec<_>>() }),
+            },
+        };
+        let mut tally = Tally::default();
+        tally.add(&refused(1, &["a.example", "b.example"]));
+        let two = tally.bytes();
+        assert!(two > 0);
+        tally.add(&refused(2, &["a.example", "b.example"]));
+        assert_eq!(tally.bytes(), two, "a site seen before costs nothing more");
+        tally.add(&refused(3, &["c.example"]));
+        assert!(tally.bytes() > two);
+    }
+
     #[test]
     fn the_tally_does_not_depend_on_the_order() {
         let at = OffsetDateTime::UNIX_EPOCH;
