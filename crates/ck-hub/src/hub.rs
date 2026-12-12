@@ -987,6 +987,7 @@ impl Hub {
                 "sequence {seq} is not newer than {top}"
             )));
         }
+        self.forget_network_checks(&organization, &id, network.is_some());
         // A queued heartbeat is old news: what it says was made may have arrived since.
         // A head past what the Hub keeps of a boot is no hole it could ever fill.
         if let Some(head) = head.filter(|head| *head <= MAX_EVENTS_PER_BOOT)
@@ -2630,6 +2631,19 @@ impl Hub {
             roster,
             approved,
         })
+    }
+
+    /// A new network receipt can turn a stick's "no move" into a move: drop those cached answers.
+    /// A move once seen stays a move.
+    fn forget_network_checks(&self, organization: &str, stick: &StickId, new_receipt: bool) {
+        if !new_receipt {
+            return;
+        }
+        self.network_moves
+            .locked()
+            .retain(|(org, cached, _, _), (_, moved)| {
+                *moved || org != organization || cached != stick
+            });
     }
 
     /// `heartbeat_network_changed`, kept for a minute while the window runs and for good once it
