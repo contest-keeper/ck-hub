@@ -161,7 +161,7 @@ mod hashes_text {
 /// The version of the saved form of a stick's history. A change to what [`StickHistory::add`] keeps or
 /// folds ([`read_for_itself`], `LATE_ARRIVAL`, `slim_network`, the tally) needs a bump, so a Hub
 /// started after it rebuilds the history from the events instead of taking the old one.
-const FOLD_VERSION: u32 = 1;
+const FOLD_VERSION: u32 = 2;
 /// Cosmos refuses an item over 2 MB: a larger history is not saved and is rebuilt from the events.
 const FOLD_MAX_BYTES: usize = 1_500_000;
 
@@ -260,9 +260,9 @@ impl StickHistory {
             } = kept;
             added.extend(stored_us);
             let tally_before = self.network.bytes();
-            self.network.add(&item);
-            // A stick can name many refused sites: the tally's growth is held like the events.
-            self.bytes += self.network.bytes() - tally_before;
+            self.network.add(&item, &ord);
+            // A stick can name many sites and requests: the tally's change is held like the events.
+            self.bytes = (self.bytes + self.network.bytes()).saturating_sub(tally_before);
             let hash = ck_crypto::sha256_hex(&item.event.canonical_bytes());
             // Fails closed: a zero hash matches no `prev_hash`.
             let hash = hash.as_bytes().try_into().unwrap_or([0; 64]);

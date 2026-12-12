@@ -292,7 +292,7 @@ type KeptStates = HashMap<(String, StickId), Arc<Mutex<StickEvents>>>;
 /// stick; a stick that does not fit reads all its events again when they change, as before. The
 /// sizes are counted high ([`crate::kept_events::kept_event_bytes`]). An append whose write lands more than the overlap
 /// after its `stored_us` was set is not seen until the stick's events are read in full again.
-const MAX_KEPT_BYTES: usize = 64 << 20;
+const MAX_KEPT_BYTES: usize = 96 << 20;
 const MAX_KEPT_STICK_BYTES: usize = 8 << 20;
 /// An append that was still in flight when a list read is found by looking this far back (microseconds).
 const STORED_OVERLAP_US: i64 = 60_000_000;
@@ -1535,10 +1535,39 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
+        // The list's fold of the stick's events has the page; a stick it does not keep is read in full.
+        if let Some(view) = self.with_kept(organization, &id, |history| history.network.view())? {
+            return Ok(Some(view));
+        }
         let stored = self
             .store
             .events_of_kinds(organization, &id, &[EventKind::Network])?;
         Ok(Some(network::view(&stored)))
+    }
+
+    /// Reads from the events the list keeps of the stick, after taking in what the store got since
+    /// the list last read. `None` when the stick is not kept (or no longer fits): the caller reads
+    /// the store.
+    fn with_kept<T>(
+        &self,
+        organization: &str,
+        id: &StickId,
+        read: impl FnOnce(&StickHistory) -> T,
+    ) -> Result<Option<T>, StoreError> {
+        let handle = self.kept_state(&(organization.to_owned(), id.clone()));
+        let mut state = handle.locked();
+        // Events stored without a time (before the Hub recorded it) cannot be read since.
+        let Some(after) = state.seen.as_ref().and_then(|seen| seen.newest_stored) else {
+            return Ok(None);
+        };
+        if state.history.is_none()
+            || self
+                .read_since(organization, id, &mut state, after - self.stored_overlap_us)?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        Ok(state.history.as_ref().map(read))
     }
 
     /// What the stick reported as submitted, and what the judge says the same people submitted.
@@ -1551,13 +1580,34 @@ impl Hub {
         let Ok(id) = StickId::parse(stick) else {
             return Ok(None);
         };
-        // The kinds this page reads; a stick's other events (heartbeat-sized noise) stay in the store.
-        let stored = self
-            .store
-            .events_of_kinds(organization, &id, SUBMISSION_PAGE_KINDS)?;
-        // When each boot was first heard of counts events of every kind (an unexplained reboot).
-        let heard = self.store.boot_first_seen(organization, &id)?;
-        self.submissions_from(organization, &id, &stored, &heard)
+        // The list's fold has the page's network entries and keeps what else it reads (the kept page
+        // loads are cut to what the judge proof reads); a stick it does not keep is read in full.
+        let kept = self.with_kept(organization, &id, |history| {
+            let stored: Vec<_> = history
+                .events
+                .iter()
+                .filter(|item| SUBMISSION_PAGE_KINDS.contains(&item.event.kind))
+                .cloned()
+                .collect();
+            (
+                stored,
+                history.first_seen.clone(),
+                history.network.view().entries,
+            )
+        })?;
+        let (stored, heard, entries) = if let Some(kept) = kept {
+            kept
+        } else {
+            // The kinds this page reads; a stick's other events (heartbeat-sized noise) stay in the store.
+            let stored = self
+                .store
+                .events_of_kinds(organization, &id, SUBMISSION_PAGE_KINDS)?;
+            // When each boot was first heard of counts events of every kind (an unexplained reboot).
+            let heard = self.store.boot_first_seen(organization, &id)?;
+            let entries = network::view(&stored).entries;
+            (stored, heard, entries)
+        };
+        self.submissions_from(organization, &id, &stored, &heard, &entries)
             .map(Some)
     }
 
@@ -1567,6 +1617,7 @@ impl Hub {
         id: &StickId,
         stored: &[StoredEvent],
         heard: &HashMap<String, OffsetDateTime>,
+        entries: &[network::EntryView],
     ) -> Result<SubmissionsView, StoreError> {
         let now = (self.clock)();
         let live_calls = std::cell::Cell::new(0usize);
@@ -1619,7 +1670,7 @@ impl Hub {
                 .then(|| Box::new(vjudge));
         let contest = entry.as_ref().map_or("", |entry| entry.contest.as_str());
         let marked = marked_of(&contests, contest);
-        view.activity = account_watch::activity(stored, &marked);
+        view.activity = account_watch::activity_of(stored, entries, &marked);
         let target = HistoryOf {
             organization,
             accounts: &seen,
@@ -4715,6 +4766,7 @@ mod tests {
     /// A network event is kept slim, and everything read of the history is the same as over the full
     /// events, in any order the events arrive.
     #[test]
+    #[allow(clippy::too_many_lines)] // One fixture read eight ways.
     fn slim_network_events_read_like_full_ones() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000 + 100_000).expect("time");
         let all = chained_events();
@@ -4815,6 +4867,24 @@ mod tests {
                 history.network.counts(),
             );
             assert_eq!(got, expected, "seed {seed}");
+            // The pages: the fold's network page and the activity read from its entries are those
+            // of the full events.
+            assert_eq!(history.network.view(), network::view(&full), "seed {seed}");
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    account_watch::activity_of(
+                        &history.events,
+                        &history.network.view().entries,
+                        &[]
+                    )
+                ),
+                format!(
+                    "{:?}",
+                    account_watch::activity_of(&full, &network::view(&full).entries, &[])
+                ),
+                "seed {seed}"
+            );
         }
     }
 
@@ -4938,9 +5008,10 @@ mod tests {
         history.add(events(1, 1800));
         let slim_bytes = history.bytes() / 1800;
         eprintln!("kept bytes per network event: {full_bytes} full, {slim_bytes} folded");
-        // Plain page loads are only counted: none is kept, so 50 sticks take well under half.
+        // Plain page loads are only counted: none is kept, and the folded page (800 different
+        // requests here, 500 kept) is held in the budget: 50 sticks fit.
         assert!(history.events.is_empty());
-        assert!(100 * history.bytes() <= MAX_KEPT_BYTES);
+        assert!(50 * history.bytes() <= MAX_KEPT_BYTES);
         assert_eq!(history.network.counts().0, 1800 * 20);
     }
 
@@ -5233,6 +5304,9 @@ mod tests {
         assert_eq!(all.len(), 10);
         let heard = store.boot_first_seen(&org, &stick).expect("heard");
         assert_eq!(heard["boot-2"], t0 + Duration::seconds(100));
+        // The list keeps the stick's events: the two pages below are built from them.
+        hub.sticks(&org).expect("list");
+        assert!(hub.with_kept(&org, &stick, |_| ()).expect("kept").is_some());
         let reads = store
             .hooks
             .event_reads
@@ -5254,7 +5328,13 @@ mod tests {
         );
 
         let old = hub
-            .submissions_from(&org, &stick, &all, &HashMap::new())
+            .submissions_from(
+                &org,
+                &stick,
+                &all,
+                &HashMap::new(),
+                &network::view(&all).entries,
+            )
             .expect("old");
         let new = hub
             .submissions_of(&org, "stick-a")
