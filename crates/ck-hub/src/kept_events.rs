@@ -125,15 +125,19 @@ const FOLD_BYTES: usize = 2 * (size_of::<String>() + size_of::<u64>() + 64);
 pub(crate) struct Totals<'a> {
     pub(crate) events: usize,
     pub(crate) last_event_at: Option<OffsetDateTime>,
+    /// The boot of the event with the highest `ord`: the boot a summary reads when no heartbeat
+    /// names one.
+    pub(crate) last_boot: Option<&'a str>,
     pub(crate) first_seen: Option<&'a HashMap<String, OffsetDateTime>>,
 }
 
-impl Totals<'_> {
+impl<'a> Totals<'a> {
     /// The totals of events that are all at hand.
-    pub(crate) fn of(stored: &[StoredEvent]) -> Self {
+    pub(crate) fn of(stored: &'a [StoredEvent]) -> Self {
         Totals {
             events: stored.len(),
             last_event_at: stored.last().map(|item| item.received_at),
+            last_boot: stored.last().map(|item| item.event.boot_id.as_str()),
             first_seen: None,
         }
     }
@@ -171,7 +175,10 @@ impl StickHistory {
                 event: mut item,
             } = kept;
             added.extend(stored_us);
+            let tally_before = self.network.bytes();
             self.network.add(&item);
+            // A stick can name many refused sites: the tally's growth is held like the events.
+            self.bytes += self.network.bytes() - tally_before;
             let hash = ck_crypto::sha256_hex(&item.event.canonical_bytes());
             // Fails closed: a zero hash matches no `prev_hash`.
             let hash = hash.as_bytes().try_into().unwrap_or([0; 64]);
@@ -271,6 +278,7 @@ impl StickHistory {
         Totals {
             events: self.ords.len(),
             last_event_at: self.last.as_ref().map(|(_, at)| *at),
+            last_boot: self.last.as_ref().map(|((boot, _, _), _)| boot.as_str()),
             first_seen: Some(&self.first_seen),
         }
     }

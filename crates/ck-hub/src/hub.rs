@@ -2853,8 +2853,12 @@ fn summarise(
     hashes: &Hashes,
 ) -> StickEventSummary {
     let review = account_watch::review(stored, marked);
-    let fallback_windows = fallback::windows(stored, boot);
-    let mut found_warnings = warnings(stored, boot, hashes);
+    let no_sightings = HashMap::new();
+    let fallback_windows =
+        fallback::windows_with(stored, boot, totals.first_seen.unwrap_or(&no_sightings));
+    // Without a heartbeat the logins are those of the newest event's boot, kept or not.
+    let users_boot = boot.or(totals.last_boot);
+    let mut found_warnings = warnings(stored, users_boot, hashes);
     // Only while it is open on this boot: a past window is history, not something to act on.
     found_warnings.extend(fallback::open_warning(&fallback_windows));
     found_warnings.extend(problem_warning(submission_problems));
@@ -2862,7 +2866,7 @@ fn summarise(
     StickEventSummary {
         events: totals.events,
         last_event_at: totals.last_event_at,
-        current_user: users_of_boot(stored, boot).pop(),
+        current_user: users_of_boot(stored, users_boot).pop(),
         reported_team: reported_team(stored),
         reported_person: reported_person(stored),
         last_message_at: last_message_at(stored),
@@ -4474,6 +4478,78 @@ mod tests {
             prev = Some(kept.event.event.clone());
             out.push(kept);
         }
+        // A third boot first heard of (a plain page load) before the second, whose fallback report
+        // arrives after the second's: the windows keep the order the Hub heard of the boots in.
+        let fallback = |at: OffsetDateTime| {
+            json!({"state": "opened", "reason": "hub_and_judges_unreachable", "ssid": "Lab",
+                   "at": at.format(&time::format_description::well_known::Rfc3339).expect("text")})
+        };
+        let b2_report = t0 + Duration::seconds(300);
+        let mut kept = kept_event(
+            7,
+            EventKind::Fallback,
+            fallback(b2_report),
+            b2_report,
+            None,
+            300,
+        );
+        kept.ord = kept.ord.replace(":b1:", ":b2:");
+        kept.event.event.boot_id = "b2".to_owned();
+        kept.event.event.prev_hash = prev.as_ref().map_or_else(String::new, |last| {
+            ck_crypto::sha256_hex(&last.canonical_bytes())
+        });
+        out.push(kept);
+        let mut prev: Option<Event> = None;
+        for (seq, kind, payload, received) in [
+            (
+                1,
+                EventKind::Network,
+                json!({"entries": [other.clone()]}),
+                t0 + Duration::seconds(50),
+            ),
+            (
+                2,
+                EventKind::Fallback,
+                fallback(t0 + Duration::seconds(51)),
+                t0 + Duration::seconds(400),
+            ),
+            (
+                3,
+                EventKind::Login,
+                json!({"platform": "codeforces", "username": "carol"}),
+                t0 + Duration::seconds(450),
+            ),
+        ] {
+            let mut kept = kept_event(
+                seq,
+                kind,
+                payload,
+                received,
+                None,
+                received.unix_timestamp(),
+            );
+            kept.ord = kept.ord.replace(":b1:", ":b3:");
+            kept.event.event.boot_id = "b3".to_owned();
+            if let Some(last) = &prev {
+                kept.event.event.prev_hash = ck_crypto::sha256_hex(&last.canonical_bytes());
+            }
+            prev = Some(kept.event.event.clone());
+            out.push(kept);
+        }
+        // The newest event is a plain page load of a fourth boot: with no heartbeat, nobody is
+        // signed in on it, though the newest kept event is carol's login.
+        let last = t0 + Duration::seconds(600);
+        let mut kept = kept_event(
+            1,
+            EventKind::Network,
+            json!({"entries": [other]}),
+            last,
+            None,
+            600,
+        );
+        kept.ord = kept.ord.replace(":b1:", ":b4:");
+        kept.event.event.boot_id = "b4".to_owned();
+        out.push(kept);
         out
     }
 
@@ -4503,9 +4579,11 @@ mod tests {
                 &Evidence::new(),
             );
             let summary = summarise(events, totals, Some("b1"), &[], tally, (0, None), hashes);
+            // Without a heartbeat the summary reads the boot of the newest event.
+            let unheard = summarise(events, totals, None, &[], tally, (0, None), hashes);
             (
                 // Every field, with the kept events it lists.
-                format!("{summary:?}"),
+                format!("{summary:?} {unheard:?}"),
                 summary.warnings,
                 format!("{views:?}"),
                 asked.into_inner(),
@@ -4529,7 +4607,11 @@ mod tests {
             let mut order = all.clone();
             // A fixed shuffle per seed: a step through the events that is coprime with their count.
             let n = order.len();
-            let step = [1, 3, 7, 9, 11][seed % 5];
+            let step: usize = [1, 5, 11, 13, 17][seed % 5];
+            assert!(
+                (2..=step).all(|d| !step.is_multiple_of(d) || !n.is_multiple_of(d)),
+                "step {step} shares a factor with {n}"
+            );
             let shuffled: Vec<KeptEvent> = (0..n)
                 .map(|i| order[(i * step + seed) % n].clone())
                 .collect();

@@ -38,9 +38,22 @@ fn at(report: &FallbackReport) -> OffsetDateTime {
 /// then by seq, never by the stick's clock, which can restart at a reboot; so a resent event that
 /// arrives late still pairs, and a repeat of one is ignored. A close with no open before it is ignored.
 pub fn windows(stored: &[StoredEvent], boot: Option<&str>) -> Vec<FallbackWindow> {
+    windows_with(stored, boot, &HashMap::new())
+}
+
+/// [`windows`] for `stored` that holds only some of the stick's events: `heard` has when the Hub
+/// first heard of each boot from all of them.
+pub fn windows_with(
+    stored: &[StoredEvent],
+    boot: Option<&str>,
+    heard: &HashMap<String, OffsetDateTime>,
+) -> Vec<FallbackWindow> {
     // Boots in the order the Hub first heard of them (any event, so a late first report of an
     // early boot still sorts early), computed once.
-    let mut first_heard: HashMap<&str, OffsetDateTime> = HashMap::new();
+    let mut first_heard: HashMap<&str, OffsetDateTime> = heard
+        .iter()
+        .map(|(boot, at)| (boot.as_str(), *at))
+        .collect();
     for item in stored {
         let at = first_heard
             .entry(item.event.boot_id.as_str())
