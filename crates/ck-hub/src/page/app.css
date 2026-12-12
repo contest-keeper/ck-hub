@@ -791,8 +791,9 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 /* Skeleton loading: grey bars the size of the content to come; the shimmer stops under reduced motion (rule above) */
 .skel { display: grid; gap: var(--k-s-3); padding: var(--k-s-3) 0; }
 .skel-line, #n-online:empty, #n-of:empty, #hero-note:empty {
-  display: block; height: 1.1em; border-radius: var(--k-radius); background-color: var(--k-line-soft);
-  background-image: linear-gradient(90deg, transparent, var(--k-face-hi), transparent);
+  display: block; height: 1.1em; border-radius: var(--k-radius); /* Tinted from the text colour so both themes show it; --k-face-hi is darker than --k-line-soft in dark */
+  background-color: color-mix(in srgb, var(--k-text) 9%, transparent);
+  background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--k-text) 16%, transparent), transparent);
   background-size: 200% 100%; background-repeat: no-repeat; animation: skel-shimmer 1.4s linear infinite;
 }
 .skel-line { height: 2.6em; }

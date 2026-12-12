@@ -4024,9 +4024,11 @@ function drawContests() {
   // A redraw every few seconds must not throw away what the admin is typing.
   const active = document.activeElement;
   if (box.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
-  box.replaceChildren(...contests.map(contestCard));
+  // Until the first answer: a skeleton, kept in place so the shimmer does not restart at every redraw.
+  const waiting = !contestsLoaded && !contests.length;
+  if (waiting) { if (!box.querySelector(".skel")) box.replaceChildren(skeleton(3)); } else box.replaceChildren(...contests.map(contestCard));
   document.getElementById("contest-form").hidden = !isAdmin();
-  document.getElementById("contests-empty").hidden = contests.length > 0 || isAdmin();
+  document.getElementById("contests-empty").hidden = waiting || contests.length > 0 || isAdmin();
 }
 
 document.getElementById("contest-form").addEventListener("submit", async (event) => {
@@ -4732,6 +4734,8 @@ async function loadPeople() {
   document.getElementById("people-denied").hidden = admin;
   if (!admin || !org) { peopleData = null; return; }
   const requestedOrg = org;
+  const memberList = document.getElementById("members");
+  if (!peopleData && !memberList.querySelector(".skel")) memberList.replaceChildren(skeleton(3));
   const roles = rolesBelow(myRole).reverse();
   const base = "/api/v1/orgs/" + encodeURIComponent(org);
   const [members, invitations] = await Promise.all([call("GET", base + "/members"), call("GET", base + "/invitations")]);
