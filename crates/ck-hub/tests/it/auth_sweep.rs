@@ -39,6 +39,8 @@ const PUBLIC: &[&str] = &[
     "/api/v1/config-signing-key",
     // The list of images is public: the download itself needs a session.
     "/api/v1/images",
+    // The scaler's own bearer token, not a session: 404 when the Hub has none, 401 for a wrong one.
+    "/api/v1/contest-mode",
 ];
 
 /// Routes a stick calls with its own signature, which an empty request does not carry.
