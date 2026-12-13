@@ -7,6 +7,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 
 use crate::accounts::Account;
+use crate::activity::{BatchRef, Mark};
 use crate::commands::CommandError;
 use crate::hub::Hub;
 use crate::store::StoreError;
@@ -47,6 +48,9 @@ pub(crate) const NOT_CONFIRMED: &str = "The Hub could not confirm that this was 
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Sent {
+    /// Ties the log entries of a message to several sticks together; none for one stick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     pub sent: usize,
     pub skipped: Vec<Skipped>,
 }
@@ -129,8 +133,10 @@ impl Hub {
         let mut sent = 0;
         let mut skipped = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let unique: Vec<&String> = sticks.iter().filter(|s| seen.insert(s.as_str())).collect();
+        let batch = BatchRef::of(unique.len());
         let mut down = false;
-        for stick in sticks.iter().filter(|stick| seen.insert(stick.as_str())) {
+        for stick in unique {
             if down {
                 skipped.push(Skipped {
                     stick_id: stick.clone(),
@@ -148,8 +154,22 @@ impl Hub {
                 action,
                 Some(MESSAGE_LIFETIME_SECONDS),
                 false,
+                batch.as_ref(),
             ) {
-                Ok(_) => sent += 1,
+                Ok(_) => {
+                    sent += 1;
+                    // Never the text: a message does not belong in the log.
+                    self.note_marked(
+                        organization,
+                        &sender.email,
+                        format!("sent a message to {}", self.stick_name(organization, stick)),
+                        Some(stick),
+                        Mark {
+                            batch: batch.as_ref(),
+                            result: Some("queued"),
+                        },
+                    );
+                }
                 // As in a batch: once a message is queued, the answer must say so.
                 Err(CommandError::Store(error)) if sent > 0 => {
                     tracing::error!("a message send stopped part way: {error}");
@@ -166,6 +186,10 @@ impl Hub {
                 }),
             }
         }
-        Ok(Sent { sent, skipped })
+        Ok(Sent {
+            batch: batch.map(|b| b.id),
+            sent,
+            skipped,
+        })
     }
 }

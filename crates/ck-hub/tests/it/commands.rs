@@ -2442,3 +2442,82 @@ async fn a_pause_goes_through_its_own_route_and_not_the_command_one() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["stick_id"], "stick-a");
 }
+
+/// Every line a batch writes, and every command it queues, carries one batch id and the size.
+#[tokio::test]
+async fn a_batch_is_logged_per_stick_under_one_id_and_a_refused_send_is_logged_too() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    heartbeat_caps(&s.app, "stick-a", TOKEN_A, 1, (false, false, true)).await;
+    heartbeat_caps(&s.app, "stick-b", TOKEN_B, 1, (false, false, false)).await;
+    let (status, batch) = post_batch(
+        &s.app,
+        &admin,
+        &json!({ "contest": "Spring", "actions": [{ "type": "start_recording" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{batch}");
+    let id = batch["batch"].as_str().expect("a batch id").to_owned();
+    let (_, log) = activity(&s.app, &admin, "GET").await;
+    let ours: Vec<&Value> = log
+        .as_array()
+        .expect("list")
+        .iter()
+        .filter(|e| e["batch"] == id.as_str())
+        .collect();
+    // The summary and one line for each of the two sticks.
+    assert_eq!(ours.len(), 3, "{log}");
+    assert!(ours.iter().all(|e| e["batch_size"] == 2));
+    assert!(
+        ours.iter()
+            .any(|e| e["stick_id"] == "stick-a" && e["result"] == "queued")
+    );
+    assert!(
+        ours.iter()
+            .any(|e| e["stick_id"] == "stick-b" && e["result"] == "skipped")
+    );
+    let queued = history(&s.app, &admin, "stick-a").await;
+    assert_eq!(
+        (
+            queued[0]["batch"].as_str(),
+            queued[0]["batch_size"].as_u64()
+        ),
+        (Some(id.as_str()), Some(2))
+    );
+
+    // The result of the stick comes back under the same id.
+    let command = queued[0]["id"].as_str().expect("id").to_owned();
+    heartbeat_caps(&s.app, "stick-a", TOKEN_A, 2, (false, false, true)).await;
+    assert_eq!(
+        ack(&s.app, "stick-a", TOKEN_A, &command, "ok").await,
+        StatusCode::OK
+    );
+    let (_, log) = activity(&s.app, &admin, "GET").await;
+    assert!(
+        log.as_array()
+            .expect("list")
+            .iter()
+            .any(|e| e["batch"] == id.as_str() && e["result"] == "done")
+    );
+
+    // One stick is not a batch, and a send the Hub refuses is still an entry.
+    let (status, _) = send(
+        &s.app,
+        &admin,
+        "stick-b",
+        &json!({ "action": { "type": "start_recording" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, log) = activity(&s.app, &admin, "GET").await;
+    let refused = log
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|e| e["result"] == "failed")
+        .expect("a line");
+    assert!(
+        refused.get("batch").is_none() && refused["stick_id"] == "stick-b",
+        "{refused}"
+    );
+}

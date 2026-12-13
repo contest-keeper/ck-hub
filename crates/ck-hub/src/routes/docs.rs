@@ -227,6 +227,13 @@ pub(super) async fn complete(
             .store
             .publish_doc(org, &upload, &result?)?
             .ok_or(DocError::NotFound)?;
+        // The upload only reserved the file; the file exists for the organization from here.
+        hub.note(
+            org,
+            &access.account.email,
+            format!("added the document {}", saved.file.filename),
+            None,
+        );
         Ok(cache_free(saved.file))
     })
     .await
@@ -318,9 +325,16 @@ pub(super) async fn save_picks(
             };
             picks.push(file.clone());
         }
+        let picks_len = picks.len();
         if !hub.store.save_contest_docs(org, &contest, &picks)? {
             return Err(DocError::NotFound);
         }
+        hub.note(
+            org,
+            &access.account.email,
+            format!("chose {picks_len} documents for the contest {contest}"),
+            None,
+        );
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await

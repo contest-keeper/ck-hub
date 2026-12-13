@@ -12,6 +12,7 @@ use serde::Serialize;
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::Account;
+use crate::activity::{BatchRef, Mark};
 use crate::hub::Hub;
 use crate::sites::is_list;
 use crate::store::StoreError;
@@ -162,6 +163,9 @@ pub struct StoredCommand {
     pub created_at: OffsetDateTime,
     pub delivered_at: Option<OffsetDateTime>,
     pub finished_at: Option<OffsetDateTime>,
+    /// The batch it was sent in, and how many sticks that batch had; none and 0 for a single send.
+    pub batch: Option<String>,
+    pub batch_size: u32,
 }
 
 impl StoredCommand {
@@ -204,6 +208,16 @@ pub struct CommandView {
     pub finished_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub batch_size: u32,
+}
+
+// serde's skip_serializing_if hands over a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn view(stored: &StoredCommand, now: OffsetDateTime) -> CommandView {
@@ -218,6 +232,8 @@ fn view(stored: &StoredCommand, now: OffsetDateTime) -> CommandView {
         delivered_at: stored.delivered_at,
         finished_at: stored.finished_at,
         expires_at: stored.expires_at(),
+        batch: stored.batch.clone(),
+        batch_size: stored.batch_size,
     }
 }
 
@@ -276,11 +292,20 @@ impl Hub {
         action: Action,
         lifetime_seconds: Option<i64>,
     ) -> Result<CommandView, CommandError> {
-        self.queue_command_for(organization, sender, stick, action, lifetime_seconds, true)
+        self.queue_command_for(
+            organization,
+            sender,
+            stick,
+            action,
+            lifetime_seconds,
+            true,
+            None,
+        )
     }
 
     /// [`Hub::send_command`]; `limited` says whether this one counts against the sender's commands
     /// per minute. A message to many sticks counts once, where the caller did it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_command_for(
         &self,
         organization: &str,
@@ -289,6 +314,7 @@ impl Hub {
         action: Action,
         lifetime_seconds: Option<i64>,
         limited: bool,
+        batch: Option<&BatchRef>,
     ) -> Result<CommandView, CommandError> {
         self.queue_command_as(
             organization,
@@ -298,6 +324,7 @@ impl Hub {
             lifetime_seconds,
             limited,
             new_command_id(),
+            batch,
         )
     }
 
@@ -313,6 +340,7 @@ impl Hub {
         lifetime_seconds: Option<i64>,
         limited: bool,
         command_id: String,
+        batch: Option<&BatchRef>,
     ) -> Result<CommandView, CommandError> {
         // The Hub sends this one itself from the kept lists; one sent by hand would be undone at the
         // next heartbeat, and a stick that does not know it would drop the whole reply.
@@ -387,6 +415,8 @@ impl Hub {
             created_at: now,
             delivered_at: None,
             finished_at: None,
+            batch: batch.map(|b| b.id.clone()),
+            batch_size: batch.map_or(0, |b| b.size),
         };
         self.store.queue_command(organization, stored.clone())?;
         self.views_changed(organization);
@@ -538,7 +568,21 @@ impl Hub {
                 self.stick_name(organization, stick.as_str()),
                 settled(&ack).0.as_str(),
             );
-            self.note(organization, "", what, Some(stick.as_str()));
+            // The batch and the result travel with the line, so a batch can be read as a whole.
+            let batch = command.batch.as_ref().map(|id| BatchRef {
+                id: id.clone(),
+                size: command.batch_size,
+            });
+            self.note_marked(
+                organization,
+                "",
+                what,
+                Some(stick.as_str()),
+                Mark {
+                    batch: batch.as_ref(),
+                    result: Some(settled(&ack).0.as_str()),
+                },
+            );
         }
     }
 

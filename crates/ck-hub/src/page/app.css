@@ -851,3 +851,58 @@ textarea { resize: none; }
 .more-inner > * { padding-top: 12px; }
 .more-btn { margin-top: 8px; }
 #detail .more-table:not(.open) tr.more-row { display: none; }
+
+/* Actions: the table, and the panel of what to do with the chosen sticks beside it (below it on a narrow screen). */
+.act-layout { display: grid; gap: var(--k-gap, 16px); align-items: start; grid-template-columns: minmax(0, 1fr); }
+.act-layout.has-side { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
+.act-side { display: flex; flex-direction: column; gap: var(--k-gap, 16px); min-width: 0; }
+.act-side:empty { display: none; }
+@media (max-width: 1000px) { .act-layout.has-side { grid-template-columns: minmax(0, 1fr); } }
+.act-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; background: var(--acc-soft, var(--k-sel-bg)); }
+.act-bar .grow, .act-ran .grow, .act-form .grow { flex: 1 1 auto; }
+.act-tools > .ck-seg { flex: 0 0 auto; }
+.act-panel { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 14px; }
+.act-count { flex-direction: row; align-items: baseline; gap: 6px; flex: none; }
+.act-group { flex: none; }
+.act-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.act-group > .cmd-bar { margin-top: 0; }
+.btn.block, .ck-btn.block { width: 100%; justify-content: center; }
+.act-form { border-top: 1px solid var(--k-line); padding-top: 10px; margin-top: 4px; }
+.act-last .act-results { flex-direction: column; flex-wrap: nowrap; max-height: none; overflow: visible; gap: 0; }
+.act-results li { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--k-line); }
+.act-time { flex: 0 0 auto; color: var(--k-muted); font-variant-numeric: tabular-nums; }
+.act-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.side-in { animation: side-in var(--k-more) var(--k-panel-ease); }
+@keyframes side-in { from { opacity: 0; transform: translateX(16px); } }
+
+/* History: a stick's Activity tab and the organization's History page. */
+.hist-day { margin: 12px 0 2px; font-size: .78em; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--k-muted); }
+.hist-item { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: start; }
+.hist-time { font-variant-numeric: tabular-nums; color: var(--k-muted); font-size: .85em; padding-top: 10px; white-space: nowrap; }
+.hist-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; border: 1px solid var(--k-line); border-radius: var(--k-radius-lg, 8px); background: var(--k-face); }
+.hist-card.is-global, tr.is-global > td { background: color-mix(in srgb, var(--k-accent) 8%, var(--k-face)); }
+.hist-card.is-global { border-color: color-mix(in srgb, var(--k-accent) 35%, var(--k-line)); }
+.hist-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; }
+.hist-who { margin-left: auto; color: var(--k-muted); font-size: .86em; }
+.hist-dayrow th { text-align: left; font-size: .78em; letter-spacing: .06em; text-transform: uppercase; background: var(--k-row-hover); }
+td.hist-time { padding-top: revert; white-space: nowrap; }
+.hist-exp { display: grid; grid-template-rows: 1fr; width: 100%; }
+.hist-exp-in { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--k-line); }
+.hist-exp.is-opening { animation: hist-open var(--k-more) var(--k-panel-ease); }
+@keyframes hist-open { from { grid-template-rows: 0fr; opacity: 0; } }
+#view-history .ck-panel-foot { display: flex; align-items: center; gap: 12px; }
+#view-history, #view-history * { scrollbar-width: none; }
+#view-history *::-webkit-scrollbar { display: none; }
+@media (prefers-reduced-motion: reduce) { .side-in, .hist-exp.is-opening { animation: none; } }
+.hist-tools > .ck-input { flex: 1 1 180px; }
+.hist-tools > select.ck-input { flex: 0 0 auto; }
+.hist-tools > .ck-seg { flex: 0 0 auto; }
+.act-tools > input[type="search"] { flex: 1 1 160px; }
+.ck-panel--flush > .cmd-bar { padding: 10px 12px; }
+.hist-tools { flex-wrap: nowrap; }
+.hist-tools > .ck-input { min-width: 0; }
+.hist-tools > select.ck-input, .hist-tools > .ck-btn { width: auto; }
+@media (max-width: 800px) { .hist-tools { flex-wrap: wrap; } }
+.hist-tools > select.ck-input { width: 150px; flex: 0 0 150px; }
+.hist-tools > input[type="search"] { flex: 1 1 220px; }
+.act-tools > select.ck-input { width: auto; flex: 0 1 220px; }

@@ -9,6 +9,7 @@ use ck_protocol::{Action, StickId};
 use serde::Serialize;
 
 use crate::accounts::Account;
+use crate::activity::{BatchRef, Mark};
 use crate::commands::{CommandError, action_type};
 use crate::hub::{Hub, ONLINE_WINDOW_SECONDS};
 use crate::messages::{MAX_RECIPIENTS, NOT_CONFIRMED};
@@ -38,6 +39,9 @@ pub struct BatchItem {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct BatchResult {
+    /// Ties the log entries and the commands of this batch together; none for a single stick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     /// Sticks the batch was for.
     pub targets: usize,
     pub queued: usize,
@@ -65,6 +69,7 @@ impl Hub {
     /// # Errors
     /// [`CommandError::BadRequest`] for a list that is not allowed or a missing confirmation,
     /// [`CommandError::RateLimited`] past the limit, [`CommandError::Store`] for a store failure.
+    #[allow(clippy::too_many_lines)] // One pass over the sticks; splitting it would hide the part-way failure rule.
     pub fn run_batch(
         &self,
         organization: &str,
@@ -101,6 +106,7 @@ impl Hub {
         }
         let now = (self.clock)();
         self.command_rate_limit(&sender.id, now)?;
+        let batch = BatchRef::of(ids.len());
         let mut items: Vec<BatchItem> = Vec::new();
         // Once something is queued, a store failure must not hide it: a 503 would invite sending
         // the whole batch again. The rest is listed as skipped instead, and nothing more is tried.
@@ -158,6 +164,7 @@ impl Hub {
                     action.clone(),
                     lifetime_seconds,
                     false,
+                    batch.as_ref(),
                 ) {
                     Ok(command) => items.push(item(action, Ok(command.id))),
                     Err(CommandError::Store(error)) => {
@@ -172,13 +179,48 @@ impl Hub {
                 }
             }
         }
+        self.note_items(organization, sender, &items, batch.as_ref());
         let queued = items.iter().filter(|i| i.status == "queued").count();
         Ok(BatchResult {
+            batch: batch.map(|b| b.id),
             targets: ids.len(),
             queued,
             skipped: items.len() - queued,
             items,
         })
+    }
+
+    /// One line per stick and action, so each stick's own history says what reached it.
+    fn note_items(
+        &self,
+        organization: &str,
+        sender: &Account,
+        items: &[BatchItem],
+        batch: Option<&BatchRef>,
+    ) {
+        for item in items {
+            let kind = item.action.replace('_', " ");
+            let (what, result) = match &item.reason {
+                None => (
+                    format!("sent the {kind} command to {}", item.name),
+                    "queued",
+                ),
+                Some(why) => (
+                    format!("could not send the {kind} command to {}: {why}", item.name),
+                    "skipped",
+                ),
+            };
+            self.note_marked(
+                organization,
+                &sender.email,
+                what,
+                Some(&item.stick_id),
+                Mark {
+                    batch,
+                    result: Some(result),
+                },
+            );
+        }
     }
 
     /// The sticks of a contest that can be sent to, or the chosen ones without repeats.
