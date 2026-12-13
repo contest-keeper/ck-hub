@@ -184,7 +184,6 @@ mod tests {
             name: "RCPC".into(),
             default_profile_id: None,
             rounds,
-            rehearsal: false,
             notice_language: None,
         };
         let round = |id| Round {

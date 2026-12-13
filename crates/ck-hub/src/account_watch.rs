@@ -110,6 +110,8 @@ fn every_alert(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertVie
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AccountView {
     pub judge: JudgeKind,
+    /// Where the judge's pages are, so the page can link the handle.
+    pub site: &'static str,
     pub handle: String,
     /// The latest account used on this judge.
     pub current: bool,
@@ -176,6 +178,7 @@ pub fn accounts(stored: &[StoredEvent]) -> Vec<AccountView> {
             }
             None => found.push(AccountView {
                 judge,
+                site: judge.site(),
                 handle: handle.to_owned(),
                 current: false,
                 first_seen: at,

@@ -189,7 +189,6 @@ impl Setup {
                             }]
                         })
                         .unwrap_or_default(),
-                    rehearsal: false,
                     notice_language: None,
                 },
             )
@@ -1410,7 +1409,6 @@ async fn contestant_preview_refuses_a_legacy_multi_round_contest_explicitly() {
                         round_id,
                     })
                     .into(),
-                rehearsal: false,
                 notice_language: None,
             },
         )

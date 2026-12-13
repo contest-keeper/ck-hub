@@ -260,6 +260,8 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
         const el = (tag, cls, t) => ({{ tag, text: t, children: [],
           appendChild(c) {{ this.children.push(c); return c; }} }});
         const proofTable = (head, rows) => el('table', '', head.join('|') + '|' + JSON.stringify(rows));
+        const plainProofTable = proofTable;
+        const moreRows = table => table;
         const active = {{}};
         const evil = '<img src=x onerror=alert(1)>';
         const device = {{ name: evil, bus: 'usb', class: 'hid', serial_sha256: 'a'.repeat(64), allowed: false, blocked: true }};

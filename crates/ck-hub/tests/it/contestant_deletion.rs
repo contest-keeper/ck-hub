@@ -199,7 +199,6 @@ impl Setup {
                     name: name.to_owned(),
                     default_profile_id: None,
                     rounds,
-                    rehearsal: false,
                     notice_language: None,
                 },
             )

@@ -55,8 +55,6 @@ struct ContestDoc {
     name: String,
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
-    #[serde(default)]
-    rehearsal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice_language: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -297,7 +295,6 @@ impl CosmosStore {
                 name: contest.name.clone(),
                 default_profile_id: contest.default_profile_id.clone(),
                 rounds: contest.rounds.clone(),
-                rehearsal: contest.rehearsal,
                 notice_language: contest.notice_language.clone(),
                 // A profile or round edit must preserve document choices made concurrently.
                 docs: existing
@@ -562,7 +559,6 @@ fn contest_from_doc(doc: ContestDoc) -> Contest {
         name: doc.name,
         default_profile_id: doc.default_profile_id,
         rounds: doc.rounds,
-        rehearsal: doc.rehearsal,
         notice_language: doc.notice_language,
     }
 }

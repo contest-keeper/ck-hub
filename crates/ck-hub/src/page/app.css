@@ -394,7 +394,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .net tr.ok td { color: var(--ok); }
 .net tr.unconfirmed td { color: var(--warn); background: var(--warn-bg); }
 .net td a { color: inherit; text-decoration: underline; }
-/* The details drawer is 520px wide, and a submission has six to eight columns: squeezed side by side the words break
+/* The details drawer is 420px wide, and a submission has six to eight columns: squeezed side by side the words break
    letter by letter. There each row is a card with one labelled line per column. */
 #detail table.cards, #detail table.cards tbody { display: block; width: auto; min-width: 0; }
 #detail table.cards tr.cards-head { display: none; }
@@ -534,12 +534,12 @@ a.card b { font-size: 24px; }
 .ck-menu-wrap { position: relative; }
 .ck-find-results { position: absolute; left: 0; right: 0; top: 100%; z-index: 50; }
 .ck-chrome-badge:not([hidden]) { display: inline-flex; }
-/* The stick details are a panel on the right, as in the design. */
-#detail-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 520px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; }
+/* The stick details are a panel on the right, as in the design, below the top bar. */
+#detail-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; }
 #detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
 #media-dialog { max-width: min(96vw, 1100px); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-:root { --k-proto-h: 0px; }
+:root { --k-proto-h: 0px; --k-panel-ease: cubic-bezier(0.32, 0.72, 0, 1); --k-panel-in: 440ms; --k-panel-out-ease: cubic-bezier(0.4, 0, 1, 1); --k-panel-out: 280ms; --k-swap: 160ms; --k-more: 220ms; }
 .ck-crumbs li { display: inline-flex; align-items: center; gap: 0.25rem; }
 .ck-frame--centered #content { flex: 1; width: 100%; }
 .hub-signedout-tools { position: absolute; top: 8px; right: 12px; z-index: 5; padding: 0; }
@@ -807,3 +807,47 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 #terms-banner > div { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
 #terms-banner p { margin: 0; }
 #terms-banner .terms-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+
+/* Stick panel motion. Every animation here starts from a class that a click sets and the end of the animation clears
+   (app.js), so the redraw every few seconds never replays it. Only transform, opacity, width and the grid rows move. */
+#detail-dialog { transition: width var(--k-panel-in) var(--k-panel-ease); }
+#detail-dialog[data-mode="full"] { width: var(--detail-w, 100vw); }
+#detail-dialog[open], #detail-dialog::backdrop { animation: none; }
+#detail-dialog.is-entering { animation: detail-in var(--k-panel-in) var(--k-panel-ease); }
+#detail-dialog.is-entering::backdrop { animation: ck-fade var(--k-panel-in) ease; }
+#detail-dialog.is-leaving { animation: detail-out var(--k-panel-out) var(--k-panel-out-ease) forwards; }
+#detail-dialog.is-leaving::backdrop { animation: detail-scrim-out var(--k-panel-out) ease forwards; }
+#detail-dialog::backdrop { transition: background-color var(--k-panel-in) var(--k-panel-ease); }
+/* Full screen leaves the sidebar in view, so the page behind is not dimmed. */
+#detail-dialog[data-mode="full"]::backdrop { background-color: transparent; }
+@keyframes detail-in { from { transform: translateX(100%); } }
+@keyframes detail-out { to { transform: translateX(100%); } }
+@keyframes detail-scrim-out { to { opacity: 0; } }
+@keyframes detail-swap { from { opacity: 0; transform: translateY(4px); } }
+.swap-in { animation: detail-swap var(--k-swap) ease-out; }
+
+.detail-head { display: flex; align-items: flex-start; gap: 8px; }
+.detail-who { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.detail-who h2 { margin: 0; overflow-wrap: anywhere; }
+.detail-who .row { flex-wrap: wrap; }
+/* Full screen: the overview on the left, the chosen tab on the wide right. */
+#detail-dialog[data-mode="full"] #detail { display: grid; grid-template-columns: 380px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: var(--k-gap) 24px; overflow: hidden; }
+#detail-dialog[data-mode="full"] .detail-head { grid-column: 1 / -1; }
+.detail-left, .detail-right { min-height: 0; overflow: auto; align-content: start; }
+@media (max-width: 900px) {
+  #detail-dialog[data-mode="full"] #detail { display: flex; flex-direction: column; overflow: auto; }
+  .detail-left, .detail-right { overflow: visible; flex: none; min-height: auto; }
+}
+
+/* No scrollbars in the panel: what is longer still scrolls, and long lists show "+N more" instead. */
+#detail, #detail * { scrollbar-width: none; }
+#detail::-webkit-scrollbar, #detail *::-webkit-scrollbar { display: none; }
+textarea { resize: none; }
+.detail-more .ck-menu { left: 0; right: auto; }
+.tabs button[aria-current="true"] { background: var(--acc-soft); color: var(--acc); }
+.more-wrap { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows var(--k-more) var(--k-panel-ease), visibility 0s linear var(--k-more); }
+.more-wrap.open { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows var(--k-more) var(--k-panel-ease); }
+.more-inner { min-height: 0; overflow: hidden; }
+.more-inner > * { padding-top: 12px; }
+.more-btn { margin-top: 8px; }
+#detail .more-table:not(.open) tr.more-row { display: none; }
