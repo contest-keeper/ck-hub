@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/contest-keeper/ck-hub/compare/v0.7.0...v0.8.0) (2026-12-13)
+
+
+### Features
+
+* rework contests, actions, history, setup and messages ([#408](https://github.com/contest-keeper/ck-hub/issues/408)) ([7702346](https://github.com/contest-keeper/ck-hub/commit/7702346d302e31457dbcc0bd66a730b6f75d9b48))
+
 ## [0.7.0](https://github.com/contest-keeper/ck-hub/compare/v0.6.2...v0.7.0) (2026-12-13)
 
 
