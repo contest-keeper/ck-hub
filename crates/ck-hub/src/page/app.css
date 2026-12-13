@@ -802,3 +802,8 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 #n-online:empty { width: 2ch; } #n-of:empty { width: 10ch; } #hero-note:empty { width: 24ch; }
 @keyframes skel-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skel-line, #n-online:empty, #n-of:empty, #hero-note:empty { background-image: none; } }
+
+/* The terms banner has no icon: its text takes the whole note, the checkbox and button on one wrapping row. */
+#terms-banner > div { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
+#terms-banner p { margin: 0; }
+#terms-banner .terms-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
