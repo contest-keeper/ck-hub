@@ -756,6 +756,45 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .msg-bubble.mine { align-self: flex-end; background: var(--k-sel-bg); color: var(--k-sel-text); border-left: 0; border-right: 4px solid var(--k-accent); }
 .msg-bubble small { display: block; margin-top: 4px; opacity: .85; }
 @media (max-width: 800px) { .msg-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; } .msg-list { max-height: 40vh; } }
+
+/* Messages panel: the stick panel's box (right side, 420px, Expand beside the sidebar) and its click-driven motion. */
+#mp-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); transition: width var(--k-panel-in) var(--k-panel-ease); }
+#mp-dialog[open] { display: flex; animation: none; }
+#mp-dialog::backdrop { background: var(--k-backdrop); transition: background-color var(--k-panel-in) var(--k-panel-ease); animation: none; }
+#mp-dialog[data-mode="full"] { width: var(--detail-w, 100vw); }
+#mp-dialog[data-mode="full"]::backdrop { background-color: transparent; }
+#mp-dialog.is-entering { animation: detail-in var(--k-panel-in) var(--k-panel-ease); }
+#mp-dialog.is-entering::backdrop { animation: ck-fade var(--k-panel-in) ease; }
+#mp-dialog.is-leaving { animation: detail-out var(--k-panel-out) var(--k-panel-out-ease) forwards; }
+#mp-dialog.is-leaving::backdrop { animation: detail-scrim-out var(--k-panel-out) ease forwards; }
+/* ck.css gives .ck-input a vertical resize handle, which beats the plain textarea rule: none of the forms here is resizable. */
+textarea.ck-input { resize: none; }
+#mp { flex: 1 1 auto; min-height: 0; overflow: auto; }
+#mp, #mp * { scrollbar-width: none; }
+#mp::-webkit-scrollbar, #mp *::-webkit-scrollbar { display: none; }
+#mp .msg-pick { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--k-line); border-radius: var(--r); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#mp .msg-pick:hover { background: var(--k-row-hover); }
+#mp .msg-pick[aria-current="true"] { background: var(--k-sel-bg); color: var(--k-sel-text); box-shadow: inset 3px 0 0 var(--k-accent); }
+#mp .msg-thread { max-height: none; }
+.mp-split { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; min-height: 0; }
+.mp-left, .mp-right { min-height: 0; overflow: auto; align-content: start; }
+@media (max-width: 900px) { .mp-split { grid-template-columns: minmax(0, 1fr); } }
+
+/* Set up: the stepper and the three cards of the Sticks step. */
+.setup-panel { max-width: 760px; }
+.setup-steps { display: flex; align-items: center; gap: 12px; list-style: none; margin: 0; padding: 0; }
+.setup-step { display: flex; align-items: center; gap: 8px; color: var(--k-muted); }
+.setup-step:not(:last-child) { flex: 1; }
+.setup-step:not(:last-child)::after { content: ""; flex: 1; min-width: 12px; height: 1px; background: var(--k-line); margin-left: 4px; }
+.setup-step.on { color: var(--k-text); font-weight: 700; }
+.setup-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; background: var(--k-line); color: var(--k-muted); }
+.setup-step.on .setup-dot, .setup-step.done .setup-dot { background: var(--k-accent); color: var(--k-accent-text); }
+.setup-foot { justify-content: flex-end; margin-top: var(--k-s-3); }
+.setup-item { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--k-s-3); padding: 14px 16px; text-align: left; }
+.setup-item > .grow { flex: 1 1 14rem; min-width: 0; }
+.setup-wrap > p { flex-basis: 100%; margin: 0; }
+.setup-code { font-size: 17px; font-weight: 700; letter-spacing: .12em; padding: 6px 14px; background: var(--k-face-hi); border-radius: 10px; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .setup-label { display: none; } .setup-step.on .setup-label { display: inline; } }
 @media (min-width: 600px) { .ck-frame[data-rail="collapsed"] .ck-sidebar-footer .hub-legal { display: none; } }
 
 /* Tables fit their box: long cells wrap instead of scrolling sideways. */

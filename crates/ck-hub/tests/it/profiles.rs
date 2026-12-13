@@ -702,3 +702,53 @@ async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wif
     assert_eq!(forge["wallpaper"], json!({ "name": "wall.png" }));
     assert_eq!(forge["settings"]["wifi"], json!({ "ssid": "venue" }));
 }
+
+/// The setup guide makes a profile with an id of its own through the route Keeper Forge uses, and the Hub's own
+/// form edits it afterwards.
+#[tokio::test]
+async fn a_profile_made_by_the_setup_guide_is_read_back_and_edited() {
+    let Some(s) = setup().await else { return };
+    let settings = json!({
+        "contest": { "name": "Finals", "platform": "codeforces", "contest_id": "1842" },
+        "team": "", "site": "", "allowed_domains": ["codeforces.com"],
+        "recording": { "mode": "low" }, "block_bluetooth": false, "identity_required": "name"
+    });
+    let made = put(
+        &s,
+        &s.ana,
+        "p-9fk3x0a1b2c3",
+        json!({ "name": "Finals", "settings": settings, "wallpaper": null }),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::NO_CONTENT);
+    // A client-made id outside A-Za-z0-9_- is refused.
+    let bad = put(
+        &s,
+        &s.ana,
+        "p%2F..",
+        json!({ "name": "x", "settings": {}, "wallpaper": null }),
+    )
+    .await;
+    assert_ne!(bad.status, StatusCode::NO_CONTENT);
+
+    let shown = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles/p-9fk3x0a1b2c3",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(shown.json()["settings"], settings);
+    let mut edited = settings.clone();
+    edited["identity_required"] = json!("none");
+    let edit = send(
+        &s.app,
+        "PUT",
+        "/api/v1/orgs/one/profiles/p-9fk3x0a1b2c3/settings",
+        Some(&s.ana),
+        Some(json!({ "name": "Finals", "settings": edited })),
+    )
+    .await;
+    assert_eq!(edit.status, StatusCode::NO_CONTENT);
+}
