@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.2](https://github.com/contest-keeper/ck-hub/compare/v0.6.1...v0.6.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* make contestant documents and their preview readable ([#399](https://github.com/contest-keeper/ck-hub/issues/399)) ([b5576a8](https://github.com/contest-keeper/ck-hub/commit/b5576a88d36330421e9314281e670ac59def97c7))
+* make the terms banner a clear info note with its links ([#398](https://github.com/contest-keeper/ck-hub/issues/398)) ([69c0bb4](https://github.com/contest-keeper/ck-hub/commit/69c0bb46c0c3877481523089061f005b3d9ac177))
+* tidy the os image card ([#401](https://github.com/contest-keeper/ck-hub/issues/401)) ([13bd859](https://github.com/contest-keeper/ck-hub/commit/13bd8594639c4c01e450412c2a3b5580786e84c5))
+
 ## [0.6.1](https://github.com/contest-keeper/ck-hub/compare/v0.6.0...v0.6.1) (2026-12-12)
 
 
