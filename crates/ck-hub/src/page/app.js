@@ -3589,21 +3589,24 @@ async function editContestDocs(contest) {
   const orgUrl = "/api/v1/orgs/" + encodeURIComponent(org);
   const base = orgUrl + "/docs";
   const url = contestUrl(contest.name) + "/docs";
-  const dialog = el("dialog", "ck-dialog");
+  const dialog = el("dialog", "ck-dialog ck-window");
+  dialog.style.setProperty("--ck-dialog-w", "620px");
   dialog.setAttribute("aria-label", "Documents for contestants");
   const content = el("div", "ck-dialog-body ck-stack");
   const title = el("h2", "ck-h2", "Documents for contestants");
-  const status = el("div", "muted");
+  const intro = el("p", "ck-muted", "Tick the documents each contestant can open on their stick during this contest. Upload your own below.");
+  const status = el("div", "ck-muted");
   status.setAttribute("role", "status");
   status.appendChild(skeleton(2));
-  const choices = el("div", "stack");
-  const row = el("div", "row");
-  const close = el("button", "btn sm", "Close");
+  const choices = el("div", "ck-list");
+  const uploadRow = el("div", "ck-row-gap");
+  const row = el("div", "ck-dialog-foot");
+  const close = el("button", "ck-btn", "Close");
   close.type = "button";
   close.addEventListener("click", () => dialog.close());
   row.appendChild(close);
-  content.append(title, status, choices, row);
-  dialog.appendChild(content);
+  content.append(title, intro, status, choices, uploadRow);
+  dialog.append(content, row);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.appendChild(dialog);
   dialog.showModal();
@@ -3619,9 +3622,9 @@ async function editContestDocs(contest) {
       }
       choices.replaceChildren();
       for (const file of library.values()) {
-        const option = el("div", "row");
-        const label = el("label", "row");
-        const check = el("input");
+        const option = el("div", "ck-row");
+        const label = el("label", "ck-check");
+        const check = el("input", "ck-checkbox");
         check.type = "checkbox";
         check.checked = picked.has(file.id);
         check.addEventListener("change", () => {
@@ -3641,11 +3644,14 @@ async function editContestDocs(contest) {
         if (file.version) details.push(file.version);
         if (file.license) details.push(file.license);
         if (file.attribution) details.push(file.attribution);
-        label.append(check, el("span", "", file.name + " (" + details.join(" · ") + ")"));
+        const text = el("span", "ck-stack");
+        text.style.gap = "2px";
+        text.append(el("strong", "", file.name), el("span", "ck-muted ck-small", details.join(" · ")));
+        label.append(check, text);
         option.appendChild(label);
         const saved = selectedFiles.find((selected) => selected.id === file.id);
         if (saved) {
-          const link = el("a", "", "Download");
+          const link = el("a", "ck-link", "Download");
           link.href = saved.url;
           option.appendChild(link);
         }
@@ -3655,12 +3661,12 @@ async function editContestDocs(contest) {
         ? "Curated packages are temporarily unavailable."
         : library.size ? "" : "The library is empty.";
     };
-    const file = el("input", "input");
+    const file = el("input", "ck-input");
     file.type = "file";
     file.accept = ".pdf,.html,.htm,.txt,.tar.zst";
     file.setAttribute("aria-label", "Organisation document to upload");
-    const upload = el("button", "btn sm", "Upload");
-    const save = el("button", "btn sm", "Save documents");
+    const upload = el("button", "ck-btn", "Upload");
+    const save = el("button", "ck-btn ck-btn--primary", "Save documents");
     upload.type = save.type = "button";
     file.addEventListener("change", () => { upload.disabled = !file.files.length; });
     upload.disabled = true;
@@ -3698,7 +3704,8 @@ async function editContestDocs(contest) {
         save.disabled = file.disabled = false;
       }
     });
-    row.prepend(file, upload, save);
+    uploadRow.append(file, upload);
+    row.appendChild(save);
     show();
   } catch (error) {
     status.textContent = error.message || "Could not load the document library.";
@@ -3712,39 +3719,48 @@ const DELETION_DONE = [
   ["ro", ["\u0218tergere finalizat\u0103.", "Datele acestui concurent din acest concurs \u2014 evenimentele, rezultatele auto-testelor, referin\u021bele de dovezi, \u00eenregistr\u0103rile \u0219i capturile de ecran, jurnalele de dovezi, notele organizatorului, asocierea cu lista concursului, \u00eenregistrarea din lista de nume, submisiile juriului, semnalele de via\u021b\u0103 (heartbeat), pornirile, perioadele offline \u0219i fi\u0219ierele de export pentru dispute, enumerate mai sus \u2014 au fost eliminate definitiv din sistemele active. Ce nu este enumerat mai sus (de exemplu media f\u0103r\u0103 moment de captur\u0103) nu este acoperit. \u00cen jurnalul de audit s-a p\u0103strat exclusiv o \u00eenregistrare anonimizat\u0103 cu num\u0103rul de elemente \u0219terse. Copiile izolate de protec\u021bie expir\u0103 automat \u0219i definitiv \u00een 7 zile (copiile bazei de date) \u0219i 14 zile (stocarea \u00eenregistr\u0103rilor) \u0219i nu pot fi accesate \u00een acest interval."]],
 ];
 
+function countRow(label, count) {
+  const li = el("li", "ck-row");
+  li.append(el("span", "", label), el("span", "ck-mono", String(count)));
+  return li;
+}
+
 function previewContestantData(name) {
   const url = contestUrl(name) + "/contestant-deletion-preview";
-  const dialog = el("dialog", "ck-dialog");
+  const dialog = el("dialog", "ck-dialog ck-window");
+  dialog.style.setProperty("--ck-dialog-w", "620px");
   dialog.setAttribute("aria-label", "Preview contestant data");
   const content = el("div", "ck-dialog-body ck-stack");
-  const form = el("form", "row");
-  const mode = el("select", "input");
+  const form = el("form", "ck-row-gap");
+  const mode = el("select", "ck-input");
+  mode.style.width = "auto";
   mode.setAttribute("aria-label", "Find contestant by");
   mode.append(new Option("Stick ID", "stick_id"), new Option("Bound judge handle", "handle"));
-  const value = el("input", "input");
+  const value = el("input", "ck-input");
+  value.style.flex = "1 1 14em";
   value.required = true;
   value.maxLength = 200;
   value.setAttribute("aria-label", "Stick ID or bound judge handle");
-  const show = el("button", "btn sm", "Preview");
-  const close = el("button", "btn sm", "Close");
+  const show = el("button", "ck-btn ck-btn--primary", "Preview");
+  const close = el("button", "ck-btn", "Close");
   close.type = "button";
   close.addEventListener("click", () => dialog.close());
-  form.append(mode, value, show, close);
-  const status = el("p", "muted");
+  form.append(mode, value, show);
+  const status = el("p", "ck-muted");
   status.setAttribute("role", "status");
-  const list = el("ul", "stack");
-  const erase = el("form", "stack");
+  const list = el("ul", "ck-list");
+  const erase = el("form", "ck-stack");
   erase.hidden = true;
-  const code = el("input", "input");
+  const code = el("input", "ck-input");
   code.required = true;
   code.inputMode = "numeric";
   code.autocomplete = "one-time-code";
   code.maxLength = 8;
   code.setAttribute("aria-label", "Authenticator code");
   code.placeholder = "Authenticator code";
-  const remove = el("button", "btn sm", "Delete this contestant permanently");
+  const remove = el("button", "ck-btn ck-btn--danger", "Delete this contestant permanently");
   erase.append(
-    el("p", "", "This removes exactly the records counted above. It cannot be undone from the Hub; copies in database backups (7 days) and recording storage (14 days) expire on their own, so it is fully gone after 14 days. Only the contest owner can do it, with a fresh code from the authenticator app."),
+    el("p", "ck-note ck-note--error", "This removes exactly the records counted above. It cannot be undone from the Hub; copies in database backups (7 days) and recording storage (14 days) expire on their own, so it is fully gone after 14 days. Only the contest owner can do it, with a fresh code from the authenticator app."),
     code,
     remove,
   );
@@ -3764,7 +3780,7 @@ function previewContestantData(name) {
       const result = await call("POST", url, { [mode.value]: value.value.trim() });
       if (!result.ok) throw new Error(result.data?.error || "Could not load the preview.");
       for (const [kind, label] of Object.entries(labels)) {
-        list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
+        list.appendChild(countRow(label, result.data.counts[kind]));
       }
       status.textContent = "Counts cover Hub records attributed to this contest.";
       selected = { [mode.value]: value.value.trim() };
@@ -3785,7 +3801,7 @@ function previewContestantData(name) {
       if (!result.ok) throw new Error(result.data?.error || "Could not delete the contestant.");
       list.replaceChildren();
       for (const [kind, label] of Object.entries(labels)) {
-        if (kind in result.data.counts) list.appendChild(el("li", "", label + ": " + result.data.counts[kind]));
+        if (kind in result.data.counts) list.appendChild(countRow(label, result.data.counts[kind]));
       }
       erase.hidden = true;
       selected = null;
@@ -3802,8 +3818,12 @@ function previewContestantData(name) {
       remove.disabled = false;
     }
   });
-  content.append(el("h2", "ck-h2", "Preview contestant data"), form, status, list, erase);
-  dialog.appendChild(content);
+  content.append(el("h2", "ck-h2", "Preview contestant data"),
+    el("p", "ck-muted", "Look up one contestant to see how many records the Hub holds for them in this contest. Nothing is deleted until you confirm below."),
+    form, status, list, erase);
+  const foot = el("div", "ck-dialog-foot");
+  foot.appendChild(close);
+  dialog.append(content, foot);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.appendChild(dialog);
   dialog.showModal();
