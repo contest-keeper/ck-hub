@@ -4513,6 +4513,8 @@ async function checkTerms(slug) {
   const label = el("label", "ck-check");
   const check = document.createElement("input");
   check.type = "checkbox";
+  text.id = "terms-banner-text";
+  check.setAttribute("aria-describedby", "terms-banner-text");
   label.append(check, el("span", "", "I accept them for this organization"));
   const button = el("button", "ck-btn ck-btn--primary", "Accept");
   button.type = "button";
