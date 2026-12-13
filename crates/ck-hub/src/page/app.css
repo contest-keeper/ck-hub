@@ -836,7 +836,7 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .detail-left, .detail-right { min-height: 0; overflow: auto; align-content: start; }
 @media (max-width: 900px) {
   #detail-dialog[data-mode="full"] #detail { display: flex; flex-direction: column; overflow: auto; }
-  .detail-left, .detail-right { overflow: visible; }
+  .detail-left, .detail-right { overflow: visible; flex: none; min-height: auto; }
 }
 
 /* No scrollbars in the panel: what is longer still scrolls, and long lists show "+N more" instead. */
@@ -850,4 +850,4 @@ textarea { resize: none; }
 .more-inner { min-height: 0; overflow: hidden; }
 .more-inner > * { padding-top: 12px; }
 .more-btn { margin-top: 8px; }
-.more-table:not(.open) tr.more-row { display: none; }
+#detail .more-table:not(.open) tr.more-row { display: none; }

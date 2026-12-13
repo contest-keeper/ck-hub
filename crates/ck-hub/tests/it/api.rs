@@ -2442,6 +2442,30 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
     assert!(script.contains("() => thumbs.delete(recording.id)"));
 }
 
+/// The stick panel moves only for a click: the page is drawn again every few seconds, so a class set by the click
+/// and cleared at the end of the animation drives it, and the stylesheet never plays it for a new element.
+#[tokio::test]
+async fn the_stick_panel_animates_from_click_flags_only() {
+    let Some(setup) = setup() else { return };
+    let get = |path: &'static str| Request::get(path).body(Body::empty()).expect("request");
+    let (_, script) = call(&setup.app, get("/assets/app.js")).await;
+    for needle in [
+        "\"Expand to full screen\"",
+        "\"Back to side panel\"",
+        "classList.add(\"is-leaving\")",
+        "classList.remove(\"is-entering\")",
+        "classList.remove(\"swap-in\")",
+    ] {
+        assert!(script.contains(needle), "{needle}");
+    }
+    let (_, css) = call(&setup.app, get("/assets/app.css")).await;
+    assert!(css.contains("#detail-dialog.is-entering { animation: detail-in"));
+    assert!(css.contains("#detail-dialog.is-leaving { animation: detail-out"));
+    // Nothing starts on `[open]` or on a created element: that would replay at every redraw.
+    assert!(css.contains("#detail-dialog[open], #detail-dialog::backdrop { animation: none; }"));
+    assert!(css.contains("textarea { resize: none; }"));
+}
+
 /// As above, only the served script is looked at: only the Debian image is marked "Recommended" and listed
 /// first, and the retired debian-light family (still in an old manifest) shows under its own name, never recommended.
 #[tokio::test]
