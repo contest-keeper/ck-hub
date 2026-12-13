@@ -2041,6 +2041,10 @@ function resetMessages() {
   Object.assign(msg, { open: null, picked: new Set(), query: "", text: "", busy: false, note: "", bad: false, era: msg.era + 1 });
   document.getElementById("msg-status").textContent = "";
   document.getElementById("messages").replaceChildren();
+  // The side panel and the setup guide hold this account's sticks and a one-time code: neither outlives it.
+  mpState.stick = null;
+  if (mpDialog.open) mpDialog.close();
+  resetSetup();
 }
 const seenKey = () => "ck-msg-seen:" + myEmail + ":" + org;
 let seenFallback = {};
@@ -2281,6 +2285,7 @@ function announcement(targets) {
 }
 
 function drawMessages() {
+  drawMsgPanel();
   const active = sticks.filter((s) => !isInactive(s));
   const unread = active.filter(unreadMessages).length;
   const badge = document.getElementById("nav-msg-count");
@@ -2372,6 +2377,159 @@ function drawMessages() {
     if (!isAdmin()) main.appendChild(el("p", "muted", "Only an administrator or owner can send messages."));
   }
   box.appendChild(main);
+}
+
+// The messages panel: the stick panel's way of opening (right side, 420px, Expand to full screen beside the
+// sidebar), with the conversations of all sticks. It is moved only by a click: the classes are set by the click and
+// cleared when the animation ends, so the redraw every few seconds never replays them.
+const mpDialog = document.getElementById("mp-dialog");
+const mpState = { full: false, stick: null, opener: null, fade: false };
+
+function closeMp() {
+  if (!mpDialog.open || mpDialog.classList.contains("is-leaving")) return;
+  const finish = () => {
+    mpDialog.classList.remove("is-leaving");
+    if (mpDialog.open) mpDialog.close();
+  };
+  if (!slowMotion()) return finish();
+  mpDialog.classList.add("is-leaving");
+  // animationend ends it; the timer is for a hidden tab, where no animation event comes.
+  setTimeout(finish, 400);
+}
+
+mpDialog.addEventListener("animationend", (event) => {
+  if (event.target !== mpDialog || event.pseudoElement) return;
+  mpDialog.classList.remove(event.animationName === "detail-out" ? "is-leaving" : "is-entering");
+  if (event.animationName === "detail-out" && mpDialog.open) mpDialog.close();
+});
+mpDialog.addEventListener("close", () => {
+  mpState.stick = null;
+  mpState.full = false;
+  mpDialog.classList.remove("is-entering", "is-leaving");
+  mpDialog.dataset.mode = "panel";
+  const back = mpState.opener && mpState.opener.isConnected ? mpState.opener : document.getElementById("act-messages");
+  mpState.opener = null;
+  render();
+  if (back && !back.hidden) back.focus({ preventScroll: true });
+});
+// Esc folds the full screen back to the side panel first, then closes.
+mpDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (mpState.full) setMpFull(false); else closeMp();
+});
+closeOnBackdrop(mpDialog, closeMp);
+
+function fitMp() {
+  const rail = document.querySelector(".ck-rail");
+  mpDialog.style.setProperty("--detail-w", Math.max(0, innerWidth - (rail ? Math.max(0, rail.getBoundingClientRect().right) : 0)) + "px");
+}
+window.addEventListener("resize", () => { if (mpState.full) fitMp(); });
+
+function setMpFull(full) {
+  mpState.full = full;
+  if (full) fitMp();
+  mpState.fade = true;
+  render("mp-size");
+}
+
+// `id` opens that stick's conversation; without it, the list of conversations.
+function openMp(id) {
+  mpState.stick = id || null;
+  const opening = !mpDialog.open;
+  if (opening) mpState.opener = document.activeElement;
+  // Opened first: the panel is drawn only while it is open.
+  if (opening) {
+    if (slowMotion()) mpDialog.classList.add("is-entering");
+    mpDialog.showModal();
+  }
+  render();
+  if (opening) document.querySelector("#mp button")?.focus();
+}
+document.getElementById("act-messages").addEventListener("click", () => openMp(null));
+
+const MP_LIST_LIMIT = 8;
+
+function mpList(active) {
+  const wrote = (s) => Date.parse(s.last_message_at) || 0;
+  const list = el("div", "stack");
+  list.dataset.scroll = "mp-list";
+  const sorted = [...active].sort((a, b) => Number(unreadMessages(b)) - Number(unreadMessages(a)) || wrote(b) - wrote(a) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  for (const s of sorted.slice(0, MP_LIST_LIMIT)) {
+    const row = el("button", "msg-pick");
+    row.type = "button";
+    row.dataset.key = "mp-open:" + s.stick_id;
+    if (s.stick_id === mpState.stick) row.setAttribute("aria-current", "true");
+    const top = el("span", "msg-line");
+    top.appendChild(el("b", "", teamName(s)));
+    if (unreadMessages(s)) top.appendChild(el("span", "pill info", "New message"));
+    row.append(top, el("span", "msg-meta", s.last_message_at ? "Wrote " + new Date(s.last_message_at).toLocaleString([], DAY_FORMAT) : "No messages yet"));
+    row.addEventListener("click", () => { mpState.stick = s.stick_id; mpState.fade = true; render("mp-back"); });
+    list.appendChild(row);
+  }
+  if (sorted.length > MP_LIST_LIMIT) {
+    const more = act("+" + (sorted.length - MP_LIST_LIMIT) + " more on the Messages page", "mp-more", () => { closeMp(); navigate("/messages"); });
+    list.appendChild(more);
+  }
+  if (!sorted.length) list.appendChild(sticksLoaded ? el("p", "muted", "No sticks yet.") : skeleton(3));
+  return list;
+}
+
+function drawMsgPanel() {
+  if (!mpDialog.open) return;
+  const box = document.getElementById("mp");
+  const active = sticks.filter((s) => !isInactive(s));
+  const stick = active.find((s) => s.stick_id === mpState.stick) || null;
+  // A stick archived while its conversation is open is no longer there to write to.
+  if (!stick) mpState.stick = null;
+  mpDialog.dataset.mode = mpState.full ? "full" : "panel";
+  const head = el("div", "detail-head");
+  const who = el("div", "detail-who");
+  if (stick && !mpState.full) {
+    const back = iconButton("Back to conversations", "i-chevron-left");
+    back.dataset.key = "mp-back";
+    back.addEventListener("click", () => { mpState.stick = null; mpState.fade = true; render("mp-size"); });
+    head.appendChild(back);
+  }
+  const line = el("div", "row");
+  line.appendChild(el("h2", "", stick ? teamName(stick) : "Messages"));
+  if (stick) line.appendChild(statusPill(stick));
+  who.appendChild(line);
+  if (stick) who.appendChild(el("span", "muted", [machineOf(stick), stick.site].filter(Boolean).join(" · ")));
+  head.appendChild(who);
+  const size = iconButton(mpState.full ? "Back to side panel" : "Expand to full screen", mpState.full ? "i-minimize" : "i-maximize");
+  size.dataset.key = "mp-size";
+  size.addEventListener("click", () => setMpFull(!mpState.full));
+  head.appendChild(size);
+  if (mpState.full) {
+    const close = el("button", "btn", "Close");
+    close.type = "button";
+    close.addEventListener("click", closeMp);
+    head.appendChild(close);
+  } else {
+    const close = iconButton("Close", "i-x");
+    close.addEventListener("click", closeMp);
+    head.appendChild(close);
+  }
+  // The sticks' announcements and the contests' notes are on the page; the panel is for the conversations.
+  const thread = stick ? stickMessages(stick, "mp-reply") : el("p", "muted", "Select a team to read its messages.");
+  const swap = mpState.fade && slowMotion();
+  mpState.fade = false;
+  const main = el("div", "stack" + (swap ? " swap-in" : ""));
+  if (swap) main.addEventListener("animationend", (e) => { if (e.target === main) main.classList.remove("swap-in"); });
+  main.appendChild(thread);
+  box.dataset.scroll = "mp:" + (stick ? stick.stick_id : "");
+  box.replaceChildren(head);
+  if (mpState.full) {
+    const split = el("div", "mp-split");
+    const left = el("div", "stack mp-left");
+    left.dataset.scroll = "mp-left";
+    left.appendChild(mpList(active));
+    main.classList.add("mp-right");
+    split.append(left, main);
+    box.appendChild(split);
+  } else {
+    box.appendChild(stick ? main : mpList(active));
+  }
 }
 
 // Actions: one action for the chosen sticks. It becomes the ordinary command of each stick, so the
@@ -3257,14 +3415,28 @@ function choice(values, current) {
   return select;
 }
 
+// A profile id is made here, as Keeper Forge makes its own: 1 to 64 of A-Za-z0-9_-.
+const newProfileId = () => "p-" + Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => b.toString(36).padStart(2, "0")).join("");
+
+// What a new profile starts as: the keys of the Keeper settings (ck-protocol `Settings`), with the defaults the
+// form already uses. Other keys are left out, so a stick fills them from its own defaults.
+function blankProfile() {
+  return {
+    id: newProfileId(), name: "", isNew: true,
+    settings: { contest: { name: "", platform: "kilonova", contest_id: "" }, team: "", site: "", allowed_domains: [], recording: { mode: "low" }, block_bluetooth: false },
+  };
+}
+
 // Only the main fields are shown; whatever else the settings hold is sent back as it was.
+// A new profile (`isNew`) is created with the id made for it; `onSaved` and `onCancel` let a caller other than the
+// Profiles page (the setup guide) carry on after the save and the cancel.
 function profileForm(profile) {
   const settings = profile.settings;
   // An older profile may keep the contest as plain text: then only its name is edited, as text.
   const plainContest = typeof settings.contest === "string";
   const contest = plainContest ? { name: settings.contest } : settings.contest || (settings.contest = {});
   const recording = settings.recording || (settings.recording = {});
-  const name = el("input", "input"); name.value = profile.name;
+  const name = el("input", "input"); name.value = profile.name; name.dataset.key = "pf-profile-name";
   const contestName = el("input", "input"); contestName.value = contest.name || "";
   const platform = choice(PLATFORM_CHOICES, contest.platform || "kilonova");
   const round = el("input", "input"); round.value = contest.contest_id || "";
@@ -3274,6 +3446,7 @@ function profileForm(profile) {
   const mode = choice(RECORDING_CHOICES, recording.mode || "off");
   const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
+  const identity = el("input"); identity.type = "checkbox"; identity.checked = settings.identity_required === "name";
   const form = el("form", "grid2");
   form.append(
     profileField("Profile name", name), profileField("Contest name", contestName),
@@ -3284,14 +3457,18 @@ function profileForm(profile) {
   );
   const blocked = el("label", "check");
   blocked.append(bluetooth, "Block Bluetooth");
-  form.append(blocked);
-  const save = el("button", "btn pri", "Save profile");
-  const cancel = el("button", "btn", "Cancel");
+  const asks = el("label", "check");
+  asks.append(identity, "Ask each contestant for their name when the stick starts");
+  form.append(blocked, asks);
+  const save = el("button", "btn pri", profile.saveLabel || "Save profile");
+  const cancel = el("button", "btn", profile.cancelLabel || "Cancel");
   cancel.type = "button";
-  cancel.addEventListener("click", () => { editRequest += 1; editingProfile = null; render(); });
+  cancel.addEventListener("click", profile.onCancel || (() => { editRequest += 1; editingProfile = null; render(); }));
   const buttons = el("div", "row form-actions");
   buttons.append(save, cancel);
-  form.append(buttons);
+  const message = el("p", "hint");
+  message.setAttribute("role", "status");
+  form.append(buttons, message);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (plainContest) {
@@ -3307,24 +3484,41 @@ function profileForm(profile) {
     recording.mode = mode.value;
     settings.block_bluetooth = bluetooth.checked;
     if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
-    const response = await fetch(profileUrl(profile.id) + "/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name.value.trim(), settings }),
-    });
-    const message = document.getElementById("profile-msg");
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      message.textContent = body.error || "The profile could not be saved (HTTP " + response.status + ").";
+    // Only "name" is this checkbox's to set; another value (the team name) stays until it is ticked.
+    if (identity.checked) settings.identity_required = "name"; else if (settings.identity_required === "name") delete settings.identity_required;
+    // A new profile goes through the route Keeper Forge saves with (the client makes the id); an existing one is edited.
+    const name_ = name.value.trim();
+    save.disabled = true;
+    let sent = { ok: true };
+    if (profile.isNew) {
+      // The create route does not check site names and the edit route does, so the sites go in with the second save.
+      sent = await call("PUT", "/api/v1/profiles/" + encodeURIComponent(profile.id), { name: name_, settings: { ...settings, allowed_domains: [] }, wallpaper: null });
+      if (sent.ok) profile.isNew = false;
+    }
+    if (sent.ok) sent = await call("PUT", profileUrl(profile.id) + "/settings", { name: name_, settings });
+    save.disabled = false;
+    if (!sent.ok) {
+      // The create route takes the one organization of the account; with several it cannot tell where the profile goes.
+      message.textContent = sent.status === 409
+        ? "This account belongs to several organizations, so a profile cannot be made here. Make it in Keeper Forge, or sign in with an account of one organization."
+        : (sent.data && sent.data.error) || "The profile could not be saved (HTTP " + sent.status + ").";
       return;
     }
     message.textContent = "";
-    editingProfile = null;
     await loadProfiles();
+    if (profile.onSaved) { profile.onSaved({ id: profile.id, name: name_, settings }); return; }
+    editingProfile = null;
     render();
   });
   return form;
 }
+
+document.getElementById("profile-new").addEventListener("click", () => {
+  editRequest += 1;
+  editingProfile = blankProfile();
+  document.getElementById("profiles").replaceChildren();
+  render("pf-profile-name");
+});
 
 let editRequest = 0;
 async function editProfile(id) {
@@ -3341,13 +3535,23 @@ async function editProfile(id) {
 }
 
 function drawProfiles() {
+  // The setup guide and the Overview card are drawn with the profiles: they read the same lists.
+  drawSetup();
   const box = document.getElementById("profiles");
   const card = document.getElementById("profiles-card");
   card.hidden = !isAdmin();
-  document.getElementById("profiles-empty").hidden = profiles.length > 0;
+  const creating = !!(editingProfile && editingProfile.isNew);
+  document.getElementById("profiles-empty").hidden = profiles.length > 0 || creating;
+  document.getElementById("profile-new").hidden = creating;
   // A redraw every few seconds must not throw away what the admin typed, even after the focus left a field.
   if (editingProfile && box.querySelector("form")) return;
-  box.replaceChildren(...profiles.map((profile) => {
+  const fresh = [];
+  if (creating) {
+    const wrap = el("div", "card well stack");
+    wrap.append(el("h3", "", "New profile"), profileForm(editingProfile));
+    fresh.push(wrap);
+  }
+  box.replaceChildren(...fresh, ...profiles.map((profile) => {
     const open = editingProfile && editingProfile.id === profile.id;
     const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
     const wrap = el("div", "card well stack");
@@ -3368,6 +3572,261 @@ function drawProfiles() {
     if (open) wrap.appendChild(profileForm(editingProfile));
     return wrap;
   }));
+}
+
+// Set up: a first-run guide for a profile, a contest and sticks, without Keeper Forge. The organization exists
+// already (the account is in it), so the guide starts at the profile. It reuses the profile form, the contest route
+// and the enrolment code of the Hub. What stays outside the browser (writing a USB drive and the settings file on it)
+// is said in the Sticks step.
+const SETUP_STEPS = ["Organization", "Profile", "Contest", "Sticks"];
+const setupInit = () => ({ step: 0, pick: null, draft: null, profile: null, contestPick: null, contestName: "", contest: null, images: null, how: false, code: null, expires: null, baseline: null, busy: false, note: "", seen: 0 });
+let setup = setupInit();
+const setupBox = () => document.getElementById("setup");
+
+// Another account or organization starts clean, and a one-time code is never kept past it.
+function resetSetup() {
+  setup = setupInit();
+  setupBox().replaceChildren();
+  document.getElementById("setup-status").textContent = "";
+}
+
+// A step change or a pick rebuilds the card; the redraw every few seconds leaves a form alone while it is typed in.
+function setupGo(step) {
+  if (step) setup.step = step;
+  setup.note = "";
+  setupBox().replaceChildren();
+  render();
+}
+
+function setupStepper(current) {
+  const row = el("ol", "setup-steps");
+  SETUP_STEPS.forEach((label, i) => {
+    const n = i + 1;
+    const item = el("li", "setup-step" + (n === current ? " on" : n < current ? " done" : ""));
+    if (n === current) item.setAttribute("aria-current", "step");
+    item.append(el("span", "setup-dot", n < current ? "✓" : String(n)), el("span", "setup-label", label));
+    row.appendChild(item);
+  });
+  return row;
+}
+
+function setupFoot(...buttons) {
+  const foot = el("div", "ck-panel-foot setup-foot");
+  foot.append(...buttons);
+  return foot;
+}
+
+function setupButton(label, className, onClick, type = "button") {
+  const button = el("button", className, label);
+  button.type = type;
+  if (onClick) button.addEventListener("click", onClick);
+  return button;
+}
+
+function setupProfileStep() {
+  const body = el("div", "stack");
+  if (profiles.length) {
+    const pick = choice([...profiles.map((p) => [p.id, p.name]), ["new", "New profile…"]], setup.pick);
+    pick.addEventListener("change", () => { setup.pick = pick.value; setupGo(); });
+    body.appendChild(profileField("Profile", pick));
+  }
+  if (setup.pick === "new") {
+    setup.draft = setup.draft || blankProfile();
+    body.appendChild(profileForm({
+      ...setup.draft, saveLabel: "Save and continue", cancelLabel: "Not now", onCancel: () => navigate("/"),
+      onSaved: (saved) => {
+        setup.profile = { id: saved.id, name: saved.name };
+        setup.contestName = (saved.settings.contest && saved.settings.contest.name) || saved.name;
+        setup.draft = null;
+        setupGo(3);
+      },
+    }));
+    return body;
+  }
+  const chosen = profiles.find((p) => p.id === setup.pick);
+  body.appendChild(setupFoot(setupButton("Continue", "btn pri", () => {
+    setup.profile = { id: chosen.id, name: chosen.name };
+    setup.contestName = setup.contestName || chosen.name;
+    setupGo(3);
+  })));
+  return body;
+}
+
+function setupContestStep() {
+  const form = el("form", "stack");
+  if (contests.length) {
+    const pick = choice([...contests.map((c) => [c.name, c.name]), ["new", "New contest…"]], setup.contestPick);
+    pick.addEventListener("change", () => { setup.contestPick = pick.value; setupGo(); });
+    form.appendChild(profileField("Contest", pick));
+  }
+  const message = el("p", "hint");
+  message.setAttribute("role", "status");
+  const creating = setup.contestPick === "new";
+  const name = el("input", "input");
+  if (creating) {
+    name.value = setup.contestName;
+    name.maxLength = 200;
+    name.dataset.key = "setup-contest-name";
+    name.addEventListener("input", () => { setup.contestName = name.value; });
+    form.append(profileField("Contest name", name), el("p", "muted", "A stick belongs to the contest whose name is in its Contest field. The judge round is added on the Contests page."));
+  } else {
+    form.appendChild(el("p", "muted", "The contest keeps the profile and the round it has."));
+  }
+  const next = setupButton(creating ? "Create and continue" : "Continue", "btn pri", null, "submit");
+  form.append(message, setupFoot(setupButton("Back", "btn", () => setupGo(2)), next));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!creating) { setup.contest = setup.contestPick; setupGo(4); return; }
+    const wanted = name.value.trim();
+    if (!wanted) { message.textContent = "Please name the contest."; return; }
+    // The save replaces a contest of the same name, round and all: an existing one is picked, never overwritten.
+    if (contests.some((c) => c.name === wanted)) { message.textContent = "A contest with this name exists. Pick it from the list instead."; return; }
+    next.disabled = true;
+    const asked = org;
+    const saved = await call("PUT", contestUrl(wanted), { default_profile_id: setup.profile.id, rounds: [] });
+    next.disabled = false;
+    if (asked !== org) return;
+    if (!saved.ok) { message.textContent = (saved.data && saved.data.error) || "The contest could not be saved (HTTP " + saved.status + ")."; return; }
+    await loadContests();
+    setup.contest = wanted;
+    setupGo(4);
+  });
+  return form;
+}
+
+async function loadSetupImage() {
+  const mine = setup;
+  mine.images = "loading";
+  const result = await call("GET", "/api/v1/images");
+  if (mine !== setup) return;
+  const images = result.ok && result.data && Array.isArray(result.data.images) ? result.data.images : null;
+  mine.images = images ? { image: pickRecommended(images) } : { failed: true };
+  render();
+}
+
+async function newSetupCode() {
+  const mine = setup;
+  mine.busy = true;
+  mine.note = "";
+  render();
+  const made = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/enrolment-codes", { contest: mine.contest });
+  if (mine !== setup) return;
+  mine.busy = false;
+  if (made.ok && made.data && made.data.code) {
+    mine.code = made.data.code;
+    mine.expires = made.data.expires_at;
+    if (mine.baseline === null) mine.baseline = sticks.length;
+  } else {
+    mine.note = (made.data && made.data.error) || "The code could not be made (HTTP " + made.status + ").";
+  }
+  render();
+}
+
+function setupCard(title, text, ...actions) {
+  const card = el("div", "card setup-item");
+  const words = el("div", "grow");
+  words.append(el("b", "", title), ...(text ? [el("div", "muted", text)] : []));
+  card.append(words, ...actions);
+  return card;
+}
+
+function setupSticksStep() {
+  const body = el("div", "stack");
+  if (!setup.images) void loadSetupImage();
+  const found = setup.images && setup.images.image;
+  const imageText = !setup.images || setup.images === "loading" ? "Looking for the image…"
+    : setup.images.failed ? "The image list is unavailable. Try the Downloads page."
+      : found ? "Keeper OS " + found.version + " · " + bytesText(found.size) + ". The same image serves every contest."
+        : "No Keeper OS image is available yet.";
+  const download = found ? link("Download image", found.url) : link("Downloads page", "/download/image");
+  download.className = ck("btn sm");
+  download.removeAttribute("target");
+  body.appendChild(setupCard("1. Get the stick image", imageText, download));
+
+  const how = setupButton(setup.how ? "Hide" : "Show how", "btn sm", () => { setup.how = !setup.how; setupGo(); });
+  how.setAttribute("aria-expanded", String(setup.how));
+  const writing = setupCard("2. Write it to a USB drive", "A browser cannot write a disk, so the Hub cannot do this step for you.", how);
+  if (setup.how) {
+    const more = el("p", "muted", "Writing a drive needs a program on the computer. Keeper Forge writes the image and the settings file the stick reads at first start, which also holds its enrolment code. ");
+    more.appendChild(link("Get Keeper Forge", "/download/forge"));
+    writing.appendChild(more);
+    writing.classList.add("setup-wrap");
+  }
+  body.appendChild(writing);
+
+  const when = setup.expires ? new Date(setup.expires).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const make = setupButton(setup.code ? "New code" : "Make a code", "btn sm", () => void newSetupCode());
+  make.disabled = setup.busy;
+  make.dataset.key = "setup-code";
+  const code = el("span", "mono setup-code", setup.code || "—");
+  code.setAttribute("aria-label", setup.code ? "Enrolment code " + setup.code.split("").join(" ") : "No code yet");
+  body.appendChild(setupCard("3. Enrol it", setup.code ? "A stick claims this code at its first start, from its settings file; a local tool writes the code there. It works once, until " + when + "." : "A one-time code for one stick, set for “" + setup.contest + "”. A local tool writes it into the stick’s settings file.", code, make));
+  if (setup.note) body.appendChild(el("p", "bad", setup.note));
+
+  if (setup.baseline !== null) {
+    const added = Math.max(0, sticks.length - setup.baseline);
+    const line = el("div", "row muted");
+    line.append(el("span", "pill " + (added ? "on" : "info"), added ? "Enrolled" : "Waiting"), el("span", "", added + (added === 1 ? " stick" : " sticks") + " enrolled since the code was made. This page updates when one appears."));
+    body.appendChild(line);
+  }
+  body.appendChild(setupFoot(setupButton("Back", "btn", () => setupGo(3)), setupButton("Finish", "btn pri", () => navigate("/sticks"))));
+  return body;
+}
+
+function drawSetup() {
+  const box = setupBox();
+  drawSetupCard();
+  if (document.getElementById("view-setup").hidden) return;
+  if (!isAdmin()) { box.replaceChildren(el("p", "muted", "Only an administrator or owner can set up sticks.")); return; }
+  if (!contestsLoaded) { if (!box.firstChild) box.appendChild(skeleton(3)); return; }
+  if (!setup.step) setup.step = !profiles.length ? 2 : !contests.length ? 3 : 4;
+  setup.pick = setup.pick || (profiles.length ? profiles[0].id : "new");
+  setup.contestPick = setup.contestPick || "new";
+  // Steps 3 and 4 need the earlier answers: a reload lands on the profile or contest it can name.
+  if (setup.step >= 3 && !setup.profile) {
+    const first = profiles.find((p) => p.id === setup.pick) || profiles[0];
+    if (!first) { setup.step = 2; } else { setup.profile = { id: first.id, name: first.name }; setup.contestName = setup.contestName || first.name; }
+  }
+  if (setup.step === 4 && !setup.contest) {
+    if (contests.length) setup.contest = contests[0].name; else setup.step = 3;
+  }
+  // A form being typed in is not drawn over.
+  if (box.querySelector("form")) return;
+  const panel = el("section", "ck-panel setup-panel");
+  const titles = { 2: ["Profile", "What a stick does in the contest. You can change it later on the Profiles page."], 3: ["Contest", "A contest groups the sticks that sit it and names the profile they use."], 4: ["Sticks", "A stick is a USB drive that starts the contest computer."] };
+  const [title, about] = titles[setup.step];
+  const head = el("div", "ck-panel-head");
+  const words = el("div");
+  words.append(el("h2", "ck-h2", title), el("div", "ck-muted", about));
+  head.appendChild(words);
+  panel.append(head, setupStepper(setup.step), setup.step === 2 ? setupProfileStep() : setup.step === 3 ? setupContestStep() : setupSticksStep());
+  const warn = el("div", "ck-note ck-note--warn");
+  warn.setAttribute("role", "note");
+  const text = el("span");
+  text.append(el("b", "", "What still needs a local tool. "), "Writing a USB drive and its settings file need the computer’s disk, which a browser cannot reach. The Hub gives the image and the code.");
+  warn.appendChild(text);
+  box.replaceChildren(el("p", "ck-muted", "A first-run guide in the Hub: profile, contest, sticks. It uses the Hub’s own profile form and enrolment codes."), panel, ...(setup.step === 4 ? [warn] : []));
+  const added = setup.baseline === null ? 0 : Math.max(0, sticks.length - setup.baseline);
+  if (added !== setup.seen) {
+    setup.seen = added;
+    document.getElementById("setup-status").textContent = added + (added === 1 ? " stick enrolled." : " sticks enrolled.");
+  }
+}
+
+// On the Overview, until the organization has a contest and a stick: what is done and what is next.
+function drawSetupCard() {
+  const box = document.getElementById("overview-setup");
+  if (!isAdmin() || !contestsLoaded || !sticksLoaded || (profiles.length && contests.length && sticks.length)) { box.replaceChildren(); return; }
+  const card = el("a", "card well stack");
+  card.href = "/setup";
+  const list = el("div", "stack");
+  for (const [label, done] of [["Profile", profiles.length > 0], ["Contest", contests.length > 0], ["Sticks", sticks.length > 0]]) {
+    const row = el("div", "row");
+    row.append(el("span", "pill " + (done ? "on" : "new"), done ? "Done" : "To do"), el("span", "", label));
+    list.appendChild(row);
+  }
+  card.append(el("h2", "", "Set up"), el("span", "muted", "A guide to a first profile, contest and sticks, without Keeper Forge."), list, el("b", "", "Continue setup"));
+  box.replaceChildren(card);
 }
 
 // The contests whose admin password is on screen.
@@ -4443,11 +4902,12 @@ function currentPage() {
   if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
   if (location.pathname === "/profiles") return "profiles";
+  if (location.pathname === "/setup") return "setup";
   return "overview";
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "room", "health", "messages", "actions", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "room", "health", "messages", "actions", "contests", "profiles", "setup"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -4458,7 +4918,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", setup: "Set up", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
@@ -4675,7 +5135,7 @@ function show(next) {
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["room", "nav-room"], ["health", "nav-health"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["room", "nav-room"], ["health", "nav-health"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["setup", "nav-setup"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -4685,7 +5145,9 @@ function show(next) {
   document.getElementById("crumb-page").textContent = TITLES[next];
   document.getElementById("page-title").textContent = TITLES[next];
   document.getElementById("live").hidden = next !== "sticks";
-  document.getElementById("page-actions").hidden = next !== "sticks";
+  // The Messages button is on the Sticks and Overview headers; Refresh and Export belong to Sticks.
+  document.getElementById("page-actions").hidden = next !== "sticks" && next !== "overview";
+  for (const id of ["act-refresh", "act-export"]) document.getElementById(id).hidden = next !== "sticks";
   document.title = TITLES[next] + " · Keeper Hub";
 }
 
@@ -5180,6 +5642,7 @@ async function refresh() {
     document.getElementById("who-name").title = who;
     document.getElementById("nav-people").hidden = !(myRole === "owner" || myRole === "admin" || account.staff === true);
     document.getElementById("nav-profiles").hidden = !isAdmin();
+    document.getElementById("nav-setup").hidden = !isAdmin();
     // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
     if (!sticksLoaded) drawSticks();
     drawRoom();
@@ -5920,7 +6383,7 @@ notifBtn.addEventListener("click", () => {
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
-const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
+const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["Set up", "/setup"], ["People", "/people"], ["Downloads", "/download/image"]];
 function searchAll(text) {
   const q = text.trim().toLowerCase();
   if (!q) return [];

@@ -202,6 +202,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/actions", get(page))
         .route("/contests", get(page))
         .route("/profiles", get(page))
+        .route("/setup", get(page))
         .route("/people", get(page))
         .route("/download/forge", get(download_forge))
         .route("/download/forge/macos", get(download_forge_macos))

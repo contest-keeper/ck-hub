@@ -79,6 +79,7 @@
         <a class="ck-rail-link" href="/actions" id="nav-actions"><svg class="ck-ico" aria-hidden="true"><use href="#i-zap"/></svg><span class="ck-rail-label">Actions</span></a>
         <a class="ck-rail-link" href="/contests" id="nav-contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="ck-rail-label">Contests</span></a>
         <a class="ck-rail-link" href="/profiles" id="nav-profiles"><svg class="ck-ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="ck-rail-label">Profiles</span></a>
+        <a class="ck-rail-link" href="/setup" id="nav-setup" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-check"/></svg><span class="ck-rail-label">Set up</span></a>
       </div>
       <div class="hub-section">
         <div class="ck-rail-group">Organization</div>
@@ -120,6 +121,7 @@
         <div class="ck-pagehead-title"><h1 class="ck-h1" id="page-title">Keeper Hub</h1><span class="ck-live" id="live" role="status" hidden><span class="ck-dot ck-dot--ok"></span><span id="live-text">Live</span></span></div>
       </div>
       <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="page-actions" hidden>
+        <button class="ck-btn ck-btn--ghost" id="act-messages" type="button" aria-haspopup="dialog"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg>Messages</button>
         <button class="ck-btn ck-btn--ghost" id="act-refresh" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
         <button class="ck-btn ck-btn--ghost" id="act-export" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>Export</button>
       </div>
@@ -168,6 +170,7 @@
   <section id="view-overview" class="ck-stack" hidden>
     <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online"></span> <small id="n-of"></small></div><p class="ck-muted" id="hero-note"></p></div>
     <section class="ck-stack" id="attn-list" aria-label="Needs a look" hidden></section>
+    <div class="ck-stack" id="overview-setup"></div>
     <div class="ck-tiles" id="overview-tiles"></div>
     <div class="ck-stack" id="overview-contests"></div>
     <div class="ck-stack" id="overview-activity"></div>
@@ -227,11 +230,13 @@
   </section>
   <section id="view-profiles" class="ck-stack" hidden>
     <div class="ck-stack" id="profiles-card" hidden>
-      <p class="ck-muted" id="profiles-empty" hidden>No profiles yet. Create one in Keeper Forge.</p>
+      <div class="hub-inline"><button class="ck-btn ck-btn--primary" id="profile-new" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>New profile</button></div>
+      <p class="ck-muted" id="profiles-empty" hidden>No profiles yet. Create one here, or in Keeper Forge.</p>
       <div id="profiles" class="ck-stack"></div>
       <p class="ck-hint" id="profile-msg" role="status"></p>
     </div>
   </section>
+  <section id="view-setup" class="ck-stack" hidden><div id="setup" class="ck-stack"></div><p class="ck-sr" id="setup-status" role="status"></p></section>
   <section id="view-people" class="ck-stack" hidden>
     <p id="people-denied" class="ck-muted" hidden>Only an owner or administrator can view the members of an organization.</p>
     <div id="people" class="ck-stack" hidden>
@@ -287,6 +292,7 @@
   </section>
   </main>
   <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="mp-dialog" aria-label="Messages"><div id="mp" class="ck-stack"></div></dialog>
   <dialog class="ck-dialog" id="media-dialog" aria-label="Recording"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="media-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div id="media-box" class="ck-stack"></div></dialog>
   <dialog class="ck-dialog" id="help-dialog" aria-labelledby="help-title"><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm hub-dialog-x" id="help-close" type="button" aria-label="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ck-dialog-body ck-stack"><h2 class="ck-h2" id="help-title">Help</h2><div id="help-body" class="ck-stack"></div></div></dialog>
 </div>

@@ -376,3 +376,57 @@ fn waiting_states_are_skeletons_not_loading_text() {
     }
     assert!(PAGE.contains("function skeleton("));
 }
+
+/// What the setup guide saves for a new profile must be what a stick reads: the Keeper settings of ck-protocol,
+/// under an id the Hub accepts (1 to 64 of A-Za-z0-9_-).
+#[test]
+fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
+    let script = format!(
+        "const crypto = require('node:crypto').webcrypto;\n{}\n{}\n\
+         const p = blankProfile();\n\
+         p.settings.identity_required = 'name';\n\
+         console.log(JSON.stringify([newProfileId(), newProfileId(), p.id, p.settings]));",
+        line_source("const newProfileId"),
+        function_source("blankProfile"),
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    let (first, second, own, settings): (String, String, String, serde_json::Value) =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    for id in [&first, &second, &own] {
+        assert!(
+            (1..=64).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "{id}"
+        );
+    }
+    assert_ne!(first, second);
+    let read: ck_protocol::Settings =
+        serde_json::from_value(settings.clone()).expect("a stick reads the settings");
+    assert_eq!(read.recording.mode, ck_protocol::RecordingMode::Low);
+    assert_eq!(read.identity_required, ck_protocol::IdentityRequired::Name);
+    assert_eq!(read.network.allowed_domains, Vec::<String>::new());
+    // Nothing the stick does not know: a key it ignores would be one the guide invented.
+    let known = serde_json::to_value(&read).expect("settings");
+    for key in settings.as_object().expect("object").keys() {
+        assert!(known.get(key).is_some(), "{key} is not a Keeper setting");
+    }
+}
+
+#[test]
+fn the_setup_guide_and_the_messages_panel_are_in_the_page() {
+    let html = include_str!("../../src/page/index.html");
+    for id in [
+        "view-setup",
+        "nav-setup",
+        "mp-dialog",
+        "act-messages",
+        "profile-new",
+    ] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+    }
+}
