@@ -799,6 +799,7 @@ textarea.ck-input { resize: none; }
 
 /* Tables fit their box: long cells wrap instead of scrolling sideways. */
 .ck-table-wrap { overflow-x: visible; }
+.ck-table { min-width: 0; }
 .ck-table th, .ck-table td { white-space: normal; overflow-wrap: anywhere; }
 /* Seven columns do not fit a phone: there each stick of this table is a card. */
 @media (max-width: 700px) {
@@ -989,7 +990,7 @@ td.hist-time { padding-top: revert; white-space: nowrap; }
 .hist-tools > .ck-seg { flex: 0 0 auto; }
 .act-tools > input[type="search"] { flex: 1 1 160px; }
 .ck-panel--flush > .cmd-bar { padding: 10px 12px; }
-.hist-tools { flex-wrap: nowrap; }
+#history .ck-table th, #history .ck-table td:nth-child(2), #history .ck-table td:nth-child(4) { white-space: nowrap; }
 .hist-tools > .ck-input { min-width: 0; }
 .hist-tools > select.ck-input, .hist-tools > .ck-btn { width: auto; }
 @media (max-width: 800px) { .hist-tools { flex-wrap: wrap; } }

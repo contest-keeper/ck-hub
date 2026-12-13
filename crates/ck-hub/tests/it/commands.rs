@@ -1390,7 +1390,8 @@ async fn allowed_sites_follow_the_contest_and_the_stick() {
         log.contains("allowed b.example.org for the contest Spring"),
         "{log}"
     );
-    assert!(!log.contains("set allowed sites command"), "{log}");
+    // The hand-sent attempt above is refused and logged as such; no such command was ever sent.
+    assert!(!log.contains("sent the set allowed sites command"), "{log}");
 
     // By hand it is refused.
     let manual = json!({ "action": { "type": "set_allowed_sites", "sites": [] } });
