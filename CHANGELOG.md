@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/contest-keeper/ck-hub/compare/v0.8.0...v0.9.0) (2026-12-13)
+
+
+### Features
+
+* describe contestant files and let admins download them ([#412](https://github.com/contest-keeper/ck-hub/issues/412)) ([cd8dfe4](https://github.com/contest-keeper/ck-hub/commit/cd8dfe4dcf9a9db5a3e2cf5c712c30a53840d3ea))
+* rework rooms, health, history, help, dialogs, themes and contestant files ([#410](https://github.com/contest-keeper/ck-hub/issues/410)) ([3f167c8](https://github.com/contest-keeper/ck-hub/commit/3f167c8e48ba7d0a324103668be8a35fc5dcb98f))
+
 ## [0.8.0](https://github.com/contest-keeper/ck-hub/compare/v0.7.0...v0.8.0) (2026-12-13)
 
 
