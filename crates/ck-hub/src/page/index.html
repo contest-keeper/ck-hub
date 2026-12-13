@@ -276,6 +276,14 @@
     </section>
   </section>
   <section id="view-downloads" class="ck-stack" hidden>
+    <div class="ck-tabs" role="tablist" id="dl-tabs" hidden><button type="button" role="tab" id="dl-tab-os" aria-selected="true" aria-controls="dl-os">Keeper OS and Forge</button><button type="button" role="tab" id="dl-tab-files" aria-selected="false" aria-controls="dl-files">Contestant files</button></div>
+    <section class="ck-panel ck-panel--flush" id="dl-files" role="tabpanel" aria-labelledby="dl-tab-files" hidden>
+      <div class="ck-panel-head hub-pad"><h2 class="ck-h2">Files for the contestant desktop</h2></div>
+      <p id="dl-files-status" class="ck-hint hub-pad" role="status"></p>
+      <div class="ck-table-wrap"><table class="ck-table" aria-label="Contestant files" id="dl-files-table" hidden><thead><tr><th scope="col">File</th><th scope="col">For</th><th scope="col">Size</th><th scope="col"><span class="ck-sr">Actions</span></th></tr></thead><tbody id="dl-files-list"></tbody></table></div>
+      <p class="ck-hint hub-pad">Pick which files go on a stick in Keeper Forge, in the profile.</p>
+    </section>
+    <div class="ck-stack" id="dl-os" role="tabpanel" aria-labelledby="dl-tab-os">
     <section class="ck-panel ck-panel--flush" aria-labelledby="os-dl">
       <div class="ck-panel-head hub-pad"><h2 class="ck-h2" id="os-dl">Keeper OS images</h2><button id="image-download-retry" class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" type="button" aria-label="Try again" title="Try again" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
       <p id="image-download-status" class="ck-hint hub-pad" role="status"></p>
@@ -288,6 +296,7 @@
         <a class="ck-btn" href="/download/forge/macos"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>macOS</a>
       </div></div>
     </section>
+    </div>
   </section>
   </main>
   <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="ck-stack"></div></dialog>

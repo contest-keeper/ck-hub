@@ -5715,6 +5715,7 @@ const imageList = document.getElementById("image-download-list");
 const imageTable = document.getElementById("image-table");
 const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", health: "Health", history: "History", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
+let filesOrg = null; // the organization whose contestant files an admin may list
 
 // What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
 const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
@@ -5744,7 +5745,7 @@ function imageSub(image) {
   return [linux, image.profile, imageDate(image)].filter(Boolean);
 }
 
-// Details open in the right-hand panel: the file facts, the checksum with a copy icon and how to verify it.
+// Details open in the right-hand panel: the file facts (no checksum: the user chose not to show SHA-256).
 function imageDetails(image) {
   const recommended = image === recommendedImage;
   const title = el("div", "row");
@@ -5760,14 +5761,6 @@ function imageDetails(image) {
     file.appendChild(pair);
   }
   const body = [card("File", file)];
-  // The checksum is in the route's answer: shown only here, never in the list.
-  if (/^[0-9a-f]{64}$/.test(image.sha256 || "")) {
-    const sum = el("div", "row");
-    sum.append(el("code", "ck-mono grow hub-hash", image.sha256), copyButton("Copy the SHA-256", image.sha256));
-    const name = image.filename || image.id;
-    body.push(card("Checksum", el("span", "ck-hint", "SHA-256"), sum),
-      card("Verify", el("code", "ck-mono hub-hash", "sha256sum " + name), el("span", "ck-hint", "macOS: shasum -a 256. Windows: certutil -hashfile " + name + " SHA256. Compare with the value above.")));
-  }
   if (image.source_offer_url) {
     const offer = el("div", "ck-note ck-note--info");
     offer.append(useIcon("info"));
@@ -5851,6 +5844,62 @@ async function loadImageDownloads() {
 }
 
 imageRetry.addEventListener("click", loadImageDownloads);
+
+// Contestant files: the documents Keeper Forge also offers for a stick's desktop (the org docs catalog, admins only).
+// The catalog route gives no download without a contest, so a row only opens its details.
+function docFileDetails(file) {
+  const facts = el("dl", "facts");
+  for (const [name, value] of [["Name", file.filename], ["For", (file.languages || []).join(", ") || "All"], ["Size", bytesText(file.size)], ["Version", file.version], ["License", file.license], ["Source", file.attribution]]) {
+    if (!value) continue;
+    const pair = el("div");
+    pair.append(el("dt", "", name), el("dd", name === "Name" ? "ck-mono" : "", value));
+    facts.appendChild(pair);
+  }
+  const box = el("section", "ck-panel ck-stack");
+  box.append(el("h3", "ck-h3", "File"), facts);
+  openSide({ title: file.name, sub: "Shown on the contestant desktop", body: [box] });
+}
+
+async function loadContestantFiles() {
+  const status = document.getElementById("dl-files-status");
+  const table = document.getElementById("dl-files-table");
+  status.replaceChildren(skeleton(2));
+  try {
+    const result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(filesOrg) + "/docs");
+    const files = result.data?.packages;
+    if (!result.ok || !Array.isArray(files)) throw new Error("unavailable");
+    status.textContent = files.length ? "" : "No files are offered yet.";
+    table.hidden = files.length === 0;
+    document.getElementById("dl-files-list").replaceChildren(...files.map((file) => {
+      const row = el("tr");
+      const name = el("td");
+      name.appendChild(el("b", "", file.name));
+      const forWhat = el("td");
+      for (const language of file.languages?.length ? file.languages : ["All"]) forWhat.appendChild(el("span", "pill", language));
+      const details = iconButton("Details of " + file.name, "i-info");
+      details.addEventListener("click", () => docFileDetails(file));
+      const actions = el("td", "hub-actions");
+      actions.appendChild(details);
+      row.append(name, forWhat, el("td", "", bytesText(file.size)), actions);
+      return row;
+    }));
+  } catch (error) {
+    table.hidden = true;
+    status.textContent = "The files are currently unavailable.";
+  }
+}
+
+// Switching is a click, so nothing is replayed by the refresh.
+function pickDownloadsTab(files) {
+  document.getElementById("dl-os").hidden = files;
+  document.getElementById("dl-files").hidden = !files;
+  document.getElementById("dl-tab-os").setAttribute("aria-selected", String(!files));
+  document.getElementById("dl-tab-files").setAttribute("aria-selected", String(files));
+  if (files) void loadContestantFiles();
+}
+document.getElementById("dl-tab-os").addEventListener("click", () => pickDownloadsTab(false));
+document.getElementById("dl-tab-files").addEventListener("click", () => pickDownloadsTab(true));
+
 
 // Keeper Forge opens /forge/connect?code=K7QM-42XP: the code it shows on its own screen. The older
 // /forge/connect?port=..&state=.. still works for a Forge that has not been updated.
@@ -6526,6 +6575,10 @@ async function refresh() {
     if (page === "downloads") {
       refreshFailed = false;
       problem.hidden = true;
+      // This page returns before the organization and role are set below, so read them from the account.
+      const here = account.organizations.find((o) => o.slug === org) || account.organizations[0];
+      filesOrg = here && (here.role === "owner" || here.role === "admin") ? here.slug : null;
+      document.getElementById("dl-tabs").hidden = !filesOrg;
       if (!downloadsLoaded) await loadImageDownloads();
       return;
     }
