@@ -5904,7 +5904,7 @@ async function loadContestantFiles() {
       const get = el("a", "ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm");
       get.href = docDownloadUrl(file);
       get.title = get.ariaLabel = "Download " + file.name;
-      get.innerHTML = '<svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>';
+      get.appendChild(iconButton("", "i-download").firstChild); // the sprite icon, built without markup
       const actions = el("td");
       const group = el("div", "hub-actions");
       group.append(details, get);
