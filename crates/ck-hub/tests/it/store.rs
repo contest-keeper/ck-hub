@@ -1503,6 +1503,9 @@ fn activity_contract(store: &dyn Store) {
         actor: "admin@example.org".to_owned(),
         what: id.to_owned(),
         stick_id: None,
+        batch: None,
+        batch_size: 0,
+        result: None,
     };
     for (id, at) in [("old", 10), ("new", 30), ("middle", 20)] {
         store.add_activity(&one, entry(id, at)).expect("kept");
@@ -1555,6 +1558,8 @@ fn commands_contract(store: &dyn Store) {
         created_at: time(at),
         delivered_at: None,
         finished_at: None,
+        batch: None,
+        batch_size: 0,
     };
     let ack = |name: &str, result: AckResult, refusal: Option<Refusal>| CommandAck {
         command_id: format!("{id}{name}"),
@@ -2834,6 +2839,8 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             created_at: time(3),
             delivered_at: None,
             finished_at: None,
+            batch: None,
+            batch_size: 0,
         };
         store.queue_command(&org, command).expect("write");
         let recording = Recording {

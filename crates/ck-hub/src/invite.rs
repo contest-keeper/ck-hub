@@ -485,6 +485,12 @@ impl Hub {
                 now + Duration::days(INVITATION_LIFETIME_DAYS),
             )
             .map_err(store_failed)?;
+        self.note(
+            &organization.id,
+            &account.email,
+            format!("created the organization and invited {owner_email} as its owner"),
+            None,
+        );
         // Staff are trusted, so this mail is not counted against the per-address limit.
         self.send(
             owner_email,

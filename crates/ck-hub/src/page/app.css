@@ -538,7 +538,7 @@ a.card b { font-size: 24px; }
 #detail-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; }
 #detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
 #media-dialog { max-width: min(96vw, 1100px); }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::backdrop { transition: none !important; animation: none !important; } }
 :root { --k-proto-h: 0px; --k-panel-ease: cubic-bezier(0.32, 0.72, 0, 1); --k-panel-in: 440ms; --k-panel-out-ease: cubic-bezier(0.4, 0, 1, 1); --k-panel-out: 280ms; --k-swap: 160ms; --k-more: 220ms; }
 .ck-crumbs li { display: inline-flex; align-items: center; gap: 0.25rem; }
 .ck-frame--centered #content { flex: 1; width: 100%; }
@@ -659,16 +659,10 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 
 /* Contests and profiles: cards with a clear head, compact forms */
 #contests, #profiles { gap: var(--k-gap); }
-#contests > .ck-panel, #profiles > .ck-panel { gap: var(--k-s-3); }
-#contests > .ck-panel > .row:first-child h3, #profiles > .ck-panel > .row:first-child h3 { font-size: var(--k-fs-h2); font-weight: 650; }
+#profiles > .ck-panel { gap: var(--k-s-3); }
+#profiles > .ck-panel > .row:first-child h3 { font-size: var(--k-fs-h2); font-weight: 650; }
 #profiles > .ck-panel > .row:first-child { min-height: var(--k-ctl-h); gap: var(--k-s-2) var(--k-s-3); }
-#contests form.row, #contests > .ck-panel > .row { gap: var(--k-s-2); }
 #contests form.row .ck-input { flex: 1 1 180px; width: auto; }
-#contests > .ck-panel > select.ck-input { max-width: 360px; }
-#contests > .ck-panel > .ck-btn { align-self: flex-start; }
-#contests .net > .ck-btn { align-self: flex-start; }
-#contest-form { gap: var(--k-s-2); }
-#contest-form .ck-input { flex: 1 1 260px; width: auto; max-width: 420px; }
 .chiplist li { font-size: var(--k-t-sm); }
 .ck-hint:empty { display: none; }
 
@@ -696,7 +690,7 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
   #view-overview .hub-big { font-size: var(--k-fs-h1); }
   #view-overview > .ck-panel[aria-label="Summary"] { padding: var(--k-s-4); }
   #overview-tiles { grid-template-columns: 1fr; }
-  #contest-form .ck-input, #contests > .ck-panel > select.ck-input { max-width: none; }
+  .hub-split { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Messages: the sticks on the left, one thread and the box to write in on the right. */
@@ -762,10 +756,52 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .msg-bubble.mine { align-self: flex-end; background: var(--k-sel-bg); color: var(--k-sel-text); border-left: 0; border-right: 4px solid var(--k-accent); }
 .msg-bubble small { display: block; margin-top: 4px; opacity: .85; }
 @media (max-width: 800px) { .msg-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; } .msg-list { max-height: 40vh; } }
+
+/* Messages panel: the stick panel's box (right side, 420px, Expand beside the sidebar) and its click-driven motion. */
+#mp-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); transition: width var(--k-panel-in) var(--k-panel-ease); }
+#mp-dialog[open] { display: flex; animation: none; }
+#mp-dialog::backdrop { background: var(--k-backdrop); transition: background-color var(--k-panel-in) var(--k-panel-ease); animation: none; }
+#mp-dialog[data-mode="full"] { width: var(--detail-w, 100vw); }
+#mp-dialog[data-mode="full"]::backdrop { background-color: transparent; }
+#mp-dialog.is-entering { animation: detail-in var(--k-panel-in) var(--k-panel-ease); }
+#mp-dialog.is-entering::backdrop { animation: ck-fade var(--k-panel-in) ease; }
+#mp-dialog.is-leaving { animation: detail-out var(--k-panel-out) var(--k-panel-out-ease) forwards; }
+#mp-dialog.is-leaving::backdrop { animation: detail-scrim-out var(--k-panel-out) ease forwards; }
+/* ck.css gives .ck-input a vertical resize handle, which beats the plain textarea rule: none of the forms here is resizable. */
+textarea.ck-input { resize: none; }
+#mp { flex: 1 1 auto; min-height: 0; overflow: auto; }
+#mp, #mp * { scrollbar-width: none; }
+#mp::-webkit-scrollbar, #mp *::-webkit-scrollbar { display: none; }
+#mp .msg-pick { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--k-line); border-radius: var(--r); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#mp .msg-pick:hover { background: var(--k-row-hover); }
+#mp .msg-pick[aria-current="true"] { background: var(--k-sel-bg); color: var(--k-sel-text); box-shadow: inset 3px 0 0 var(--k-accent); }
+#mp .msg-thread { max-height: none; }
+.mp-split { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; min-height: 0; }
+.mp-left, .mp-right { min-height: 0; overflow: auto; align-content: start; }
+@media (max-width: 900px) { .mp-split { grid-template-columns: minmax(0, 1fr); } }
+
+/* Set up: the stepper and the three cards of the Sticks step. */
+.setup-panel { max-width: 760px; }
+.setup-steps { display: flex; align-items: center; gap: 12px; list-style: none; margin: 0; padding: 0; }
+.setup-step { display: flex; align-items: center; gap: 8px; color: var(--k-muted); }
+.setup-step:not(:last-child) { flex: 1; }
+.setup-step:not(:last-child)::after { content: ""; flex: 1; min-width: 12px; height: 1px; background: var(--k-line); margin-left: 4px; }
+.setup-step.on { color: var(--k-text); font-weight: 700; }
+.setup-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; background: var(--k-line); color: var(--k-muted); }
+.setup-step.on .setup-dot, .setup-step.done .setup-dot { background: var(--k-accent); color: var(--k-accent-text); }
+.setup-foot { justify-content: flex-end; margin-top: var(--k-s-3); }
+.setup-item { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--k-s-3); padding: 14px 16px; text-align: left; }
+.setup-item > .grow { flex: 1 1 14rem; min-width: 0; }
+.setup-wrap > p { flex-basis: 100%; margin: 0; }
+.setup-code { font-size: 17px; font-weight: 700; letter-spacing: .12em; padding: 6px 14px; background: var(--k-face-hi); border-radius: 10px; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .setup-label { display: none; } .setup-step.on .setup-label { display: inline; } }
 @media (min-width: 600px) { .ck-frame[data-rail="collapsed"] .ck-sidebar-footer .hub-legal { display: none; } }
 
 /* Tables fit their box: long cells wrap instead of scrolling sideways. */
 .ck-table-wrap { overflow-x: visible; }
+.ck-table { min-width: 0; }
+/* Rows are rebuilt at every refresh: a hover or selection colour on a new row must not fade in each time. */
+.ck-table td { transition: none; }
 .ck-table th, .ck-table td { white-space: normal; overflow-wrap: anywhere; }
 /* Seven columns do not fit a phone: there each stick of this table is a card. */
 @media (max-width: 700px) {
@@ -850,4 +886,116 @@ textarea { resize: none; }
 .more-inner { min-height: 0; overflow: hidden; }
 .more-inner > * { padding-top: 12px; }
 .more-btn { margin-top: 8px; }
+.more-table:not(.open) tr.more-row { display: none; }
+
+/* Motion tokens, beside the stick panel's (--k-swap, --k-more). Easing is --k-panel-ease in, --k-panel-out-ease out. */
+:root { --k-dur-dialog-in: 220ms; --k-dur-dialog-out: 160ms; --k-dur-page: 200ms; --k-dur-tab: 160ms; --k-dur-expand: 220ms; }
+
+/* Dialogs: scale .97 to 1 and fade on open, back out on close. is-closing is set by close() in app.js; every animation
+   here is started by a click (a dialog is not drawn again by the refresh). The stick panel has its own motion above. */
+.ck-dialog[open] { animation: k-dialog-in var(--k-dur-dialog-in) var(--k-panel-ease); }
+.ck-dialog[open]::backdrop { animation: ck-fade var(--k-dur-dialog-in) var(--k-panel-ease); }
+.ck-dialog.is-closing { animation: k-dialog-out var(--k-dur-dialog-out) var(--k-panel-out-ease) forwards; }
+.ck-dialog.is-closing::backdrop { animation: k-dialog-scrim-out var(--k-dur-dialog-out) var(--k-panel-out-ease) forwards; }
+@keyframes k-dialog-in { from { opacity: 0; transform: scale(0.97); } }
+@keyframes k-dialog-out { to { opacity: 0; transform: scale(0.97); } }
+@keyframes k-dialog-scrim-out { to { opacity: 0; } }
+/* A page fades in with a small rise when the route changes (class set by show(), cleared when it ends). */
+.page-in { animation: k-page-in var(--k-dur-page) var(--k-panel-ease); }
+@keyframes k-page-in { from { opacity: 0; transform: translateY(6px); } }
+/* Tab content: the same 4px rise as the stick panel's .swap-in, over --k-dur-tab. */
+.swap-in { animation-duration: var(--k-dur-tab); animation-timing-function: var(--k-panel-ease); }
+.ck-tabs::after { transition-timing-function: var(--k-panel-ease); transition-duration: var(--k-dur-tab); }
+/* A confirm bar opens its height (the grid row) when it appears after a click. */
+.k-expand { display: grid; grid-template-rows: 1fr; }
+.k-expand-inner { min-height: 0; overflow: hidden; }
+.k-expand.is-opening { animation: k-expand-in var(--k-dur-expand) var(--k-panel-ease); }
+@keyframes k-expand-in { from { grid-template-rows: 0fr; opacity: 0; } }
+
+/* Contests: the list on the left, the chosen contest on the right. */
+.hub-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--k-gap); align-items: start; }
+.hub-split:has(> #contest-side[hidden]) { grid-template-columns: minmax(0, 1fr); }
+#contest-list .ck-list { border: 0; border-radius: 0; }
+#contest-list .more-btn { margin: var(--k-s-2) var(--k-pad); }
+.contest-pick { align-items: start; min-height: 62px; }
+button.contest-pick[aria-current="true"] { background: var(--k-sel-bg); }
+.contest-pick-name { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 0; }
+.contest-top h2 { margin: 0; overflow-wrap: anywhere; }
+.contest-top .row { flex-wrap: nowrap; }
+.ck-tabs .ck-pill { margin-left: 4px; }
+.contest-alert { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.hub-sub { font-size: var(--k-t-sm); color: var(--k-muted); }
+.hub-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--k-s-3); }
+#contests .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.contest-danger { border-color: var(--k-danger); }
+.contest-filter { padding: var(--k-s-2) var(--k-pad); border-bottom: 1px solid var(--k-line-soft); }
+.contest-pick-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.contest-pick-name .hub-sub { white-space: normal; }
+.contest-alert .row { gap: var(--k-s-2); }
+.ck-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--k-s-2); }
+.ck-panel--flush > .ck-toolbar { border-bottom: 1px solid var(--k-line); }
+#contests .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--k-gap); }
+.ck-panel--flush > .more-table > .more-btn { margin: var(--k-s-2) var(--k-pad) var(--k-pad); }
+/* No scrollbars on the page's inner scrollers: long lists show "+N more" instead. */
+.ck-dialog-body, .ck-table-wrap, #contest-side, #contests { scrollbar-width: none; }
+.ck-dialog-body::-webkit-scrollbar, .ck-table-wrap::-webkit-scrollbar { display: none; }
+.hub-linkbtn { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.ck-tabs.is-placing::after { transition: none; }
+#contests .net textarea { width: 100%; min-height: 72px; padding: 8px 10px; font: inherit; color: var(--k-text); background: var(--k-field-bg); border: 1px solid var(--k-line-strong); border-radius: var(--k-radius); }
+
 #detail .more-table:not(.open) tr.more-row { display: none; }
+
+/* Actions: the table, and the panel of what to do with the chosen sticks beside it (below it on a narrow screen). */
+.act-layout { display: grid; gap: var(--k-gap, 16px); align-items: start; grid-template-columns: minmax(0, 1fr); }
+.act-layout.has-side { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
+.act-side { display: flex; flex-direction: column; gap: var(--k-gap, 16px); min-width: 0; }
+.act-side:empty { display: none; }
+@media (max-width: 1000px) { .act-layout.has-side { grid-template-columns: minmax(0, 1fr); } }
+.act-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; background: var(--acc-soft, var(--k-sel-bg)); }
+.act-bar .grow, .act-ran .grow, .act-form .grow { flex: 1 1 auto; }
+.act-tools > .ck-seg { flex: 0 0 auto; }
+.act-panel { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 14px; }
+.act-count { flex-direction: row; align-items: baseline; gap: 6px; flex: none; }
+.act-group { flex: none; }
+.act-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.act-group > .cmd-bar { margin-top: 0; }
+.btn.block, .ck-btn.block { width: 100%; justify-content: center; }
+.act-form { border-top: 1px solid var(--k-line); padding-top: 10px; margin-top: 4px; }
+.act-last .act-results { flex-direction: column; flex-wrap: nowrap; max-height: none; overflow: visible; gap: 0; }
+.act-results li { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--k-line); }
+.act-time { flex: 0 0 auto; color: var(--k-muted); font-variant-numeric: tabular-nums; }
+.act-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.side-in { animation: side-in var(--k-more) var(--k-panel-ease); }
+@keyframes side-in { from { opacity: 0; transform: translateX(16px); } }
+
+/* History: a stick's Activity tab and the organization's History page. */
+.hist-day { margin: 12px 0 2px; font-size: .78em; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--k-muted); }
+.hist-item { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: start; }
+.hist-time { font-variant-numeric: tabular-nums; color: var(--k-muted); font-size: .85em; padding-top: 10px; white-space: nowrap; }
+.hist-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; border: 1px solid var(--k-line); border-radius: var(--k-radius-lg, 8px); background: var(--k-face); }
+.hist-card.is-global, tr.is-global > td { background: color-mix(in srgb, var(--k-accent) 8%, var(--k-face)); }
+.hist-card.is-global { border-color: color-mix(in srgb, var(--k-accent) 35%, var(--k-line)); }
+.hist-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; }
+.hist-who { margin-left: auto; color: var(--k-muted); font-size: .86em; }
+.hist-dayrow th { text-align: left; font-size: .78em; letter-spacing: .06em; text-transform: uppercase; background: var(--k-row-hover); }
+td.hist-time { padding-top: revert; white-space: nowrap; }
+.hist-exp { display: grid; grid-template-rows: 1fr; width: 100%; }
+.hist-exp-in { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--k-line); }
+.hist-exp.is-opening { animation: hist-open var(--k-more) var(--k-panel-ease); }
+@keyframes hist-open { from { grid-template-rows: 0fr; opacity: 0; } }
+#view-history .ck-panel-foot { display: flex; align-items: center; gap: 12px; }
+#view-history, #view-history * { scrollbar-width: none; }
+#view-history *::-webkit-scrollbar { display: none; }
+@media (prefers-reduced-motion: reduce) { .side-in, .hist-exp.is-opening { animation: none; } }
+.hist-tools > .ck-input { flex: 1 1 180px; }
+.hist-tools > select.ck-input { flex: 0 0 auto; }
+.hist-tools > .ck-seg { flex: 0 0 auto; }
+.act-tools > input[type="search"] { flex: 1 1 160px; }
+.ck-panel--flush > .cmd-bar { padding: 10px 12px; }
+#history .ck-table th, #history .ck-table td:nth-child(2), #history .ck-table td:nth-child(4) { white-space: nowrap; }
+.hist-tools > .ck-input { min-width: 0; }
+.hist-tools > select.ck-input, .hist-tools > .ck-btn { width: auto; }
+@media (max-width: 800px) { .hist-tools { flex-wrap: wrap; } }
+.hist-tools > select.ck-input { width: 150px; flex: 0 0 150px; }
+.hist-tools > input[type="search"] { flex: 1 1 220px; }
+.act-tools > select.ck-input { width: auto; flex: 0 1 220px; }
