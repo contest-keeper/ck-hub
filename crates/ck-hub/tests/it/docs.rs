@@ -331,6 +331,7 @@ fn docs_quota_is_atomic_and_a_stale_reservation_cannot_remove_a_completed_file()
             version: None,
             license: None,
             attribution: None,
+            description: None,
         },
         blocks: Vec::new(),
         started: 100,

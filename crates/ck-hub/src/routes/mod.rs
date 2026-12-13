@@ -354,6 +354,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
             axum::routing::put(docs::put_block),
         )
         .route(
+            "/api/v1/orgs/{slug}/docs/{id}/download",
+            get(docs::download_catalog),
+        )
+        .route(
             "/api/v1/orgs/{slug}/docs/{id}/complete",
             post(docs::complete),
         )

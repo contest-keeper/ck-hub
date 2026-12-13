@@ -356,32 +356,57 @@ pub(super) async fn download(
             .contest_docs(org, &contest)?
             .and_then(|files| files.into_iter().find(|file| file.id == id))
             .ok_or(DocError::NotFound)?;
-        let (backend, blob) = if file.is_curated() {
-            let blob = file.curated_blob();
-            if let Some(download) = &hub.download {
-                let disposition =
-                    format!("attachment; filename*=UTF-8''{}", encode(&file.filename));
-                return Ok(super::downloads::redirect_to(download.attachment(
-                    &blob,
-                    &disposition,
-                    (hub.clock)(),
-                )));
-            }
-            (
-                hub.curated_docs.as_deref().ok_or(DocError::Unavailable)?,
-                blob,
-            )
-        } else {
-            // The chosen id cannot address an upload outside the authorized partition.
-            let upload = current(&hub, org, &id)?;
-            if upload.file.sha256 != file.sha256 {
-                return Err(DocError::NotFound);
-            }
-            (blobs(&hub)?, upload.blob(org))
-        };
-        send_attachment(backend, &blob, &file, (hub.clock)())
+        deliver(&hub, org, &file)
     })
     .await
+}
+
+/// Admin download of any file in the organization's catalog, without choosing a contest first.
+pub(super) async fn download_catalog(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    work(move || {
+        let org = &access.organization.id;
+        let file = available(&hub, org)?
+            .0
+            .into_iter()
+            .find(|file| file.id == id)
+            .ok_or(DocError::NotFound)?;
+        deliver(&hub, org, &file)
+    })
+    .await
+}
+
+fn deliver(hub: &Hub, org: &str, file: &DocFile) -> Result<Response, DocError> {
+    let (backend, blob) = if file.is_curated() {
+        let blob = file.curated_blob();
+        if let Some(download) = &hub.download {
+            let disposition = format!("attachment; filename*=UTF-8''{}", encode(&file.filename));
+            return Ok(super::downloads::redirect_to(download.attachment(
+                &blob,
+                &disposition,
+                (hub.clock)(),
+            )));
+        }
+        (
+            hub.curated_docs.as_deref().ok_or(DocError::Unavailable)?,
+            blob,
+        )
+    } else {
+        // The chosen id cannot address an upload outside the authorized partition.
+        let upload = current(hub, org, &file.id)?;
+        if upload.file.sha256 != file.sha256 {
+            return Err(DocError::NotFound);
+        }
+        (blobs(hub)?, upload.blob(org))
+    };
+    send_attachment(backend, &blob, file, (hub.clock)())
 }
 
 fn send_attachment(
@@ -483,6 +508,7 @@ mod tests {
             version: None,
             license: None,
             attribution: None,
+            description: None,
         };
         let response = send_attachment(
             &backend,
