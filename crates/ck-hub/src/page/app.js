@@ -6188,3 +6188,14 @@ document.getElementById("act-export").addEventListener("click", () => {
   }
   saveCsv(lines, "sticks.csv");
 });
+
+// The visitor's own system first: on a Mac the macOS button becomes the main one and moves to the front.
+if (/Mac/.test(navigator.userAgent) && !/iPhone|iPad|iPod/.test(navigator.userAgent)) {
+  const mac = document.querySelector('a[href="/download/forge/macos"]');
+  const win = document.querySelector('a[href="/download/forge"]');
+  if (mac && win) {
+    mac.classList.add("ck-btn--primary");
+    win.classList.remove("ck-btn--primary");
+    win.before(mac);
+  }
+}
