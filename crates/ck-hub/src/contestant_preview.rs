@@ -59,8 +59,6 @@ pub(crate) struct Scope {
     pub person: Option<String>,
     /// The end of the contest itself, before a stick's credential scope narrowed the window.
     pub contest_end: time::OffsetDateTime,
-    /// The contest is a practice run; the export report says so.
-    pub rehearsal: bool,
 }
 
 impl Scope {
@@ -192,7 +190,6 @@ impl Hub {
             round,
             person,
             contest_end,
-            rehearsal: contest.rehearsal,
         })
     }
 
