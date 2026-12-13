@@ -4524,13 +4524,19 @@ async function checkTerms(slug) {
   if (!seen.ok || !seen.data) { termsFor = null; return; }
   const { tos_version, dpa_version } = seen.data.current;
   if (seen.data.accepted.some((a) => a.tos_version === tos_version && a.dpa_version === dpa_version)) { termsDone.add(slug); termsFor = null; return; }
-  const banner = el("div", "ck-note ck-note--error");
+  const banner = el("div", "ck-note ck-note--info");
   banner.id = "terms-banner";
-  const label = el("label", "");
+  const body = el("div", "");
+  const text = el("p", "", "Before this organization is used, its owner accepts the Terms of Service and the Data Processing Agreement (version " + tos_version + ").");
+  // Only there when the Hub has an address for the terms.
+  const legal = document.querySelector(".hub-legal");
+  const label = el("label", "ck-check");
   const check = document.createElement("input");
   check.type = "checkbox";
-  label.append(check, " I accept the Terms of Service and the Data Processing Agreement (version " + tos_version + ") for this organization.");
-  const button = el("button", "ck-btn", "Accept");
+  text.id = "terms-banner-text";
+  check.setAttribute("aria-describedby", "terms-banner-text");
+  label.append(check, el("span", "", "I accept them for this organization"));
+  const button = el("button", "ck-btn ck-btn--primary", "Accept");
   button.type = "button";
   button.disabled = true;
   check.addEventListener("change", () => { button.disabled = !check.checked; });
@@ -4540,7 +4546,12 @@ async function checkTerms(slug) {
     try { r = await call("POST", base, { tos_version, dpa_version, language: "en" }); } catch (error) { r = { ok: false, status: 0, data: { error: "The Hub did not answer, so the acceptance may not be saved. Try again." } }; }
     if (r.ok) { termsDone.add(slug); termsFor = null; banner.remove(); } else { button.disabled = !check.checked; notice((r.data && r.data.error) || "The Hub refused (" + r.status + ").", false); }
   });
-  banner.append(label, " ", button);
+  const actions = el("div", "terms-actions");
+  actions.append(label, button);
+  body.append(el("strong", "", "Accept the terms"), text);
+  if (legal) body.append(legal.cloneNode(true));
+  body.append(actions);
+  banner.append(body);
   document.getElementById("terms-banner")?.remove();
   document.getElementById("notice").insertAdjacentElement("afterend", banner);
 }
