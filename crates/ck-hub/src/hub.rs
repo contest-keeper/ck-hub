@@ -116,6 +116,9 @@ pub struct StickView {
     pub site: String,
     pub contest: String,
     pub machine_number: Option<u32>,
+    /// Who made the enrolment code this stick came from (their email); absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
     /// `false` while the stick was created in Forge and has not yet claimed its secret on first boot.
     pub activated: bool,
     /// `false` until the first heartbeat, after [`ONLINE_WINDOW_SECONDS`] of silence, or after
@@ -2332,6 +2335,35 @@ impl Hub {
             })
     }
 
+    /// The email of each user who made a stick's enrolment code. Reads nothing when no stick has a
+    /// creator, so the list read keeps its fixed cost.
+    fn creator_names(
+        &self,
+        organization: &str,
+        entries: &[Stick],
+    ) -> Result<HashMap<String, String>, StoreError> {
+        let wanted: HashSet<&String> = entries
+            .iter()
+            .filter_map(|e| e.created_by_user_id.as_ref())
+            .collect();
+        let mut names = HashMap::new();
+        if wanted.is_empty() {
+            return Ok(names);
+        }
+        for member in self.store.members_of(organization)? {
+            names.insert(member.user_id, member.email);
+        }
+        // Someone who has left the organization is still the creator.
+        for id in wanted {
+            if !names.contains_key(id)
+                && let Some(user) = self.store.user(id)?
+            {
+                names.insert(id.clone(), user.email);
+            }
+        }
+        Ok(names)
+    }
+
     /// Every stick of the organization, with its last heartbeat when it has sent one.
     #[allow(clippy::too_many_lines)] // One view per stick, field by field.
     pub fn sticks(&self, organization: &str) -> Result<Vec<StickView>, StoreError> {
@@ -2345,6 +2377,7 @@ impl Hub {
         let roster = self.roster(organization, &entries, &contests, now)?;
         let roster_flags = self.stick_roster_flags(organization, &roster, &kept)?;
         let offline = self.offline_by_stick(organization)?;
+        let creators = self.creator_names(organization, &entries)?;
         let pauses = self.all_pauses(organization)?;
         // One read of each kind for the whole organization, not one per stick.
         let heartbeats = self.store.last_heartbeats(organization)?;
@@ -2500,6 +2533,10 @@ impl Hub {
                 site: entry.site.clone(),
                 contest: entry.contest.clone(),
                 machine_number: entry.machine_number,
+                created_by: entry
+                    .created_by_user_id
+                    .as_ref()
+                    .and_then(|id| creators.get(id).cloned()),
                 activated: entry.activated(),
                 online: entry.activated()
                     && entry.retired_at.is_none()
@@ -4541,6 +4578,7 @@ mod tests {
                             site: "Lab".to_owned(),
                             contest: "Spring".to_owned(),
                             machine_number: Some(n),
+                            created_by_user_id: None,
                         },
                     )
                     .expect("add");
@@ -5243,6 +5281,7 @@ mod tests {
                         site: "Lab".to_owned(),
                         contest: "Spring".to_owned(),
                         machine_number: Some(n),
+                        created_by_user_id: None,
                     },
                 )
                 .expect("add");

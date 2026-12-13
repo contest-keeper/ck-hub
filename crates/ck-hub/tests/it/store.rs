@@ -193,6 +193,7 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
 fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
     // Sticks: added once, never replaced, and read back whole.
     let new = |token: &str| ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: a_id.clone(),
         token: Token::new(token),
@@ -846,6 +847,7 @@ fn organizations_are_kept_apart(store: &dyn Store) {
     let stick = format!("{id}-s");
     let stick_id = StickId::parse(&stick).expect("id");
     let new = ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-of-some-length"),
@@ -2731,6 +2733,7 @@ fn expected_config_contract(store: &dyn Store) {
 
     // Deleting an archived stick deletes what was recorded for it.
     let new = ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
@@ -2776,6 +2779,7 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
     let a_id = StickId::parse(&a).expect("id");
     let b_id = StickId::parse(&b).expect("id");
     let stick = |stick_id: &StickId| ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-token-of-the-stick"),

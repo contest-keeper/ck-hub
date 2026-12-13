@@ -195,64 +195,6 @@ fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_tabl
 }
 
 #[test]
-fn room_groups_keep_problems_first_and_hide_healthy_and_archived_sticks() {
-    let source = function_source("roomGroups");
-    let script = format!(
-        r#"{source}
-        const isInactive = s => s.archived_at || s.retired_at;
-        const openOffline = s => s.offline_spans?.find(a => !a.to);
-        const teamName = s => s.team;
-        const sticks = [
-          {{ team: "A", online: true, contest: "Spring", venue_network: "10.0.0.0",
-             network_alerts: [{{ at: "2026-12-08T10:00:00Z", what: "Firewall" }}],
-             bluetooth_alerts: [{{ at: "2026-12-08T10:01:00Z", what: "Radio" }}],
-             offline_spans: [{{ from: "2026-12-08T10:02:00Z", to: "2026-12-08T10:03:00Z" }}] }},
-          {{ team: "B", online: false, contest: "Spring", venue_network: "10.0.1.0",
-             offline_spans: [{{ from: "2026-12-08T10:04:00Z" }}] }},
-          {{ team: "C", online: false, contest: "Spring", venue_network: "10.0.0.0" }},
-          {{ team: "D", online: false, archived_at: "2026-12-08" }},
-          {{ team: "E", online: true, paused: true, contest: "Spring", venue_network: "10.0.1.0" }},
-        ];
-        const result = only => roomGroups(sticks, only).flatMap(group => group.members.map(
-          row => [row.stick.team, row.status, row.alert?.from ?? null]));
-        console.log(JSON.stringify([result(false), result(true)]));
-        "#
-    );
-    let output = match Command::new("node").args(["-e", &script]).output() {
-        Ok(output) => output,
-        Err(error) => {
-            assert!(
-                std::env::var_os("CK_NODE_REQUIRED").is_none(),
-                "node is required: {error}"
-            );
-            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
-            return;
-        }
-    };
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let rows: serde_json::Value = serde_json::from_slice(&output.stdout).expect("room groups");
-    assert_eq!(
-        rows,
-        serde_json::json!([
-            [
-                ["B", "Offline", "2026-12-08T10:04:00Z"],
-                ["E", "Paused", null],
-                ["C", "Offline", null],
-                ["A", "Online", null]
-            ],
-            [
-                ["B", "Offline", "2026-12-08T10:04:00Z"],
-                ["C", "Offline", null]
-            ]
-        ])
-    );
-}
-
-#[test]
 fn the_devices_tab_shows_text_inventory_receipts_and_history() {
     let script = format!(
         r"
@@ -465,13 +407,7 @@ fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
 #[test]
 fn the_setup_guide_and_the_messages_panel_are_in_the_page() {
     let html = include_str!("../../src/page/index.html");
-    for id in [
-        "view-setup",
-        "nav-setup",
-        "mp-dialog",
-        "act-messages",
-        "profile-new",
-    ] {
+    for id in ["help-dialog", "mp-dialog", "act-messages", "profile-new"] {
         assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
     }
 }

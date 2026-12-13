@@ -1,17 +1,26 @@
-// Look (modern, classic) and mode (light, dark, system) are set before first paint, so the page never flashes the wrong one.
-// The Settings button and its panel are built here, so every page gets the same one.
+// Theme (a list, today Default and Classic) and mode (system, light, dark) are set before first paint, so the page never flashes the wrong one.
+// The Settings button and its small dialog are built here, so every page gets the same one.
 (function () {
   // Written in two parts: the page must hold no outside address as text; this is only a name the browser needs.
   const SVG_NS = "http" + "://www.w3.org/2000/svg";
   var root = document.documentElement;
+  // To add a theme: one entry here and its tokens in app.css under :root[data-look="<id>"]. `id` is what the page and the browser keep;
+  // the saved value of the first one is "modern", so choices saved before the rename keep working.
+  var THEMES = [
+    { id: "modern", name: "Default", note: "Calm and roomy.", preview: "m" },
+    { id: "classic", name: "Classic", note: "The old look.", preview: "c" },
+  ];
+  var MODES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+  function known(id) { return THEMES.some(function (t) { return t.id === id; }); }
   function read(key) { try { return localStorage.getItem(key); } catch (error) { return null; } }
   function save(key, value) { try { localStorage.setItem(key, value); } catch (error) { /* the choice lasts until the page closes */ } }
   function forget(key) { try { localStorage.removeItem(key); } catch (error) { /* the choice lasts until the page closes */ } }
   function dark() { return window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches; }
   // Read once; a choice is kept here first, so it holds for this page even when storage refuses it.
   var stored = read("ck-mode");
+  var savedTheme = read("ck-theme");
   var chosen = {
-    look: read("ck-theme") === "classic" ? "classic" : "modern",
+    look: known(savedTheme) ? savedTheme : THEMES[0].id,
     mode: stored === "dark" || stored === "light" ? stored : "system",
   };
   function look() { return chosen.look; }
@@ -37,17 +46,15 @@
     return node;
   }
 
-  function option(label, note, preview, on, pick) {
-    var button = make("button", "set-opt");
-    button.type = "button";
-    button.dataset.opt = label;
-    button.setAttribute("aria-pressed", String(on));
-    if (preview) { var p = make("span", "set-prev " + preview); p.appendChild(make("i")); p.appendChild(make("i")); button.appendChild(p); }
-    button.appendChild(make("b", "", label));
-    if (note) button.appendChild(make("span", "", note));
-    button.addEventListener("click", pick);
-    return button;
+  function icon(paths) {
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("width", "16"); svg.setAttribute("height", "16"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor"); svg.setAttribute("stroke-width", "2"); svg.setAttribute("stroke-linecap", "round"); svg.setAttribute("stroke-linejoin", "round"); svg.setAttribute("aria-hidden", "true");
+    paths.forEach(function (d) { var p = document.createElementNS(SVG_NS, "path"); p.setAttribute("d", d); svg.appendChild(p); });
+    return svg;
   }
+  function iconX() { return icon(["M18 6 6 18", "m6 6 12 12"]); }
+  function iconCheck() { var c = icon(["M20 6 9 17l-5-5"]); c.setAttribute("class", "set-check"); return c; }
 
   function build(slot) {
     var wrap = make("span", "set-wrap");
@@ -63,16 +70,20 @@
     button.type = "button";
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", "false");
-    var panel = null, scrim = null;
+    var panel = null, scrim = null, leaving = false;
 
+    // The dialog leaves in 160 ms (scale and fade); the timer is for a hidden tab, where no animation event comes.
     function close(refocus) {
-      if (!panel) return;
-      scrim.remove();
-      panel = scrim = null;
+      if (!panel || leaving) return;
+      leaving = true;
       button.setAttribute("aria-expanded", "false");
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("click", onOutside, true);
-      if (refocus) button.focus();
+      var gone = function () { if (!scrim) return; scrim.remove(); panel = scrim = null; leaving = false; if (refocus) button.focus(); };
+      if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) { gone(); return; }
+      scrim.classList.add("is-closing");
+      scrim.addEventListener("animationend", gone, { once: true });
+      setTimeout(gone, 300);
     }
     function onKey(event) {
       if (event.key === "Escape") { close(true); return; }
@@ -86,45 +97,88 @@
     }
     function onOutside(event) { if (panel && !panel.contains(event.target) && !button.contains(event.target)) close(true); }
 
+    // Plain radios: choosing one swaps the tokens at once and moves the ring; nothing is drawn again, so nothing replays.
+    function radio(group, value, on, pick) {
+      var item = make("button", group === "theme" ? "set-row" : "set-seg-btn");
+      item.type = "button";
+      item.setAttribute("role", "radio");
+      item.setAttribute("aria-checked", String(on));
+      item.dataset.group = group;
+      item.dataset.value = value;
+      item.tabIndex = on ? 0 : -1;
+      item.addEventListener("click", pick);
+      return item;
+    }
+    function sync() {
+      Array.prototype.forEach.call(panel.querySelectorAll("[role='radio']"), function (item) {
+        var on = item.dataset.group === "theme" ? item.dataset.value === look() : item.dataset.value === mode();
+        item.setAttribute("aria-checked", String(on));
+        item.tabIndex = on ? 0 : -1;
+      });
+    }
+    function arrows(event) {
+      var keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
+      if (!keys[event.key]) return;
+      var items = Array.prototype.slice.call(event.currentTarget.querySelectorAll("[role='radio']"));
+      var next = items[(items.indexOf(document.activeElement) + keys[event.key] + items.length) % items.length];
+      event.preventDefault();
+      next.focus();
+      next.click();
+    }
+
     function draw() {
-      var again = panel;
       panel = make("div", "set-panel");
       panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-modal", "true");
-      panel.setAttribute("aria-label", "Appearance settings");
+      panel.setAttribute("aria-labelledby", "set-title");
       var head = make("div", "set-head");
-      head.appendChild(make("h2", "", "Appearance"));
-      var x = make("button", "set-x", "×");
+      var title = make("h2", "", "Appearance");
+      title.id = "set-title";
+      head.appendChild(title);
+      var x = make("button", "set-x");
       x.type = "button";
-      x.setAttribute("aria-label", "Close settings");
+      x.setAttribute("aria-label", "Close");
+      x.title = "Close";
+      x.appendChild(iconX());
       x.addEventListener("click", function () { close(true); });
       head.appendChild(x);
-      panel.appendChild(head);
-      var groups = [
-        ["Look", [["Modern", "", "m", look() === "modern", function () { choose("look", "ck-theme", "modern"); change(); }],
-                  ["Classic", "", "c", look() === "classic", function () { choose("look", "ck-theme", "classic"); change(); }]]],
-        ["Theme", [["Light", "", "", mode() === "light", function () { choose("mode", "ck-mode", "light"); change(); }],
-                   ["Dark", "", "", mode() === "dark", function () { choose("mode", "ck-mode", "dark"); change(); }],
-                   ["System", "", "", mode() === "system", function () { choose("mode", "ck-mode", "system"); change(); }]]],
-      ];
-      groups.forEach(function (group) {
-        var box = make("div");
-        box.setAttribute("role", "group");
-        box.setAttribute("aria-label", group[0]);
-        box.appendChild(make("h3", "", group[0]));
-        var opts = make("div", "set-opts" + (group[1].length === 3 ? " three" : ""));
-        group[1].forEach(function (o) { opts.appendChild(option(o[0], o[1], o[2], o[3], o[4])); });
-        box.appendChild(opts);
-        panel.appendChild(box);
+      var body = make("div", "set-body");
+      body.appendChild(make("h3", "", "Theme"));
+      var list = make("div", "set-list");
+      list.setAttribute("role", "radiogroup");
+      list.setAttribute("aria-label", "Theme");
+      list.addEventListener("keydown", arrows);
+      THEMES.forEach(function (theme) {
+        var item = radio("theme", theme.id, look() === theme.id, function () { choose("look", "ck-theme", theme.id); apply(); sync(); });
+        var prev = make("span", "set-prev " + theme.preview);
+        prev.appendChild(make("i")); prev.appendChild(make("i"));
+        var text = make("span", "set-text");
+        text.appendChild(make("b", "", theme.name));
+        text.appendChild(make("span", "", theme.note));
+        item.appendChild(prev); item.appendChild(text); item.appendChild(iconCheck());
+        list.appendChild(item);
       });
-      if (again) again.replaceWith(panel); else { scrim = make("div", "set-scrim"); scrim.appendChild(panel); document.body.appendChild(scrim); } // body, not the sidebar: its backdrop-filter would trap a fixed overlay
-    }
-    function change() {
-      var focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.opt;
-      apply();
-      draw();
-      var back = focused && panel.querySelector("button[data-opt='" + focused + "']");
-      if (back) back.focus();
+      body.appendChild(list);
+      body.appendChild(make("h3", "", "Mode"));
+      var seg = make("div", "set-seg");
+      seg.setAttribute("role", "radiogroup");
+      seg.setAttribute("aria-label", "Mode");
+      seg.addEventListener("keydown", arrows);
+      MODES.forEach(function (m) {
+        var item = radio("mode", m[0], mode() === m[0], function () { choose("mode", "ck-mode", m[0]); apply(); sync(); });
+        item.textContent = m[1];
+        seg.appendChild(item);
+      });
+      body.appendChild(seg);
+      var foot = make("div", "set-foot");
+      var done = make("button", "set-done", "Done");
+      done.type = "button";
+      done.addEventListener("click", function () { close(true); });
+      foot.appendChild(done);
+      panel.appendChild(head); panel.appendChild(body); panel.appendChild(foot);
+      scrim = make("div", "set-scrim");
+      scrim.appendChild(panel);
+      document.body.appendChild(scrim); // body, not the sidebar: its backdrop-filter would trap a fixed overlay
     }
 
     button.addEventListener("click", function () {
@@ -133,7 +187,7 @@
       button.setAttribute("aria-expanded", "true");
       document.addEventListener("keydown", onKey);
       document.addEventListener("click", onOutside, true);
-      panel.querySelector("button[aria-pressed='true']").focus();
+      panel.querySelector("[aria-checked='true']").focus();
     });
     wrap.appendChild(button);
     slot.replaceWith(wrap);

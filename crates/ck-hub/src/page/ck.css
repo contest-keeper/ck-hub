@@ -1518,9 +1518,6 @@ a.ck-row:focus-visible {
   font-weight: 600;
   color: var(--k-ok);
 }
-.ck-live .ck-dot {
-  animation: ck-pulse 2s ease-in-out infinite;
-}
 .ck-ico-ok {
   color: var(--k-ok);
 }
@@ -2789,7 +2786,6 @@ button.ck-card[data-active="true"] {
   color: var(--k-text);
   border-left: 1px solid var(--k-line);
   box-shadow: var(--k-shadow-pop);
-  animation: ck-blade-in 180ms var(--k-ease);
 }
 .ck-blade--inline {
   position: static;
@@ -3080,11 +3076,6 @@ button.ck-card[data-active="true"] {
     transform: translateX(340%);
   }
 }
-@keyframes ck-pulse {
-  50% {
-    opacity: 0.4;
-  }
-}
 @keyframes ck-shimmer {
   from {
     background-position: 200% 0;
@@ -3108,17 +3099,6 @@ button.ck-card[data-active="true"] {
   from {
     opacity: 0;
     transform: translateY(-4px);
-  }
-}
-@keyframes ck-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-}
-@keyframes ck-blade-in {
-  from {
-    transform: translateX(100%);
   }
 }
 
