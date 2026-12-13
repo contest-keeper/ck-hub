@@ -1,5 +1,6 @@
 //! Commands an organizer queues for a stick and the stick acknowledges.
 
+use crate::activity::{BatchRef, Mark};
 use crate::batch::Targets;
 use crate::commands::action_type;
 
@@ -113,16 +114,28 @@ pub(super) async fn queue_command(
             &id,
             body.action,
             body.lifetime_seconds,
-        )?;
+        );
         let name = hub.stick_name(&access.organization.id, &id);
-        let what = format!("sent the {kind} command to {name}");
-        hub.note(
+        let (what, result) = match &sent {
+            Ok(_) => (format!("sent the {kind} command to {name}"), "queued"),
+            // A refused send is an action too: the log says who tried and why it did not go.
+            Err(CommandError::Store(_) | CommandError::NotFound) => return sent,
+            Err(error) => (
+                format!("could not send the {kind} command to {name}: {error}"),
+                "failed",
+            ),
+        };
+        hub.note_marked(
             &access.organization.id,
             &access.account.email,
             what,
             Some(&id),
+            Mark {
+                batch: None,
+                result: Some(result),
+            },
         );
-        Ok(sent)
+        sent
     })
     .await;
     let refuse =
@@ -206,11 +219,19 @@ pub(super) async fn send_messages_in(
             &body.text,
         )?;
         // How many, never the text: a message does not belong in the log.
-        hub.note(
+        let batch = sent.batch.as_ref().map(|id| BatchRef {
+            id: id.clone(),
+            size: u32::try_from(sent.sent + sent.skipped.len()).unwrap_or(u32::MAX),
+        });
+        hub.note_marked(
             &access.organization.id,
             &access.account.email,
             format!("sent a message to {} sticks", sent.sent),
             None,
+            Mark {
+                batch: batch.as_ref(),
+                result: None,
+            },
         );
         Ok(sent)
     })
@@ -294,7 +315,11 @@ pub(super) async fn send_batch_in(
             .iter()
             .map(|a| action_type(a).replace('_', " "))
             .collect();
-        hub.note(
+        let tag = batch.batch.as_ref().map(|id| BatchRef {
+            id: id.clone(),
+            size: u32::try_from(batch.targets).unwrap_or(u32::MAX),
+        });
+        hub.note_marked(
             &access.organization.id,
             &access.account.email,
             format!(
@@ -305,6 +330,10 @@ pub(super) async fn send_batch_in(
                 batch.skipped
             ),
             None,
+            Mark {
+                batch: tag.as_ref(),
+                result: None,
+            },
         );
         Ok(batch)
     })

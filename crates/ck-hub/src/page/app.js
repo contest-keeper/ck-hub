@@ -159,7 +159,7 @@ const CK_CLASS = {
   card: "ck-panel", well: "ck-panel--solid", stack: "ck-stack", btn: "ck-btn", pri: "ck-btn--primary",
   sm: "ck-btn--sm", danger: "ck-btn--danger", input: "ck-input", muted: "ck-muted", hint: "ck-hint",
   mono: "ck-mono", sr: "ck-sr", field: "ck-field", "menu-item": "ck-menu-item", "menu-head": "ck-menu-head",
-  "menu-empty": "ck-hint",
+  "menu-empty": "ck-hint", ghost: "ck-btn--ghost",
 };
 const CK_PILL = { on: "ck-pill--ok", off: "ck-pill--danger", warn: "ck-pill--warn", info: "ck-pill--info", new: "" };
 function ck(className) {
@@ -1825,11 +1825,12 @@ const DETAIL_TABS = [
   ["recordings", "Recordings"],
   ["commands", "Commands"],
   ["messages", "Messages"],
+  ["activity", "Activity"],
   ["evidence", "Evidence"],
 ];
 
 // In the side panel only these tabs show; the rest are under "More". The full screen has room for all.
-const PRIMARY_TABS = ["overview", "messages", "devices"];
+const PRIMARY_TABS = ["overview", "activity", "messages", "devices"];
 
 function iconButton(label, symbol, id) {
   const button = el("button", "ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm");
@@ -1880,6 +1881,8 @@ function pickTab(stick, id) {
   detailTab = id;
   detailMore = false;
   detailFade = true;
+  // The tab needs more of the log than the bell polls: fetch it now rather than at the next refresh.
+  if (id === "activity") { actTab.shown = ACT_PAGE; void loadActivity().then(() => render()); }
   render("tab:" + id);
 }
 
@@ -1977,6 +1980,7 @@ function tabPanel(stick, id) {
   if (id === "commands") return commandHistory(stick);
   if (id === "messages") return stickMessages(stick);
   if (id === "evidence") return evidencePanel(stick);
+  if (id === "activity") return stickActivity(stick);
   return overviewPanel(stick);
 }
 
@@ -1997,7 +2001,7 @@ function detailPanel(stick) {
   box.appendChild(detailHead(stick));
 
   // The evidence is for admins, and each look is written to the activity log.
-  let shownTabs = DETAIL_TABS.filter(([id]) => id !== "evidence" || isAdmin());
+  let shownTabs = DETAIL_TABS.filter(([id]) => (id !== "evidence" && id !== "activity") || isAdmin());
   const wanted = shownTabs.some(([id]) => id === detailTab) ? detailTab : "overview";
   // Full screen shows the overview beside the tab, so the tabs are the other pages.
   const activeTab = detailFull && wanted === "overview" ? "devices" : wanted;
@@ -2401,17 +2405,18 @@ function drawMessages() {
 // progress is read from those commands; the Hub says why a stick was skipped (offline, or no support).
 // Each group: its title, and its buttons as [type, label, what a stick must support].
 const BATCH_GROUPS = [
-  ["Screen", [["lock_screen", "Lock screens", null], ["unlock_screen", "Unlock screens", "screen_unlock"]]],
-  ["Recording", [["start_recording", "Start recording", "recording_control"], ["stop_recording", "Stop recording", "recording_control"], ["screenshot", "Take screenshot", "screenshot"]]],
-  ["Contestants", [["message", "Send message…", null]]],
-  ["Power", [["shutdown", "Shut down computers…", null]]],
+  // [type, what the run is called, the capability a stick reports, the button's own words]
+  ["Screen", [["lock_screen", "Lock screens", null, "Lock"], ["unlock_screen", "Unlock screens", "screen_unlock", "Unlock"]]],
+  ["Recording", [["start_recording", "Start recording", "recording_control", "Start"], ["stop_recording", "Stop recording", "recording_control", "Stop"], ["screenshot", "Take screenshot", "screenshot", "Screenshot"]]],
+  ["Contestants", [["message", "Send message…", null, "Send message…"]]],
+  ["Power", [["shutdown", "Shut down computers…", null, "Shut down computers…"]]],
 ];
 const BATCH_ACTIONS = BATCH_GROUPS.flatMap(([, actions]) => actions);
 const batchLabel = (type) => BATCH_ACTIONS.find(([t]) => t === type)[1].replace("…", "");
 // Ending something: the person confirms the number of sticks first (the Hub checks it too).
 const BATCH_CONFIRM = new Set(["shutdown", "unlock_screen", "stop_recording"]);
 // `asking` is the action waiting for a confirmation, `writing` the open message box, `ran` the last run.
-const emptyBatch = () => ({ pausing: false, minutes: "10", reason: "", picked: new Set(), query: "", contest: "", show: "all", writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
+const emptyBatch = () => ({ pausing: false, minutes: "10", reason: "", picked: new Set(), query: "", contest: "", room: "", show: "all", more: false, panelIn: false, writing: false, text: "", asking: null, busy: false, note: "", bad: false, result: null, ran: null, states: new Map(), timer: null });
 const batch = emptyBatch();
 
 // A batch belongs to one account in one organization: its result names sticks, and its poll asks the current one.
@@ -2539,30 +2544,36 @@ function batchTools(active) {
   search.value = batch.query;
   search.dataset.key = "batch-search";
   search.setAttribute("aria-label", "Search sticks");
-  search.placeholder = "Search team, person or machine";
+  search.placeholder = "Find a team, person or machine";
   search.addEventListener("input", () => { batch.query = search.value; render(); });
   tools.appendChild(search);
-  const contestNames = [...new Set(active.map((s) => s.contest).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (contestNames.length > 0 || batch.contest) {
+  const choose = (key, label, all, names, value, set) => {
     const pick = el("select", "input");
-    pick.dataset.key = "batch-contest";
-    pick.setAttribute("aria-label", "Contest");
-    pick.appendChild(new Option("All contests", "", false, batch.contest === ""));
-    for (const name of contestNames) pick.appendChild(new Option(name, name, false, batch.contest === name));
-    pick.addEventListener("change", () => { batch.contest = pick.value; render(); });
+    pick.dataset.key = key;
+    pick.setAttribute("aria-label", label);
+    pick.appendChild(new Option(all, "", false, value === ""));
+    for (const name of names) pick.appendChild(new Option(name, name, false, value === name));
+    pick.addEventListener("change", () => { set(pick.value); render(); });
     tools.appendChild(pick);
+  };
+  const names = (field) => [...new Set(active.map((s) => s[field]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const contestNames = names("contest");
+  if (contestNames.length > 0 || batch.contest) choose("batch-contest", "Contest", "All contests", contestNames, batch.contest, (v) => { batch.contest = v; });
+  const rooms = names("site");
+  if (rooms.length > 1 || batch.room) choose("batch-room", "Room", "All rooms", rooms, batch.room, (v) => { batch.room = v; });
+  const seg = el("div", "ck-seg");
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-label", "Which sticks");
+  for (const [value, label] of [["all", "All " + active.length], ["online", "Online"], ["offline", "Offline"], ["quiet", "Not recording"]]) {
+    const button = el("button", "", label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(batch.show === value));
+    button.dataset.key = "act:batch-show:" + value;
+    button.addEventListener("click", () => { batch.show = value; render(); });
+    seg.appendChild(button);
   }
-  const rooms = [...new Set(active.map((s) => s.site).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const filters = [["all", "All · " + active.length], ["online", "Online"], ["offline", "Offline"], ["quiet", "Not recording"]]
-    .concat(rooms.length > 1 ? rooms.map((room) => ["room:" + room, room]) : []);
-  const bar = el("div", "cmd-bar");
-  for (const [value, label] of filters) {
-    const button = act(label, "batch-show:" + value, () => { batch.show = value; render(); }, batch.show === value ? "btn sm pri" : "btn sm");
-    button.setAttribute("aria-pressed", String(batch.show === value));
-    bar.appendChild(button);
-  }
-  tools.appendChild(bar);
-  tools.appendChild(alertSwitches());
+  tools.appendChild(seg);
   return tools;
 }
 
@@ -2630,10 +2641,29 @@ function announceOffline(list) {
 
 function batchShown(active) {
   const needle = batch.query.trim().toLowerCase();
-  const matchesShow = batch.show.startsWith("room:") ? (s) => s.site === batch.show.slice(5) : BATCH_SHOW[batch.show];
-  return active.filter((s) => matchesShow(s) && (!batch.contest || s.contest === batch.contest) &&
+  const matchesShow = BATCH_SHOW[batch.show] || BATCH_SHOW.all;
+  return active.filter((s) => matchesShow(s) && (!batch.contest || s.contest === batch.contest) && (!batch.room || s.site === batch.room) &&
     (!needle || [teamName(s), s.reported_person, s.stick_id, s.machine_number, s.current_user].join(" ").toLowerCase().includes(needle)))
     .sort((a, b) => (a.machine_number ?? 0) - (b.machine_number ?? 0));
+}
+
+// Ticking from 0 to some opens the side panel: that click, and only that one, plays its entrance.
+function pickSticks(ids, on) {
+  if (on && batch.picked.size === 0 && ids.length) batch.panelIn = true;
+  for (const id of ids) if (on) batch.picked.add(id); else batch.picked.delete(id);
+  batch.asking = null;
+  render();
+}
+
+function batchBar(shown) {
+  const bar = el("div", "act-bar");
+  const hidden = batchTargets().filter((s) => !shown.includes(s)).length;
+  bar.setAttribute("role", "status");
+  bar.append(el("b", "", batch.picked.size + " selected"), el("span", "", " · " + hidden + " hidden by the filter"));
+  const grow = el("span", "grow");
+  bar.appendChild(grow);
+  bar.append(act("Select all " + shown.length, "batch-select-all", () => pickSticks(shown.map((s) => s.stick_id), true), "btn sm ghost"), act("Clear", "batch-clear", () => pickSticks([...batch.picked], false), "btn sm ghost"));
+  return bar;
 }
 
 function batchTable(shown) {
@@ -2649,15 +2679,11 @@ function batchTable(shown) {
     all.checked = shown.length > 0 && shown.every((s) => batch.picked.has(s.stick_id));
     all.dataset.key = "batch-all";
     all.setAttribute("aria-label", "Select all shown sticks");
-    all.addEventListener("change", () => {
-      for (const s of shown) if (all.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id);
-      batch.asking = null;
-      render();
-    });
+    all.addEventListener("change", () => pickSticks(shown.map((s) => s.stick_id), all.checked));
     first.appendChild(all);
   }
   head.appendChild(first);
-  for (const name of ["Team", "Connection", "Recording", "Firewall", "Signed in", "Last report"]) {
+  for (const name of ["Team", "Connection", "Recording", "Firewall", "Signed in"]) {
     const th = el("th", "", name);
     th.scope = "col";
     head.appendChild(th);
@@ -2673,15 +2699,17 @@ function batchTable(shown) {
       box.checked = batch.picked.has(s.stick_id);
       box.dataset.key = "batch-check:" + s.stick_id;
       box.setAttribute("aria-label", "Select " + teamName(s));
-      box.addEventListener("change", () => { if (box.checked) batch.picked.add(s.stick_id); else batch.picked.delete(s.stick_id); batch.asking = null; render(); });
+      box.addEventListener("change", () => pickSticks([s.stick_id], box.checked));
       check.appendChild(box);
     }
     const team = cell(row, "");
     team.append(el("b", "", teamName(s)), el("span", "act-sub", [s.site, machineOf(s)].filter(Boolean).join(" · ")));
     // The label is what a phone shows, where the row is a card and the column headings are gone.
-    for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)],
-      ["Firewall", batchSitesCell(s)],
-      ["Signed in", s.reported_person || s.current_user || "Nobody signed in"], ["Last report", s.last ? ago(s.last.seconds_ago) : "Never"]]) {
+    const person = el("span", "", s.reported_person || s.current_user || "Nobody signed in");
+    const seen = el("span", "act-sub", s.last ? ago(s.last.seconds_ago) : "Never");
+    const who = el("span");
+    who.append(person, seen);
+    for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
       cell(row, value).dataset.label = label;
     }
   }
@@ -2691,16 +2719,18 @@ function batchTable(shown) {
 }
 
 // What can be done with the chosen sticks, grouped by what it touches.
-function batchPanel(targets, hidden) {
-  const panel = el("section", "card act-panel");
+// What can be done with the chosen sticks, grouped by what it touches. The message form, the pause form and the
+// question for an action that ends something open inside the group they belong to.
+function batchPanel(targets) {
+  const panel = el("section", "ck-panel act-panel");
   panel.setAttribute("aria-label", "Actions for the selected sticks");
   const count = el("div", "act-count");
   count.append(el("b", "", String(targets.length)), el("span", "", targets.length === 1 ? "stick selected" : "sticks selected"));
-  if (hidden) count.appendChild(el("span", "bad", hidden + " not shown by the filter"));
   panel.appendChild(count);
   for (const [title, actions] of BATCH_GROUPS) {
     const group = el("div", "act-group");
-    group.appendChild(el("b", "", title));
+    const line = el("div", "act-line");
+    line.appendChild(el("b", "", title));
     const flags = actions.map(([, , flag]) => flag).filter(Boolean);
     const notes = [...new Set(flags)].map((flag) => {
       const able = targets.filter((s) => s.last && s.last[flag] === true).length;
@@ -2709,17 +2739,34 @@ function batchPanel(targets, hidden) {
     });
     if (title === "Power") notes.push("Asks you to confirm");
     if (title === "Contestants") notes.push("Shown on the desktop");
-    if (targets.length || !flags.length) group.appendChild(el("span", "act-sub", notes.join(" · ")));
+    if (title === "Contest") notes.push(batch.contest || "Choose a contest in the list");
+    line.appendChild(el("span", "act-sub", notes.join(" · ")));
+    group.appendChild(line);
     const bar = el("div", "cmd-bar");
-    for (const [type, label, flag] of actions) {
+    for (const [type, , flag, short] of actions) {
       const start = type === "message" ? () => { batch.note = ""; batch.asking = null; batch.writing = true; render("batch-text"); } : () => startBatch(type);
-      const button = act(label, "batch-do:" + type, start, type === "shutdown" ? "btn sm danger" : type === "message" ? "btn sm pri" : "btn sm");
+      const button = act(short, "batch-do:" + type, start, type === "shutdown" ? "btn sm danger block" : type === "message" ? "btn sm pri" : "btn sm");
       button.disabled = batch.busy || !targets.length || (!!flag && !targets.some((s) => s.last && s.last[flag] === true));
       bar.appendChild(button);
     }
+    if (title === "Contest") {
+      const pause = act("Pause contest…", "batch-pause", () => { batch.note = ""; batch.pausing = true; render("batch-minutes"); });
+      pause.disabled = batch.busy || !batch.contest;
+      bar.appendChild(pause);
+    }
     group.appendChild(bar);
+    if (title === "Contestants" && batch.writing) group.appendChild(batchMessage(targets));
+    if (title === "Contest" && batch.pausing && batch.contest) group.appendChild(batchPause());
+    if (batch.asking && actions.some(([type]) => type === batch.asking)) group.appendChild(batchConfirm(targets));
     panel.appendChild(group);
   }
+  if (batch.note) panel.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
+  // Set by the click that opened the panel and cleared when the animation ends: the redraw never replays it.
+  if (batch.panelIn && slowMotion()) {
+    panel.classList.add("side-in");
+    panel.addEventListener("animationend", () => panel.classList.remove("side-in"), { once: true });
+  }
+  batch.panelIn = false;
   return panel;
 }
 
@@ -2745,16 +2792,19 @@ async function pauseContest() {
 }
 
 function batchPause() {
-  const box = el("div", "stack");
+  const box = el("div", "stack act-form");
+  box.appendChild(el("b", "", "Pause contest " + batch.contest));
   const minutes = el("input", "input");
   minutes.type = "number"; minutes.min = "1"; minutes.max = "120"; minutes.value = batch.minutes; minutes.dataset.key = "batch-minutes";
   minutes.setAttribute("aria-label", "Minutes of pause");
   minutes.addEventListener("input", () => { batch.minutes = minutes.value; });
   const reason = el("input", "input");
   reason.type = "text"; reason.maxLength = 200; reason.value = batch.reason; reason.dataset.key = "batch-reason";
+  reason.placeholder = "Reason, shown on the screens";
   reason.setAttribute("aria-label", "Reason for the pause (shown on the screens)");
   reason.addEventListener("input", () => { batch.reason = reason.value; });
-  const go = el("button", "btn pri", "Pause contest " + batch.contest);
+  const count = batchSticks().filter((s) => s.contest === batch.contest).length;
+  const go = el("button", "btn pri sm", "Pause " + sticksOf(count));
   go.type = "button"; go.dataset.key = "batch-pause-go"; go.disabled = batch.busy;
   go.addEventListener("click", () => void pauseContest());
   const bar = el("div", "cmd-bar");
@@ -2764,7 +2814,8 @@ function batchPause() {
 }
 
 function batchMessage(targets) {
-  const box = el("div", "stack");
+  const box = el("div", "stack act-form");
+  box.appendChild(el("b", "", "Message to " + sticksOf(targets.length)));
   const text = el("textarea", "input");
   text.maxLength = 500;
   text.rows = 3;
@@ -2772,26 +2823,28 @@ function batchMessage(targets) {
   text.dataset.key = "batch-text";
   text.setAttribute("aria-label", "Message");
   text.placeholder = "Write the message…";
-  const send = el("button", "btn pri", "Send to " + targets.length + (targets.length === 1 ? " stick" : " sticks"));
+  const send = el("button", "btn pri sm", "Send to " + sticksOf(targets.length));
   send.type = "button";
   send.dataset.key = "batch-send";
+  const left = el("span", "act-sub grow", batch.text.length + " of 500");
   const ready = () => !batch.busy && targets.length > 0 && batch.text.trim() !== "";
   send.disabled = !ready();
-  text.addEventListener("input", () => { batch.text = text.value; send.disabled = !ready(); });
+  text.addEventListener("input", () => { batch.text = text.value; left.textContent = text.value.length + " of 500"; send.disabled = !ready(); });
   send.addEventListener("click", () => void runBatch("message"));
   const bar = el("div", "cmd-bar");
-  bar.append(send, act("Cancel", "batch-close", () => { batch.writing = false; render("act:batch-do:message"); }));
+  bar.append(send, act("Cancel", "batch-close", () => { batch.writing = false; render("act:batch-do:message"); }), left);
   box.append(text, bar);
   return box;
 }
 
 const batchFailed = (item) => ["Skipped", "Failed", "Refused", "Expired"].includes(batchStatus(item));
 
+const BATCH_ROWS = 6;
+
 function batchResult(result) {
-  const box = el("section", "card stack");
+  const box = el("section", "ck-panel act-last");
   const head = el("div", "act-ran");
-  const sticksWord = result.targets === 1 ? " stick" : " sticks";
-  head.appendChild(el("b", "grow", "Last run: " + batchLabel(batch.ran.type) + " · " + result.targets + sticksWord + " · " + batch.ran.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+  head.appendChild(el("b", "grow", "Last run"));
   const failed = result.items.filter(batchFailed);
   if (failed.length) {
     const retry = act("Retry the " + failed.length + " not done", "batch-retry", () => {
@@ -2804,17 +2857,25 @@ function batchResult(result) {
   }
   box.appendChild(head);
   const count = (...words) => result.items.filter((i) => words.includes(batchStatus(i))).length;
-  box.appendChild(el("p", "hint", count("Done") + " done, " + count("Skipped") + " skipped, " +
-    count("Failed", "Refused", "Expired") + " not done, " + count("Queued", "Sent") + " waiting."));
+  box.appendChild(el("p", "hint", batchLabel(batch.ran.type) + " · " + sticksOf(result.targets) + " · " + batch.ran.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + " · " +
+    count("Done") + " done, " + count("Skipped") + " skipped, " + count("Failed", "Refused", "Expired") + " not done, " + count("Queued", "Sent") + " waiting."));
   const list = el("ul", "act-results");
-  for (const item of result.items) {
+  const clock = batch.ran.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  for (const item of batch.more ? result.items : result.items.slice(0, BATCH_ROWS)) {
     const status = batchStatus(item);
     const [tone, words] = status === "Done" ? ["on", "done"] : batchFailed(item) ? ["off", status.toLowerCase()] : ["warn", "waiting for the next report"];
     const line = list.appendChild(el("li"));
-    line.appendChild(el("span", "pill " + tone, item.name + ": " + words));
-    if (item.reason) line.appendChild(el("span", "act-sub", item.reason));
+    line.appendChild(el("span", "act-time", clock));
+    const what = el("span", "act-what");
+    what.append(el("b", "", item.name), " ", el("span", "pill " + tone, words));
+    if (item.reason) what.appendChild(el("span", "act-sub", item.reason));
+    line.appendChild(what);
   }
   box.appendChild(list);
+  if (result.items.length > BATCH_ROWS) {
+    box.appendChild(act(batch.more ? "Show fewer" : "+" + (result.items.length - BATCH_ROWS) + " more", "batch-more", () => { batch.more = !batch.more; render("act:batch-more"); }, "btn sm ghost"));
+  }
+  if (result.batch) box.appendChild(el("p", "act-sub", "Kept in the history as one Global entry for " + sticksOf(result.targets) + "."));
   return box;
 }
 
@@ -2841,29 +2902,27 @@ function drawActions() {
   if (sticksLoaded) for (const id of [...batch.picked]) if (!active.some((s) => s.stick_id === id)) batch.picked.delete(id);
   const shown = batchShown(active);
   const table = el("section", "ck-panel ck-panel--flush");
-  table.append(batchTools(active), batchTable(shown));
-  box.append(batchTiles(active), table);
+  table.appendChild(batchTools(active));
+  if (isAdmin()) table.appendChild(batchBar(shown));
+  table.append(batchTable(shown), alertSwitches());
   if (!isAdmin()) {
-    box.appendChild(el("p", "muted", "Only an administrator or owner can run actions."));
+    box.append(batchTiles(active), table, el("p", "muted", "Only an administrator or owner can run actions."));
     return;
   }
   const targets = batchTargets();
   if (!targets.length) batch.asking = null;
-  box.appendChild(batchPanel(targets, targets.filter((s) => !shown.includes(s)).length));
-  if (batch.contest) {
-    const pause = act("Pause contest…", "batch-pause", () => { batch.note = ""; batch.pausing = true; render("batch-minutes"); });
-    pause.disabled = batch.busy;
-    box.appendChild(pause);
-  }
-  if (batch.pausing && batch.contest) box.appendChild(batchPause());
-  if (batch.writing) box.appendChild(batchMessage(targets));
-  if (batch.asking) box.appendChild(batchConfirm(targets));
-  if (batch.note) box.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
-  if (batch.result) box.appendChild(batchResult(batch.result));
+  // Right of the table when there is room, below it when there is not; empty until sticks are chosen.
+  const side = el("aside", "act-side");
+  if (targets.length) side.appendChild(batchPanel(targets));
+  if (batch.result) side.appendChild(batchResult(batch.result));
+  if (!targets.length && batch.note) side.appendChild(el("p", batch.bad ? "bad" : "hint", batch.note));
+  const layout = el("div", "act-layout" + (side.children.length ? " has-side" : ""));
+  layout.append(table, side);
+  box.append(batchTiles(active), layout);
 }
 
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawRoom(); }, goto);
+  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); drawRoom(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -4816,6 +4875,7 @@ function currentPage() {
   if (location.pathname === "/sticks") return "sticks";
   if (location.pathname === "/room") return "room";
   if (location.pathname === "/health") return "health";
+  if (location.pathname === "/history") return "history";
   if (location.pathname === "/messages") return "messages";
   if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
@@ -4824,7 +4884,7 @@ function currentPage() {
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "room", "health", "messages", "actions", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "room", "health", "history", "messages", "actions", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -4835,7 +4895,7 @@ const imageRetry = document.getElementById("image-download-retry");
 const imageOlder = document.getElementById("image-older");
 const imageList = document.getElementById("image-download-list");
 const imageOlderList = document.getElementById("image-older-list");
-const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
+const TITLES = { login: "Log in", forge: "Connect Keeper Forge", overview: "Overview", sticks: "Sticks", room: "Room board", health: "Health", history: "History", messages: "Messages", actions: "Actions", contests: "Contests", profiles: "Profiles", people: "People", downloads: "Downloads" };
 let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
@@ -5053,7 +5113,7 @@ function show(next) {
   document.getElementById("view-downloads").hidden = next !== "downloads";
   document.getElementById("side").hidden = !inApp;
   document.getElementById("topline").hidden = inApp;
-  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["room", "nav-room"], ["health", "nav-health"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
+  for (const [name, id] of [["overview", "nav-overview"], ["sticks", "nav-sticks"], ["room", "nav-room"], ["health", "nav-health"], ["history", "nav-history"], ["messages", "nav-messages"], ["actions", "nav-actions"], ["contests", "nav-contests"], ["profiles", "nav-profiles"], ["people", "nav-people"], ["downloads", "nav-downloads"]]) {
     const link = document.getElementById(id);
     if (next === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
@@ -5567,12 +5627,13 @@ async function refresh() {
     document.getElementById("who-name").title = who;
     document.getElementById("nav-people").hidden = !(myRole === "owner" || myRole === "admin" || account.staff === true);
     document.getElementById("nav-profiles").hidden = !isAdmin();
+    document.getElementById("nav-history").hidden = !isAdmin();
     // Draw the loading text first: show() takes the boot indicator away, and the sticks have not come yet.
     if (!sticksLoaded) drawSticks();
     drawRoom();
     show(page);
     // Not waited for: the page does not depend on the log. It never rejects.
-    void loadActivity().then(drawTools);
+    void loadActivity().then(() => { drawTools(); if (page === "history" || detailTab === "activity") render(); });
     if (page === "forge") {
       refreshFailed = false;
       problem.hidden = true;
@@ -5888,7 +5949,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/room", "/health", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/room", "/health", "/history", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -6007,7 +6068,10 @@ function drawTools() {
 // The activity log the Hub keeps, for admins and owners.
 let activity = [];
 let activityOrg = null;
-const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity";
+// The bell polls a short list; the History page and a stick's Activity tab ask for all the Hub keeps.
+const wantsFullActivity = () => currentPage() === "history" || (detailTab === "activity" && detailDialog.open);
+const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity" + (wantsFullActivity() ? "?limit=1000" : "");
+let activityLoaded = false;
 const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
 let logShown = 0;
@@ -6024,6 +6088,7 @@ async function loadActivity() {
     if (gen !== navGen || asked < logShown) return;
     logShown = asked;
     activity = entries;
+    activityLoaded = true;
   } catch (error) { return; /* the list from before stays; the next refresh asks again */ }
   // A first visit does not announce the whole log.
   const kept = readNews();
@@ -6033,6 +6098,274 @@ async function loadActivity() {
 // Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
 const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;
 const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
+
+// ---- Activity views: a stick's Activity tab and the History page. Both read `activity`, the log the Hub keeps. ----
+const ACT_PAGE = 15;
+const HIST_PAGE = 12;
+const actTab = { filter: "all", shown: ACT_PAGE, open: new Set(), opening: null };
+const hist = { kind: "all", query: "", days: 7, shown: HIST_PAGE, open: new Set(), opening: null };
+const RESULT_PILL = { queued: ["Queued", "info"], done: ["Done", "on"], failed: ["Failed", "off"], refused: ["Refused", "off"], skipped: ["Skipped", "warn"] };
+const BAD_RESULT = new Set(["failed", "refused", "skipped"]);
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const clockOf = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const stickLabel = (id) => { const s = sticks.find((x) => x.stick_id === id); return s ? teamName(s) : id; };
+const sticksOf = (n) => n + (n === 1 ? " stick" : " sticks");
+const byNewest = (a, b) => Date.parse(b.at) - Date.parse(a.at);
+
+function dayLabel(at) {
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const gap = Math.round((day(new Date()) - day(new Date(at))) / 86400000);
+  if (gap === 0) return "Today";
+  return gap === 1 ? "Yesterday" : new Date(at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+
+// The History page's chips. A line about a stick is a stick line; the rest is told apart by its words.
+const KIND_WORDS = [["people", /invit|member|joined|left the organization|role/i], ["settings", /retention|privacy notice|terms|firewall|sites|profile|settings file|two-factor|authenticator/i], ["contests", /contest|round|names|document|dispute/i]];
+function entryKind(entry) {
+  if (entry.stick_id) return "sticks";
+  for (const [kind, words] of KIND_WORDS) if (words.test(entry.what)) return kind;
+  return /stick|batch|message|pause/i.test(entry.what) ? "sticks" : "settings";
+}
+
+// How a batch went for each stick it names: a stick's own answer settles what the send only queued.
+function reachOf(batchId) {
+  const rank = { bad: 3, done: 2, waiting: 1 };
+  const per = new Map();
+  for (const entry of activity) {
+    if (entry.batch !== batchId || !entry.stick_id) continue;
+    const state = BAD_RESULT.has(entry.result) ? "bad" : entry.result === "done" ? "done" : "waiting";
+    if (!per.has(entry.stick_id) || rank[state] > rank[per.get(entry.stick_id)]) per.set(entry.stick_id, state);
+  }
+  return per;
+}
+
+function resultPill(entry) {
+  if (entry.batch && !entry.stick_id) {
+    const states = [...reachOf(entry.batch).values()];
+    const bad = states.filter((s) => s === "bad").length;
+    if (bad) return el("span", "pill warn", states.length - bad + " done · " + bad + " failed");
+    if (states.length && states.every((s) => s === "done")) return el("span", "pill on", "Done");
+    return el("span", "pill info", "Queued");
+  }
+  const [label, tone] = RESULT_PILL[entry.result] || ["Logged", "new"];
+  return el("span", "pill " + tone, label);
+}
+
+// The sticks a batch reached and the ones that failed, opened in place. The class that plays the opening is set by the
+// click and cleared when it ends: the page is drawn again every few seconds and must not replay it.
+function reachBox(entry, state) {
+  const wrap = el("div", "hist-exp");
+  const inner = el("div", "hist-exp-in");
+  wrap.appendChild(inner);
+  const per = reachOf(entry.batch);
+  const count = (s) => [...per.values()].filter((v) => v === s).length;
+  inner.appendChild(el("p", "hint", "Sent to " + sticksOf(entry.batch_size) + " · " + count("done") + " done, " + count("bad") + " failed" + (count("waiting") ? ", " + count("waiting") + " waiting" : "")));
+  const chips = el("div", "cmd-bar");
+  for (const [id, s] of per) {
+    const mark = { done: ["on", "Done"], bad: ["off", "Failed"], waiting: ["info", "Waiting"] }[s];
+    chips.appendChild(el("span", "pill " + mark[0], stickLabel(id) + " · " + mark[1]));
+  }
+  if (per.size < entry.batch_size) chips.appendChild(el("span", "pill new", entry.batch_size - per.size + " not in the loaded entries"));
+  inner.appendChild(chips);
+  if (state.opening === entry.id && slowMotion()) {
+    wrap.classList.add("is-opening");
+    wrap.addEventListener("animationend", () => wrap.classList.remove("is-opening"), { once: true });
+  }
+  return wrap;
+}
+
+function toggleReach(state, entry) {
+  if (state.open.has(entry.id)) { state.open.delete(entry.id); state.opening = null; } else { state.open.add(entry.id); state.opening = entry.id; }
+  render("act:reach:" + entry.id);
+  state.opening = null;
+}
+
+const globalTag = (entry) => el("span", "pill info", "Global · " + sticksOf(entry.batch_size));
+
+function reachButton(state, entry) {
+  const open = state.open.has(entry.id);
+  const button = act(open ? "Hide the sticks" : "Show all " + sticksOf(entry.batch_size), "reach:" + entry.id, () => toggleReach(state, entry), "btn sm ghost");
+  button.setAttribute("aria-expanded", String(open));
+  return button;
+}
+
+// One entry of a stick's own timeline.
+function activityCard(entry) {
+  const item = el("div", "hist-item");
+  item.appendChild(el("span", "hist-time", clockOf(entry.at)));
+  const card = el("article", "hist-card" + (entry.batch ? " is-global" : ""));
+  const top = el("div", "hist-card-top");
+  top.appendChild(el("b", "", sentence(entry.what)));
+  if (entry.batch) top.appendChild(globalTag(entry));
+  top.appendChild(el("span", "hist-who", entry.actor || "Hub"));
+  card.append(top, resultPill(entry));
+  if (entry.batch) {
+    card.appendChild(reachButton(actTab, entry));
+    if (actTab.open.has(entry.id)) card.appendChild(reachBox(entry, actTab));
+  }
+  item.appendChild(card);
+  return item;
+}
+
+function moreButton(state, left, step) {
+  const more = act("+" + left + " earlier", "earlier", () => { state.shown += step; render("act:earlier"); }, "btn sm ghost");
+  return more;
+}
+
+function stickActivity(stick) {
+  const panel = el("div", "stack");
+  const seg = el("div", "ck-seg");
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-label", "Which entries");
+  for (const [value, label] of [["all", "All"], ["global", "Global"], ["own", "This stick only"]]) {
+    const button = el("button", "", label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(actTab.filter === value));
+    button.dataset.key = "act-filter:" + value;
+    button.addEventListener("click", () => { actTab.filter = value; actTab.shown = ACT_PAGE; render("act-filter:" + value); });
+    seg.appendChild(button);
+  }
+  panel.appendChild(seg);
+  if (!activityLoaded) { panel.appendChild(skeleton(3)); return panel; }
+  const mine = activity.filter((e) => e.stick_id === stick.stick_id && (actTab.filter === "all" || (actTab.filter === "global") === !!e.batch)).sort(byNewest);
+  if (!mine.length) { panel.appendChild(el("p", "muted", "Nothing in the last " + ACTIVITY_KEPT_DAYS + " days.")); return panel; }
+  let day = null;
+  for (const entry of mine.slice(0, actTab.shown)) {
+    if (dayLabel(entry.at) !== day) { day = dayLabel(entry.at); panel.appendChild(el("h3", "hist-day", day)); }
+    panel.appendChild(activityCard(entry));
+  }
+  if (mine.length > actTab.shown) panel.appendChild(moreButton(actTab, mine.length - actTab.shown, ACT_PAGE));
+  return panel;
+}
+
+// ---- History: every entry of the organization, nothing hidden. ----
+const ACTIVITY_KEPT_DAYS = 30;
+const HIST_KINDS = [["all", "Everything"], ["sticks", "Sticks"], ["contests", "Contests"], ["settings", "Settings"], ["people", "People"]];
+
+// A batch is one row: its summary line when the log has one, else its first entry; the rest are in its expansion.
+function historyRows() {
+  const since = Date.now() - hist.days * 86400000;
+  const needle = hist.query.trim().toLowerCase();
+  const heads = new Map();
+  const rows = [];
+  const mine = activity.filter((e) => Date.parse(e.at) >= since).sort(byNewest);
+  for (const entry of mine) {
+    if (!entry.batch) { rows.push(entry); continue; }
+    const head = heads.get(entry.batch);
+    if (!head) { heads.set(entry.batch, entry); rows.push(entry); } else if (!entry.stick_id && head.stick_id) { rows[rows.indexOf(head)] = entry; heads.set(entry.batch, entry); }
+  }
+  const says = (e) => [e.actor, e.what, e.stick_id ? stickLabel(e.stick_id) : ""].join(" ").toLowerCase().includes(needle);
+  const members = (e) => mine.filter((m) => m.batch === e.batch);
+  const wanted = (e) => (hist.kind === "all" || (e.batch ? members(e).some((m) => entryKind(m) === hist.kind) : entryKind(e) === hist.kind))
+    && (!needle || (e.batch ? members(e).some(says) : says(e)));
+  return { rows: rows.filter(wanted), all: mine.filter((e) => rows.includes(e) || (e.batch && rows.some((r) => r.batch === e.batch))) };
+}
+
+// Formulas are defused as the Hub's own CSV report does: the actor and the texts come from people and sticks.
+function csvCell(value) {
+  const text = String(value ?? "");
+  const guarded = /^[\t\r\n]/.test(text) || /^\s*[=+\-@%|＝＋－＠]/.test(text);
+  return '"' + (guarded ? "'" : "") + text.replace(/"/g, '""') + '"';
+}
+
+function historyCsv(entries) {
+  const head = ["Time", "Who", "What", "Stick", "Result", "Batch", "Sticks in batch"];
+  const lines = [head, ...entries.map((e) => [e.at, e.actor || "Hub", e.what, e.stick_id ? stickLabel(e.stick_id) : "", e.result || "", e.batch || "", e.batch_size || ""])];
+  return lines.map((line) => line.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+function exportHistory(entries) {
+  const url = URL.createObjectURL(new Blob(["﻿" + historyCsv(entries)], { type: "text/csv;charset=utf-8" }));
+  const link = el("a");
+  link.href = url;
+  link.download = "history-" + org + "-" + new Date().toISOString().slice(0, 10) + ".csv";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function drawHistory() {
+  const view = document.getElementById("view-history");
+  if (view.hidden) return;
+  const box = document.getElementById("history");
+  box.replaceChildren();
+  if (!isAdmin()) { box.appendChild(el("p", "muted", "Only an owner or administrator can read the history.")); return; }
+  const note = el("div", "ck-note ck-note--info");
+  note.append(el("b", "", "Kept for " + ACTIVITY_KEPT_DAYS + " days. "), "Export to keep them longer. Nothing is hidden here: everyday edits and recordings opened are listed too.");
+  const panel = el("section", "ck-panel ck-panel--flush");
+  const tools = el("div", "act-tools hist-tools");
+  const chips = el("div", "ck-seg");
+  chips.setAttribute("role", "radiogroup");
+  chips.setAttribute("aria-label", "What kind");
+  for (const [value, label] of HIST_KINDS) {
+    const button = el("button", "", label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(hist.kind === value));
+    button.dataset.key = "hist-kind:" + value;
+    button.addEventListener("click", () => { hist.kind = value; hist.shown = HIST_PAGE; render("hist-kind:" + value); });
+    chips.appendChild(button);
+  }
+  const search = el("input", "input");
+  search.type = "search";
+  search.value = hist.query;
+  search.dataset.key = "hist-search";
+  search.placeholder = "Find who, what or where";
+  search.setAttribute("aria-label", "Search the history");
+  search.addEventListener("input", () => { hist.query = search.value; hist.shown = HIST_PAGE; render(); });
+  const range = el("select", "input");
+  range.dataset.key = "hist-range";
+  range.setAttribute("aria-label", "How far back");
+  for (const [days, label] of [[1, "Last 24 h"], [7, "Last 7 days"], [30, "Last 30 days"]]) range.appendChild(new Option(label, String(days), false, hist.days === days));
+  range.addEventListener("change", () => { hist.days = Number(range.value); hist.shown = HIST_PAGE; render(); });
+  const { rows, all } = historyRows();
+  const exportButton = act("Export CSV", "hist-export", () => exportHistory(all.filter((e) => rows.some((r) => r === e || (r.batch && r.batch === e.batch)))), "btn sm");
+  tools.append(chips, search, range, exportButton);
+  panel.appendChild(tools);
+  const wrap = el("div", "ck-table-wrap");
+  const table = el("table", "ck-table");
+  table.setAttribute("aria-label", "History");
+  const head = el("tr");
+  for (const name of ["Time", "Who", "Action", "Where", "Result"]) { const th = el("th", "", name); th.scope = "col"; head.appendChild(th); }
+  table.appendChild(el("thead")).appendChild(head);
+  const body = table.appendChild(el("tbody"));
+  let day = null;
+  for (const entry of rows.slice(0, hist.shown)) {
+    if (dayLabel(entry.at) !== day) {
+      day = dayLabel(entry.at);
+      const separator = body.appendChild(el("tr", "hist-dayrow"));
+      const th = el("th", "", day);
+      th.colSpan = 5;
+      th.scope = "colgroup";
+      separator.appendChild(th);
+    }
+    const row = body.appendChild(el("tr", entry.batch ? "is-global" : ""));
+    cell(row, clockOf(entry.at), "hist-time");
+    cell(row, entry.actor || "Hub");
+    const what = cell(row, "");
+    what.appendChild(el("b", "", sentence(entry.what)));
+    if (entry.batch) what.append(" ", globalTag(entry), " ", reachButton(hist, entry));
+    cell(row, entry.stick_id ? stickLabel(entry.stick_id) : entry.batch ? "All " + sticksOf(entry.batch_size) : "");
+    cell(row, resultPill(entry));
+    if (entry.batch && hist.open.has(entry.id)) {
+      const more = body.appendChild(el("tr", "is-global"));
+      const td = el("td");
+      td.colSpan = 5;
+      td.appendChild(reachBox(entry, hist));
+      more.appendChild(td);
+    }
+  }
+  wrap.appendChild(table);
+  if (!rows.length) wrap.appendChild(activityLoaded ? el("p", "muted hub-pad", "Nothing matches.") : skeleton(4));
+  panel.appendChild(wrap);
+  const foot = el("div", "ck-panel-foot");
+  if (rows.length > hist.shown) foot.appendChild(moreButton(hist, rows.length - hist.shown, HIST_PAGE));
+  foot.appendChild(el("span", "muted", "Showing " + Math.min(hist.shown, rows.length) + " of " + rows.length + " in the last " + (hist.days === 1 ? "24 h" : hist.days + " days") + ". Kept for " + ACTIVITY_KEPT_DAYS + " days."));
+  panel.appendChild(foot);
+  box.append(note, panel);
+}
 
 // A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
 // notifying, as they go offline while the room packs up. Their own pages still show everything.

@@ -268,8 +268,18 @@ async fn jury_response(
     let org = access.organization;
     let slug = org.slug;
     let name = contest.clone();
+    let account = access.account.email;
+    let org_id = org.id.clone();
+    let reader = Arc::clone(&hub);
     match tokio::task::spawn_blocking(move || hub.jury_report(&org.id, &contest)).await {
         Ok(Ok(Some(report))) => {
+            // A jury report holds contestant data, so a download is a read worth a line.
+            reader.note_access(
+                &org_id,
+                &account,
+                format!("downloaded the jury report of {name}"),
+                None,
+            );
             let cache = [("cache-control", "private, no-store")];
             // The contest name in the file name, so downloads of two contests do not overwrite each other.
             let safe: String = name

@@ -11,6 +11,7 @@ use ck_protocol::{Action, Command, StickId, Timestamp};
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::Account;
+use crate::activity::{BatchRef, Mark};
 use crate::commands::{CommandError, CommandView, MIN_LIFETIME_SECONDS, new_command_id};
 use crate::hub::Hub;
 use crate::store::{ApprovedPause, StoreError};
@@ -84,9 +85,10 @@ impl Hub {
         minutes: u16,
         reason: Option<String>,
     ) -> Result<PauseOutcome, PauseError> {
-        self.pause_stick(organization, sender, stick, minutes, reason, true)
+        self.pause_stick(organization, sender, stick, minutes, reason, true, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pause_stick(
         &self,
         organization: &str,
@@ -95,6 +97,7 @@ impl Hub {
         minutes: u16,
         reason: Option<String>,
         limited: bool,
+        batch: Option<&BatchRef>,
     ) -> Result<PauseOutcome, PauseError> {
         let id = StickId::parse(stick).map_err(|_| PauseError::NotFound)?;
         if !self
@@ -152,9 +155,16 @@ impl Hub {
         }
         // Kept first: a stick that cannot be told is still paused as far as the Hub is concerned.
         // The command dies with the pause, so a stick that wakes up late is not locked after it.
-        let sent =
-            self.queue_command_for(organization, sender, stick, action, Some(lifetime), limited);
-        self.note(
+        let sent = self.queue_command_for(
+            organization,
+            sender,
+            stick,
+            action,
+            Some(lifetime),
+            limited,
+            batch,
+        );
+        self.note_marked(
             organization,
             &sender.email,
             format!(
@@ -162,6 +172,10 @@ impl Hub {
                 self.stick_name(organization, stick)
             ),
             Some(stick),
+            Mark {
+                batch,
+                result: None,
+            },
         );
         Ok(match sent {
             Ok(command) => PauseOutcome {
@@ -206,6 +220,7 @@ impl Hub {
                     && stick.deleted_at.is_none()
             })
             .collect();
+        let batch = BatchRef::of(sticks.len());
         // One organiser action is one send against the rate limit, as with a message to many.
         Ok(sticks
             .into_iter()
@@ -217,6 +232,7 @@ impl Hub {
                     minutes,
                     reason.map(str::to_owned),
                     false,
+                    batch.as_ref(),
                 )
                 .map_err(|error| (stick.stick_id.clone(), error.to_string()))
             })

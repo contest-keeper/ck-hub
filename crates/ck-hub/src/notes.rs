@@ -67,9 +67,16 @@ impl Hub {
             let action = Action::Note {
                 text: text.to_owned(),
             };
-            if let Err(error) =
-                self.queue_command_as(organization, author, stick, action, None, true, command_id)
-            {
+            if let Err(error) = self.queue_command_as(
+                organization,
+                author,
+                stick,
+                action,
+                None,
+                true,
+                command_id,
+                None,
+            ) {
                 // A refused send leaves no note.
                 if let Err(undo) = self.store.remove_organizer_note(organization, &note.id) {
                     tracing::error!("a note whose send was refused was not removed: {undo}");
