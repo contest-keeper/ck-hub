@@ -2359,7 +2359,6 @@ async fn a_contest_note_is_kept_for_admins_listed_and_not_sent_to_a_stick() {
                 name: "Spring".to_owned(),
                 default_profile_id: None,
                 rounds: vec![],
-                rehearsal: false,
                 notice_language: None,
             },
         )
