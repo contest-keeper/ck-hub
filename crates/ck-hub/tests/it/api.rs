@@ -2306,9 +2306,7 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("recordingToggleHidden(stick)"));
     assert!(!script.contains("stick.stick_id.slice(0, 8)"));
     assert!(!script.contains("stick.site || \"—\""));
-    let network = script
-        .find("activeTab === \"network\"")
-        .expect("network tab");
+    let network = script.find("if (id === \"network\")").expect("network tab");
     assert!(script[network..network + 400].contains("stickSites(stick)"));
     assert!(script.contains("last.identity_required"));
     assert!(script.contains("stick.account_switched") && script.contains("data.activity"));
