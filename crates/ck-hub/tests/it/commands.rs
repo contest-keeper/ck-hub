@@ -1424,7 +1424,8 @@ async fn allowed_sites_follow_the_contest_and_the_stick() {
     *s.now.lock().expect("clock") += Duration::minutes(6);
     assert_ne!(only_list(&applied(&s, 7, &both).await).0, cleared);
     let log = activity(&s.app, &admin, "GET").await.1.to_string();
-    assert!(!log.contains("set allowed sites command"), "{log}");
+    // The refused hand-sent attempt is logged as such; a stick is never sent the command.
+    assert!(!log.contains("sent the set allowed sites command"), "{log}");
 }
 
 #[tokio::test]
