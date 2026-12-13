@@ -38,18 +38,21 @@ async function fetchContest(contest, kind = "codeforces", organizerContest = nul
   render();
 }
 
-function contestPanel(contest, kind = "codeforces", organizerContest = null) {
+// `embedded`: the Submissions tab of the contest page, which is always open and has no toggle.
+function contestPanel(contest, kind = "codeforces", organizerContest = null, embedded = false) {
   const box = el("div", "net");
   const key = contestKey(contest, kind, organizerContest);
-  const open = openContests.has(key);
-  const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " submissions");
-  toggle.type = "button";
-  toggle.dataset.key = "contest-toggle:" + key;
-  toggle.addEventListener("click", () => {
-    if (openContests.has(key)) openContests.delete(key); else openContests.add(key);
-    render();
-  });
-  box.appendChild(toggle);
+  const open = embedded || openContests.has(key);
+  if (!embedded) {
+    const toggle = el("button", "btn sm", (open ? "Hide" : "Show") + " submissions");
+    toggle.type = "button";
+    toggle.dataset.key = "contest-toggle:" + key;
+    toggle.addEventListener("click", () => {
+      if (openContests.has(key)) openContests.delete(key); else openContests.add(key);
+      render();
+    });
+    box.appendChild(toggle);
+  }
   if (!open) return box;
   const cached = contestViews.get(key);
   if (!cached || Date.now() - cached.at > 30000) void fetchContest(contest, kind, organizerContest);
@@ -1109,7 +1112,6 @@ function commandPanel(stick) {
 // stick, which keeps it in its evidence log; that is offered only when the stick lists the capability.
 const noteLists = new Map();
 const noteDrafts = new Map();
-const openContestNotes = new Set();
 
 // A target is a stick or a contest: `key` names its cache entries, `path` its notes route.
 function stickNotes(stick) {
@@ -1301,6 +1303,27 @@ function closeOnBackdrop(dialog, close = () => dialog.close()) {
   dialog.addEventListener("mousedown", (e) => { pressed = e.target === dialog && outside(e); });
   dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) close(); pressed = false; });
 }
+// Every dialog but the stick panel (its own motion) fades out before it closes; Escape and the backdrop go the same way.
+// The timer is for a hidden tab, where no animation event comes.
+const closeDialogNow = HTMLDialogElement.prototype.close;
+HTMLDialogElement.prototype.close = function (value) {
+  if (!this.open || this.id === "detail-dialog" || this.classList.contains("is-closing") || !matchMedia("(prefers-reduced-motion: no-preference)").matches) return closeDialogNow.call(this, value);
+  this.classList.add("is-closing");
+  const done = () => {
+    this.removeEventListener("animationend", ended);
+    if (!this.classList.contains("is-closing")) return;
+    this.classList.remove("is-closing");
+    closeDialogNow.call(this, value);
+  };
+  const ended = (event) => { if (event.target === this && event.animationName === "k-dialog-out") done(); };
+  this.addEventListener("animationend", ended);
+  setTimeout(done, 300);
+};
+document.addEventListener("cancel", (event) => {
+  if (!(event.target instanceof HTMLDialogElement) || event.target.id === "detail-dialog") return;
+  event.preventDefault();
+  event.target.close();
+}, true);
 document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
 closeOnBackdrop(mediaDialog);
 // Closing stops the video: the player is thrown away with the pop-up's content.
@@ -3165,7 +3188,6 @@ function stickSites(stick) {
 
 function contestSites(name, members) {
   const box = el("div", "stack");
-  box.appendChild(el("h4", "", "Firewall for every stick of the contest"));
   const live = members.filter((s) => !isInactive(s));
   const follow = live.filter((s) => s.firewall.saved_for !== "stick");
   const counts = el("div", "row");
@@ -3422,37 +3444,20 @@ function roundState(window, now) {
 
 // A round's line: judge and number, then when it runs, as the judge says.
 function roundLine(round, data) {
-  const line = el("div", "row");
-  line.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
   const window = data && data.round;
-  if (window) {
-    const [text, tone] = roundState(window, Date.now());
-    line.appendChild(el("span", "pill " + tone, text));
-    line.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")"));
-  }
-  return line;
+  return judgeName(round.judge) + " round " + round.round_id
+    + (window ? " · " + new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")" : "");
 }
 
-// The numbers of a contest: its sticks and teams from the Hub, its people and submissions from the judge.
-function contestTiles(members, data) {
-  const tiles = el("div", "tiles");
-  const teams = new Set(members.map((s) => s.team).filter(Boolean));
-  tiles.appendChild(netTile(String(members.length), "sticks"));
-  tiles.appendChild(netTile(String(members.filter((s) => s.online).length), "online"));
-  tiles.appendChild(netTile(String(teams.size), "teams"));
-  if (data) {
-    const users = new Set(data.submissions.flatMap((s) => s.handles.map((h) => h.toLowerCase())));
-    tiles.appendChild(netTile(String(users.size), "users"));
-    tiles.appendChild(netTile(String(data.submissions.length), "submissions"));
-    if (data.suspect) tiles.appendChild(netTile(String(data.suspect), "suspect", true));
-  }
-  return tiles;
-}
-
+// The report and its downloads, in the header of the contest.
 function juryReportLinks(name) {
   const row = el("div", "row");
   const url = contestUrl(name) + "/report";
-  row.append(link("Printable jury report", url), link("Download CSV", url + ".csv"), link("Download PDF", url + ".pdf"), link("Download JSON", url + ".json"));
+  for (const [label, ext] of [["Printable report", ""], ["CSV", ".csv"], ["PDF", ".pdf"], ["JSON", ".json"]]) {
+    const a = link(label, url + ext);
+    a.className = "ck-btn ck-btn--sm";
+    row.appendChild(a);
+  }
   return row;
 }
 
@@ -3751,43 +3756,6 @@ function incidentsPanel(requested, session) {
   return panel;
 }
 
-function readinessBoard(name) {
-  const box = el("div", "stack");
-  box.appendChild(el("h4", "", "Readiness board"));
-  const networks = new Map();
-  const rank = { failing: 0, warning: 1, ready: 2 };
-  for (const stick of sticks) {
-    const readiness = stick.readiness;
-    if (isInactive(stick) || readiness?.contest !== name) continue;
-    const network = readiness.network || "Network not reported";
-    if (!networks.has(network)) networks.set(network, []);
-    networks.get(network).push(stick);
-  }
-  if (!networks.size) {
-    box.appendChild(el("p", "muted", "No active sticks assigned."));
-    return box;
-  }
-  const groups = [...networks].map(([network, members]) => [
-    network, members.sort((a, b) => rank[a.readiness.status] - rank[b.readiness.status]),
-  ]);
-  groups.sort((a, b) => rank[a[1][0].readiness.status] - rank[b[1][0].readiness.status]
-    || a[0].localeCompare(b[0]));
-  const labels = { failing: ["Failing", "off"], warning: ["Warning", "warn"], ready: ["Ready", "on"] };
-  for (const [network, members] of groups) {
-    box.appendChild(el("h5", "", network));
-    const list = el("ul", "chiplist");
-    for (const stick of members) {
-      const [label, tone] = labels[stick.readiness.status];
-      const item = el("li");
-      item.append(el("span", "pill " + tone, label), el("strong", "", withPerson(stick)),
-        document.createTextNode(stick.readiness.issues.join(" · ")));
-      list.appendChild(item);
-    }
-    box.appendChild(list);
-  }
-  return box;
-}
-
 async function uploadContestDoc(base, file, limit, chunkSize, progress) {
   if (!file.size || file.size > limit) throw new Error("Choose a non-empty file under " + bytesText(limit) + ".");
   const blocks = [];
@@ -4059,49 +4027,311 @@ function previewContestantData(name) {
 }
 
 
-function contestCard(contest) {
-  const card = el("div", "card well stack");
-  const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
-  const head = el("div", "row");
-  head.appendChild(el("h3", "", contest.name));
-  head.appendChild(el("span", "grow"));
-  if (isAdmin()) {
-    const key = org + ":" + contest.name;
-    const asked = deletingContest === key;
-    const del = el("button", "btn sm" + (asked ? " danger" : ""), asked ? "Confirm: delete contest" : "Delete contest");
-    del.type = "button";
-    del.dataset.key = "contest-delete:" + key;
-    del.addEventListener("click", async () => {
-      if (!asked) { deletingContest = key; render(); return; }
-      deletingContest = null;
-      await fetch(contestUrl(contest.name), { method: "DELETE" });
-      shownPasswords.delete(key);
-      await loadContests();
-      render();
-    });
-    if (asked) {
-      const no = el("button", "btn sm", "Cancel");
-      no.type = "button";
-      no.addEventListener("click", () => { deletingContest = null; render(); });
-      head.appendChild(no);
+// The page shows one contest at a time: a list on the left, the chosen contest on the right.
+let contestPick = null;
+let contestTab = "overview";
+// When a click on a tab or a contest happened: the content fades in for the next 160 ms (--k-dur-tab) only. A redraw
+// inside that time (the notes arriving) continues the same fade; the redraw every few seconds never starts one.
+let contestFade = 0;
+const FADE_MS = 160;
+let deleteFresh = false;
+// What the Overview table shows: all sticks or the ones that need a look, and the words typed in its search.
+let stickFilter = "all";
+let stickQuery = "";
+// Which contests the list shows: all, live, soon or ended.
+let contestFilter = "all";
+const LIST_KEEP = 6;
+const STICK_KEEP = 8;
+
+function useIcon(id) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ck-ico");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", "#i-" + id);
+  svg.appendChild(use);
+  return svg;
+}
+
+// The first round's data, fetched again when older than 30 s.
+function roundData(contest) {
+  const round = contest.rounds[0];
+  if (!round) return null;
+  const cached = contestViews.get(contestKey(round.round_id, round.judge, contest.name));
+  if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge, contest.name);
+  return cached && cached.data;
+}
+
+function contestState(contest, data) {
+  if (!contest.rounds.length) return ["No round set", "off"];
+  return data && data.round ? roundState(data.round, Date.now()) : null;
+}
+
+// What needs a look in a contest, in words: the warning bar says them and "See submissions" follows the last.
+function contestNeeds(members, data) {
+  const live = members.filter((s) => !isInactive(s));
+  const count = (n, one, many) => (n ? n + " " + (n === 1 ? one : many) : "");
+  return [
+    count(live.filter(isOffline).length, "stick offline", "sticks offline"),
+    count(live.filter((s) => s.readiness?.status === "failing").length, "failing readiness", "failing readiness"),
+    count(live.filter(needsLook).length, "stick with a warning", "sticks with a warning"),
+    count(live.filter((s) => s.firewall?.state === "pending").length, "stick waiting for its firewall", "sticks waiting for their firewall"),
+    count((data && data.suspect) || 0, "suspect submission", "suspect submissions"),
+  ].filter(Boolean);
+}
+
+// Offline, failing readiness, a warning or a firewall still waiting: the sticks "Needs a look" shows.
+const stickProblem = (stick) => rank(stick) <= 1 || (!!stick.readiness && stick.readiness.status !== "ready") || stick.firewall?.state === "pending";
+
+function stickIssues(stick) {
+  return [...new Set([...stick.warnings, ...(stick.readiness && stick.readiness.status !== "ready" ? stick.readiness.issues : [])])].join(" · ");
+}
+
+function pickContestTab(id) {
+  if (id === contestTab) return;
+  slide = indNow && { from: indNow, at: performance.now() };
+  contestTab = id;
+  contestFade = performance.now();
+  render("ctab:" + id);
+}
+
+// One tab bar for the life of the page, moved into each redraw: its underline then slides from tab to tab, and a redraw
+// that changes nothing moves nothing.
+let tabsBar = null;
+function contestTabs(data) {
+  if (!tabsBar) {
+    tabsBar = el("div", "ck-tabs");
+    tabsBar.setAttribute("role", "tablist");
+    for (const [id, label] of [["overview", "Overview"], ["submissions", "Submissions"], ["setup", "Setup"]]) {
+      const tab = el("button", "", label);
+      tab.type = "button";
+      tab.id = "contest-tab-" + id;
+      tab.dataset.tab = id;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", "contest-panel");
+      tab.dataset.key = "ctab:" + id;
+      tab.addEventListener("click", () => pickContestTab(id));
+      tabsBar.appendChild(tab);
     }
-    head.appendChild(del);
   }
-  card.appendChild(head);
+  for (const tab of tabsBar.children) {
+    tab.setAttribute("aria-selected", String(contestTab === tab.dataset.tab));
+    tab.querySelector(".ck-pill")?.remove();
+    if (tab.dataset.tab === "submissions" && data && data.submissions.length) tab.appendChild(el("span", "pill " + (data.suspect ? "off" : "new"), String(data.suspect || data.submissions.length)));
+  }
+  return tabsBar;
+}
+
+// The underline sits under the selected tab. Each redraw puts it there without a transition; a click on a tab slides it
+// (Web Animations on the ::after), and a redraw within the slide carries on from the same moment.
+let indNow = null;
+let slide = null;
+function placeTabs() {
+  const on = tabsBar && tabsBar.querySelector('[aria-selected="true"]');
+  if (!on || !on.offsetWidth) return;
+  const to = [on.offsetLeft, on.offsetWidth];
+  tabsBar.dataset.ind = "";
+  tabsBar.classList.add("is-placing");
+  tabsBar.style.setProperty("--ind-x", to[0] + "px");
+  tabsBar.style.setProperty("--ind-w", to[1] + "px");
+  void tabsBar.offsetWidth;
+  tabsBar.classList.remove("is-placing");
+  const elapsed = slide ? performance.now() - slide.at : FADE_MS;
+  if (slide && elapsed < FADE_MS && slowMotion()) {
+    const at = (x, w) => ({ transform: "translateX(" + x + "px)", width: w + "px" });
+    tabsBar.animate([at(...slide.from), at(...to)], { duration: FADE_MS, delay: -elapsed, easing: "cubic-bezier(0.32, 0.72, 0, 1)", pseudoElement: "::after" });
+  } else slide = null;
+  indNow = to;
+}
+
+function contestHead(contest, data) {
+  const panel = el("section", "ck-panel ck-stack");
+  const top = el("div", "row contest-top");
+  top.appendChild(el("h2", "ck-h2", contest.name));
+  const state = contestState(contest, data);
+  if (state) top.appendChild(el("span", "pill " + state[1], state[0]));
+  top.appendChild(el("span", "grow"));
+  top.appendChild(juryReportLinks(contest.name));
+  panel.appendChild(top);
   // A contest has one round. One stored with more keeps them until an admin chooses which stays.
-  const several = contest.rounds.length > 1;
-  if (several && isAdmin()) card.appendChild(el("p", "hint", "Choose the one round to keep."));
-  let first = null;
+  const lines = contest.rounds.map((round) => roundLine(round, contestViews.get(contestKey(round.round_id, round.judge, contest.name))?.data));
+  panel.appendChild(el("p", "muted", lines.length ? lines.join(" · ") : "No judge round is configured. Only stick reports are shown."));
+  panel.appendChild(contestTabs(data));
+  return panel;
+}
+
+function contestAlert(needs, data) {
+  const note = el("div", "ck-note ck-note--warn");
+  note.setAttribute("role", "status");
+  note.appendChild(useIcon("alert"));
+  const body = el("div", "contest-alert");
+  const text = el("span");
+  text.append(el("b", "", needs.length + (needs.length === 1 ? " thing needs" : " things need") + " a look."), " " + needs.join(", ") + ".");
+  body.appendChild(text);
+  const links = el("span", "row");
+  const go = (label, key, run) => {
+    const button = el("button", "ck-btn ck-btn--sm ck-btn--ghost", label);
+    button.type = "button";
+    button.dataset.key = key;
+    button.addEventListener("click", run);
+    links.appendChild(button);
+  };
+  if (data && data.suspect) go("See suspect", "contest-see-suspect", () => pickContestTab("submissions"));
+  if (needs.length > (data && data.suspect ? 1 : 0)) go("See sticks", "contest-see-sticks", () => { stickFilter = "look"; render("contest-see-sticks"); });
+  body.appendChild(links);
+  note.appendChild(body);
+  return note;
+}
+
+// The numbers of a contest that matter during it: sticks, online, submissions, suspect.
+function contestTiles(members, data) {
+  const tiles = el("div", "tiles");
+  tiles.appendChild(netTile(String(members.length), "Sticks"));
+  tiles.appendChild(netTile(String(members.filter((s) => s.online).length), "Online"));
+  if (data) {
+    tiles.appendChild(netTile(String(data.submissions.length), "Submissions"));
+    tiles.appendChild(netTile(String(data.suspect || 0), "Suspect", !!data.suspect));
+  }
+  return tiles;
+}
+
+const READINESS = { failing: ["Failing", "off"], warning: ["Warning", "warn"], ready: ["Ready", "on"] };
+
+// Problem sticks first; a click opens the stick panel; the ones past STICK_KEEP open on "+N more sticks".
+function contestSticks(contest, members) {
+  const panel = el("section", "ck-panel ck-panel--flush");
+  const head = el("div", "ck-panel-head");
+  head.appendChild(el("h2", "ck-h2", "Sticks and readiness"));
+  head.appendChild(el("span", "muted", "Problems first"));
+  panel.appendChild(head);
+  if (!members.length) {
+    panel.appendChild(el("p", "muted hub-pad", "No sticks yet: write one with this contest name."));
+    return panel;
+  }
+  const tools = el("div", "ck-toolbar");
+  const search = el("div", "ck-toolbar-search");
+  const field = el("input", "input");
+  field.type = "search";
+  field.placeholder = "Find a team or person";
+  field.setAttribute("aria-label", "Find a team or person");
+  field.value = stickQuery;
+  field.dataset.key = "contest-stick-q";
+  field.dataset.live = "true";
+  field.addEventListener("input", () => { stickQuery = field.value; render(); });
+  search.append(useIcon("search"), field);
+  const seg = el("div", "ck-seg");
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-label", "Show sticks");
+  const needing = members.filter(stickProblem).length;
+  for (const [id, label] of [["all", "All " + members.length], ["look", "Needs a look " + needing]]) {
+    const button = el("button", "", label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(stickFilter === id));
+    button.dataset.key = "contest-stick-f:" + id;
+    button.addEventListener("click", () => { stickFilter = id; render("contest-stick-f:" + id); });
+    seg.appendChild(button);
+  }
+  tools.append(search, seg);
+  panel.appendChild(tools);
+  const words = stickQuery.trim().toLowerCase();
+  const shown = members
+    .filter((s) => (stickFilter === "all" || stickProblem(s)) && (!words || [teamName(s), machineOf(s), s.reported_person, s.current_user].join(" ").toLowerCase().includes(words)))
+    .sort((a, b) => Number(!stickProblem(a)) - Number(!stickProblem(b)) || rank(a) - rank(b) || (a.machine_number ?? 0) - (b.machine_number ?? 0));
+  if (!shown.length) {
+    panel.appendChild(el("p", "muted hub-pad", "No sticks match."));
+    return panel;
+  }
+  const wrap = el("div", "ck-table-wrap");
+  const table = el("table", "ck-table");
+  table.setAttribute("aria-label", "Sticks of the contest");
+  const header = el("tr");
+  for (const name of ["Team", "Connection", "Readiness", "Signed in"]) {
+    const th = el("th", "", name);
+    th.scope = "col";
+    header.appendChild(th);
+  }
+  table.appendChild(el("thead")).appendChild(header);
+  const body = el("tbody");
+  for (const stick of shown) {
+    const row = el("tr");
+    row.dataset.clickable = "true";
+    const who = el("td");
+    const pick = el("button", "hub-rowbtn hub-linkbtn", teamName(stick));
+    pick.type = "button";
+    pick.dataset.key = "crow:" + stick.stick_id;
+    pick.setAttribute("aria-label", "Show details for " + teamName(stick));
+    // The whole row opens the stick panel; the button is for the keyboard and screen readers.
+    row.addEventListener("click", () => selectStick(stick.stick_id));
+    who.appendChild(pick);
+    const place = [machineOf(stick), stick.readiness?.network || stick.venue_network].filter(Boolean).join(" · ");
+    if (place) who.appendChild(el("div", "hub-sub", place));
+    const state = el("td");
+    const pill = statusPill(stick);
+    pill.title = stateOf(stick);
+    state.appendChild(pill);
+    const ready = el("td");
+    const known = stick.readiness && READINESS[stick.readiness.status];
+    ready.appendChild(known ? el("span", "pill " + known[1], known[0]) : document.createTextNode("—"));
+    const issues = stickIssues(stick);
+    if (issues) ready.appendChild(el("div", "hub-sub", issues));
+    const signed = el("td");
+    signed.appendChild(document.createTextNode(stick.reported_person || stick.current_user || "Nobody signed in"));
+    signed.appendChild(el("div", "hub-sub", stick.last ? ago(stick.last.seconds_ago) : "Never reported"));
+    row.append(who, state, ready, signed);
+    body.appendChild(row);
+  }
+  table.appendChild(body);
+  wrap.appendChild(table);
+  panel.appendChild(moreRows(wrap, STICK_KEEP, "sticks", "contest-sticks:" + contest.name));
+  return panel;
+}
+
+function contestOverview(contest, members, data) {
+  const box = el("div", "ck-stack");
+  const needs = contestNeeds(members, data);
+  if (needs.length) box.appendChild(contestAlert(needs, data));
+  box.append(contestTiles(members, data), contestSticks(contest, members));
+  return box;
+}
+
+function contestSubmissions(contest) {
+  const box = el("div", "ck-stack");
+  if (!contest.rounds.length) box.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
   for (const round of contest.rounds) {
-    const key = contestKey(round.round_id, round.judge, contest.name);
-    const cached = contestViews.get(key);
-    if (!cached || Date.now() - cached.at > 30000) void fetchContest(round.round_id, round.judge, contest.name);
-    const data = cached && cached.data;
-    first = first || data;
-    const top = roundLine(round, data);
-    if (isAdmin()) {
-      top.appendChild(el("span", "grow"));
-      const id = key;
+    const panel = el("section", "ck-panel ck-stack");
+    panel.appendChild(contestPanel(round.round_id, round.judge, contest.name, true));
+    box.appendChild(panel);
+  }
+  return box;
+}
+
+const labelled = (text, input) => {
+  const field = el("label", "field");
+  field.append(el("span", "ck-label", text), input);
+  return field;
+};
+
+function contestSetup(contest, members) {
+  const box = el("div", "ck-stack");
+  const section = (title, ...nodes) => {
+    const panel = el("section", "ck-panel ck-stack");
+    panel.append(el("h2", "ck-h2", title), ...nodes);
+    box.appendChild(panel);
+    return panel;
+  };
+  const admin = isAdmin();
+  const known = profiles.find((p) => p.id === contest.default_profile_id);
+  const defaults = [];
+  const roundNodes = [];
+  const several = contest.rounds.length > 1;
+  if (several && admin) roundNodes.push(el("p", "hint", "Choose the one round to keep."));
+  for (const round of contest.rounds) {
+    const line = el("div", "row");
+    line.appendChild(el("b", "", judgeName(round.judge) + " round " + round.round_id));
+    if (admin) {
+      line.appendChild(el("span", "grow"));
+      const id = contestKey(round.round_id, round.judge, contest.name);
       const asked = keepingRound === id;
       const drop = el("button", "btn sm" + (asked ? " danger" : ""), !several ? "Remove round" : asked ? "Confirm: remove the other rounds" : "Keep only this round");
       drop.type = "button";
@@ -4113,43 +4343,11 @@ function contestCard(contest) {
         const same = (r) => r.judge === round.judge && r.round_id === round.round_id;
         void saveContest(contest.name, (c) => c?.rounds.some(same) ? { ...c, rounds: several ? [round] : c.rounds.filter((r) => !same(r)) } : null);
       });
-      top.appendChild(drop);
+      line.appendChild(drop);
     }
-    card.appendChild(top);
+    roundNodes.push(line);
   }
-  card.append(juryReportLinks(contest.name), contestTiles(members, first));
-  if (isAdmin()) card.appendChild(namesUpload(contest.name));
-  if (!contest.ends_at || Date.parse(contest.ends_at) > Date.now()) {
-    card.appendChild(readinessBoard(contest.name));
-  }
-  if (members.length) {
-    const list = el("ul", "chiplist");
-    for (const s of members) {
-      const item = el("li", "", teamName(s) + (s.machine_number ? " " + s.machine_number : ""));
-      item.appendChild(statusPill(s));
-      const pill = sitesPill(s);
-      if (pill) item.appendChild(pill);
-      list.appendChild(item);
-    }
-    card.appendChild(list);
-  } else {
-    card.appendChild(el("p", "muted", "No sticks yet: write one with this contest name."));
-  }
-  card.appendChild(contestSites(contest.name, members));
-  if (isAdmin()) {
-    // Opened on request, so a page of many contests does not fetch every contest's notes.
-    const show = el("button", "btn sm", openContestNotes.has(contest.name) ? "Hide notes" : "Notes");
-    show.type = "button";
-    show.addEventListener("click", () => {
-      if (!openContestNotes.delete(contest.name)) openContestNotes.add(contest.name);
-      render();
-    });
-    card.appendChild(show);
-    if (openContestNotes.has(contest.name)) card.appendChild(notesPanel(contestNotes(contest.name)));
-  }
-  for (const round of contest.rounds) card.appendChild(contestPanel(round.round_id, round.judge, contest.name));
-  if (!contest.rounds.length) card.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
-  if (isAdmin() && !contest.rounds.length) {
+  if (admin && !contest.rounds.length) {
     const form = el("form", "row");
     const judge = el("select", "input");
     judge.setAttribute("aria-label", "Judge");
@@ -4160,46 +4358,150 @@ function contestCard(contest) {
     id.required = true;
     id.placeholder = "Round number";
     id.setAttribute("aria-label", "Round number");
-    const add = el("button", "btn sm", "Set round");
-    form.append(judge, id, add);
+    form.append(judge, id, el("button", "btn sm", "Set round"));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const added = { judge: judge.value, round_id: Number(id.value) };
       void saveContest(contest.name, (c) => c && !c.rounds.length ? { ...c, rounds: [added] } : null);
     });
-    card.appendChild(form);
+    roundNodes.push(form);
   }
-  const known = profiles.find((p) => p.id === contest.default_profile_id);
-  if (isAdmin()) {
+  if (admin) {
     const pick = el("select", "input");
     pick.setAttribute("aria-label", "Default profile");
     pick.appendChild(new Option("No default profile", ""));
     for (const p of profiles) pick.appendChild(new Option(p.name, p.id, false, p.id === contest.default_profile_id));
     pick.addEventListener("change", () => { pick.blur(); return saveContest(contest.name, (c) => c && ({ ...c, default_profile_id: pick.value || null })); });
-    card.appendChild(pick);
     // The languages the stick has a notice in (NOTICE_LANGUAGES in contests.rs); English is first.
     const language = el("select", "input");
     language.setAttribute("aria-label", "Language the stick shows first");
     for (const [code, label] of [["", "English (default)"], ["ro", "Romanian"], ...(contest.notice_language && contest.notice_language !== "ro" ? [[contest.notice_language, contest.notice_language]] : [])]) language.appendChild(new Option(label, code, false, (contest.notice_language || "") === code));
     language.addEventListener("change", () => { language.blur(); return saveContest(contest.name, (c) => c && ({ ...c, notice_language: language.value || null })); });
-    card.appendChild(language);
+    const fields = el("div", "hub-fields");
+    fields.append(labelled("Default profile", pick), labelled("Language the stick shows first", language));
+    defaults.push(fields);
+  } else {
+    if (contest.notice_language) defaults.push(el("p", "muted", "Stick language: " + contest.notice_language));
+    if (contest.default_profile_id) defaults.push(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
+  }
+  if (admin && contest.rounds.length) roundNodes.push(el("p", "hint", "A contest has one round. Remove it to choose another."));
+  section("Judge round", ...roundNodes);
+  section("Defaults for new sticks", ...defaults);
+  if (admin) {
     const docs = el("button", "btn sm", "Documents for contestants");
     docs.type = "button";
     docs.addEventListener("click", () => void editContestDocs(contest));
-    card.appendChild(docs);
     const preview = el("button", "btn sm", "Preview contestant data");
     preview.type = "button";
     preview.addEventListener("click", () => previewContestantData(contest.name));
-    card.appendChild(preview);
-  } else if (contest.notice_language) {
-    card.appendChild(el("p", "muted", "Stick language: " + contest.notice_language));
+    const tools = el("div", "row");
+    tools.append(docs, preview);
+    section("Contestants", namesUpload(contest.name), tools);
   }
-  if (!isAdmin() && contest.default_profile_id) {
-    card.appendChild(el("p", "muted", "Default profile: " + (known ? known.name : contest.default_profile_id)));
-  }
+  section("Firewall", contestSites(contest.name, members));
   // Only to a current admin: a demoted user keeps the cached listing until the next load.
-  if (isAdmin() && contest.admin_password) card.appendChild(adminLogin(contest));
-  return card;
+  if (admin && contest.admin_password) section("Stick admin", adminLogin(contest));
+  if (admin) {
+    const notes = el("section", "ck-panel");
+    notes.appendChild(notesPanel(contestNotes(contest.name)));
+    box.appendChild(notes);
+    box.appendChild(deleteContest(contest));
+  }
+  return box;
+}
+
+function deleteContest(contest) {
+  const key = org + ":" + contest.name;
+  const asked = deletingContest === key;
+  const panel = el("section", "ck-panel ck-stack contest-danger");
+  const row = el("div", "row");
+  const ask = el("button", "btn danger", "Delete contest");
+  ask.type = "button";
+  ask.dataset.key = "contest-delete-ask:" + key;
+  ask.setAttribute("aria-expanded", String(asked));
+  ask.addEventListener("click", () => { deletingContest = asked ? null : key; deleteFresh = !asked; render(); });
+  row.append(ask, el("span", "muted", "Asks you to confirm first."));
+  panel.appendChild(row);
+  if (asked) {
+    const bar = el("div", "k-expand");
+    if (deleteFresh && slowMotion()) {
+      bar.classList.add("is-opening");
+      bar.addEventListener("animationend", () => bar.classList.remove("is-opening"), { once: true });
+    }
+    deleteFresh = false;
+    const inner = el("div", "k-expand-inner row");
+    const no = el("button", "btn sm", "Cancel");
+    no.type = "button";
+    no.addEventListener("click", () => { deletingContest = null; render("contest-delete-ask:" + key); });
+    const del = el("button", "btn sm danger", "Confirm: delete contest");
+    del.type = "button";
+    del.dataset.key = "contest-delete:" + key;
+    del.addEventListener("click", async () => {
+      deletingContest = null;
+      await fetch(contestUrl(contest.name), { method: "DELETE" });
+      shownPasswords.delete(key);
+      contestPick = null;
+      contestTab = "overview";
+      await loadContests();
+      render();
+    });
+    inner.append(el("span", "", "Delete “" + contest.name + "”?"), el("span", "grow"), no, del);
+    bar.appendChild(inner);
+    panel.appendChild(bar);
+  }
+  return panel;
+}
+
+const SHORT_DAY = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
+// all, live, soon or ended: a contest with no round is only in "all".
+const contestKind = (state) => (state ? { Running: "live", "Not started": "soon", Ended: "ended" }[state[0]] : undefined);
+
+function contestRow(contest, data, state) {
+  const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
+  const round = contest.rounds[0];
+  const item = el("li");
+  const button = el("button", "ck-row contest-pick");
+  button.type = "button";
+  button.dataset.key = "contest-pick:" + contest.name;
+  if (contest.name === contestPick) button.setAttribute("aria-current", "true");
+  const left = el("span", "contest-pick-name");
+  left.appendChild(el("b", "", contest.name));
+  const when = data && data.round ? " · " + new Date(data.round.start).toLocaleString([], SHORT_DAY) : "";
+  left.appendChild(el("span", "hub-sub", round ? judgeName(round.judge) + " " + round.round_id + when : "No round set"));
+  const side = el("span", "contest-pick-side");
+  if (state) side.appendChild(el("span", "pill " + state[1], state[0]));
+  side.appendChild(el("span", "hub-sub", members.length ? members.filter((s) => s.online).length + " of " + members.length + " online" : "No sticks"));
+  button.append(left, side);
+  button.addEventListener("click", () => {
+    if (contest.name === contestPick) return;
+    contestPick = contest.name;
+    contestTab = "overview";
+    stickFilter = "all";
+    stickQuery = "";
+    contestFade = performance.now();
+    render("contest-pick:" + contest.name);
+  });
+  item.appendChild(button);
+  return item;
+}
+
+function contestPage(contest) {
+  const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
+  const data = roundData(contest);
+  const page = el("div", "ck-stack");
+  page.appendChild(contestHead(contest, data));
+  const panel = contestTab === "submissions" ? contestSubmissions(contest) : contestTab === "setup" ? contestSetup(contest, members) : contestOverview(contest, members, data);
+  panel.id = "contest-panel";
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", "contest-tab-" + contestTab);
+  const elapsed = performance.now() - contestFade;
+  if (contestFade && elapsed < FADE_MS && slowMotion()) {
+    panel.classList.add("swap-in");
+    panel.style.animationDelay = -elapsed + "ms";
+    panel.addEventListener("animationend", (e) => { if (e.target === panel) panel.classList.remove("swap-in"); });
+  }
+  page.appendChild(panel);
+  return page;
 }
 
 // The overview: one card for each page, each with its numbers, each a link to the page.
@@ -4262,27 +4564,101 @@ function drawContests() {
   const box = document.getElementById("contests");
   // A redraw every few seconds must not throw away what the admin is typing.
   const active = document.activeElement;
-  if (box.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
+  if (box.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName) && !active.dataset.live) return;
+  document.getElementById("contest-new").hidden = !isAdmin();
   // Until the first answer: a skeleton, kept in place so the shimmer does not restart at every redraw.
   const waiting = !contestsLoaded && !contests.length;
-  if (waiting) { if (!box.querySelector(".skel")) box.replaceChildren(skeleton(3)); } else box.replaceChildren(...contests.map(contestCard));
-  document.getElementById("contest-form").hidden = !isAdmin();
-  document.getElementById("contests-empty").hidden = waiting || contests.length > 0 || isAdmin();
-}
-
-document.getElementById("contest-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.getElementById("contest-name");
-  // Sent as typed: the Hub refuses spaces around a name and says so.
-  const name = input.value;
-  // The same PUT replaces a contest, so a name already used must not send an empty one over it.
-  if (contests.some((c) => c.name === name)) {
-    document.getElementById("contest-msg").textContent = "A contest with this name already exists.";
+  const empty = document.getElementById("contests-empty");
+  empty.hidden = waiting || contests.length > 0;
+  empty.textContent = isAdmin() ? "No contests yet. Choose New contest to add one." : "No contests yet.";
+  document.getElementById("contest-side").hidden = waiting || !contests.length;
+  if (waiting) {
+    if (!box.querySelector(".skel")) box.replaceChildren(skeleton(3));
     return;
   }
-  // The name stays in the box when the contest was not saved.
-  if (await saveContest(name, (c) => c ? null : { name, default_profile_id: null, rounds: [] }) && input.value === name) input.value = "";
-});
+  const current = contests.find((c) => c.name === contestPick) || contests[0];
+  contestPick = current ? current.name : null;
+  const query = document.getElementById("contest-search").value.trim().toLowerCase();
+  const rows = contests.flatMap((c) => {
+    const data = roundData(c);
+    const state = contestState(c, data);
+    return c.name.toLowerCase().includes(query) && (contestFilter === "all" || contestKind(state) === contestFilter) ? [contestRow(c, data, state)] : [];
+  });
+  for (const button of document.querySelectorAll("#contest-filter button")) button.setAttribute("aria-checked", String(button.dataset.f === contestFilter));
+  document.getElementById("contest-list").replaceChildren(rows.length ? moreList(rows, LIST_KEEP, "contests", "contest-list", "ul", "ck-list") : el("p", "muted hub-pad", "No contest matches."));
+  box.replaceChildren(...(current ? [contestPage(current)] : []));
+  if (currentPage() === "contests") placeTabs();
+}
+
+document.getElementById("contest-search").addEventListener("input", drawContests);
+for (const button of document.querySelectorAll("#contest-filter button")) button.addEventListener("click", () => { contestFilter = button.dataset.f; drawContests(); });
+
+// New contest: the name, and optionally the judge round and the default profile.
+function newContestDialog() {
+  const dialog = el("dialog", "ck-dialog ck-window");
+  dialog.setAttribute("aria-labelledby", "new-contest-title");
+  const form = el("form", "ck-window");
+  const body = el("div", "ck-dialog-body ck-stack");
+  const title = el("h2", "ck-h2", "New contest");
+  title.id = "new-contest-title";
+  const name = el("input", "input");
+  name.placeholder = "Contest name, e.g. RCPC";
+  name.autocomplete = "off";
+  name.required = true;
+  const judge = el("select", "input");
+  judge.setAttribute("aria-label", "Judge");
+  for (const kind of ["codeforces", "vjudge"]) judge.appendChild(new Option(judgeName(kind), kind));
+  const round = el("input", "input");
+  round.type = "number";
+  round.min = "1";
+  round.setAttribute("aria-label", "Round number");
+  round.placeholder = "e.g. 1842";
+  const pick = el("select", "input");
+  pick.setAttribute("aria-label", "Default profile");
+  pick.appendChild(new Option("No default profile", ""));
+  for (const p of profiles) pick.appendChild(new Option(p.name, p.id));
+  const fields = el("div", "hub-fields");
+  fields.append(labelled("Judge", judge), labelled("Round number", round));
+  const status = el("p", "ck-hint");
+  status.setAttribute("role", "status");
+  body.append(title,
+    el("p", "ck-muted", "A stick joins a contest when it is written with the contest name."),
+    labelled("Contest name", name),
+    el("b", "", "Judge round (optional, can be set later)"), fields,
+    labelled("Default profile", pick), el("p", "ck-hint", "Written to the sticks of this contest."), status);
+  const foot = el("div", "ck-dialog-foot");
+  const cancel = el("button", "ck-btn", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => dialog.close());
+  const add = el("button", "ck-btn ck-btn--primary", "Add contest");
+  add.type = "submit";
+  foot.append(cancel, add);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    // Sent as typed: the Hub refuses spaces around a name and says so.
+    const text = name.value;
+    // The same PUT replaces a contest, so a name already used must not send an empty one over it.
+    if (contests.some((c) => c.name === text)) { status.textContent = "A contest with this name already exists."; return; }
+    const rounds = round.value ? [{ judge: judge.value, round_id: Number(round.value) }] : [];
+    add.disabled = true;
+    const saved = await saveContest(text, (c) => c ? null : { name: text, default_profile_id: pick.value || null, rounds });
+    add.disabled = false;
+    // saveContest says why in the page's status line when the contest was not saved.
+    if (!saved) { status.textContent = document.getElementById("contest-msg").textContent; return; }
+    contestPick = text;
+    contestTab = "overview";
+    render();
+    dialog.close();
+  });
+  form.append(body, foot);
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  name.focus();
+}
+
+document.getElementById("contest-new").addEventListener("click", newContestDialog);
 
 // Escape closes an open confirmation in the stick details or people list and restores focus.
 document.addEventListener("keydown", (event) => {
@@ -4427,7 +4803,8 @@ function drawSticks() {
   empty.hidden = shown.length > 0;
   if (!sticksLoaded) { if (!empty.firstElementChild) empty.replaceChildren(skeleton(5)); } else empty.textContent = sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
-  if (currentPage() !== "sticks" && currentPage() !== "overview") return;
+  // The contests page opens the same stick panel from its readiness table.
+  if (!["sticks", "overview", "contests"].includes(currentPage())) return;
   const current = sticks.find((s) => s.stick_id === selected);
   detailPanel(current);
 }
@@ -4658,6 +5035,7 @@ document.getElementById("forge-yes").addEventListener("click", async () => {
 // One view at a time. Pages without the sidebar (log in, Keeper Forge) have the bar on top instead.
 let view = null;
 function show(next) {
+  const changed = next !== view;
   view = next;
   document.getElementById("booting").hidden = true;
   const inApp = next !== "login" && next !== "forge";
@@ -4686,6 +5064,15 @@ function show(next) {
   document.getElementById("page-title").textContent = TITLES[next];
   document.getElementById("live").hidden = next !== "sticks";
   document.getElementById("page-actions").hidden = next !== "sticks";
+  document.getElementById("contest-actions").hidden = next !== "contests";
+  // The page fades in for a route change only: the class is set here and cleared when the fade ends.
+  const shown = document.getElementById("view-" + next);
+  if (changed && shown && slowMotion()) {
+    shown.classList.remove("page-in");
+    void shown.offsetWidth;
+    shown.classList.add("page-in");
+    shown.addEventListener("animationend", (e) => { if (e.target === shown) shown.classList.remove("page-in"); });
+  }
   document.title = TITLES[next] + " · Keeper Hub";
 }
 

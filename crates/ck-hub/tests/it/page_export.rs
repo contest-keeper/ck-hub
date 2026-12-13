@@ -376,3 +376,48 @@ fn waiting_states_are_skeletons_not_loading_text() {
     }
     assert!(PAGE.contains("function skeleton("));
 }
+
+// The warning bar of a contest counts what needs a look, and says nothing when all is well.
+#[test]
+fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well() {
+    let source = function_source("contestNeeds");
+    let script = format!(
+        r#"{source}
+        const isInactive = s => !!s.archived_at;
+        const isOffline = s => !s.online && !!s.last && !isInactive(s);
+        const needsLook = s => !isInactive(s) && s.warnings.length > 0;
+        const ok = {{ online: true, last: {{}}, warnings: [] }};
+        const members = [
+          ok,
+          {{ online: false, last: {{}}, warnings: [], readiness: {{ status: "failing" }} }},
+          {{ online: true, last: {{}}, warnings: ["Disk 91% full"] }},
+          {{ online: true, last: {{}}, warnings: [], firewall: {{ state: "pending" }} }},
+          {{ online: false, last: {{}}, warnings: [], archived_at: "2026-12-08" }},
+        ];
+        console.log(JSON.stringify([contestNeeds(members, {{ suspect: 3 }}), contestNeeds([ok], {{ suspect: 0 }}), contestNeeds([ok], null)]));
+        "#
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let said: serde_json::Value = serde_json::from_slice(&output.stdout).expect("needs");
+    assert_eq!(
+        said,
+        serde_json::json!([
+            [
+                "1 stick offline",
+                "1 failing readiness",
+                "1 stick with a warning",
+                "1 stick waiting for its firewall",
+                "3 suspect submissions"
+            ],
+            [],
+            []
+        ])
+    );
+}
