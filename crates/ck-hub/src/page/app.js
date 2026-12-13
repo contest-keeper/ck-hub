@@ -4279,7 +4279,7 @@ function imageItem(image) {
   item.appendChild(el("p", "muted", [linux, image.profile, imageDate(image)].filter(Boolean).join(" · ")));
   const more = el("details");
   more.appendChild(el("summary", "", "Details"));
-  more.appendChild(el("p", "muted", "File: " + (image.filename || image.id) + " · SHA-256 " + image.sha256));
+  more.appendChild(el("p", "muted", "File: " + (image.filename || image.id)));
   if (image.source_offer_url) {
     const offer = el("p", "muted", "Keeper OS includes free software. You can ask for its source code. ");
     offer.appendChild(link("Read the offer", image.source_offer_url));
