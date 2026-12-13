@@ -659,16 +659,10 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 
 /* Contests and profiles: cards with a clear head, compact forms */
 #contests, #profiles { gap: var(--k-gap); }
-#contests > .ck-panel, #profiles > .ck-panel { gap: var(--k-s-3); }
-#contests > .ck-panel > .row:first-child h3, #profiles > .ck-panel > .row:first-child h3 { font-size: var(--k-fs-h2); font-weight: 650; }
+#profiles > .ck-panel { gap: var(--k-s-3); }
+#profiles > .ck-panel > .row:first-child h3 { font-size: var(--k-fs-h2); font-weight: 650; }
 #profiles > .ck-panel > .row:first-child { min-height: var(--k-ctl-h); gap: var(--k-s-2) var(--k-s-3); }
-#contests form.row, #contests > .ck-panel > .row { gap: var(--k-s-2); }
 #contests form.row .ck-input { flex: 1 1 180px; width: auto; }
-#contests > .ck-panel > select.ck-input { max-width: 360px; }
-#contests > .ck-panel > .ck-btn { align-self: flex-start; }
-#contests .net > .ck-btn { align-self: flex-start; }
-#contest-form { gap: var(--k-s-2); }
-#contest-form .ck-input { flex: 1 1 260px; width: auto; max-width: 420px; }
 .chiplist li { font-size: var(--k-t-sm); }
 .ck-hint:empty { display: none; }
 
@@ -696,7 +690,7 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
   #view-overview .hub-big { font-size: var(--k-fs-h1); }
   #view-overview > .ck-panel[aria-label="Summary"] { padding: var(--k-s-4); }
   #overview-tiles { grid-template-columns: 1fr; }
-  #contest-form .ck-input, #contests > .ck-panel > select.ck-input { max-width: none; }
+  .hub-split { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Messages: the sticks on the left, one thread and the box to write in on the right. */
@@ -850,4 +844,59 @@ textarea { resize: none; }
 .more-inner { min-height: 0; overflow: hidden; }
 .more-inner > * { padding-top: 12px; }
 .more-btn { margin-top: 8px; }
-#detail .more-table:not(.open) tr.more-row { display: none; }
+.more-table:not(.open) tr.more-row { display: none; }
+
+/* Motion tokens, beside the stick panel's (--k-swap, --k-more). Easing is --k-panel-ease in, --k-panel-out-ease out. */
+:root { --k-dur-dialog-in: 220ms; --k-dur-dialog-out: 160ms; --k-dur-page: 200ms; --k-dur-tab: 160ms; --k-dur-expand: 220ms; }
+
+/* Dialogs: scale .97 to 1 and fade on open, back out on close. is-closing is set by close() in app.js; every animation
+   here is started by a click (a dialog is not drawn again by the refresh). The stick panel has its own motion above. */
+.ck-dialog[open] { animation: k-dialog-in var(--k-dur-dialog-in) var(--k-panel-ease); }
+.ck-dialog[open]::backdrop { animation: ck-fade var(--k-dur-dialog-in) var(--k-panel-ease); }
+.ck-dialog.is-closing { animation: k-dialog-out var(--k-dur-dialog-out) var(--k-panel-out-ease) forwards; }
+.ck-dialog.is-closing::backdrop { animation: k-dialog-scrim-out var(--k-dur-dialog-out) var(--k-panel-out-ease) forwards; }
+@keyframes k-dialog-in { from { opacity: 0; transform: scale(0.97); } }
+@keyframes k-dialog-out { to { opacity: 0; transform: scale(0.97); } }
+@keyframes k-dialog-scrim-out { to { opacity: 0; } }
+/* A page fades in with a small rise when the route changes (class set by show(), cleared when it ends). */
+.page-in { animation: k-page-in var(--k-dur-page) var(--k-panel-ease); }
+@keyframes k-page-in { from { opacity: 0; transform: translateY(6px); } }
+/* Tab content: the same 4px rise as the stick panel's .swap-in, over --k-dur-tab. */
+.swap-in { animation-duration: var(--k-dur-tab); animation-timing-function: var(--k-panel-ease); }
+.ck-tabs::after { transition-timing-function: var(--k-panel-ease); transition-duration: var(--k-dur-tab); }
+/* A confirm bar opens its height (the grid row) when it appears after a click. */
+.k-expand { display: grid; grid-template-rows: 1fr; }
+.k-expand-inner { min-height: 0; overflow: hidden; }
+.k-expand.is-opening { animation: k-expand-in var(--k-dur-expand) var(--k-panel-ease); }
+@keyframes k-expand-in { from { grid-template-rows: 0fr; opacity: 0; } }
+
+/* Contests: the list on the left, the chosen contest on the right. */
+.hub-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--k-gap); align-items: start; }
+.hub-split:has(> #contest-side[hidden]) { grid-template-columns: minmax(0, 1fr); }
+#contest-list .ck-list { border: 0; border-radius: 0; }
+#contest-list .more-btn { margin: var(--k-s-2) var(--k-pad); }
+.contest-pick { align-items: start; min-height: 62px; }
+button.contest-pick[aria-current="true"] { background: var(--k-sel-bg); }
+.contest-pick-name { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 0; }
+.contest-top h2 { margin: 0; overflow-wrap: anywhere; }
+.contest-top .row { flex-wrap: nowrap; }
+.ck-tabs .ck-pill { margin-left: 4px; }
+.contest-alert { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.hub-sub { font-size: var(--k-t-sm); color: var(--k-muted); }
+.hub-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--k-s-3); }
+#contests .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.contest-danger { border-color: var(--k-danger); }
+.contest-filter { padding: var(--k-s-2) var(--k-pad); border-bottom: 1px solid var(--k-line-soft); }
+.contest-pick-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.contest-pick-name .hub-sub { white-space: normal; }
+.contest-alert .row { gap: var(--k-s-2); }
+.ck-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--k-s-2); }
+.ck-panel--flush > .ck-toolbar { border-bottom: 1px solid var(--k-line); }
+#contests .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--k-gap); }
+.ck-panel--flush > .more-table > .more-btn { margin: var(--k-s-2) var(--k-pad) var(--k-pad); }
+/* No scrollbars on the page's inner scrollers: long lists show "+N more" instead. */
+.ck-dialog-body, .ck-table-wrap, #contest-side, #contests { scrollbar-width: none; }
+.ck-dialog-body::-webkit-scrollbar, .ck-table-wrap::-webkit-scrollbar { display: none; }
+.hub-linkbtn { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.ck-tabs.is-placing::after { transition: none; }
+#contests .net textarea { width: 100%; min-height: 72px; padding: 8px 10px; font: inherit; color: var(--k-text); background: var(--k-field-bg); border: 1px solid var(--k-line-strong); border-radius: var(--k-radius); }
