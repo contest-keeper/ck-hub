@@ -502,7 +502,7 @@ a.card b { font-size: 24px; }
 .ck-find-results { position: absolute; left: 0; right: 0; top: 100%; z-index: 50; }
 .ck-chrome-badge:not([hidden]) { display: inline-flex; }
 /* The stick details are a panel on the right, as in the design, below the top bar. */
-#detail-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; }
+#detail-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; }
 #detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
 #media-dialog { max-width: min(96vw, 1100px); }
 @media (prefers-reduced-motion: reduce) { *, *::backdrop { transition: none !important; animation: none !important; } }
@@ -567,7 +567,9 @@ a.card b { font-size: 24px; }
 :root[data-look="classic"] .ck-crumbs [aria-current], :root[data-look="classic"] .ck-live { color: var(--k-desk-text); }
 
 textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; }
-#notif-menu { max-height: 70vh; overflow-y: auto; }
+#notif-menu { min-width: min(340px, 92vw); max-height: 70vh; overflow-y: auto; scrollbar-width: none; }
+#notif-menu::-webkit-scrollbar { display: none; }
+#notif-menu .ck-menu-head { font-size: 15px; font-weight: 600; margin: 0; padding: 12px 14px 8px; }
 
 /* One X, top right, closes a dialog (Esc too); the content leaves room for it. */
 .hub-dialog-x { position: absolute; top: 10px; right: 10px; z-index: 1; }
@@ -725,7 +727,7 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 @media (max-width: 800px) { .msg-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; } .msg-list { max-height: 40vh; } }
 
 /* Messages panel: the stick panel's box (right side, 420px, Expand beside the sidebar) and its click-driven motion. */
-#mp-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); transition: width var(--k-panel-in) var(--k-panel-ease); }
+#mp-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); transition: width var(--k-panel-in) var(--k-panel-ease); }
 #mp-dialog[open] { display: flex; animation: none; }
 #mp-dialog::backdrop { background: var(--k-backdrop); transition: background-color var(--k-panel-in) var(--k-panel-ease); animation: none; }
 #mp-dialog[data-mode="full"] { width: var(--detail-w, 100vw); }
@@ -986,7 +988,7 @@ td.hist-time { padding-top: revert; white-space: nowrap; }
 .sp-body { flex: 1 1 auto; }
 #sp, #sp * { scrollbar-width: none; }
 #sp::-webkit-scrollbar { display: none; }
-#sp-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); }
+#sp-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; background: var(--k-face); color: var(--k-text); border: 1px solid var(--k-line); box-shadow: var(--k-shadow-pop); padding: var(--k-pad); display: none; flex-direction: column; gap: var(--k-gap); }
 #sp-dialog[open] { display: flex; animation: none; }
 #sp-dialog::backdrop { background: var(--k-backdrop); animation: none; }
 #sp-dialog.is-entering { animation: detail-in var(--k-panel-in) var(--k-panel-ease); }
@@ -1063,10 +1065,10 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 
 /* Help and guides. */
 .hub-help-body { gap: 16px; }
-.hub-help-search { width: 100%; }
+.hub-help-search { flex: none; width: 100%; max-width: none; }
 .hub-help-search .ck-input { width: 100%; }
-.hub-help-start { display: flex; align-items: center; gap: 16px; padding: 14px 16px; }
-.hub-help-start > .grow { display: flex; flex-direction: column; }
+.ck-panel.hub-help-start { display: flex; flex-direction: row; align-items: center; gap: 16px; padding: 14px 16px; text-align: left; }
+.hub-help-start > .grow { flex: 1 1 auto; display: flex; flex-direction: column; align-items: flex-start; }
 .hub-help-progress { min-width: 140px; gap: 4px; }
 .hub-help-run, .hub-help-sec { display: flex; flex-direction: column; gap: 10px; }
 .hub-help-run { padding: 14px 16px; }

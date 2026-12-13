@@ -4195,11 +4195,20 @@ function roundLine(round, data) {
 function juryReportLinks(name) {
   const row = el("div", "row");
   const url = contestUrl(name) + "/report";
-  for (const [label, ext] of [["Printable report", ""], ["CSV", ".csv"], ["PDF", ".pdf"], ["JSON", ".json"]]) {
-    const a = link(label, url + ext);
-    a.className = "ck-btn ck-btn--sm";
-    row.appendChild(a);
-  }
+  const print = link("Printable report", url);
+  print.className = "ck-btn ck-btn--sm";
+  // One download icon holds the formats; a dialog survives the 5 s redraw, a floating menu would not.
+  const more = iconButton("Download the report", "i-download");
+  more.addEventListener("click", () => {
+    const list = el("div", "ck-stack");
+    for (const [label, ext] of [["CSV", ".csv"], ["PDF", ".pdf"], ["JSON", ".json"]]) {
+      const a = link(label, url + ext);
+      a.className = "ck-btn";
+      list.appendChild(a);
+    }
+    const kit = openKit({ title: "Download the report", size: "small", body: [list], foot: [kitButton("Done", "btn pri", () => kit.close())] });
+  });
+  row.append(print, more);
   return row;
 }
 
@@ -4524,6 +4533,7 @@ async function editContestDocs(contest) {
         const text = el("span", "ck-stack");
         text.style.gap = "2px";
         text.append(el("strong", "", file.name), el("span", "ck-muted ck-small", details.join(" · ")));
+        if (file.description) text.appendChild(el("span", "ck-muted ck-small", file.description));
         label.append(check, text);
         option.appendChild(label);
         const saved = selectedFiles.find((selected) => selected.id === file.id);
@@ -5846,18 +5856,28 @@ async function loadImageDownloads() {
 imageRetry.addEventListener("click", loadImageDownloads);
 
 // Contestant files: the documents Keeper Forge also offers for a stick's desktop (the org docs catalog, admins only).
-// The catalog route gives no download without a contest, so a row only opens its details.
+// Preview opens the details; download uses the admin catalog download route; upload lives in a contest's Documents for contestants.
+const docLanguage = (language) => ({ c: "C", cpp: "C++", python3: "Python" })[language] || language;
+
+function docDownloadUrl(file) {
+  return "/api/v1/orgs/" + encodeURIComponent(filesOrg) + "/docs/" + encodeURIComponent(file.id) + "/download";
+}
+
 function docFileDetails(file) {
   const facts = el("dl", "facts");
-  for (const [name, value] of [["Name", file.filename], ["For", (file.languages || []).join(", ") || "All"], ["Size", bytesText(file.size)], ["Version", file.version], ["License", file.license], ["Source", file.attribution]]) {
+  for (const [name, value] of [["Name", file.filename], ["For", (file.languages || []).map(docLanguage).join(", ") || "All"], ["Size", bytesText(file.size)], ["Version", file.version], ["License", file.license], ["Source", file.attribution]]) {
     if (!value) continue;
     const pair = el("div");
     pair.append(el("dt", "", name), el("dd", name === "Name" ? "ck-mono" : "", value));
     facts.appendChild(pair);
   }
   const box = el("section", "ck-panel ck-stack");
+  if (file.description) box.appendChild(el("p", "", file.description));
   box.append(el("h3", "ck-h3", "File"), facts);
-  openSide({ title: file.name, sub: "Shown on the contestant desktop", body: [box] });
+  const get = link("Download", docDownloadUrl(file));
+  get.className = "ck-btn ck-btn--primary";
+  get.prepend(useIcon("download"));
+  openSide({ title: file.name, sub: "Shown on the contestant desktop", body: [box], foot: [get] });
 }
 
 async function loadContestantFiles() {
@@ -5868,18 +5888,27 @@ async function loadContestantFiles() {
     const result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(filesOrg) + "/docs");
     const files = result.data?.packages;
     if (!result.ok || !Array.isArray(files)) throw new Error("unavailable");
+    // Curated guides carry a description; list them first (stable for the rest).
+    files.sort((a, b) => Boolean(b.description) - Boolean(a.description));
     status.textContent = files.length ? "" : "No files are offered yet.";
     table.hidden = files.length === 0;
     document.getElementById("dl-files-list").replaceChildren(...files.map((file) => {
       const row = el("tr");
       const name = el("td");
       name.appendChild(el("b", "", file.name));
+      if (file.description) name.appendChild(el("div", "ck-muted ck-small", file.description));
       const forWhat = el("td");
-      for (const language of file.languages?.length ? file.languages : ["All"]) forWhat.appendChild(el("span", "pill", language));
-      const details = iconButton("Details of " + file.name, "i-info");
+      for (const language of file.languages?.length ? file.languages : ["All"]) forWhat.appendChild(el("span", "pill", docLanguage(language)));
+      const details = iconButton("Details of " + file.name, "i-eye");
       details.addEventListener("click", () => docFileDetails(file));
-      const actions = el("td", "hub-actions");
-      actions.appendChild(details);
+      const get = el("a", "ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm");
+      get.href = docDownloadUrl(file);
+      get.title = get.ariaLabel = "Download " + file.name;
+      get.appendChild(iconButton("", "i-download").firstChild); // the sprite icon, built without markup
+      const actions = el("td");
+      const group = el("div", "hub-actions");
+      group.append(details, get);
+      actions.appendChild(group);
       row.append(name, forWhat, el("td", "", bytesText(file.size)), actions);
       return row;
     }));
@@ -6052,7 +6081,7 @@ function show(next) {
     document.getElementById("crumb-page").setAttribute("aria-current", "page");
   }
   document.getElementById("page-title").textContent = TITLES[next];
-  document.getElementById("live").hidden = next !== "sticks";
+  document.getElementById("live").hidden = next !== "sticks" && next !== "contests";
   // The Messages button is on the Sticks and Overview headers; Refresh and Export belong to Sticks.
   document.getElementById("page-actions").hidden = next !== "sticks" && next !== "overview";
   for (const id of ["act-refresh", "act-export"]) document.getElementById(id).hidden = next !== "sticks";

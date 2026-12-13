@@ -134,8 +134,8 @@
       </div>
       <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="page-actions" hidden>
         <button class="ck-btn ck-btn--ghost" id="act-messages" type="button" aria-haspopup="dialog"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg>Messages</button>
-        <button class="ck-btn ck-btn--ghost" id="act-refresh" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh</button>
-        <button class="ck-btn ck-btn--ghost" id="act-export" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg>Export</button>
+        <button class="ck-btn ck-btn--icon ck-btn--ghost" id="act-refresh" type="button" aria-label="Refresh" title="Refresh"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button class="ck-btn ck-btn--icon ck-btn--ghost" id="act-export" type="button" aria-label="Export" title="Export"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg></button>
       </div>
       <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="contest-actions" hidden>
         <button class="ck-btn ck-btn--primary" id="contest-new" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>New contest</button>
@@ -278,10 +278,10 @@
   <section id="view-downloads" class="ck-stack" hidden>
     <div class="ck-tabs" role="tablist" id="dl-tabs" hidden><button type="button" role="tab" id="dl-tab-os" aria-selected="true" aria-controls="dl-os">Keeper OS and Forge</button><button type="button" role="tab" id="dl-tab-files" aria-selected="false" aria-controls="dl-files">Contestant files</button></div>
     <section class="ck-panel ck-panel--flush" id="dl-files" role="tabpanel" aria-labelledby="dl-tab-files" hidden>
-      <div class="ck-panel-head hub-pad"><h2 class="ck-h2">Files for the contestant desktop</h2></div>
+      <div class="ck-panel-head hub-pad"><h2 class="ck-h2">Shown on the contestant desktop</h2><a class="ck-btn ck-btn--sm" id="dl-files-manage" href="/contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>Upload in a contest</a></div>
       <p id="dl-files-status" class="ck-hint hub-pad" role="status"></p>
       <div class="ck-table-wrap"><table class="ck-table" aria-label="Contestant files" id="dl-files-table" hidden><thead><tr><th scope="col">File</th><th scope="col">For</th><th scope="col">Size</th><th scope="col"><span class="ck-sr">Actions</span></th></tr></thead><tbody id="dl-files-list"></tbody></table></div>
-      <p class="ck-hint hub-pad">Pick which files go on a stick in Keeper Forge, in the profile.</p>
+      <p class="ck-hint hub-pad">Pick, upload and remove files in a contest's Documents for contestants. Keeper Forge offers the same list.</p>
     </section>
     <div class="ck-stack" id="dl-os" role="tabpanel" aria-labelledby="dl-tab-os">
     <section class="ck-panel ck-panel--flush" aria-labelledby="os-dl">
