@@ -131,6 +131,11 @@ let org = null;
 let knownOrgs = [];
 let selected = null;
 let detailTab = "overview";
+// The stick panel: expanded over the content, the "More" tab menu open, a tab change to fade in, what had the focus.
+let detailFull = false;
+let detailMore = false;
+let detailFade = false;
+let detailOpener = null;
 
 function ago(seconds) {
   if (seconds < 5) return "just now";
@@ -1290,11 +1295,11 @@ const recordingUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/recor
 
 const mediaDialog = document.getElementById("media-dialog");
 // A click on the backdrop closes a dialog; one on its padding, or a drag that starts inside it, does not.
-function closeOnBackdrop(dialog) {
+function closeOnBackdrop(dialog, close = () => dialog.close()) {
   const outside = (e) => { const b = dialog.getBoundingClientRect(); return e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom; };
   let pressed = false;
   dialog.addEventListener("mousedown", (e) => { pressed = e.target === dialog && outside(e); });
-  dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) dialog.close(); pressed = false; });
+  dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) close(); pressed = false; });
 }
 document.getElementById("media-close").addEventListener("click", () => mediaDialog.close());
 closeOnBackdrop(mediaDialog);
@@ -1463,18 +1468,20 @@ function fallbackText(w) {
 
 function facts(stick) {
   const last = stick.last;
-  const list = el("dl", "facts");
+  const pairs = [];
   const add = (name, value) => {
     const pair = el("div");
     pair.appendChild(el("dt", "", name));
-    pair.appendChild(el("dd", "", value));
-    list.appendChild(pair);
+    const dd = el("dd");
+    dd.append(value);
+    pair.appendChild(dd);
+    pairs.push(pair);
   };
   add("Contest", stick.contest);
   if (stick.site) add("Room", stick.site);
   if (stick.reported_team) add("Team", stick.reported_team);
   if (stick.reported_person) add("Person", stick.reported_person);
-  if (stick.accounts && stick.accounts.length) add("Accounts seen", stick.accounts.map((a) => a.judge + ": " + a.handle + (a.current ? " (logged in)" : "")).join(", "));
+  if (stick.accounts && stick.accounts.length) add("Accounts seen", accountLinks(stick.accounts));
   if (stick.account_switched) add("Account switched", "Yes: a second account on the same site (suspicious)");
   if (stick.network_flag) add("Network flag", "An account is logged in on a site this contest does not use");
   add("Logged in as", stick.current_user || "No one is currently signed in");
@@ -1517,7 +1524,58 @@ function facts(stick) {
     const parts = [sub.problem, languageName(sub.language, sub.platform), sub.submission_id ? "#" + sub.submission_id : null].filter(Boolean);
     add("Last submission", (parts.length ? parts.join(", ") + ", " : "") + new Date(sub.received_at).toLocaleTimeString());
   }
-  return list;
+  return moreList(pairs, 5, "details", "facts:" + stick.stick_id, "dl", "facts");
+}
+
+// The judge accounts seen on the stick, each handle a link to its page on the judge (`site` comes with the account).
+function accountLinks(accounts) {
+  const out = el("span");
+  accounts.forEach((a, at) => {
+    if (at) out.append(", ");
+    out.append(a.judge + ": ", a.site ? handleLink(a.handle, a.judge, a.site) : a.handle, a.current ? " (logged in)" : "");
+  });
+  return out;
+}
+
+// "+N more": the first `keep` items show, the rest open on a click. The open ones are kept in `openMore`, so
+// the redraw every few seconds keeps them open; only the click animates (the height, in app.css).
+const openMore = new Set();
+function moreButton(target, count, noun, key) {
+  const button = el("button", "btn sm more-btn");
+  button.type = "button";
+  button.dataset.key = "more:" + key;
+  const sync = () => {
+    const open = openMore.has(key);
+    button.textContent = open ? "Show fewer" : "+" + count + " more " + noun;
+    button.setAttribute("aria-expanded", String(open));
+    target.classList.toggle("open", open);
+  };
+  button.addEventListener("click", () => { if (!openMore.delete(key)) openMore.add(key); sync(); });
+  sync();
+  return button;
+}
+
+function moreList(items, keep, noun, key, tag, className) {
+  const box = el("div");
+  const part = (nodes) => { const node = el(tag, className); node.append(...nodes); return node; };
+  box.appendChild(part(items.slice(0, keep)));
+  if (items.length <= keep) return box;
+  const wrap = el("div", "more-wrap");
+  const inner = el("div", "more-inner");
+  inner.appendChild(part(items.slice(keep)));
+  wrap.appendChild(inner);
+  box.append(wrap, moreButton(wrap, items.length - keep, noun, key));
+  return box;
+}
+
+// A table of cards (plainProofTable): the rows past `keep` are hidden until "+N more" is clicked.
+function moreRows(scroll, keep, noun, key) {
+  const rows = Array.from(scroll.querySelectorAll("tr")).slice(1 + keep);
+  if (!rows.length) return scroll;
+  for (const row of rows) row.classList.add("more-row");
+  const box = el("div", "more-table");
+  box.append(scroll, moreButton(box, rows.length, noun, key));
+  return box;
 }
 
 // Sticks whose "Delete now…" was clicked: the next click on "Delete everything" deletes.
@@ -1563,22 +1621,90 @@ function statusPill(stick) {
 }
 
 const detailDialog = document.getElementById("detail-dialog");
+const slowMotion = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// The panel moves only for a click: the class is set by the click and cleared when the animation ends. The page is
+// drawn again every few seconds, and nothing in the stylesheet plays on its own for a new element.
+function closeDetail() {
+  if (!detailDialog.open || detailDialog.classList.contains("is-leaving")) return;
+  const finish = () => {
+    detailDialog.classList.remove("is-leaving");
+    if (detailDialog.open) detailDialog.close();
+  };
+  if (!slowMotion()) return finish();
+  detailDialog.classList.add("is-leaving");
+  // animationend ends it; the timer is for a tab that was hidden, where no animation event comes.
+  setTimeout(finish, 400);
+}
+
+detailDialog.addEventListener("animationend", (event) => {
+  if (event.target !== detailDialog || event.pseudoElement) return;
+  if (event.animationName === "detail-out") {
+    detailDialog.classList.remove("is-leaving");
+    if (detailDialog.open) detailDialog.close();
+  } else {
+    detailDialog.classList.remove("is-entering");
+  }
+});
 detailDialog.addEventListener("close", () => {
   // The result of an earlier command is not news when the details are opened again.
   const draft = commandDrafts.get(selected);
   if (draft) draft.note = "";
+  const closed = selected;
   selected = null;
   deviceDetailsCache = null;
+  detailFull = false;
+  detailMore = false;
+  openMore.clear();
+  detailDialog.classList.remove("is-entering", "is-leaving");
+  detailDialog.dataset.mode = "panel";
   render();
+  // The opener may have been drawn again since: find it by its key.
+  const back = detailOpener && detailOpener.isConnected && detailOpener !== document.body ? detailOpener
+    : document.querySelector('[data-key="' + (detailOpener?.dataset?.key || "row:" + closed) + '"]');
+  if (back) back.focus({ preventScroll: true });
+  detailOpener = null;
 });
-document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
+// Esc first closes the "More" menu, then folds the full screen back to the side panel, then closes.
+detailDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (detailMore) { detailMore = false; render("tab:more"); } else if (detailFull) setDetailFull(false); else closeDetail();
+});
+document.addEventListener("click", (event) => {
+  if (detailMore && !event.target.closest(".detail-more")) { detailMore = false; render(); }
+});
 // A click on the backdrop (the dialog itself, not its content) closes it.
-closeOnBackdrop(detailDialog);
+closeOnBackdrop(detailDialog, closeDetail);
+
+// The full screen covers the content and leaves the sidebar: it is as wide as what is right of the sidebar.
+function fitDetail() {
+  const rail = document.querySelector(".ck-rail");
+  const left = rail ? Math.max(0, rail.getBoundingClientRect().right) : 0;
+  detailDialog.style.setProperty("--detail-w", Math.max(0, innerWidth - left) + "px");
+}
+window.addEventListener("resize", () => { if (detailFull) fitDetail(); });
+
+function setDetailFull(full) {
+  detailFull = full;
+  detailMore = false;
+  if (full) {
+    fitDetail();
+    if (detailTab === "overview") detailTab = "devices";
+  }
+  detailFade = true;
+  render("detail-size");
+}
 
 function selectStick(id) {
   selected = id;
+  const opening = !detailDialog.open;
+  if (opening) detailOpener = document.activeElement;
   render();
-  if (!detailDialog.open) detailDialog.showModal();
+  if (!opening) return;
+  if (slowMotion()) detailDialog.classList.add("is-entering");
+  detailDialog.showModal();
+  // Focus goes into the panel: the first button is its Expand button.
+  document.querySelector("#detail button")?.focus();
 }
 
 let deviceDetailsCache = null;
@@ -1613,9 +1739,9 @@ function showDevices(stick, status, data) {
     box.appendChild(el("p", "", "Hub received " + new Date(last.received_at).toLocaleString()
       + " · " + triggers[last.trigger] + " · " + (last.policy_in_force ? "Controls in force" : "Controls reported unapplied")));
     if (last.devices.length) {
-      box.appendChild(proofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+      box.appendChild(moreRows(plainProofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
         last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
-          deviceState(d)], d.blocked === d.allowed ? "refused" : ""]), "devices-inventory"));
+          deviceState(d)], d.blocked === d.allowed ? "refused" : ""])), 3, "devices", "devices:" + stick.stick_id));
     } else {
       box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
     }
@@ -1679,29 +1805,67 @@ const DETAIL_TABS = [
   ["evidence", "Evidence"],
 ];
 
-function detailPanel(stick) {
-  const box = document.getElementById("detail");
-  box.replaceChildren();
-  if (!stick) {
-    box.appendChild(el("p", "muted", "Please select a stick to view its details."));
-    return;
-  }
-  // The details stay scrolled across redraws, for the same stick and tab.
-  box.dataset.scroll = "detail:" + stick.stick_id + ":" + detailTab;
-  const head = el("div", "row");
-  const machine = [stick.machine_number ? "Machine " + stick.machine_number : "", stick.last ? stick.last.hostname : ""].filter(Boolean).join(" · ");
-  head.appendChild(el("h2", "", teamName(stick)));
-  if (machine) head.appendChild(el("span", "muted", machine));
-  head.appendChild(el("span", "grow"));
-  head.appendChild(statusPill(stick));
-  box.appendChild(head);
+// In the side panel only these tabs show; the rest are under "More". The full screen has room for all.
+const PRIMARY_TABS = ["overview", "messages", "devices"];
 
-  // The evidence is for admins, and each look is written to the activity log.
-  const shownTabs = DETAIL_TABS.filter(([id]) => id !== "evidence" || isAdmin());
-  const activeTab = shownTabs.some(([id]) => id === detailTab) ? detailTab : "overview";
+function iconButton(label, symbol, id) {
+  const button = el("button", "ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm");
+  button.type = "button";
+  if (id) button.id = id;
+  button.setAttribute("aria-label", label);
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ck-ico");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", "#" + symbol);
+  svg.appendChild(use);
+  button.appendChild(svg);
+  return button;
+}
+
+function detailHead(stick) {
+  const head = el("div", "detail-head");
+  const who = el("div", "detail-who");
+  const line = el("div", "row");
+  line.appendChild(el("h2", "", teamName(stick)));
+  line.append(statusPill(stick), recorderPill(stick));
+  who.appendChild(line);
+  const place = [machineOf(stick), stick.last ? stick.last.hostname : "", stick.contest].filter(Boolean).join(" · ");
+  if (place) who.appendChild(el("span", "muted", place));
+  head.appendChild(who);
+  const size = iconButton(detailFull ? "Back to side panel" : "Expand to full screen", detailFull ? "i-minimize" : "i-maximize");
+  size.dataset.key = "detail-size";
+  size.addEventListener("click", () => setDetailFull(!detailFull));
+  head.appendChild(size);
+  if (detailFull) {
+    const close = el("button", "btn", "Close");
+    close.type = "button";
+    close.id = "detail-close";
+    close.addEventListener("click", closeDetail);
+    head.appendChild(close);
+  } else {
+    const close = iconButton("Close", "i-x", "detail-close");
+    close.addEventListener("click", closeDetail);
+    head.appendChild(close);
+  }
+  return head;
+}
+
+function pickTab(stick, id) {
+  // One fetch per opening of the Evidence tab: leaving it drops the list.
+  if (detailTab === "evidence" && id !== "evidence") evidenceLists.delete(stick.stick_id);
+  detailTab = id;
+  detailMore = false;
+  detailFade = true;
+  render("tab:" + id);
+}
+
+function detailTabs(stick, shownTabs, activeTab) {
   const tabs = el("div", "tabs");
   tabs.setAttribute("role", "tablist");
+  const inMore = [];
   for (const [id, label] of shownTabs) {
+    if (!detailFull && !PRIMARY_TABS.includes(id)) { inMore.push([id, label]); continue; }
     const tab = el("button", "", label);
     tab.type = "button";
     tab.id = "detail-tab-" + id;
@@ -1715,64 +1879,129 @@ function detailPanel(stick) {
       dot.setAttribute("aria-label", "Unread");
       tab.appendChild(dot);
     }
-    tab.addEventListener("click", () => {
-      // One fetch per opening of the Evidence tab: leaving it drops the list.
-      if (detailTab === "evidence" && id !== "evidence") evidenceLists.delete(stick.stick_id);
-      detailTab = id;
-      render("tab:" + id);
-    });
+    tab.addEventListener("click", () => pickTab(stick, id));
     tabs.appendChild(tab);
   }
-  box.appendChild(tabs);
+  if (inMore.length) {
+    const wrap = el("div", "ck-menu-wrap detail-more");
+    const button = el("button", "", "More");
+    button.type = "button";
+    button.dataset.key = "tab:more";
+    button.setAttribute("aria-haspopup", "menu");
+    button.setAttribute("aria-expanded", String(detailMore));
+    // A tab that lives under More marks the button, as the tab itself would be marked.
+    if (inMore.some(([id]) => id === activeTab)) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => { detailMore = !detailMore; render("tab:more"); });
+    wrap.appendChild(button);
+    if (detailMore) {
+      const menu = el("div", "ck-menu");
+      menu.setAttribute("role", "menu");
+      for (const [id, label] of inMore) {
+        const item = el("button", "menu-item", label);
+        item.type = "button";
+        item.setAttribute("role", "menuitem");
+        item.dataset.key = "tab:" + id;
+        if (id === activeTab) item.setAttribute("aria-current", "true");
+        item.addEventListener("click", () => pickTab(stick, id));
+        menu.appendChild(item);
+      }
+      wrap.appendChild(menu);
+    }
+    tabs.appendChild(wrap);
+  }
+  return tabs;
+}
 
-  let panel;
-  if (activeTab === "submissions") {
-    panel = proofPanel(stick);
-  } else if (activeTab === "network") {
+function overviewPanel(stick) {
+  const panel = el("div", "stack");
+  for (const issue of issuesOf(stick)) {
+    const note = el("div", "attn" + (issue.bad ? " bad" : ""));
+    const why = el("div", "why");
+    why.appendChild(el("b", "", issue.text));
+    why.appendChild(el("span", "", issue.fix));
+    note.appendChild(why);
+    panel.appendChild(note);
+  }
+  for (const text of stick.notes) panel.appendChild(el("p", "hint", text));
+  if (neverSeen(stick)) {
+    const note = el("div", "attn");
+    const why = el("div", "why");
+    why.appendChild(el("b", "", "Not activated"));
+    why.appendChild(el("span", "", "Please start a computer from this stick while online to activate it."));
+    note.appendChild(why);
+    panel.appendChild(note);
+  }
+  panel.appendChild(facts(stick));
+  panel.appendChild(commandPanel(stick));
+  if (isAdmin()) panel.appendChild(notesPanel(stickNotes(stick)));
+  return panel;
+}
+
+function tabPanel(stick, id) {
+  if (id === "submissions") return proofPanel(stick);
+  if (id === "network") {
     // The firewall settings sit with the traffic they govern, and show even before any traffic is reported.
-    panel = el("div", "stack");
+    const panel = el("div", "stack");
     if (!isInactive(stick)) panel.appendChild(stickSites(stick));
     panel.appendChild(networkSection(stick));
     panel.appendChild(bluetoothSection(stick));
     panel.appendChild(networkAlerts(stick));
     panel.appendChild(networkPanel(stick));
-  } else if (activeTab === "devices") {
-    panel = devicesPanel(stick);
-  } else if (activeTab === "recordings") {
-    panel = recordingPanel(stick);
-  } else if (activeTab === "commands") {
-    panel = commandHistory(stick);
-  } else if (activeTab === "messages") {
-    panel = stickMessages(stick);
-  } else if (activeTab === "evidence") {
-    panel = evidencePanel(stick);
-  } else {
-    panel = el("div", "stack");
-    for (const issue of issuesOf(stick)) {
-      const note = el("div", "attn" + (issue.bad ? " bad" : ""));
-      const why = el("div", "why");
-      why.appendChild(el("b", "", issue.text));
-      why.appendChild(el("span", "", issue.fix));
-      note.appendChild(why);
-      panel.appendChild(note);
-    }
-    for (const text of stick.notes) panel.appendChild(el("p", "hint", text));
-    if (neverSeen(stick)) {
-      const note = el("div", "attn");
-      const why = el("div", "why");
-      why.appendChild(el("b", "", "Not activated"));
-      why.appendChild(el("span", "", "Please start a computer from this stick while online to activate it."));
-      note.appendChild(why);
-      panel.appendChild(note);
-    }
-    panel.appendChild(facts(stick));
-    panel.appendChild(commandPanel(stick));
-    if (isAdmin()) panel.appendChild(notesPanel(stickNotes(stick)));
+    return panel;
   }
+  if (id === "devices") return devicesPanel(stick);
+  if (id === "recordings") return recordingPanel(stick);
+  if (id === "commands") return commandHistory(stick);
+  if (id === "messages") return stickMessages(stick);
+  if (id === "evidence") return evidencePanel(stick);
+  return overviewPanel(stick);
+}
+
+function detailPanel(stick) {
+  const box = document.getElementById("detail");
+  box.replaceChildren();
+  if (!stick) {
+    box.appendChild(el("p", "muted", "Please select a stick to view its details."));
+    const close = el("button", "btn", "Close");
+    close.type = "button";
+    close.addEventListener("click", closeDetail);
+    box.appendChild(close);
+    return;
+  }
+  detailDialog.dataset.mode = detailFull ? "full" : "panel";
+  // The details stay scrolled across redraws, for the same stick and tab.
+  box.dataset.scroll = "detail:" + stick.stick_id + ":" + detailTab;
+  box.appendChild(detailHead(stick));
+
+  // The evidence is for admins, and each look is written to the activity log.
+  let shownTabs = DETAIL_TABS.filter(([id]) => id !== "evidence" || isAdmin());
+  const wanted = shownTabs.some(([id]) => id === detailTab) ? detailTab : "overview";
+  // Full screen shows the overview beside the tab, so the tabs are the other pages.
+  const activeTab = detailFull && wanted === "overview" ? "devices" : wanted;
+  if (detailFull) shownTabs = shownTabs.filter(([id]) => id !== "overview");
+  const tabs = detailTabs(stick, shownTabs, activeTab);
+  const panel = tabPanel(stick, activeTab);
   panel.id = "detail-panel";
   panel.setAttribute("role", "tabpanel");
   panel.setAttribute("aria-labelledby", "detail-tab-" + activeTab);
-  box.appendChild(panel);
+  // Set by the click that changed the tab or the size, and cleared when it ends: the redraw never replays it.
+  if (detailFade && slowMotion()) {
+    panel.classList.add("swap-in");
+    panel.addEventListener("animationend", (e) => { if (e.target === panel) panel.classList.remove("swap-in"); });
+  }
+  detailFade = false;
+  if (detailFull) {
+    const left = el("section", "detail-left stack");
+    left.setAttribute("aria-label", "Overview");
+    left.dataset.scroll = "detail-left:" + stick.stick_id;
+    left.appendChild(overviewPanel(stick));
+    const right = el("div", "detail-right stack");
+    right.dataset.scroll = "detail-right:" + stick.stick_id + ":" + activeTab;
+    right.append(tabs, panel);
+    box.append(left, right);
+  } else {
+    box.append(tabs, panel);
+  }
 }
 
 // The list is drawn again at every refresh: give the focus back to what had it, and keep the cursor
