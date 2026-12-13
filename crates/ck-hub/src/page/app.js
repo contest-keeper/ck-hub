@@ -1303,11 +1303,12 @@ function closeOnBackdrop(dialog, close = () => dialog.close()) {
   dialog.addEventListener("mousedown", (e) => { pressed = e.target === dialog && outside(e); });
   dialog.addEventListener("click", (e) => { if (pressed && e.target === dialog && outside(e)) close(); pressed = false; });
 }
-// Every dialog but the stick panel (its own motion) fades out before it closes; Escape and the backdrop go the same way.
+// Every dialog but the stick and messages panels (their own motion) fades out before it closes; Escape and the backdrop go the same way.
 // The timer is for a hidden tab, where no animation event comes.
+const OWN_MOTION = new Set(["detail-dialog", "mp-dialog"]);
 const closeDialogNow = HTMLDialogElement.prototype.close;
 HTMLDialogElement.prototype.close = function (value) {
-  if (!this.open || this.id === "detail-dialog" || this.classList.contains("is-closing") || !matchMedia("(prefers-reduced-motion: no-preference)").matches) return closeDialogNow.call(this, value);
+  if (!this.open || OWN_MOTION.has(this.id) || this.classList.contains("is-closing") || !matchMedia("(prefers-reduced-motion: no-preference)").matches) return closeDialogNow.call(this, value);
   this.classList.add("is-closing");
   const done = () => {
     this.removeEventListener("animationend", ended);
@@ -1320,7 +1321,7 @@ HTMLDialogElement.prototype.close = function (value) {
   setTimeout(done, 300);
 };
 document.addEventListener("cancel", (event) => {
-  if (!(event.target instanceof HTMLDialogElement) || event.target.id === "detail-dialog") return;
+  if (!(event.target instanceof HTMLDialogElement) || OWN_MOTION.has(event.target.id)) return;
   event.preventDefault();
   event.target.close();
 }, true);
@@ -2567,6 +2568,8 @@ const BATCH_GROUPS = [
   ["Screen", [["lock_screen", "Lock screens", null, "Lock"], ["unlock_screen", "Unlock screens", "screen_unlock", "Unlock"]]],
   ["Recording", [["start_recording", "Start recording", "recording_control", "Start"], ["stop_recording", "Stop recording", "recording_control", "Stop"], ["screenshot", "Take screenshot", "screenshot", "Screenshot"]]],
   ["Contestants", [["message", "Send message…", null, "Send message…"]]],
+  // No run of its own: the pause form below has its own request.
+  ["Contest", []],
   ["Power", [["shutdown", "Shut down computers…", null, "Shut down computers…"]]],
 ];
 const BATCH_ACTIONS = BATCH_GROUPS.flatMap(([, actions]) => actions);
@@ -6412,7 +6415,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/room", "/health", "/history", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/room", "/health", "/history", "/messages", "/actions", "/contests", "/profiles", "/setup", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
