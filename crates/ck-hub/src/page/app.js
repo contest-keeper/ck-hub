@@ -4244,7 +4244,8 @@ let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
 const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
-const isDevBuild = (image) => image.version.includes("-");
+// Develop builds are "<version>-dev.<run>.<attempt>[-family]"; a release is "<version>[-family]", e.g. 0.4.0-debian.
+const isDevBuild = (image) => /-dev\./.test(image.version);
 // The Linux the Hub recommends: only its newest release gets the Recommended pill, and it is listed first.
 const RECOMMENDED_FAMILY = "debian";
 let recommendedImage = null;
