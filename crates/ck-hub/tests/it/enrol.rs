@@ -331,6 +331,10 @@ async fn a_stick_trades_the_code_once_and_the_secret_it_gets_works() {
 
     // The stick is now known to the organization and its secret signs heartbeats.
     assert_eq!(heartbeat(&s.app, stick, token).await, StatusCode::OK);
+    // The stick record keeps who made the code it was enrolled with.
+    let made = sticks_of_default(&s.app, &owner).await;
+    let row = made.iter().find(|row| row["stick_id"] == stick).expect("listed");
+    assert_eq!(row["created_by"], "owner@example.org");
     let request = Request::get("/api/v1/orgs/default/sticks")
         .header("cookie", &owner)
         .body(Body::empty())

@@ -62,6 +62,14 @@ struct StickDoc {
     site: String,
     contest: String,
     machine_number: Option<u32>,
+    /// Absent on sticks stored before the creator was kept.
+    #[serde(default)]
+    created_by: Option<String>,
+}
+
+/// An empty creator on a code means nobody was recorded.
+fn creator_of(id: &str) -> Option<String> {
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 fn stick_key(id: &StickId) -> String {
@@ -86,6 +94,7 @@ fn stick_doc(org: &str, stick: &Stick, retired: Option<OffsetDateTime>) -> Stick
         site: stick.site.clone(),
         contest: stick.contest.clone(),
         machine_number: stick.machine_number,
+        created_by: stick.created_by_user_id.clone(),
     }
 }
 
@@ -104,6 +113,7 @@ fn stick_from(doc: StickDoc) -> Result<Stick, StoreError> {
         site: doc.site,
         contest: doc.contest,
         machine_number: doc.machine_number,
+        created_by_user_id: doc.created_by,
     })
 }
 
@@ -120,6 +130,7 @@ fn tombstone(doc: &mut StickDoc, now: OffsetDateTime) {
     doc.site.clear();
     doc.contest.clear();
     doc.machine_number = None;
+    doc.created_by = None;
 }
 
 /// Id `code:<hash>`, in the shared partition.
@@ -571,6 +582,7 @@ impl CosmosStore {
             site: code.site.clone(),
             contest: code.contest.clone(),
             machine_number: code.machine_number,
+            created_by_user_id: creator_of(&code.created_by_user_id),
         };
         let batch = TransactionalBatch::new(GLOBAL.to_owned())
             .create_item(stick_doc(organization, &stick, None))
@@ -696,6 +708,10 @@ impl CosmosStore {
                     return Ok(Redemption::Invalid);
                 }
                 token.expose().clone_into(&mut kept.token);
+                // The creator is copied from the code at claim time, so sticks made before this field existed get it too.
+                if kept.created_by.is_none() {
+                    kept.created_by = creator_of(&code.created_by);
+                }
                 batch.and_then(|b| b.replace_item(stick_key(stick), &kept, if_match(stick_etag)))
             } else {
                 let made = Stick {
@@ -711,6 +727,7 @@ impl CosmosStore {
                     site: code.site.clone(),
                     contest: code.contest.clone(),
                     machine_number: code.machine_number,
+                    created_by_user_id: creator_of(&code.created_by),
                 };
                 batch.and_then(|b| b.create_item(stick_doc(&code.org, &made, None)))
             }
@@ -744,5 +761,29 @@ impl CosmosStore {
         Err(failed(
             "an enrolment code could not be used: too many writers at once",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stick stored before the creator was kept has no `created_by`; it must still load, as unknown.
+    #[test]
+    fn a_stored_stick_without_a_creator_still_loads() {
+        let old = serde_json::json!({
+            "id": "stick:abcd1234", "pk": "global", "kind": "stick", "org": "o",
+            "stick": "abcd1234", "token": "", "scope": null, "retired_us": null,
+            "archived_us": null, "delete_after_us": null, "deleted_us": null,
+            "team": "T", "site": "S", "contest": "C", "machine_number": 1
+        });
+        let doc: StickDoc = serde_json::from_value(old).expect("an old stick document reads");
+        assert_eq!(stick_from(doc).expect("loads").created_by_user_id, None);
+    }
+
+    #[test]
+    fn an_empty_creator_on_a_code_is_unknown() {
+        assert_eq!(creator_of(""), None);
+        assert_eq!(creator_of("u-1").as_deref(), Some("u-1"));
     }
 }

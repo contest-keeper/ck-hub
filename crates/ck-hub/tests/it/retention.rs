@@ -167,6 +167,7 @@ impl Setup {
                         site: String::new(),
                         contest: contest.to_owned(),
                         machine_number: None,
+                        created_by_user_id: None,
                     }
                 )
                 .expect("stick")

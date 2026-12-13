@@ -128,6 +128,10 @@ pub struct Stick {
     pub contest: String,
     #[serde(default)]
     pub machine_number: Option<u32>,
+    /// The user whose enrolment code made this stick; `None` for sticks made another way and for
+    /// sticks stored before this field existed.
+    #[serde(default)]
+    pub created_by_user_id: Option<String>,
 }
 
 impl Stick {
