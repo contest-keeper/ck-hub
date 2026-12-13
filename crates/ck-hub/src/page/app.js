@@ -4244,7 +4244,8 @@ let downloadsLoaded = false;
 
 // What organizers call each Linux; a family not listed (a retired one such as debian-light in an old manifest) shows its own name capitalised.
 const LINUX_NAMES = { ubuntu: "Ubuntu", debian: "Debian", mint: "Linux Mint" };
-const isDevBuild = (image) => image.version.includes("-");
+// Develop builds are "<version>-dev.<run>.<attempt>[-family]"; a release is "<version>[-family]", e.g. 0.4.0-debian.
+const isDevBuild = (image) => /-dev\./.test(image.version);
 // The Linux the Hub recommends: only its newest release gets the Recommended pill, and it is listed first.
 const RECOMMENDED_FAMILY = "debian";
 let recommendedImage = null;
@@ -4278,7 +4279,7 @@ function imageItem(image) {
   item.appendChild(el("p", "muted", [linux, image.profile, imageDate(image)].filter(Boolean).join(" · ")));
   const more = el("details");
   more.appendChild(el("summary", "", "Details"));
-  more.appendChild(el("p", "muted", "File: " + (image.filename || image.id) + " · SHA-256 " + image.sha256));
+  more.appendChild(el("p", "muted", "File: " + (image.filename || image.id)));
   if (image.source_offer_url) {
     const offer = el("p", "muted", "Keeper OS includes free software. You can ask for its source code. ");
     offer.appendChild(link("Read the offer", image.source_offer_url));
