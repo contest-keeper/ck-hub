@@ -6670,7 +6670,7 @@ function activityCard(entry) {
   return item;
 }
 
-function moreButton(state, left, step) {
+function earlierButton(state, left, step) {
   const more = act("+" + left + " earlier", "earlier", () => { state.shown += step; render("act:earlier"); }, "btn sm ghost");
   return more;
 }
@@ -6698,7 +6698,7 @@ function stickActivity(stick) {
     if (dayLabel(entry.at) !== day) { day = dayLabel(entry.at); panel.appendChild(el("h3", "hist-day", day)); }
     panel.appendChild(activityCard(entry));
   }
-  if (mine.length > actTab.shown) panel.appendChild(moreButton(actTab, mine.length - actTab.shown, ACT_PAGE));
+  if (mine.length > actTab.shown) panel.appendChild(earlierButton(actTab, mine.length - actTab.shown, ACT_PAGE));
   return panel;
 }
 
@@ -6726,12 +6726,6 @@ function historyRows() {
 }
 
 // Formulas are defused as the Hub's own CSV report does: the actor and the texts come from people and sticks.
-function csvCell(value) {
-  const text = String(value ?? "");
-  const guarded = /^[\t\r\n]/.test(text) || /^\s*[=+\-@%|＝＋－＠]/.test(text);
-  return '"' + (guarded ? "'" : "") + text.replace(/"/g, '""') + '"';
-}
-
 function historyCsv(entries) {
   const head = ["Time", "Who", "What", "Stick", "Result", "Batch", "Sticks in batch"];
   const lines = [head, ...entries.map((e) => [e.at, e.actor || "Hub", e.what, e.stick_id ? stickLabel(e.stick_id) : "", e.result || "", e.batch || "", e.batch_size || ""])];
@@ -6824,7 +6818,7 @@ function drawHistory() {
   if (!rows.length) wrap.appendChild(activityLoaded ? el("p", "muted hub-pad", "Nothing matches.") : skeleton(4));
   panel.appendChild(wrap);
   const foot = el("div", "ck-panel-foot");
-  if (rows.length > hist.shown) foot.appendChild(moreButton(hist, rows.length - hist.shown, HIST_PAGE));
+  if (rows.length > hist.shown) foot.appendChild(earlierButton(hist, rows.length - hist.shown, HIST_PAGE));
   foot.appendChild(el("span", "muted", "Showing " + Math.min(hist.shown, rows.length) + " of " + rows.length + " in the last " + (hist.days === 1 ? "24 h" : hist.days + " days") + ". Kept for " + ACTIVITY_KEPT_DAYS + " days."));
   panel.appendChild(foot);
   box.append(note, panel);
