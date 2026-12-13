@@ -6190,7 +6190,8 @@ document.getElementById("act-export").addEventListener("click", () => {
 });
 
 // The visitor's own system first: on a Mac the macOS button becomes the main one and moves to the front.
-if (/Mac/.test(navigator.userAgent) && !/iPhone|iPad|iPod/.test(navigator.userAgent)) {
+// An iPad in desktop mode also says "Mac", but has a touch screen.
+if (/Mac/.test(navigator.userAgent) && !/iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.maxTouchPoints < 2) {
   const mac = document.querySelector('a[href="/download/forge/macos"]');
   const win = document.querySelector('a[href="/download/forge"]');
   if (mac && win) {
