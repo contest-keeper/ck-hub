@@ -677,8 +677,8 @@ async fn the_page_is_served_and_needs_nothing_from_outside() {
         "the sidebar navigates between views without full reloads"
     );
     assert!(
-        page.contains("\"Modern\"") && page.contains("\"System\""),
-        "settings offer Modern look and System theme mode"
+        page.contains("\"Default\"") && page.contains("\"Classic\"") && page.contains("\"System\""),
+        "settings offer the Default and Classic themes and System mode"
     );
     // Script and style come from this server: nothing from another address.
     assert!(

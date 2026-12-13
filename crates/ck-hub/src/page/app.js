@@ -7252,9 +7252,9 @@ function histDrawer() {
   hist.opening = false;
   const inner = el("div", "k-expand-inner");
   const grid = el("div", "hist-grid");
-  const actors = [...new Set(activity.map((e) => e.actor || "Hub"))].sort();
-  const contestNames = [...new Set(sticks.filter((s) => !isInactive(s) && s.contest).map((s) => s.contest))].sort();
-  const roomNames = [...new Set(sticks.filter((s) => !isInactive(s)).map(roomOf))].sort();
+  const actors = [...new Set(activity.map((e) => e.actor || "Hub"))].sort((a, b) => String(a).localeCompare(String(b)));
+  const contestNames = [...new Set(sticks.filter((s) => !isInactive(s) && s.contest).map((s) => s.contest))].sort((a, b) => String(a).localeCompare(String(b)));
+  const roomNames = [...new Set(sticks.filter((s) => !isInactive(s)).map(roomOf))].sort((a, b) => String(a).localeCompare(String(b)));
   grid.appendChild(histSelect("Who", "hist-who", ["Anyone", ...actors.map((a) => [a, a])], hist.who, (v) => { hist.who = v; }));
   const stick = el("input", "input");
   stick.type = "search";
