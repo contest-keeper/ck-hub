@@ -538,7 +538,7 @@ a.card b { font-size: 24px; }
 #detail-dialog { position: fixed; inset: var(--k-chrome-h, 0px) 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: calc(100dvh - var(--k-chrome-h, 0px)); max-height: none; border-radius: 0; overflow: hidden; }
 #detail { flex: 1 1 auto; min-height: 0; overflow: auto; }
 #media-dialog { max-width: min(96vw, 1100px); }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::backdrop { transition: none !important; animation: none !important; } }
 :root { --k-proto-h: 0px; --k-panel-ease: cubic-bezier(0.32, 0.72, 0, 1); --k-panel-in: 440ms; --k-panel-out-ease: cubic-bezier(0.4, 0, 1, 1); --k-panel-out: 280ms; --k-swap: 160ms; --k-more: 220ms; }
 .ck-crumbs li { display: inline-flex; align-items: center; gap: 0.25rem; }
 .ck-frame--centered #content { flex: 1; width: 100%; }
@@ -800,6 +800,8 @@ textarea.ck-input { resize: none; }
 /* Tables fit their box: long cells wrap instead of scrolling sideways. */
 .ck-table-wrap { overflow-x: visible; }
 .ck-table { min-width: 0; }
+/* Rows are rebuilt at every refresh: a hover or selection colour on a new row must not fade in each time. */
+.ck-table td { transition: none; }
 .ck-table th, .ck-table td { white-space: normal; overflow-wrap: anywhere; }
 /* Seven columns do not fit a phone: there each stick of this table is a card. */
 @media (max-width: 700px) {
