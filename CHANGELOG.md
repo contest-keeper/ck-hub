@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/contest-keeper/ck-hub/compare/v0.6.2...v0.7.0) (2026-12-13)
+
+
+### Features
+
+* rework the stick panel and remove the rehearsal flag ([#404](https://github.com/contest-keeper/ck-hub/issues/404)) ([a55af17](https://github.com/contest-keeper/ck-hub/commit/a55af179737a840136fb9004ec71e3fdeaf64788))
+* show the macOS download first for visitors on a Mac ([#407](https://github.com/contest-keeper/ck-hub/issues/407)) ([3e530bc](https://github.com/contest-keeper/ck-hub/commit/3e530bc4179a5eece5a709dd98ea9feab72b8e6c))
+
 ## [0.6.2](https://github.com/contest-keeper/ck-hub/compare/v0.6.1...v0.6.2) (2026-12-13)
 
 
