@@ -2335,8 +2335,6 @@ impl Hub {
             })
     }
 
-    /// Every stick of the organization, with its last heartbeat when it has sent one.
-    #[allow(clippy::too_many_lines)] // One view per stick, field by field.
     /// The email of each user who made a stick's enrolment code. Reads nothing when no stick has a
     /// creator, so the list read keeps its fixed cost.
     fn creator_names(
@@ -2366,6 +2364,8 @@ impl Hub {
         Ok(names)
     }
 
+    /// Every stick of the organization, with its last heartbeat when it has sent one.
+    #[allow(clippy::too_many_lines)] // One view per stick, field by field.
     pub fn sticks(&self, organization: &str) -> Result<Vec<StickView>, StoreError> {
         let now = (self.clock)();
         let entries = self.stick_entries(organization)?;

@@ -642,6 +642,7 @@ impl CosmosStore {
     }
 
     /// One batch: the code is used up and the stick is made (or activated), or neither happens.
+    #[allow(clippy::too_many_lines)] // One batch, read top to bottom.
     fn use_enrolment_code(
         &self,
         code_hash: &str,
