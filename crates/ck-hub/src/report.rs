@@ -23,15 +23,11 @@ use crate::self_test::{self, SelfTestView};
 use crate::silence::OfflineView;
 use crate::store::{OfflineSpan, Round, Stick, StoreError};
 
-const REHEARSAL_NOTE: &str = " (<strong>rehearsal</strong>: a practice run, not the real contest)";
-const REHEARSAL_PLAIN: &str = "REHEARSAL: a practice run, not the real contest";
 const UNAVAILABLE: &str = "Not available on this Hub version";
 
 #[derive(Serialize)]
 pub(crate) struct ContestReport {
     pub contest: String,
-    /// A practice run: the report says so wherever it is read.
-    pub rehearsal: bool,
     pub window: Option<RoundWindow>,
     pub rounds: Vec<ReportRound>,
     pub hub_outages: Vec<RoundWindow>,
@@ -161,7 +157,6 @@ impl ContestReport {
             .collect();
         Self {
             contest,
-            rehearsal: false,
             window,
             rounds,
             hub_outages,
@@ -266,8 +261,7 @@ fn csv_cell(value: &str) -> String {
 pub(crate) fn csv(report: &ContestReport) -> String {
     let mut out = String::new();
     let contest = report.contest.as_str();
-    let rehearsal = if report.rehearsal { "yes" } else { "no" };
-    let mut row = |cells: [&str; 16]| {
+    let mut row = |cells: [&str; 15]| {
         out.push_str(&cells.map(csv_cell).join(","));
         out.push_str("\r\n");
     };
@@ -287,7 +281,6 @@ pub(crate) fn csv(report: &ContestReport) -> String {
         "Evidence weight",
         "Name",
         "Team",
-        "Rehearsal",
     ]);
     let at = |time: OffsetDateTime| time.format(&Rfc3339).unwrap_or_default();
     for person in &report.contestants {
@@ -322,7 +315,6 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                 },
                 name,
                 team,
-                rehearsal,
             ]);
         }
         for stick in &person.sticks {
@@ -343,7 +335,6 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                     "",
                     name,
                     team,
-                    rehearsal,
                 ]);
             };
             for flag in &stick.flags {
@@ -377,9 +368,8 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
     );
     let _ = write!(
         out,
-        "<h1>{}</h1><p>Jury report{}</p><p>Contest window: {}</p>",
+        "<h1>{}</h1><p>Jury report</p><p>Contest window: {}</p>",
         escape(&report.contest),
-        if report.rehearsal { REHEARSAL_NOTE } else { "" },
         report
             .window
             .map_or_else(|| "Unavailable".to_owned(), range)
@@ -647,7 +637,6 @@ impl Hub {
             })
             .collect::<Result<_, _>>()?;
         let mut report = ContestReport::assemble(name.to_owned(), window, rounds, evidence, now);
-        report.rehearsal = contest.rehearsal;
         let names = self.store.contest_names(organization, name)?;
         for person in &mut report.contestants {
             let known = names.iter().find(|row| {
@@ -845,31 +834,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rehearsal_is_labelled_in_the_html_csv_and_json() {
-        let mut report = ContestReport::assemble(
-            "Spring".into(),
-            None,
-            Vec::new(),
-            vec![ReportStick::fixture("stick-a", Some("alice"))],
-            OffsetDateTime::UNIX_EPOCH,
-        );
-        report.contestants[0].sticks[0].flags.push(Flag {
-            kind: "queue_full",
-            text: "full".to_owned(),
-        });
-        assert!(!html(&report, "org").contains("rehearsal"));
-        assert!(csv(&report).contains("\"no\""));
-        report.rehearsal = true;
-        assert!(html(&report, "org").contains("<strong>rehearsal</strong>"));
-        assert!(csv(&report).contains("\"Spring\"") && csv(&report).contains("\"yes\""));
-        assert!(
-            serde_json::to_string(&report)
-                .unwrap()
-                .contains("\"rehearsal\":true")
-        );
-    }
-
-    #[test]
     fn the_csv_has_stick_evidence_rows_and_defuses_formulas() {
         let mut stick = ReportStick::fixture("stick-a", Some("=cmd|x"));
         stick.flags.push(Flag {
@@ -894,7 +858,7 @@ mod tests {
         assert!(lines[0].starts_with("\"Row\",\"Contest\""));
         assert_eq!(lines.len(), 3, "{csv}");
         assert!(lines[1].starts_with("\"flag\",\"Spring\",\"\",\"\",\"'=cmd|x\",\"stick-a\""));
-        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\",\"\",\"\",\"no\""));
+        assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\",\"\",\"\""));
         assert!(lines[2].contains("\"offline\"") && lines[2].contains("still offline"));
     }
 

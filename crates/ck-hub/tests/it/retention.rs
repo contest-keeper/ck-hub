@@ -167,6 +167,7 @@ impl Setup {
                         site: String::new(),
                         contest: contest.to_owned(),
                         machine_number: None,
+                        created_by_user_id: None,
                     }
                 )
                 .expect("stick")
@@ -189,7 +190,6 @@ impl Setup {
                             }]
                         })
                         .unwrap_or_default(),
-                    rehearsal: false,
                     notice_language: None,
                 },
             )
@@ -1410,7 +1410,6 @@ async fn contestant_preview_refuses_a_legacy_multi_round_contest_explicitly() {
                         round_id,
                     })
                     .into(),
-                rehearsal: false,
                 notice_language: None,
             },
         )

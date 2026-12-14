@@ -14,8 +14,6 @@ pub(super) const MAX_CONTEST_BODY_BYTES: usize = 16 * 1024;
 struct ContestInput {
     default_profile_id: Option<String>,
     rounds: Vec<Round>,
-    /// Absent keeps the stored flag.
-    rehearsal: Option<bool>,
     /// Absent keeps the stored language, `null` clears it, a code sets it.
     #[serde(default)]
     notice_language: Language,
@@ -144,23 +142,19 @@ pub(super) async fn save_contest(
             Language::Set(language) => language,
             Language::Keep => stored.as_ref().and_then(|c| c.notice_language.clone()),
         };
-        let rehearsal = input
-            .rehearsal
-            .unwrap_or_else(|| stored.as_ref().is_some_and(|c| c.rehearsal));
         hub.put_contest(
             &access.organization.id,
             &name,
             input.default_profile_id,
             input.rounds,
-            rehearsal,
             notice_language,
         )?;
-        let what = if rehearsal {
-            format!("saved the contest {name} (rehearsal)")
-        } else {
-            format!("saved the contest {name}")
-        };
-        hub.note(&access.organization.id, &access.account.email, what, None);
+        hub.note(
+            &access.organization.id,
+            &access.account.email,
+            format!("saved the contest {name}"),
+            None,
+        );
         Ok(())
     })
     .await;
@@ -274,8 +268,18 @@ async fn jury_response(
     let org = access.organization;
     let slug = org.slug;
     let name = contest.clone();
+    let account = access.account.email;
+    let org_id = org.id.clone();
+    let reader = Arc::clone(&hub);
     match tokio::task::spawn_blocking(move || hub.jury_report(&org.id, &contest)).await {
         Ok(Ok(Some(report))) => {
+            // A jury report holds contestant data, so a download is a read worth a line.
+            reader.note_access(
+                &org_id,
+                &account,
+                format!("downloaded the jury report of {name}"),
+                None,
+            );
             let cache = [("cache-control", "private, no-store")];
             // The contest name in the file name, so downloads of two contests do not overwrite each other.
             let safe: String = name

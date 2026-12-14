@@ -134,6 +134,7 @@ pub fn register_sticks(
                 site: new.site,
                 contest: new.contest,
                 machine_number: new.machine_number,
+                created_by_user_id: None,
             };
             if store.add_stick(organization, stick).map_err(unavailable)? {
                 result.added += 1;

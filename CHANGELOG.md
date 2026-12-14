@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.10.0](https://github.com/contest-keeper/ck-hub/compare/v0.9.0...v0.10.0) (2026-12-14)
+
+
+### Features
+
+* accept the language setting and offline docs bookmarks ([#418](https://github.com/contest-keeper/ck-hub/issues/418)) ([92150db](https://github.com/contest-keeper/ck-hub/commit/92150db12adbf26962dff687a76941551f45d1b3))
+* add a file from the admin computer to the docs library and render markdown ([#419](https://github.com/contest-keeper/ck-hub/issues/419)) ([883a1c7](https://github.com/contest-keeper/ck-hub/commit/883a1c7ab8911b0956cbf808003b3ab535154920))
+* edit profiles in a tabbed dialog with languages and wifi password controls ([#415](https://github.com/contest-keeper/ck-hub/issues/415)) ([4474f85](https://github.com/contest-keeper/ck-hub/commit/4474f85047ffca88cb4ed243a2f80edaa37a4022))
+* make profiles contest-free with prefilled sites and sectioned form ([#413](https://github.com/contest-keeper/ck-hub/issues/413)) ([66c69ac](https://github.com/contest-keeper/ck-hub/commit/66c69acbb32ef065fc5185c684a9d764f6f7c2e0))
+* preview contestant files in a new tab ([#416](https://github.com/contest-keeper/ck-hub/issues/416)) ([2df6dc1](https://github.com/contest-keeper/ck-hub/commit/2df6dc17f3bc4d89283bf7a2b9b1c0a9d803c1de))
+* save, delete and serve profile wallpapers per organization ([#417](https://github.com/contest-keeper/ck-hub/issues/417)) ([d74121e](https://github.com/contest-keeper/ck-hub/commit/d74121e920e9446c98ba79bad1ffe7f87f06280c))
+
+## [0.9.0](https://github.com/contest-keeper/ck-hub/compare/v0.8.0...v0.9.0) (2026-12-13)
+
+
+### Features
+
+* describe contestant files and let admins download them ([#412](https://github.com/contest-keeper/ck-hub/issues/412)) ([cd8dfe4](https://github.com/contest-keeper/ck-hub/commit/cd8dfe4dcf9a9db5a3e2cf5c712c30a53840d3ea))
+* rework rooms, health, history, help, dialogs, themes and contestant files ([#410](https://github.com/contest-keeper/ck-hub/issues/410)) ([3f167c8](https://github.com/contest-keeper/ck-hub/commit/3f167c8e48ba7d0a324103668be8a35fc5dcb98f))
+
+## [0.8.0](https://github.com/contest-keeper/ck-hub/compare/v0.7.0...v0.8.0) (2026-12-13)
+
+
+### Features
+
+* rework contests, actions, history, setup and messages ([#408](https://github.com/contest-keeper/ck-hub/issues/408)) ([7702346](https://github.com/contest-keeper/ck-hub/commit/7702346d302e31457dbcc0bd66a730b6f75d9b48))
+
+## [0.7.0](https://github.com/contest-keeper/ck-hub/compare/v0.6.2...v0.7.0) (2026-12-13)
+
+
+### Features
+
+* rework the stick panel and remove the rehearsal flag ([#404](https://github.com/contest-keeper/ck-hub/issues/404)) ([a55af17](https://github.com/contest-keeper/ck-hub/commit/a55af179737a840136fb9004ec71e3fdeaf64788))
+* show the macOS download first for visitors on a Mac ([#407](https://github.com/contest-keeper/ck-hub/issues/407)) ([3e530bc](https://github.com/contest-keeper/ck-hub/commit/3e530bc4179a5eece5a709dd98ea9feab72b8e6c))
+
 ## [0.6.2](https://github.com/contest-keeper/ck-hub/compare/v0.6.1...v0.6.2) (2026-12-13)
 
 

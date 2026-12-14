@@ -152,6 +152,17 @@ impl Hub {
         id: &str,
         input: ProfileInput,
     ) -> Result<(), ProfileError> {
+        self.put_profile_keeping(organization, id, input, true)
+    }
+
+    /// `keep_password` false drops the saved Wi-Fi password when none is typed (the page's Remove).
+    fn put_profile_keeping(
+        &self,
+        organization: &str,
+        id: &str,
+        input: ProfileInput,
+        keep_password: bool,
+    ) -> Result<(), ProfileError> {
         check_id(id)?;
         let name = input.name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME_LENGTH {
@@ -195,7 +206,7 @@ impl Hub {
             }
         };
         let mut settings = input.settings;
-        self.seal_wifi_password(organization, id, &mut settings)
+        self.seal_wifi_password(organization, id, &mut settings, keep_password)
             .map_err(|e| unavailable(&e))?;
         let profile = NewProfile {
             id: id.to_owned(),
@@ -233,6 +244,7 @@ impl Hub {
         id: &str,
         name: &str,
         settings: serde_json::Value,
+        clear_wifi_password: bool,
     ) -> Result<(), ProfileError> {
         let wallpaper = self
             .store
@@ -266,7 +278,33 @@ impl Hub {
                 )));
             }
         }
-        self.put_profile(
+        // Same rules as ck-protocol: a language code is 2 or 3 lowercase letters, and a bookmark is
+        // http(s) or a document under /opt/ck-docs, so a settings file the stick refuses is not saved.
+        if let Some(language) = settings.get("language")
+            && !language.as_str().is_some_and(|l| {
+                matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase())
+            })
+        {
+            return Err(ProfileError::Invalid(
+                "The language must be a code of 2 or 3 lowercase letters, like cpp.".to_owned(),
+            ));
+        }
+        let bookmarks = settings
+            .pointer("/branding/bookmarks")
+            .and_then(|v| v.as_array());
+        for bookmark in bookmarks.into_iter().flatten() {
+            if !bookmark
+                .get("url")
+                .and_then(|u| u.as_str())
+                .is_some_and(ck_protocol::is_valid_bookmark_url)
+            {
+                return Err(ProfileError::Invalid(
+                    "A bookmark address must start with http://, https:// or file:///opt/ck-docs/."
+                        .to_owned(),
+                ));
+            }
+        }
+        self.put_profile_keeping(
             organization,
             id,
             ProfileInput {
@@ -274,7 +312,17 @@ impl Hub {
                 settings,
                 wallpaper,
             },
+            !clear_wifi_password,
         )
+    }
+
+    /// Whether the profile has a saved Wi-Fi password, for the page's Change and Remove. Never the password.
+    pub fn wifi_password_saved(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .store
+            .profile(organization, id)?
+            .and_then(|mut p| wifi_of(&mut p.settings).map(|w| w.contains_key(SEALED)))
+            .unwrap_or(false))
     }
 
     pub fn profiles(&self, organization: &str) -> Result<Vec<ProfileSummary>, StoreError> {
@@ -307,6 +355,7 @@ impl Hub {
         organization: &str,
         id: &str,
         settings: &mut serde_json::Value,
+        keep_password: bool,
     ) -> Result<(), StoreError> {
         let Some(wifi) = wifi_of(settings) else {
             return Ok(());
@@ -322,6 +371,8 @@ impl Hub {
         let aad = aad(organization, id);
         let sealed = if let Some(plain) = typed {
             key.seal(&aad, &plain)
+        } else if !keep_password {
+            None
         } else {
             let ssid = wifi.get("ssid").cloned();
             // A failed read stops the save: going on would lose the password kept so far.

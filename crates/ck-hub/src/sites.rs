@@ -470,6 +470,8 @@ impl Hub {
                 created_at: now,
                 delivered_at: None,
                 finished_at: None,
+                batch: None,
+                batch_size: 0,
             },
         )?;
         self.views_changed(organization);

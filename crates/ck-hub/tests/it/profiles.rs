@@ -535,6 +535,45 @@ async fn the_wifi_password_is_kept_encrypted_and_never_returned_over_http() {
 }
 
 #[tokio::test]
+async fn the_page_learns_whether_a_wifi_password_is_saved_and_can_remove_it() {
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
+    put(
+        &s,
+        &s.ana,
+        "w",
+        wifi_profile("venue", Some("hunter2-hunter2")),
+    )
+    .await;
+    let path = "/api/v1/orgs/one/profiles/w";
+    let shown = send(&s.app, "GET", path, Some(&s.ana), None).await;
+    assert_eq!(shown.json()["wifi_password_saved"], json!(true));
+    assert!(!String::from_utf8_lossy(&shown.bytes).contains("hunter2"));
+    let edit = |remove: Value| {
+        send(
+            &s.app,
+            "PUT",
+            "/api/v1/orgs/one/profiles/w/settings",
+            Some(&s.ana),
+            Some(
+                json!({ "name": "w", "settings": { "wifi": { "ssid": "venue" } }, "clear_wifi_password": remove }),
+            ),
+        )
+    };
+    // Without the flag the saved password stays; with it, it goes.
+    assert_eq!(edit(json!(false)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
+    assert_eq!(edit(json!(true)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(stored_wifi_password(&s, "w"), None);
+    let shown = send(&s.app, "GET", path, Some(&s.ana), None).await;
+    assert_eq!(shown.json()["wifi_password_saved"], json!(false));
+}
+
+#[tokio::test]
 async fn without_a_key_the_hub_keeps_no_wifi_password() {
     let Some(s) = setup().await else { return };
     put(
@@ -701,4 +740,181 @@ async fn the_hub_edits_a_profile_without_losing_its_wallpaper_or_showing_the_wif
     assert_eq!(forge["name"], "RCPC");
     assert_eq!(forge["wallpaper"], json!({ "name": "wall.png" }));
     assert_eq!(forge["settings"]["wifi"], json!({ "ssid": "venue" }));
+}
+
+/// The setup guide makes a profile with an id of its own through the route Keeper Forge uses, and the Hub's own
+/// form edits it afterwards.
+#[tokio::test]
+async fn a_profile_made_by_the_setup_guide_is_read_back_and_edited() {
+    let Some(s) = setup().await else { return };
+    let settings = json!({
+        "contest": { "name": "Finals", "platform": "codeforces", "contest_id": "1842" },
+        "team": "", "site": "", "allowed_domains": ["codeforces.com"],
+        "recording": { "mode": "low" }, "block_bluetooth": false, "identity_required": "name"
+    });
+    let made = put(
+        &s,
+        &s.ana,
+        "p-9fk3x0a1b2c3",
+        json!({ "name": "Finals", "settings": settings, "wallpaper": null }),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::NO_CONTENT);
+    // A client-made id outside A-Za-z0-9_- is refused.
+    let bad = put(
+        &s,
+        &s.ana,
+        "p%2F..",
+        json!({ "name": "x", "settings": {}, "wallpaper": null }),
+    )
+    .await;
+    assert_ne!(bad.status, StatusCode::NO_CONTENT);
+
+    let shown = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles/p-9fk3x0a1b2c3",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(shown.json()["settings"], settings);
+    let mut edited = settings.clone();
+    edited["identity_required"] = json!("none");
+    let edit = send(
+        &s.app,
+        "PUT",
+        "/api/v1/orgs/one/profiles/p-9fk3x0a1b2c3/settings",
+        Some(&s.ana),
+        Some(json!({ "name": "Finals", "settings": edited })),
+    )
+    .await;
+    assert_eq!(edit.status, StatusCode::NO_CONTENT);
+
+    // The language and the offline docs bookmarks are kept; a bad language or address is refused.
+    let mut with_docs = settings.clone();
+    with_docs["language"] = json!("cpp");
+    with_docs["branding"] = json!({ "bookmarks": [
+        { "title": "cppreference", "url": "file:///opt/ck-docs/cppreference/index.html" }
+    ] });
+    let edit_with = async |settings: Value| {
+        send(
+            &s.app,
+            "PUT",
+            "/api/v1/orgs/one/profiles/p-9fk3x0a1b2c3/settings",
+            Some(&s.ana),
+            Some(json!({ "name": "Finals", "settings": settings })),
+        )
+        .await
+        .status
+    };
+    assert_eq!(edit_with(with_docs.clone()).await, StatusCode::NO_CONTENT);
+    let mut bad_language = with_docs.clone();
+    bad_language["language"] = json!("C++");
+    assert_ne!(edit_with(bad_language).await, StatusCode::NO_CONTENT);
+    let mut bad_url = with_docs;
+    bad_url["branding"]["bookmarks"][0]["url"] = json!("file:///opt/ck-docs/../etc/passwd");
+    assert_ne!(edit_with(bad_url).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn an_account_in_several_organizations_saves_reads_and_deletes_in_the_one_it_names() {
+    let Some(s) = setup().await else { return };
+    s.hub
+        .add_member("two", "ana@example.org", Role::Admin)
+        .expect("ana joins two");
+    let body = profile("Finals", picture("wall.png", PNG));
+
+    // The routes without an organization still refuse an account that has several.
+    let legacy = put(&s, &s.ana, "p-1", body.clone()).await;
+    assert_eq!(legacy.status, StatusCode::CONFLICT);
+
+    let one = "/api/v1/orgs/one/profiles/p-1";
+    let two = "/api/v1/orgs/two/profiles/p-1";
+    let saved = send(&s.app, "PUT", one, Some(&s.ana), Some(body)).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+
+    let read = send(&s.app, "GET", one, Some(&s.ana), None).await.json();
+    assert_eq!(read["name"], "Finals");
+    assert_eq!(read["wallpaper"], json!({ "name": "wall.png" }));
+    let wall = send(
+        &s.app,
+        "GET",
+        &format!("{one}/wallpaper"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(wall.bytes, PNG);
+    let list = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles",
+        Some(&s.ana),
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(list[0]["id"], "p-1");
+    assert_eq!(list[0]["default_for"], json!([]));
+
+    // The other organization of the same account has nothing, and deleting there removes nothing here.
+    let other = send(&s.app, "GET", two, Some(&s.ana), None).await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+    let none = send(&s.app, "DELETE", two, Some(&s.ana), None).await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND);
+
+    let gone = send(&s.app, "DELETE", one, Some(&s.ana), None).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    let again = send(&s.app, "GET", one, Some(&s.ana), None).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_organization_routes_check_the_session_the_membership_and_the_role() {
+    let Some(s) = setup().await else { return };
+    put(&s, &s.ana, "p-1", profile("Ours", Value::Null)).await;
+    for (method, tail) in [("PUT", "p-1"), ("DELETE", "p-1"), ("GET", "p-1/wallpaper")] {
+        let path = format!("/api/v1/orgs/one/profiles/{tail}");
+        let body = Some(profile("x", Value::Null));
+        let none = send(&s.app, method, &path, None, body.clone()).await;
+        assert_eq!(none.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        let viewer = send(&s.app, method, &path, Some(&s.vera), body.clone()).await;
+        assert_eq!(viewer.status, StatusCode::FORBIDDEN, "{method} {path}");
+        // Bob is an admin, but of another organization: it answers like one that does not exist.
+        let outsider = send(&s.app, method, &path, Some(&s.bob), body).await;
+        assert_eq!(outsider.status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let ours = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert_eq!(ours.json()["name"], "Ours");
+}
+
+#[tokio::test]
+async fn a_hostile_organization_name_finds_nothing_and_writes_nothing() {
+    let Some(s) = setup().await else { return };
+    let long = "a".repeat(5000);
+    for slug in [
+        "nope",
+        "..%2Fone",
+        "one%2F..%2Ftwo",
+        "one%00",
+        "one'%20OR%20'1'='1",
+        "%E2%80%AEone",
+        long.as_str(),
+    ] {
+        for (method, tail) in [("PUT", ""), ("DELETE", ""), ("GET", "/wallpaper")] {
+            let path = format!("/api/v1/orgs/{slug}/profiles/p-1{tail}");
+            let body = Some(profile("x", Value::Null));
+            let answer = send(&s.app, method, &path, Some(&s.ana), body).await;
+            // A slug with a slash fails the store lookup (503 on every organization route today),
+            // so only "no success" is asserted here, and that nothing was written below.
+            assert!(
+                !answer.status.is_success(),
+                "{method} {slug}: {}",
+                answer.status
+            );
+        }
+    }
+    let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
+    assert_eq!(list.json(), json!([]));
 }

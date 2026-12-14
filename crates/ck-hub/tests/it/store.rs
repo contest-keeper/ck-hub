@@ -193,6 +193,7 @@ fn heartbeats_and_events_contract(store: &dyn Store, org: &str, a: &str, b: &str
 fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
     // Sticks: added once, never replaced, and read back whole.
     let new = |token: &str| ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: a_id.clone(),
         token: Token::new(token),
@@ -846,6 +847,7 @@ fn organizations_are_kept_apart(store: &dyn Store) {
     let stick = format!("{id}-s");
     let stick_id = StickId::parse(&stick).expect("id");
     let new = ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-of-some-length"),
@@ -1141,7 +1143,6 @@ fn contests_contract(store: &dyn Store) {
         name: name.to_owned(),
         default_profile_id: profile.map(str::to_owned),
         rounds: Vec::new(),
-        rehearsal: false,
         notice_language: None,
     };
 
@@ -1160,23 +1161,9 @@ fn contests_contract(store: &dyn Store) {
         vec![contest("Alpha", Some("p-2")), contest("beta/2", None)],
         "one per name, sorted without regard to case"
     );
-    let rehearsal = ck_hub::Contest {
-        rehearsal: true,
-        ..contest("Zed", None)
-    };
-    store.put_contest(&one, &rehearsal).expect("write");
-    assert_eq!(
-        store.contest(&one, "Zed").expect("read"),
-        Some(rehearsal),
-        "the rehearsal flag is kept"
-    );
-    assert!(
-        !store
-            .contest(&one, "Alpha")
-            .expect("read")
-            .expect("kept")
-            .rehearsal
-    );
+    store
+        .put_contest(&one, &contest("Zed", None))
+        .expect("write");
     store.delete_contest(&one, "Zed").expect("remove");
     assert_eq!(store.contests(&two).expect("read"), Vec::new());
     // The notice language is kept with the contest, replaced by a save and cleared by `None`.
@@ -1518,6 +1505,9 @@ fn activity_contract(store: &dyn Store) {
         actor: "admin@example.org".to_owned(),
         what: id.to_owned(),
         stick_id: None,
+        batch: None,
+        batch_size: 0,
+        result: None,
     };
     for (id, at) in [("old", 10), ("new", 30), ("middle", 20)] {
         store.add_activity(&one, entry(id, at)).expect("kept");
@@ -1570,6 +1560,8 @@ fn commands_contract(store: &dyn Store) {
         created_at: time(at),
         delivered_at: None,
         finished_at: None,
+        batch: None,
+        batch_size: 0,
     };
     let ack = |name: &str, result: AckResult, refusal: Option<Refusal>| CommandAck {
         command_id: format!("{id}{name}"),
@@ -2741,6 +2733,7 @@ fn expected_config_contract(store: &dyn Store) {
 
     // Deleting an archived stick deletes what was recorded for it.
     let new = ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
@@ -2786,6 +2779,7 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
     let a_id = StickId::parse(&a).expect("id");
     let b_id = StickId::parse(&b).expect("id");
     let stick = |stick_id: &StickId| ck_hub::Stick {
+        created_by_user_id: None,
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
@@ -2849,6 +2843,8 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
             created_at: time(3),
             delivered_at: None,
             finished_at: None,
+            batch: None,
+            batch_size: 0,
         };
         store.queue_command(&org, command).expect("write");
         let recording = Recording {

@@ -38,6 +38,7 @@ impl DocKind {
             (".html", Self::Html),
             (".htm", Self::Html),
             (".txt", Self::Text),
+            (".md", Self::Text),
         ]
         .into_iter()
         .find_map(|(suffix, kind)| lower.ends_with(suffix).then_some(kind))
@@ -61,6 +62,9 @@ pub struct DocFile {
     pub license: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
+    /// One short line for the contestant files list. Optional so older manifests and stored documents still load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl DocFile {
@@ -137,6 +141,10 @@ pub(crate) fn curated(blobs: &dyn Blobs) -> Result<Vec<DocFile>, DocError> {
                     .attribution
                     .as_deref()
                     .is_some_and(|credit| label(credit, 500))
+                || file
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| !label(text, 300))
                 || entry.blob != file.curated_blob()
         })
     {
@@ -149,7 +157,7 @@ pub(crate) fn curated(blobs: &dyn Blobs) -> Result<Vec<DocFile>, DocError> {
         .collect())
 }
 
-fn label(value: &str, max: usize) -> bool {
+pub(crate) fn label(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
@@ -199,6 +207,7 @@ impl DocUpload {
                 version: None,
                 license: None,
                 attribution: None,
+                description: None,
             },
             blocks: input.blocks,
             started: now.unix_timestamp(),
@@ -436,5 +445,34 @@ mod tests {
         let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum::<u32>() + 8 * 32;
         header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
         assert!(tar_header(compressed(&header).as_slice()));
+    }
+
+    fn catalog(extra: &str) -> Result<Vec<DocFile>, DocError> {
+        let blobs = crate::MemoryBlobs::default();
+        let manifest = format!(
+            r#"{{"packages":[{{"id":"guide-1","name":"Guide","version":"1","filename":"guide-1.tar.zst","blob":"docs/guide-1.tar.zst","size":21,"sha256":"{}","languages":["cpp"],"license":"MIT","attribution":"ck"{extra}}}]}}"#,
+            "a".repeat(64)
+        );
+        blobs
+            .put_block(MANIFEST, "b", manifest.as_bytes())
+            .expect("stage");
+        blobs
+            .commit(MANIFEST, &["b".into()], "application/json")
+            .expect("commit");
+        curated(&blobs)
+    }
+
+    #[test]
+    fn the_description_is_optional_and_bounded() {
+        assert_eq!(catalog("").expect("old manifest")[0].description, None);
+        let files = catalog(r#","description":"Start here""#).expect("with text");
+        assert_eq!(files[0].description.as_deref(), Some("Start here"));
+        assert!(catalog(&format!(r#","description":"{}""#, "x".repeat(301))).is_err());
+        assert!(catalog(r#","description":"a\nb""#).is_err());
+        let old: DocFile = serde_json::from_str(
+            r#"{"id":"i","name":"n","filename":"f.txt","size":1,"sha256":"s"}"#,
+        )
+        .expect("stored without description");
+        assert_eq!(old.description, None);
     }
 }

@@ -25,6 +25,11 @@ struct CommandDoc {
     delivered_us: Option<i64>,
     finished_us: Option<i64>,
     expires_us: i64,
+    /// Commands kept before batches have neither.
+    #[serde(default)]
+    batch: Option<String>,
+    #[serde(default)]
+    batch_size: u32,
     /// Sorts the way the other stores do: by creation, then by id.
     ord: String,
 }
@@ -54,6 +59,8 @@ fn from_doc(doc: CommandDoc) -> Result<StoredCommand, StoreError> {
         created_at: from_micros(doc.created_us)?,
         delivered_at: doc.delivered_us.map(from_micros).transpose()?,
         finished_at: doc.finished_us.map(from_micros).transpose()?,
+        batch: doc.batch,
+        batch_size: doc.batch_size,
     })
 }
 
@@ -95,6 +102,8 @@ impl CosmosStore {
             delivered_us: command.delivered_at.map(micros),
             finished_us: command.finished_at.map(micros),
             expires_us: micros(command.signed.command.expires_at.as_offset_date_time()),
+            batch: command.batch,
+            batch_size: command.batch_size,
             ord: self.command_order(created_us, &id),
         };
         if self.create_doc(organization, &doc.id, &doc)? {

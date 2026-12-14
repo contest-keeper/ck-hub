@@ -233,7 +233,6 @@ mod tests {
                 judge: JudgeKind::Codeforces,
                 round_id: 7,
             }],
-            rehearsal: false,
             notice_language: None,
         }];
         let asked = Cell::new(0);

@@ -99,6 +99,19 @@ fn a_submissions_row_carries_the_name_of_each_column_for_the_card_view() {
     );
 }
 
+/// A `const` object that spans lines, up to the line `};`.
+fn block_source(start: &str) -> String {
+    let mut lines = PAGE.lines().skip_while(|line| !line.starts_with(start));
+    let mut source = Vec::new();
+    for line in lines.by_ref() {
+        source.push(line);
+        if line == "};" {
+            return source.join("\n");
+        }
+    }
+    panic!("the page script defines {start}");
+}
+
 fn line_source(start: &str) -> &'static str {
     PAGE.lines()
         .find(|line| line.starts_with(start))
@@ -195,64 +208,6 @@ fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_tabl
 }
 
 #[test]
-fn room_groups_keep_problems_first_and_hide_healthy_and_archived_sticks() {
-    let source = function_source("roomGroups");
-    let script = format!(
-        r#"{source}
-        const isInactive = s => s.archived_at || s.retired_at;
-        const openOffline = s => s.offline_spans?.find(a => !a.to);
-        const teamName = s => s.team;
-        const sticks = [
-          {{ team: "A", online: true, contest: "Spring", venue_network: "10.0.0.0",
-             network_alerts: [{{ at: "2026-12-08T10:00:00Z", what: "Firewall" }}],
-             bluetooth_alerts: [{{ at: "2026-12-08T10:01:00Z", what: "Radio" }}],
-             offline_spans: [{{ from: "2026-12-08T10:02:00Z", to: "2026-12-08T10:03:00Z" }}] }},
-          {{ team: "B", online: false, contest: "Spring", venue_network: "10.0.1.0",
-             offline_spans: [{{ from: "2026-12-08T10:04:00Z" }}] }},
-          {{ team: "C", online: false, contest: "Spring", venue_network: "10.0.0.0" }},
-          {{ team: "D", online: false, archived_at: "2026-12-08" }},
-          {{ team: "E", online: true, paused: true, contest: "Spring", venue_network: "10.0.1.0" }},
-        ];
-        const result = only => roomGroups(sticks, only).flatMap(group => group.members.map(
-          row => [row.stick.team, row.status, row.alert?.from ?? null]));
-        console.log(JSON.stringify([result(false), result(true)]));
-        "#
-    );
-    let output = match Command::new("node").args(["-e", &script]).output() {
-        Ok(output) => output,
-        Err(error) => {
-            assert!(
-                std::env::var_os("CK_NODE_REQUIRED").is_none(),
-                "node is required: {error}"
-            );
-            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
-            return;
-        }
-    };
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let rows: serde_json::Value = serde_json::from_slice(&output.stdout).expect("room groups");
-    assert_eq!(
-        rows,
-        serde_json::json!([
-            [
-                ["B", "Offline", "2026-12-08T10:04:00Z"],
-                ["E", "Paused", null],
-                ["C", "Offline", null],
-                ["A", "Online", null]
-            ],
-            [
-                ["B", "Offline", "2026-12-08T10:04:00Z"],
-                ["C", "Offline", null]
-            ]
-        ])
-    );
-}
-
-#[test]
 fn the_devices_tab_shows_text_inventory_receipts_and_history() {
     let script = format!(
         r"
@@ -260,6 +215,8 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
         const el = (tag, cls, t) => ({{ tag, text: t, children: [],
           appendChild(c) {{ this.children.push(c); return c; }} }});
         const proofTable = (head, rows) => el('table', '', head.join('|') + '|' + JSON.stringify(rows));
+        const plainProofTable = proofTable;
+        const moreRows = table => table;
         const active = {{}};
         const evil = '<img src=x onerror=alert(1)>';
         const device = {{ name: evil, bus: 'usb', class: 'hid', serial_sha256: 'a'.repeat(64), allowed: false, blocked: true }};
@@ -373,4 +330,144 @@ fn waiting_states_are_skeletons_not_loading_text() {
         }
     }
     assert!(PAGE.contains("function skeleton("));
+}
+
+// The warning bar of a contest counts what needs a look, and says nothing when all is well.
+#[test]
+fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well() {
+    let source = function_source("contestNeeds");
+    let script = format!(
+        r#"{source}
+        const isInactive = s => !!s.archived_at;
+        const isOffline = s => !s.online && !!s.last && !isInactive(s);
+        const needsLook = s => !isInactive(s) && s.warnings.length > 0;
+        const ok = {{ online: true, last: {{}}, warnings: [] }};
+        const members = [
+          ok,
+          {{ online: false, last: {{}}, warnings: [], readiness: {{ status: "failing" }} }},
+          {{ online: true, last: {{}}, warnings: ["Disk 91% full"] }},
+          {{ online: true, last: {{}}, warnings: [], firewall: {{ state: "pending" }} }},
+          {{ online: false, last: {{}}, warnings: [], archived_at: "2026-12-08" }},
+        ];
+        console.log(JSON.stringify([contestNeeds(members, {{ suspect: 3 }}), contestNeeds([ok], {{ suspect: 0 }}), contestNeeds([ok], null)]));
+        "#
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let said: serde_json::Value = serde_json::from_slice(&output.stdout).expect("needs");
+    assert_eq!(
+        said,
+        serde_json::json!([
+            [
+                "1 stick offline",
+                "1 failing readiness",
+                "1 stick with a warning",
+                "1 stick waiting for its firewall",
+                "3 suspect submissions"
+            ],
+            [],
+            []
+        ])
+    );
+}
+
+/// What the setup guide saves for a new profile must be what a stick reads: the Keeper settings of ck-protocol,
+/// under an id the Hub accepts (1 to 64 of A-Za-z0-9_-).
+#[test]
+fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
+    let script = format!(
+        "const crypto = require('node:crypto').webcrypto;\n{}\n{}\n{}\n{}\n{}\n{}\n\
+         const p = blankProfile();\n\
+         p.settings.identity_required = 'name';\n\
+         console.log(JSON.stringify([newProfileId(), newProfileId(), p.id, p.settings]));",
+        line_source("const newProfileId"),
+        line_source("const DEFAULT_PROFILE_SITES"),
+        line_source("const DOCS_ROOT"),
+        block_source("const LANGUAGES"),
+        function_source("languageMarks"),
+        function_source("blankProfile"),
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    let (first, second, own, settings): (String, String, String, serde_json::Value) =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    for id in [&first, &second, &own] {
+        assert!(
+            (1..=64).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "{id}"
+        );
+    }
+    assert_ne!(first, second);
+    let read: ck_protocol::Settings =
+        serde_json::from_value(settings.clone()).expect("a stick reads the settings");
+    assert_eq!(read.recording.mode, ck_protocol::RecordingMode::Low);
+    assert_eq!(read.identity_required, ck_protocol::IdentityRequired::Name);
+    // The contest, team and site come from the contest and the stick: the profile starts without them, and with
+    // the sites a new Forge profile has.
+    assert_eq!(
+        read.network.allowed_domains,
+        [".codeforces.com", ".cppreference.com"]
+    );
+    // C++ is selected: its offline pages, where the stick unpacks them (/opt/ck-docs/<package>/), are the bookmarks.
+    let urls: Vec<&str> = read
+        .branding
+        .bookmarks
+        .iter()
+        .map(|b| b.url.as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "file:///opt/ck-docs/cppreference/en/cpp.html",
+            "file:///opt/ck-docs/start-here/index.html",
+            "file:///opt/ck-docs/cpp-guide/index.html",
+            "file:///opt/ck-docs/look-things-up/index.html"
+        ]
+    );
+    for key in ["contest", "team", "site"] {
+        assert!(settings.get(key).is_none(), "{key} is in a new profile");
+    }
+    // Nothing the stick does not know: a key it ignores would be one the guide invented.
+    let known = serde_json::to_value(&read).expect("settings");
+    for key in settings.as_object().expect("object").keys() {
+        assert!(known.get(key).is_some(), "{key} is not a Keeper setting");
+    }
+}
+
+/// An older profile still holds contest, team and site: it loads, and saving it drops them and keeps the rest.
+#[test]
+fn saving_an_older_profile_drops_its_contest_team_and_site() {
+    let script = format!(
+        "{}\nconst s = {{ contest: {{ name: 'RCPC', platform: 'kilonova' }}, team: 'A', site: 'Lab', allowed_domains: ['x.org'], recording: {{ mode: 'low' }} }};\n\
+         console.log(JSON.stringify(withoutContestKeys(s)));",
+        function_source("withoutContestKeys"),
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    let kept: serde_json::Value = serde_json::from_slice(&output.stdout).expect("settings");
+    assert_eq!(
+        kept,
+        serde_json::json!({ "allowed_domains": ["x.org"], "recording": { "mode": "low" } })
+    );
+}
+
+#[test]
+fn the_setup_guide_and_the_messages_panel_are_in_the_page() {
+    let html = include_str!("../../src/page/index.html");
+    for id in ["help-dialog", "mp-dialog", "act-messages", "profile-new"] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+    }
 }

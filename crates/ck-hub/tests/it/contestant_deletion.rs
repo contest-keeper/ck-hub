@@ -199,7 +199,6 @@ impl Setup {
                     name: name.to_owned(),
                     default_profile_id: None,
                     rounds,
-                    rehearsal: false,
                     notice_language: None,
                 },
             )
@@ -225,6 +224,7 @@ impl Setup {
                         site: String::new(),
                         contest: contest.to_owned(),
                         machine_number: None,
+                        created_by_user_id: None,
                     }
                 )
                 .expect("stick")

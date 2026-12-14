@@ -5,7 +5,7 @@
 
 use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str};
 
-use super::{ContestReport, Contestant, MatchedBy, REHEARSAL_PLAIN, ReportStick, at, range};
+use super::{ContestReport, Contestant, MatchedBy, ReportStick, at, range};
 
 const PAGE: (f32, f32) = (595.0, 842.0);
 const MARGIN: f32 = 50.0;
@@ -63,9 +63,6 @@ pub(crate) fn pdf(report: &ContestReport) -> Vec<u8> {
 /// What the report says, one line per entry, before wrapping.
 fn lines(report: &ContestReport) -> Vec<String> {
     let mut out = vec![report.contest.clone(), "Jury report".to_owned()];
-    if report.rehearsal {
-        out.push(REHEARSAL_PLAIN.to_owned());
-    }
     out.push(format!(
         "Contest window: {}",
         report
@@ -290,16 +287,13 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_say_what_the_html_says_and_mark_a_rehearsal() {
-        let mut report = report(1);
+    fn the_lines_say_what_the_html_says() {
+        let report = report(1);
         let text = lines(&report).join("\n");
         assert!(text.contains("Spring") && text.contains("Flag 0") && text.contains("ALICE"));
         // The same facts are in the HTML the page shows.
         let page = super::super::html(&report, "org");
         assert!(page.contains("Spring") && page.contains("Flag 0") && page.contains("alice"));
-        assert!(!text.contains("REHEARSAL"));
-        report.rehearsal = true;
-        assert!(lines(&report).join("\n").contains("REHEARSAL"));
     }
 
     #[test]

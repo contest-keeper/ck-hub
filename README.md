@@ -32,6 +32,10 @@ It is for contest organizers, and for whoever runs the server for them.
   <sub>The page organizers watch, from a Hub run locally on the Cosmos DB emulator, with an account and sticks added for the picture. All data is made up.</sub>
 </p>
 
+**Where to get it:** there is nothing to install. Open [hub.contestkeeper.com](https://hub.contestkeeper.com) in a browser
+and sign in. Keeper OS images are downloaded from the Hub, through
+[Keeper Forge](https://github.com/contest-keeper/ck-forge/releases/latest).
+
 Work in progress. It works today:
 
 - Sticks: signed heartbeats and events, status and warnings (such as lost or late reports, or one stick

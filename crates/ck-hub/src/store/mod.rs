@@ -128,6 +128,10 @@ pub struct Stick {
     pub contest: String,
     #[serde(default)]
     pub machine_number: Option<u32>,
+    /// The user whose enrolment code made this stick; `None` for sticks made another way and for
+    /// sticks stored before this field existed.
+    #[serde(default)]
+    pub created_by_user_id: Option<String>,
 }
 
 impl Stick {
@@ -1561,9 +1565,6 @@ pub struct Contest {
     pub name: String,
     pub default_profile_id: Option<String>,
     pub rounds: Vec<Round>,
-    /// A practice run: its window is judged like a real one, and the report says it was a rehearsal.
-    #[serde(default)]
-    pub rehearsal: bool,
     /// The language its sticks show the privacy notice and How-to in first. `None` is English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_language: Option<String>,
@@ -1616,9 +1617,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_contest_stored_without_the_rehearsal_flag_is_not_one() {
-        let old = r#"{"name":"Spring","default_profile_id":null,"rounds":[]}"#;
-        assert!(!serde_json::from_str::<Contest>(old).unwrap().rehearsal);
+    fn a_contest_stored_with_the_removed_rehearsal_flag_still_loads() {
+        let old = r#"{"name":"Spring","default_profile_id":null,"rounds":[],"rehearsal":true}"#;
+        assert_eq!(serde_json::from_str::<Contest>(old).unwrap().name, "Spring");
     }
 
     #[test]
