@@ -99,6 +99,19 @@ fn a_submissions_row_carries_the_name_of_each_column_for_the_card_view() {
     );
 }
 
+/// A `const` object that spans lines, up to the line `};`.
+fn block_source(start: &str) -> String {
+    let mut lines = PAGE.lines().skip_while(|line| !line.starts_with(start));
+    let mut source = Vec::new();
+    for line in lines.by_ref() {
+        source.push(line);
+        if line == "};" {
+            return source.join("\n");
+        }
+    }
+    panic!("the page script defines {start}");
+}
+
 fn line_source(start: &str) -> &'static str {
     PAGE.lines()
         .find(|line| line.starts_with(start))
@@ -369,12 +382,15 @@ fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well
 #[test]
 fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
     let script = format!(
-        "const crypto = require('node:crypto').webcrypto;\n{}\n{}\n{}\n\
+        "const crypto = require('node:crypto').webcrypto;\n{}\n{}\n{}\n{}\n{}\n{}\n\
          const p = blankProfile();\n\
          p.settings.identity_required = 'name';\n\
          console.log(JSON.stringify([newProfileId(), newProfileId(), p.id, p.settings]));",
         line_source("const newProfileId"),
         line_source("const DEFAULT_PROFILE_SITES"),
+        line_source("const DOCS_ROOT"),
+        block_source("const LANGUAGES"),
+        function_source("languageMarks"),
         function_source("blankProfile"),
     );
     let Some(output) = run_devices_script(&script) else {
@@ -402,6 +418,22 @@ fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
     assert_eq!(
         read.network.allowed_domains,
         [".codeforces.com", ".cppreference.com"]
+    );
+    // C++ is selected: its offline pages, where the stick unpacks them (/opt/ck-docs/<package>/), are the bookmarks.
+    let urls: Vec<&str> = read
+        .branding
+        .bookmarks
+        .iter()
+        .map(|b| b.url.as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "file:///opt/ck-docs/cppreference/en/cpp.html",
+            "file:///opt/ck-docs/start-here/index.html",
+            "file:///opt/ck-docs/cpp-guide/index.html",
+            "file:///opt/ck-docs/look-things-up/index.html"
+        ]
     );
     for key in ["contest", "team", "site"] {
         assert!(settings.get(key).is_none(), "{key} is in a new profile");

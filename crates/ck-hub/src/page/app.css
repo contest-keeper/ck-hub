@@ -1140,12 +1140,31 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 #help-menu { min-width: 320px; }
 .hub-help-item .grow { white-space: nowrap; }
 
-/* Profile form: titled sections, the label left of its field. */
-.pf-form { display: flex; flex-direction: column; gap: var(--k-s-4); }
-.pf-sec { margin: 0; padding: var(--k-s-3) var(--k-pad, 16px); border: 1px solid var(--k-line, var(--ctl)); border-radius: var(--k-radius); display: flex; flex-direction: column; gap: var(--k-s-2); min-width: 0; }
-.pf-sec > legend { padding: 0 var(--k-s-2); font-weight: 700; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-.pf-sec > .field { display: grid; grid-template-columns: 11rem minmax(0, 1fr); align-items: start; gap: var(--k-s-3); }
-.pf-sec > .field > label { padding-top: 10px; }
-.pf-sec .input, .pf-sec select.input { min-height: 36px; }
-.pf-sec .check { min-height: 32px; margin-left: calc(11rem + var(--k-s-3)); }
-@media (max-width: 640px) { .pf-sec > .field { grid-template-columns: 1fr; } .pf-sec > .field > label { padding-top: 0; } .pf-sec .check { margin-left: 0; } }
+/* Profile dialog: tabs, then titled sections with the label left of its field; every input fills the value column. */
+.pf-tabs { padding-bottom: 0; flex-wrap: nowrap; }
+.pf-tabs button { border-radius: var(--r) var(--r) 0 0; }
+.pf-panel { gap: var(--k-s-3); min-height: 26rem; }
+.pf-panel[hidden] { display: none; }
+.pf-sec { margin: 0; padding: 0; border: 1px solid var(--k-line, var(--ctl)); border-radius: var(--k-radius); display: flex; flex-direction: column; min-width: 0; background: var(--k-face); }
+.pf-sec > h3 { margin: 0; padding: 8px 14px; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--k-line, var(--ctl)); }
+.pf-sec > .ck-field { display: grid; grid-template-columns: 170px minmax(0, 560px); align-items: start; column-gap: 16px; padding: 6px 14px; }
+.pf-sec > .ck-field:first-of-type { padding-top: 12px; }
+.pf-sec > .ck-field:last-child { padding-bottom: 12px; }
+.pf-label { display: flex; align-items: center; gap: 2px; padding-top: 8px; }
+.pf-info { width: 22px; height: 22px; color: var(--muted); }
+.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec textarea.ck-input { width: 100%; min-height: 34px; box-sizing: border-box; }
+.pf-sec textarea.ck-input { padding: 6px 10px; }
+.pf-sec .sitesbox { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; font-size: 12px; }
+.pf-sec .check { min-height: 34px; margin: 0; }
+.pf-pass { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.pf-pass .ck-input { flex: 1; }
+.pf-saved { flex: 1; color: var(--muted); }
+.pf-marks { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.pf-marks > .ck-stack { width: 100%; gap: 4px; }
+.pf-mark { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; border: 1px solid var(--k-line, var(--ctl)); border-radius: var(--k-radius); }
+.pf-mark.own { padding: 2px; border: 0; }
+.pf-mark-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-mark.own .ck-input:first-child { flex: 0 1 12rem; }
+.pf-files { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; }
+@media (max-width: 640px) { .pf-sec > .ck-field { grid-template-columns: 1fr; } .pf-label { padding-top: 0; } }
+.pf-sec > .check { padding: 0 14px; }

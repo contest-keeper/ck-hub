@@ -238,20 +238,26 @@ pub(super) async fn profile_in(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || hub.profile_view(&access.organization.id, &id)).await
-    {
+    let found = tokio::task::spawn_blocking(move || {
+        let view = hub.profile_view(&access.organization.id, &id)?;
+        let saved = hub.wifi_password_saved(&access.organization.id, &id)?;
+        Ok::<_, crate::store::StoreError>((view, saved))
+    })
+    .await;
+    match found {
         // A profile holds the venue network and team details: never kept by a cache.
-        Ok(Ok(Some(p))) => (
+        Ok(Ok((Some(p), saved))) => (
             [(CACHE_CONTROL, "private, no-store")],
             Json(json!({
                 "id": p.id,
                 "name": p.name,
                 "settings": p.settings,
+                "wifi_password_saved": saved,
                 "updated_at": rfc3339(p.updated_at),
             })),
         )
             .into_response(),
-        Ok(Ok(None)) => no_such_profile(),
+        Ok(Ok((None, _))) => no_such_profile(),
         _ => unavailable(),
     }
 }
@@ -260,6 +266,9 @@ pub(super) async fn profile_in(
 pub(super) struct ProfileEdit {
     name: String,
     settings: serde_json::Value,
+    /// The page's Remove on the Wi-Fi password. Absent in what Keeper Forge sends.
+    #[serde(default)]
+    clear_wifi_password: bool,
 }
 
 pub(super) async fn edit_profile_in(
@@ -283,7 +292,13 @@ pub(super) async fn edit_profile_in(
         }
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.edit_profile(&access.organization.id, &id, &edit.name, edit.settings)?;
+        hub.edit_profile(
+            &access.organization.id,
+            &id,
+            &edit.name,
+            edit.settings,
+            edit.clear_wifi_password,
+        )?;
         let what = format!("edited the profile {}", edit.name);
         hub.note(&access.organization.id, &access.account.email, what, None);
         Ok::<_, ProfileError>(())
