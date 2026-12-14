@@ -5876,6 +5876,13 @@ function docDownloadUrl(file) {
   return "/api/v1/orgs/" + encodeURIComponent(filesOrg) + "/docs/" + encodeURIComponent(file.id) + "/download";
 }
 
+// A new tab; the session cookie authorizes it, so the URL carries no token.
+function docPreviewLink(file, text, className) {
+  const a = link(text, "/api/v1/orgs/" + encodeURIComponent(filesOrg) + "/docs/" + encodeURIComponent(file.id) + "/preview");
+  if (className) a.className = className;
+  return a;
+}
+
 function docFileDetails(file) {
   const facts = el("dl", "facts");
   for (const [name, value] of [["Name", file.filename], ["For", (file.languages || []).map(docLanguage).join(", ") || "All"], ["Size", bytesText(file.size)], ["Version", file.version], ["License", file.license], ["Source", file.attribution]]) {
@@ -5890,7 +5897,8 @@ function docFileDetails(file) {
   const get = link("Download", docDownloadUrl(file));
   get.className = "ck-btn ck-btn--primary";
   get.prepend(useIcon("download"));
-  openSide({ title: file.name, sub: "Shown on the contestant desktop", body: [box], foot: [get] });
+  const view = docPreviewLink(file, "Preview", "ck-btn");
+  openSide({ title: file.name, sub: "Shown on the contestant desktop", body: [box], foot: [view, get] });
 }
 
 async function loadContestantFiles() {
@@ -5908,7 +5916,9 @@ async function loadContestantFiles() {
     document.getElementById("dl-files-list").replaceChildren(...files.map((file) => {
       const row = el("tr");
       const name = el("td");
-      name.appendChild(el("b", "", file.name));
+      const title = el("b");
+      title.appendChild(docPreviewLink(file, file.name));
+      name.appendChild(title);
       if (file.description) name.appendChild(el("div", "ck-muted ck-small", file.description));
       const forWhat = el("td");
       for (const language of file.languages?.length ? file.languages : ["All"]) forWhat.appendChild(el("span", "pill", docLanguage(language)));

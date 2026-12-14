@@ -302,6 +302,8 @@ async fn docs_scope_forge_picks_and_downloads_to_the_contest_organization() {
         html
     );
 
+    preview_stays_in_the_organization_and_sandboxed(&s, &id, &left, &right).await;
+
     let curated = selected["packages"][1]["url"]
         .as_str()
         .expect("curated URL");
@@ -309,6 +311,28 @@ async fn docs_scope_forge_picks_and_downloads_to_the_contest_organization() {
     assert_eq!(response.status(), StatusCode::FOUND);
     assert!(response.headers()["location"].to_str().expect("URL")
         .starts_with("https://ckdlabc12.blob.core.windows.net/downloads/docs/cppreference-2026.1.tar.zst?"));
+}
+
+async fn preview_stays_in_the_organization_and_sandboxed(
+    s: &Setup,
+    id: &str,
+    left: &str,
+    right: &str,
+) {
+    let preview = format!("{LIBRARY}/{id}/preview");
+    let response = s.call("GET", &preview, left, Body::empty()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-disposition"], "inline");
+    assert!(
+        response.headers()["content-security-policy"]
+            .to_str()
+            .expect("policy")
+            .starts_with("sandbox;")
+    );
+    assert_eq!(
+        s.call("GET", &preview, right, Body::empty()).await.status(),
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[test]

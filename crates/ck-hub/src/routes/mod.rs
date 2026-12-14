@@ -358,6 +358,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(docs::download_catalog),
         )
         .route(
+            "/api/v1/orgs/{slug}/docs/{id}/preview",
+            get(docs::preview_catalog),
+        )
+        .route(
             "/api/v1/orgs/{slug}/docs/{id}/complete",
             post(docs::complete),
         )
