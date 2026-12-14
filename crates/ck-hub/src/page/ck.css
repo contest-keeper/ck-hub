@@ -994,6 +994,8 @@ textarea.ck-input {
   position: relative;
 }
 .ck-select select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
   appearance: none;
   padding-right: 28px;
 }
@@ -1461,6 +1463,7 @@ input.ck-checkbox:indeterminate::after {
 /* ----- lists ----- */
 .ck-list {
   background: var(--k-face);
+  color: var(--k-text);
   border: 1px solid var(--k-line);
   border-radius: var(--k-radius);
   display: flex;
@@ -1838,6 +1841,8 @@ a.ck-row:focus-visible {
   min-width: 0;
 }
 .ck-chrome-select select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
   appearance: none;
   padding: 0 28px 0 10px;
   text-overflow: ellipsis;
