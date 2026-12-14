@@ -3812,7 +3812,7 @@ function bookmarkEditor(marks, langSelect) {
       const row = el("div", "pf-mark own");
       const title = el("input", "input"); title.value = m.title; title.maxLength = 100; title.placeholder = "Name";
       title.setAttribute("aria-label", "Bookmark name");
-      const url = el("input", "input"); url.value = m.url; url.maxLength = 500; url.placeholder = "https://";
+      const url = el("input", "input"); url.value = m.url; url.maxLength = 500; url.placeholder = "Address";
       url.setAttribute("aria-label", "Bookmark address");
       title.addEventListener("input", () => { m.title = title.value; });
       url.addEventListener("input", () => { m.url = url.value; });
