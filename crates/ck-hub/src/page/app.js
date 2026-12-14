@@ -7181,7 +7181,7 @@ setInterval(() => {
 function drawTools() {
   // All sticks & Online always match the table; Needs attention & Offline exclude ended contests just like matchesFilter().
   const active = sticks.filter((s) => !isInactive(s));
-  const live = active.filter((s) => !contestOver(s));
+  const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
   const n = { all: active.length, online: active.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: active.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
