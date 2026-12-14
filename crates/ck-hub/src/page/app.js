@@ -4383,9 +4383,10 @@ function juryReportLinks(name) {
 
 // Optional CSV `handle,name[,team]` for the page and the report. Textual only: nothing is checked against it.
 function namesUpload(name) {
-  const row = el("div", "row");
-  const label = el("label", "hint", "Names CSV (handle,name,team) ");
-  const input = el("input");
+  const row = el("div", "hub-file-row");
+  const label = el("label", "hub-file-label");
+  label.append(el("span", "ck-hint", "Names CSV (handle,name,team)"));
+  const input = el("input", "hub-file-input");
   input.type = "file";
   input.accept = ".csv,text/csv,text/plain";
   const status = el("span", "muted");
@@ -5595,9 +5596,9 @@ function drawOverview() {
   const tiles = [
     tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online",
       attnCount + (attnCount === 1 ? " needs a look, " : " need a look, ") + live.filter(isOffline).length + " offline, " + offlineAlerts + (offlineAlerts === 1 ? " offline alert" : " offline alerts")),
-    tile("/contests", "Contests", String(contests.length), roundCount + (roundCount === 1 ? " judge round" : " judge rounds")),
+    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : ""),
   ];
-  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
+  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : ""));
   document.getElementById("overview-tiles").replaceChildren(...tiles);
   drawOverviewContests(live);
   drawOverviewActivity();
@@ -7178,9 +7179,10 @@ setInterval(() => {
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
-  // Sticks of an ended contest are left out of the counters, as of the bell.
+  // All sticks & Online always match the table; Needs attention & Offline exclude ended contests just like matchesFilter().
+  const active = sticks.filter((s) => !isInactive(s));
   const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
-  const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
+  const n = { all: active.length, online: active.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: active.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
@@ -8464,7 +8466,9 @@ document.getElementById("acct-logout").addEventListener("click", () => { closeMe
 // Narrow screens: the navigation slides over the page.
 const shell = document.getElementById("frame");
 const navScrim = document.getElementById("nav-scrim");
-function setNavOpen(open) {
+function setNavOpen(open, animate = true) {
+  if (animate) shell.dataset.railAnim = "true";
+  else delete shell.dataset.railAnim;
   shell.dataset.railOpen = String(open);
   navScrim.hidden = !open;
   document.getElementById("nav-open").setAttribute("aria-expanded", String(open));
@@ -8475,7 +8479,7 @@ navScrim.addEventListener("click", () => setNavOpen(false));
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") setNavOpen(false); });
 document.getElementById("side").addEventListener("click", (event) => { if (event.target.closest("a[href], #rail-toggle")) setNavOpen(false); });
 const desktopRailMq = matchMedia("(min-width: 600px)");
-desktopRailMq.addEventListener("change", () => setNavOpen(false));
+desktopRailMq.addEventListener("change", () => setNavOpen(false, false));
 
 // Pages of the table, the row height, and the two actions of the page header.
 document.getElementById("page-prev").addEventListener("click", () => { pageNo = Math.max(0, pageNo - 1); render(); });

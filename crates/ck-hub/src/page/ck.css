@@ -2354,8 +2354,10 @@ a.ck-row:focus-visible {
     height: calc(100dvh - var(--k-proto-h));
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform var(--k-dur) var(--k-ease), visibility var(--k-dur) var(--k-ease);
     z-index: 45;
+  }
+  .ck-frame[data-rail-anim="true"] .ck-sidebar {
+    transition: transform var(--k-dur) var(--k-ease), visibility var(--k-dur) var(--k-ease);
   }
   .ck-frame[data-rail-open="true"] .ck-sidebar {
     transform: none;
