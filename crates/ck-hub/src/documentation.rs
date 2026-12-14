@@ -38,6 +38,7 @@ impl DocKind {
             (".html", Self::Html),
             (".htm", Self::Html),
             (".txt", Self::Text),
+            (".md", Self::Text),
         ]
         .into_iter()
         .find_map(|(suffix, kind)| lower.ends_with(suffix).then_some(kind))
@@ -156,7 +157,7 @@ pub(crate) fn curated(blobs: &dyn Blobs) -> Result<Vec<DocFile>, DocError> {
         .collect())
 }
 
-fn label(value: &str, max: usize) -> bool {
+pub(crate) fn label(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 

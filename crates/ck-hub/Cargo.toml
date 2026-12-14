@@ -52,6 +52,7 @@ webpki-roots = "1.0.12"
 zip = { version = "9.9.0", default-features = false }
 tokio-stream = "0.1.19"
 zstd = { version = "0.13.3", default-features = false }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
 [dev-dependencies]
 http-body = "1"

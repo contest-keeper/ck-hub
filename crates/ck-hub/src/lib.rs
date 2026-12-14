@@ -26,6 +26,7 @@ mod csrf;
 mod delegation;
 mod device_inventory;
 mod dispute_export;
+mod doc_file;
 mod documentation;
 mod download;
 mod enrol;
