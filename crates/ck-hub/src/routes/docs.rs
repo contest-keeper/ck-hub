@@ -16,7 +16,7 @@ use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
     denied, json, require_in, streamed, unavailable,
 };
-use crate::documentation::{DocError, DocFile, DocInput, DocUpload, curated};
+use crate::documentation::{DocError, DocFile, DocInput, DocKind, DocUpload, curated};
 use crate::download::encode;
 use crate::recordings::{Blobs, CHUNK_BYTES};
 
@@ -383,6 +383,166 @@ pub(super) async fn download_catalog(
     .await
 }
 
+/// Admin preview of a catalog file for a new browser tab: HTML, PDF and text inline, a package as its start page.
+/// The session cookie authorizes it, so no token is ever put in the URL.
+pub(super) async fn preview_catalog(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let org = &access.organization.id;
+        let file = available(&hub, org)?
+            .0
+            .into_iter()
+            .find(|file| file.id == id)
+            .ok_or(DocError::NotFound)?;
+        let (backend, blob) = if file.is_curated() {
+            (
+                hub.curated_docs.as_deref().ok_or(DocError::Unavailable)?,
+                file.curated_blob(),
+            )
+        } else {
+            let upload = current(&hub, org, &file.id)?;
+            if upload.file.sha256 != file.sha256 {
+                return Err(DocError::NotFound);
+            }
+            (blobs(&hub)?, upload.blob(org))
+        };
+        if backend.committed_size(&blob)? != Some(file.size) {
+            return Err(DocError::NotFound);
+        }
+        preview_body(&file, backend.open(&blob)?)
+    })
+    .await
+    .unwrap_or(Err(DocError::Unavailable));
+    match result {
+        Ok((content_type, body)) => {
+            let mut response = (
+                [
+                    (CONTENT_TYPE, content_type),
+                    (CONTENT_DISPOSITION, "inline"),
+                    (CACHE_CONTROL, "private, no-store"),
+                    (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                body,
+            )
+                .into_response();
+            // An opaque origin without scripts: an uploaded page cannot reach the Hub or the admin's session.
+            let csp = if content_type.starts_with("application/pdf") {
+                "default-src 'none'; object-src 'self'; plugin-types application/pdf; sandbox allow-downloads"
+            } else {
+                "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+            };
+            response.headers_mut().insert(
+                "content-security-policy",
+                csp.parse().expect("static header"),
+            );
+            response
+        }
+        Err(error) => {
+            let (status, text) = match error {
+                DocError::NotFound => (StatusCode::NOT_FOUND, "The file was not found."),
+                DocError::Bad(text) => (StatusCode::UNPROCESSABLE_ENTITY, text),
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The preview is unavailable.",
+                ),
+            };
+            (
+                status,
+                [
+                    (CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (CACHE_CONTROL, "private, no-store"),
+                    (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                text,
+            )
+                .into_response()
+        }
+    }
+}
+
+const PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+const PREVIEW_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+const NO_PREVIEW: DocError = DocError::Bad("This file cannot be previewed. Download it instead.");
+
+fn preview_body(
+    file: &DocFile,
+    reader: Box<dyn Read + Send>,
+) -> Result<(&'static str, Vec<u8>), DocError> {
+    let mut body = Vec::new();
+    let (content_type, limit) = match file.kind {
+        DocKind::Html => ("text/html; charset=utf-8", PREVIEW_BYTES),
+        DocKind::Pdf => ("application/pdf", PREVIEW_BYTES),
+        DocKind::Text => ("text/plain; charset=utf-8", PREVIEW_BYTES),
+        DocKind::TarZst => {
+            let decoder =
+                zstd::stream::read::Decoder::new(reader.take(file.size)).map_err(|_| NO_PREVIEW)?;
+            return start_page(decoder.take(PREVIEW_ARCHIVE_BYTES))
+                .map(|page| ("text/html; charset=utf-8", page));
+        }
+    };
+    if file.size > limit {
+        return Err(DocError::Bad(
+            "This file is too large to preview. Download it instead.",
+        ));
+    }
+    reader
+        .take(limit)
+        .read_to_end(&mut body)
+        .map_err(|_| DocError::Unavailable)?;
+    Ok((content_type, body))
+}
+
+/// The package's `index.html`, at the top or one folder down, read from a tar stream.
+fn start_page(mut tar: impl Read) -> Result<Vec<u8>, DocError> {
+    let mut header = [0u8; 512];
+    loop {
+        if tar.read_exact(&mut header).is_err() || header.iter().all(|byte| *byte == 0) {
+            return Err(NO_PREVIEW);
+        }
+        let text = |range: std::ops::Range<usize>| {
+            let field = &header[range];
+            let end = field
+                .iter()
+                .position(|b| *b == 0 || *b == b' ')
+                .unwrap_or(field.len());
+            std::str::from_utf8(&field[..end]).unwrap_or("").to_owned()
+        };
+        // Base-256 sizes (huge files) fail to parse and end the search.
+        let size = u64::from_str_radix(&text(124..136), 8).map_err(|_| NO_PREVIEW)?;
+        let name = text(0..100);
+        let name = name.strip_prefix("./").unwrap_or(&name);
+        let wanted = matches!(header[156], b'0' | 0)
+            && (name == "index.html"
+                || name
+                    .strip_suffix("/index.html")
+                    .is_some_and(|dir| !dir.is_empty() && !dir.contains('/')));
+        if wanted {
+            if size > PREVIEW_BYTES {
+                return Err(NO_PREVIEW);
+            }
+            let mut page = Vec::new();
+            (&mut tar)
+                .take(size)
+                .read_to_end(&mut page)
+                .map_err(|_| NO_PREVIEW)?;
+            return Ok(page);
+        }
+        let padded = size.div_ceil(512) * 512;
+        if io::copy(&mut (&mut tar).take(padded), &mut io::sink()).map_err(|_| NO_PREVIEW)?
+            != padded
+        {
+            return Err(NO_PREVIEW);
+        }
+    }
+}
+
 fn deliver(hub: &Hub, org: &str, file: &DocFile) -> Result<Response, DocError> {
     let (backend, blob) = if file.is_curated() {
         let blob = file.curated_blob();
@@ -492,6 +652,65 @@ mod tests {
         }
     }
 
+    fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, data) in entries {
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+            header[156] = b'0';
+            out.extend_from_slice(&header);
+            out.extend_from_slice(data);
+            out.resize(out.len().div_ceil(512) * 512, 0);
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    #[test]
+    fn a_package_previews_its_start_page_or_says_it_cannot() {
+        let page = tar_of(&[
+            ("guide/a.css", b"x"),
+            ("./guide/index.html", b"<h1>hi</h1>"),
+        ]);
+        assert_eq!(start_page(page.as_slice()).unwrap(), b"<h1>hi</h1>");
+        for hostile in [
+            tar_of(&[("a/b/index.html", b"deep"), ("notindex.html", b"no")]),
+            tar_of(&[]),
+            b"not a tar".to_vec(),
+        ] {
+            assert!(matches!(
+                start_page(hostile.as_slice()),
+                Err(DocError::Bad(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn html_pdf_and_text_preview_with_their_own_type_and_a_size_cap() {
+        let file = |kind, size| DocFile {
+            id: "f".into(),
+            name: "f".into(),
+            filename: "f".into(),
+            kind,
+            size,
+            sha256: String::new(),
+            languages: Vec::new(),
+            version: None,
+            license: None,
+            attribution: None,
+            description: None,
+        };
+        let open = || Box::new(io::Cursor::new(b"body".to_vec())) as Box<dyn Read + Send>;
+        let (kind, body) = preview_body(&file(DocKind::Pdf, 4), open()).unwrap();
+        assert_eq!((kind, body.as_slice()), ("application/pdf", &b"body"[..]));
+        assert!(preview_body(&file(DocKind::Html, PREVIEW_BYTES + 1), open()).is_err());
+        let zst = zstd::stream::encode_all(tar_of(&[("index.html", b"ok")]).as_slice(), 1).unwrap();
+        let reader = Box::new(io::Cursor::new(zst.clone())) as Box<dyn Read + Send>;
+        let (_, page) = preview_body(&file(DocKind::TarZst, zst.len() as u64), reader).unwrap();
+        assert_eq!(page, b"ok");
+    }
+
     #[test]
     fn large_html_uses_the_signed_attachment_without_streaming_through_the_hub() {
         let backend = LargeAttachment(AzureBlobs::new(
@@ -501,7 +720,7 @@ mod tests {
             id: "fixture".into(),
             filename: "handout.html".into(),
             name: "handout.html".into(),
-            kind: crate::DocKind::Html,
+            kind: DocKind::Html,
             size: MAX_DOCS_ARCHIVE_BYTES,
             sha256: ck_crypto::sha256_hex(b"fixture"),
             languages: Vec::new(),
