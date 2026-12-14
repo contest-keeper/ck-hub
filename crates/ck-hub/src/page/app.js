@@ -5596,9 +5596,9 @@ function drawOverview() {
   const tiles = [
     tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online",
       attnCount + (attnCount === 1 ? " needs a look, " : " need a look, ") + live.filter(isOffline).length + " offline, " + offlineAlerts + (offlineAlerts === 1 ? " offline alert" : " offline alerts")),
-    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : "Loading…"),
+    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : ""),
   ];
-  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : "Loading…"));
+  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : ""));
   document.getElementById("overview-tiles").replaceChildren(...tiles);
   drawOverviewContests(live);
   drawOverviewActivity();
