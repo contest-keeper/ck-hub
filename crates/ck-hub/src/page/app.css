@@ -1075,8 +1075,8 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .hist-grid .hub-maker, .hist-grid .hub-maker-btn { width: 100%; min-width: 0; }
 @media (max-width: 900px) { .hist-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .hub-note-input { min-height: 68px; padding: 8px 10px; line-height: 1.45; }
-#detail .tabs { flex-wrap: nowrap; gap: 2px; overflow-x: auto; }
-#detail .tabs > button, #detail .tabs > .detail-more > button { padding: 0 9px; white-space: nowrap; flex: none; }
+#detail .tabs { flex-wrap: wrap; gap: 2px; }
+#detail .tabs > button, #detail .tabs > .detail-more > button { padding: 0 8px; white-space: nowrap; flex: none; }
 .hub-ready-details { margin-top: 4px; }
 .hub-ready-details > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; text-decoration: underline dotted; }
 .hub-ready-details > summary::-webkit-details-marker { display: none; }

@@ -6146,6 +6146,15 @@ function forgeCodeInfo(forgeAsk) {
   return { pairingCode, validPairingCode };
 }
 let forgeCompleted = false;
+document.getElementById("forge-back")?.addEventListener("click", () => {
+  forgeCompleted = false;
+  for (const id of ["forge-who", "forge-org", "forge-code"]) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = "";
+  }
+  const res = document.getElementById("forge-result");
+  if (res) { res.textContent = ""; res.hidden = true; }
+});
 
 function showForge(email, orgs) {
   if (forgeCompleted) return;
