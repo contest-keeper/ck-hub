@@ -356,8 +356,9 @@ function matches(stick) {
 
 function matchesFilter(stick) {
   if (filter === "online" && !stick.online) return false;
-  if (filter === "attn" && !needsLook(stick)) return false;
-  if (filter === "offline" && !isOffline(stick)) return false;
+  // The sidebar tiles leave out ended contests, so these two choices do too and list what the tile counts.
+  if (filter === "attn" && (!needsLook(stick) || contestOver(stick))) return false;
+  if (filter === "offline" && (!isOffline(stick) || contestOver(stick))) return false;
   if (filter === "new" && !neverSeen(stick)) return false;
   return true;
 }
@@ -5588,7 +5589,7 @@ function drawOverview() {
     a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
     return a;
   };
-  const attnCount = live.filter(needsLook).length;
+  const attnCount = live.filter((s) => needsLook(s) && !contestOver(s)).length;
   const offlineAlerts = live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length;
   const roundCount = contests.reduce((n, c) => n + c.rounds.length, 0);
   const tiles = [
@@ -5780,7 +5781,7 @@ function drawSticks() {
     counts.all += 1;
     if (stick.online) counts.online += 1;
     if (isOffline(stick)) counts.offline += 1;
-    if (needsLook(stick)) counts.attn += 1;
+    if (needsLook(stick) && !contestOver(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
@@ -7177,8 +7178,9 @@ setInterval(() => {
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
-  const active = sticks.filter((s) => !isInactive(s));
-  const n = { all: active.length, online: active.filter((s) => s.online).length, attn: active.filter(needsLook).length, offline: active.filter(isOffline).length, new: active.filter(neverSeen).length };
+  // Sticks of an ended contest are left out of the counters, as of the bell.
+  const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
+  const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
@@ -7739,7 +7741,7 @@ function openStick(id) {
 }
 
 function attentionOf(stick) {
-  if (isInactive(stick)) return [];
+  if (isInactive(stick) || contestOver(stick)) return [];
   const list = [];
   const name = teamName(stick);
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
@@ -7777,7 +7779,7 @@ function attentionOf(stick) {
     add("message", stick.last_message_at, stick.last_message_at, name + " wrote to you", place,
       "Reply", () => navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)));
   }
-  if (isOffline(stick) && !contestOver(stick)) {
+  if (isOffline(stick)) {
     add("offline", stick.last.received_at, stick.last.received_at, name + " stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "));
   }
   return list;
