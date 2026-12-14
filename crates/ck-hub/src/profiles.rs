@@ -278,6 +278,32 @@ impl Hub {
                 )));
             }
         }
+        // Same rules as ck-protocol: a language code is 2 or 3 lowercase letters, and a bookmark is
+        // http(s) or a document under /opt/ck-docs, so a settings file the stick refuses is not saved.
+        if let Some(language) = settings.get("language")
+            && !language.as_str().is_some_and(|l| {
+                matches!(l.len(), 2 | 3) && l.bytes().all(|b| b.is_ascii_lowercase())
+            })
+        {
+            return Err(ProfileError::Invalid(
+                "The language must be a code of 2 or 3 lowercase letters, like cpp.".to_owned(),
+            ));
+        }
+        let bookmarks = settings
+            .pointer("/branding/bookmarks")
+            .and_then(|v| v.as_array());
+        for bookmark in bookmarks.into_iter().flatten() {
+            if !bookmark
+                .get("url")
+                .and_then(|u| u.as_str())
+                .is_some_and(ck_protocol::is_valid_bookmark_url)
+            {
+                return Err(ProfileError::Invalid(
+                    "A bookmark address must start with http://, https:// or file:///opt/ck-docs/."
+                        .to_owned(),
+                ));
+            }
+        }
         self.put_profile_keeping(
             organization,
             id,

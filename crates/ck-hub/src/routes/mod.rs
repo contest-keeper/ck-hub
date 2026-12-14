@@ -91,8 +91,8 @@ use organizations::{
 use pause::{end_pause_in, start_contest_pause_in, start_pause_in};
 use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
-    edit_profile_in, list_profiles, profile_in, profile_wallpaper, profiles_in, read_profile,
-    remove_profile, save_profile,
+    edit_profile_in, list_profiles, profile_in, profile_wallpaper, profile_wallpaper_in,
+    profiles_in, read_profile, remove_profile, remove_profile_in, save_profile, save_profile_in,
 };
 use recordings::{
     complete_upload, download_recordings, put_chunk, recordings_of, start_upload, upload_status,
@@ -350,12 +350,20 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .layer(DefaultBodyLimit::max(docs::METADATA_BYTES)),
         )
         .route(
+            "/api/v1/orgs/{slug}/docs/file",
+            post(docs::upload_file).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/orgs/{slug}/docs/{id}/chunks/{index}",
             axum::routing::put(docs::put_block),
         )
         .route(
             "/api/v1/orgs/{slug}/docs/{id}/download",
             get(docs::download_catalog),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/docs/{id}/preview",
+            get(docs::preview_catalog),
         )
         .route(
             "/api/v1/orgs/{slug}/docs/{id}/complete",
@@ -448,7 +456,16 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/forge/pairings/poll", post(pairing_poll))
         .route("/api/v1/forge/pairings/answer", post(pairing_answer))
         .route("/api/v1/orgs/{slug}/profiles", get(profiles_in))
-        .route("/api/v1/orgs/{slug}/profiles/{id}", get(profile_in))
+        .route(
+            "/api/v1/orgs/{slug}/profiles/{id}",
+            get(profile_in)
+                .put(save_profile_in)
+                .delete(remove_profile_in),
+        )
+        .route(
+            "/api/v1/orgs/{slug}/profiles/{id}/wallpaper",
+            get(profile_wallpaper_in),
+        )
         .route(
             "/api/v1/orgs/{slug}/profiles/{id}/settings",
             axum::routing::put(edit_profile_in)
