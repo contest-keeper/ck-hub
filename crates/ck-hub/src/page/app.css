@@ -1139,3 +1139,13 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 #sp > .ck-dialog-foot { position: sticky; bottom: 0; background: var(--k-face); border-top: 1px solid var(--k-line); }
 #help-menu { min-width: 320px; }
 .hub-help-item .grow { white-space: nowrap; }
+
+/* Profile form: titled sections, the label left of its field. */
+.pf-form { display: flex; flex-direction: column; gap: var(--k-s-4); }
+.pf-sec { margin: 0; padding: var(--k-s-3) var(--k-pad, 16px); border: 1px solid var(--k-line, var(--ctl)); border-radius: var(--k-radius); display: flex; flex-direction: column; gap: var(--k-s-2); min-width: 0; }
+.pf-sec > legend { padding: 0 var(--k-s-2); font-weight: 700; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.pf-sec > .field { display: grid; grid-template-columns: 11rem minmax(0, 1fr); align-items: start; gap: var(--k-s-3); }
+.pf-sec > .field > label { padding-top: 10px; }
+.pf-sec .input, .pf-sec select.input { min-height: 36px; }
+.pf-sec .check { min-height: 32px; margin-left: calc(11rem + var(--k-s-3)); }
+@media (max-width: 640px) { .pf-sec > .field { grid-template-columns: 1fr; } .pf-sec > .field > label { padding-top: 0; } .pf-sec .check { margin-left: 0; } }

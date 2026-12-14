@@ -369,11 +369,12 @@ fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well
 #[test]
 fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
     let script = format!(
-        "const crypto = require('node:crypto').webcrypto;\n{}\n{}\n\
+        "const crypto = require('node:crypto').webcrypto;\n{}\n{}\n{}\n\
          const p = blankProfile();\n\
          p.settings.identity_required = 'name';\n\
          console.log(JSON.stringify([newProfileId(), newProfileId(), p.id, p.settings]));",
         line_source("const newProfileId"),
+        line_source("const DEFAULT_PROFILE_SITES"),
         function_source("blankProfile"),
     );
     let Some(output) = run_devices_script(&script) else {
@@ -396,12 +397,39 @@ fn a_new_profile_has_a_valid_id_and_settings_a_stick_reads() {
         serde_json::from_value(settings.clone()).expect("a stick reads the settings");
     assert_eq!(read.recording.mode, ck_protocol::RecordingMode::Low);
     assert_eq!(read.identity_required, ck_protocol::IdentityRequired::Name);
-    assert_eq!(read.network.allowed_domains, Vec::<String>::new());
+    // The contest, team and site come from the contest and the stick: the profile starts without them, and with
+    // the sites a new Forge profile has.
+    assert_eq!(
+        read.network.allowed_domains,
+        [".codeforces.com", ".cppreference.com"]
+    );
+    for key in ["contest", "team", "site"] {
+        assert!(settings.get(key).is_none(), "{key} is in a new profile");
+    }
     // Nothing the stick does not know: a key it ignores would be one the guide invented.
     let known = serde_json::to_value(&read).expect("settings");
     for key in settings.as_object().expect("object").keys() {
         assert!(known.get(key).is_some(), "{key} is not a Keeper setting");
     }
+}
+
+/// An older profile still holds contest, team and site: it loads, and saving it drops them and keeps the rest.
+#[test]
+fn saving_an_older_profile_drops_its_contest_team_and_site() {
+    let script = format!(
+        "{}\nconst s = {{ contest: {{ name: 'RCPC', platform: 'kilonova' }}, team: 'A', site: 'Lab', allowed_domains: ['x.org'], recording: {{ mode: 'low' }} }};\n\
+         console.log(JSON.stringify(withoutContestKeys(s)));",
+        function_source("withoutContestKeys"),
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    let kept: serde_json::Value = serde_json::from_slice(&output.stdout).expect("settings");
+    assert_eq!(
+        kept,
+        serde_json::json!({ "allowed_domains": ["x.org"], "recording": { "mode": "low" } })
+    );
 }
 
 #[test]

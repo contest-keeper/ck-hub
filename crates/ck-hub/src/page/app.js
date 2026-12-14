@@ -3667,7 +3667,6 @@ async function loadProfiles() {
   }
 }
 
-const PLATFORM_CHOICES = ["kilonova", "codeforces", "vjudge", "other"];
 const RECORDING_CHOICES = [["off", "Off"], ["snapshots", "Screenshots"], ["low", "Video, low quality"], ["standard", "Video, standard quality"]];
 
 function profileField(label, input) {
@@ -3718,48 +3717,67 @@ function choice(values, current) {
 // A profile id is made here, as Keeper Forge makes its own: 1 to 64 of A-Za-z0-9_-.
 const newProfileId = () => "p-" + Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => b.toString(36).padStart(2, "0")).join("");
 
-// What a new profile starts as: the keys of the Keeper settings (ck-protocol `Settings`), with the defaults the
-// form already uses. Other keys are left out, so a stick fills them from its own defaults.
+// The sites a new profile starts with: what Keeper Forge's own new profile lets contestants reach (its default
+// bookmarks, Codeforces and the C++ reference). The Keeper OS image itself ships an empty list.
+const DEFAULT_PROFILE_SITES = [".codeforces.com", ".cppreference.com"];
+
+// What a new profile starts as: the keys of the Keeper settings (ck-protocol `Settings`) a profile owns. The contest,
+// the team and the site are not here: the contest and the stick give them. Other keys are left out, so a stick fills
+// them from its own defaults.
 function blankProfile() {
   return {
     id: newProfileId(), name: "", isNew: true,
-    settings: { contest: { name: "", platform: "kilonova", contest_id: "" }, team: "", site: "", allowed_domains: [], recording: { mode: "low" }, block_bluetooth: false },
+    settings: { allowed_domains: [...DEFAULT_PROFILE_SITES], recording: { mode: "low" }, block_bluetooth: false },
   };
 }
 
-// Only the main fields are shown; whatever else the settings hold is sent back as it was.
+function withoutContestKeys(settings) {
+  for (const key of ["contest", "team", "site"]) delete settings[key];
+  return settings;
+}
+
+// A titled group of rows in the profile form; the label sits left of its field.
+function profileSection(title, ...rows) {
+  const box = el("fieldset", "pf-sec");
+  box.append(el("legend", "", title), ...rows);
+  return box;
+}
+
+function profileCheck(input, text) {
+  const label = el("label", "check");
+  label.append(input, text);
+  return label;
+}
+
+// Only the main fields are shown; whatever else the settings hold is sent back as it was, except the contest, team
+// and site of an older profile, which belong to the contest and the stick and are dropped on the next save.
 // A new profile (`isNew`) is created with the id made for it; `onSaved` and `onCancel` let a caller other than the
 // Profiles page (the setup guide) carry on after the save and the cancel.
 function profileForm(profile) {
   const settings = profile.settings;
-  // An older profile may keep the contest as plain text: then only its name is edited, as text.
-  const plainContest = typeof settings.contest === "string";
-  const contest = plainContest ? { name: settings.contest } : settings.contest || (settings.contest = {});
   const recording = settings.recording || (settings.recording = {});
+  const branding = settings.branding || {};
   const name = el("input", "input"); name.value = profile.name; name.dataset.key = "pf-profile-name";
-  const contestName = el("input", "input"); contestName.value = contest.name || "";
-  const platform = choice(PLATFORM_CHOICES, contest.platform || "kilonova");
-  const round = el("input", "input"); round.value = contest.contest_id || "";
-  const team = el("input", "input"); team.value = settings.team || "";
-  const site = el("input", "input"); site.value = settings.site || "";
   const domains = siteList(settings.allowed_domains || []);
   const mode = choice(RECORDING_CHOICES, recording.mode || "off");
   const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
+  const otherWifi = el("input"); otherWifi.type = "checkbox"; otherWifi.checked = !!settings.allow_other_wifi;
+  const usb = el("input"); usb.type = "checkbox"; usb.checked = !!settings.block_usb_storage;
   const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
   const identity = el("input"); identity.type = "checkbox"; identity.checked = settings.identity_required === "name";
-  const form = el("form", "grid2");
+  const display = el("input", "input"); display.value = branding.display_name || ""; display.maxLength = 100;
+  const welcome = el("textarea", "input"); welcome.value = branding.welcome_text || ""; welcome.rows = 3; welcome.maxLength = 2000;
+  const form = el("form", "pf-form");
   form.append(
-    profileField("Profile name", name), profileField("Contest name", contestName),
-    ...(plainContest ? [] : [profileField("Platform", platform), profileField("Round or contest number", round)]),
-    profileField("Team", team), profileField("Site", site),
-    profileField("Allowed sites", domains.box), profileField("Screen recording", mode),
-    profileField("Wi-Fi network name", ssid),
+    profileSection("General", profileField("Profile name", name),
+      profileCheck(identity, "Ask each contestant for their name when the stick starts")),
+    profileSection("Network", profileField("Allowed sites", domains.box), profileField("Wi-Fi network name", ssid),
+      profileCheck(otherWifi, "Let the contestant add other Wi-Fi networks"), profileCheck(bluetooth, "Block Bluetooth")),
+    profileSection("Recording", profileField("Screen recording", mode)),
+    profileSection("Branding", profileField("Name on the desktop", display), profileField("Welcome text", welcome)),
+    profileSection("Advanced", profileCheck(usb, "Block other USB storage devices"),
+      el("p", "muted", "Anything else the profile holds is kept as it is. The contest, team and site come from the contest and the stick, not from here.")),
   );
-  const blocked = el("label", "check");
-  blocked.append(bluetooth, "Block Bluetooth");
-  const asks = el("label", "check");
-  asks.append(identity, "Ask each contestant for their name when the stick starts");
-  form.append(blocked, asks);
   const save = el("button", "btn pri", profile.saveLabel || "Save profile");
   const cancel = el("button", "btn", profile.cancelLabel || "Cancel");
   cancel.type = "button";
@@ -3771,18 +3789,15 @@ function profileForm(profile) {
   form.append(buttons, message);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (plainContest) {
-      settings.contest = contestName.value.trim();
-    } else {
-      contest.name = contestName.value.trim();
-      contest.platform = platform.value;
-      contest.contest_id = round.value.trim();
-    }
-    settings.team = team.value.trim();
-    settings.site = site.value.trim();
+    // An older profile may still hold these; they belong to the contest and the stick.
+    withoutContestKeys(settings);
     settings.allowed_domains = domains.read();
     recording.mode = mode.value;
     settings.block_bluetooth = bluetooth.checked;
+    settings.allow_other_wifi = otherWifi.checked;
+    if (usb.checked) settings.block_usb_storage = true; else delete settings.block_usb_storage;
+    const brand = { ...(settings.branding || {}), display_name: display.value.trim(), welcome_text: welcome.value.trim() };
+    if (settings.branding || brand.display_name || brand.welcome_text) settings.branding = brand;
     if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
     // Only "name" is this checkbox's to set; another value (the team name) stays until it is ticked.
     if (identity.checked) settings.identity_required = "name"; else if (settings.identity_required === "name") delete settings.identity_required;
@@ -3938,7 +3953,6 @@ function setupProfileStep() {
       ...setup.draft, saveLabel: "Save and continue", cancelLabel: "Not now", onCancel: () => helpDialog.close(),
       onSaved: (saved) => {
         setup.profile = { id: saved.id, name: saved.name };
-        setup.contestName = (saved.settings.contest && saved.settings.contest.name) || saved.name;
         setup.draft = null;
         setupGo(3);
       },
@@ -3948,7 +3962,6 @@ function setupProfileStep() {
   const chosen = profiles.find((p) => p.id === setup.pick);
   body.appendChild(setupFoot(setupButton("Continue", "btn pri", () => {
     setup.profile = { id: chosen.id, name: chosen.name };
-    setup.contestName = setup.contestName || chosen.name;
     setupGo(3);
   })));
   return body;
@@ -4088,7 +4101,7 @@ function drawSetup() {
   // Steps 3 and 4 need the earlier answers: a reload lands on the profile or contest it can name.
   if (setup.step >= 3 && !setup.profile) {
     const first = profiles.find((p) => p.id === setup.pick) || profiles[0];
-    if (!first) { setup.step = 2; } else { setup.profile = { id: first.id, name: first.name }; setup.contestName = setup.contestName || first.name; }
+    if (!first) { setup.step = 2; } else { setup.profile = { id: first.id, name: first.name }; }
   }
   if (setup.step === 4 && !setup.contest) {
     if (contests.length) setup.contest = contests[0].name; else setup.step = 3;
