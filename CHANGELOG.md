@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1](https://github.com/contest-keeper/ck-hub/compare/v0.10.0...v0.10.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* address hub UX and UI audit findings ([#423](https://github.com/contest-keeper/ck-hub/issues/423)) ([46b82f2](https://github.com/contest-keeper/ck-hub/commit/46b82f21db01c0a1e0a03836139a1f26fc4fad2c))
+* keep create-account link inside the login panel ([#421](https://github.com/contest-keeper/ck-hub/issues/421)) ([a4c0d3e](https://github.com/contest-keeper/ck-hub/commit/a4c0d3ef511eb41271f30f3409e673ab67c4b85a))
+
 ## [0.10.0](https://github.com/contest-keeper/ck-hub/compare/v0.9.0...v0.10.0) (2026-12-14)
 
 
