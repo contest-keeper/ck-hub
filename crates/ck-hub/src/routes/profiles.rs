@@ -1,9 +1,10 @@
 //! Keeper Forge contest profiles.
 
 use super::{
-    Arc, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, HeaderMap, Hub, IntoResponse, Json,
-    MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, Path, ProfileError, ProfileInput, Response, Role,
-    State, StatusCode, content_type, denied, json, require, require_in, rfc3339, unavailable,
+    Access, Arc, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, Denied, HeaderMap, Hub,
+    IntoResponse, Json, MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, Path, ProfileError, ProfileInput,
+    Response, Role, State, StatusCode, content_type, denied, json, require, require_in, rfc3339,
+    unavailable,
 };
 
 /// A profile with a wallpaper at the limit: the picture in base64 (a third larger) and the settings.
@@ -32,14 +33,28 @@ pub(super) fn no_such_profile() -> Response {
         .into_response()
 }
 
+/// The admin's access to the organization named in the address, or to their only one when the
+/// route names none (the routes Forge used before it could choose an organization).
+async fn admin_of(
+    hub: &Arc<Hub>,
+    headers: &HeaderMap,
+    slug: Option<String>,
+) -> Result<Access, Denied> {
+    match slug {
+        Some(slug) => require_in(hub, headers, slug, Role::Admin).await,
+        None => require(hub, headers, Role::Admin).await,
+    }
+}
+
 /// Runs a read or write of the profiles of the caller's organization. A profile of another
 /// organization is not there for the caller, so it answers like one that does not exist.
-pub(super) async fn with_profiles<T: Send + 'static>(
+async fn with_profiles<T: Send + 'static>(
     hub: Arc<Hub>,
     headers: &HeaderMap,
+    slug: Option<String>,
     work: impl FnOnce(&Hub, &str) -> Result<T, crate::store::StoreError> + Send + 'static,
 ) -> Result<T, Box<Response>> {
-    let access = require(&hub, headers, Role::Admin)
+    let access = admin_of(&hub, headers, slug)
         .await
         .map_err(|reason| Box::new(denied(reason)))?;
     match tokio::task::spawn_blocking(move || work(&hub, &access.organization.id)).await {
@@ -53,13 +68,28 @@ pub(super) async fn with_profiles<T: Send + 'static>(
 }
 
 pub(super) async fn list_profiles(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
-    let listed = with_profiles(hub, &headers, |hub, org| {
+    list(hub, headers, None).await
+}
+
+/// The list for Forge; `default_for` names the contests that start from the profile.
+pub(super) async fn profiles_in(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    list(hub, headers, Some(slug)).await
+}
+
+async fn list(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>) -> Response {
+    let listed = with_profiles(hub, &headers, slug, |hub, org| {
         Ok((hub.profiles(org)?, hub.contests(org)?))
     })
     .await;
     match listed {
         // `default_for` names the contests that start from the profile, so Forge can say so.
-        Ok((profiles, contests)) => Json(
+        Ok((profiles, contests)) => (
+            [(CACHE_CONTROL, "private, no-store")],
+            Json(
             profiles
                 .into_iter()
                 .map(|p| {
@@ -71,8 +101,9 @@ pub(super) async fn list_profiles(State(hub): State<Arc<Hub>>, headers: HeaderMa
                     json!({ "id": p.id, "name": p.name, "updated_at": rfc3339(p.updated_at), "default_for": default_for })
                 })
                 .collect::<Vec<_>>(),
+            ),
         )
-        .into_response(),
+            .into_response(),
         Err(response) => *response,
     }
 }
@@ -82,8 +113,24 @@ pub(super) async fn read_profile(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    read(hub, headers, None, id).await
+}
+
+pub(super) async fn profile_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    read(hub, headers, Some(slug), id).await
+}
+
+async fn read(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: String) -> Response {
     // Guard: profile_view strips both plaintext wifi.password and sealed password_enc.
-    match with_profiles(hub, &headers, move |hub, org| hub.profile_view(org, &id)).await {
+    match with_profiles(hub, &headers, slug, move |hub, org| {
+        hub.profile_view(org, &id)
+    })
+    .await
+    {
         Ok(Some(p)) => (
             [(CACHE_CONTROL, "private, no-store")],
             Json(json!({
@@ -105,10 +152,27 @@ pub(super) async fn save_profile(
     Path(id): Path<String>,
     request: axum::extract::Request,
 ) -> Response {
+    save(hub, None, id, request).await
+}
+
+pub(super) async fn save_profile_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    save(hub, Some(slug), id, request).await
+}
+
+async fn save(
+    hub: Arc<Hub>,
+    slug: Option<String>,
+    id: String,
+    request: axum::extract::Request,
+) -> Response {
     // The session is checked before the body is read, so a stranger cannot make the Hub buffer
     // megabytes.
     let (parts, body) = request.into_parts();
-    let access = match require(&hub, &parts.headers, Role::Admin).await {
+    let access = match admin_of(&hub, &parts.headers, slug).await {
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
@@ -144,7 +208,24 @@ pub(super) async fn profile_wallpaper(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    match with_profiles(hub, &headers, move |hub, org| {
+    wallpaper(hub, headers, None, id).await
+}
+
+pub(super) async fn profile_wallpaper_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    wallpaper(hub, headers, Some(slug), id).await
+}
+
+async fn wallpaper(
+    hub: Arc<Hub>,
+    headers: HeaderMap,
+    slug: Option<String>,
+    id: String,
+) -> Response {
+    match with_profiles(hub, &headers, slug, move |hub, org| {
         hub.profile_wallpaper(org, &id)
     })
     .await
@@ -173,7 +254,19 @@ pub(super) async fn remove_profile(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let access = match require(&hub, &headers, Role::Admin).await {
+    remove(hub, headers, None, id).await
+}
+
+pub(super) async fn remove_profile_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    remove(hub, headers, Some(slug), id).await
+}
+
+async fn remove(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: String) -> Response {
+    let access = match admin_of(&hub, &headers, slug).await {
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
@@ -200,59 +293,6 @@ pub(super) async fn remove_profile(
             unavailable()
         }
         Err(_) => unavailable(),
-    }
-}
-
-/// The profile pages of the Hub, for the organization named in the address. They show a profile
-/// without its Wi-Fi password and edit it without touching its wallpaper.
-pub(super) async fn profiles_in(
-    State(hub): State<Arc<Hub>>,
-    Path(slug): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
-        Ok(access) => access,
-        Err(reason) => return denied(reason),
-    };
-    match tokio::task::spawn_blocking(move || hub.profiles(&access.organization.id)).await {
-        Ok(Ok(profiles)) => (
-            [(CACHE_CONTROL, "private, no-store")],
-            Json(
-                profiles
-                    .into_iter()
-                    .map(|p| json!({ "id": p.id, "name": p.name, "updated_at": rfc3339(p.updated_at) }))
-                    .collect::<Vec<_>>(),
-            ),
-        )
-            .into_response(),
-        _ => unavailable(),
-    }
-}
-
-pub(super) async fn profile_in(
-    State(hub): State<Arc<Hub>>,
-    Path((slug, id)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
-        Ok(access) => access,
-        Err(reason) => return denied(reason),
-    };
-    match tokio::task::spawn_blocking(move || hub.profile_view(&access.organization.id, &id)).await
-    {
-        // A profile holds the venue network and team details: never kept by a cache.
-        Ok(Ok(Some(p))) => (
-            [(CACHE_CONTROL, "private, no-store")],
-            Json(json!({
-                "id": p.id,
-                "name": p.name,
-                "settings": p.settings,
-                "updated_at": rfc3339(p.updated_at),
-            })),
-        )
-            .into_response(),
-        Ok(Ok(None)) => no_such_profile(),
-        _ => unavailable(),
     }
 }
 
