@@ -127,16 +127,21 @@ pub(super) async fn profile_in(
 async fn read(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: String) -> Response {
     // Guard: profile_view strips both plaintext wifi.password and sealed password_enc.
     match with_profiles(hub, &headers, slug, move |hub, org| {
-        hub.profile_view(org, &id)
+        let Some(view) = hub.profile_view(org, &id)? else {
+            return Ok(None);
+        };
+        let saved = hub.wifi_password_saved(org, &id)?;
+        Ok(Some((view, saved)))
     })
     .await
     {
-        Ok(Some(p)) => (
+        Ok(Some((p, saved))) => (
             [(CACHE_CONTROL, "private, no-store")],
             Json(json!({
                 "id": p.id,
                 "name": p.name,
                 "settings": p.settings,
+                "wifi_password_saved": saved,
                 "wallpaper": p.wallpaper_name.map(|name| json!({ "name": name })),
                 "updated_at": rfc3339(p.updated_at),
             })),
@@ -300,6 +305,9 @@ async fn remove(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: Str
 pub(super) struct ProfileEdit {
     name: String,
     settings: serde_json::Value,
+    /// The page's Remove on the Wi-Fi password. Absent in what Keeper Forge sends.
+    #[serde(default)]
+    clear_wifi_password: bool,
 }
 
 pub(super) async fn edit_profile_in(
@@ -323,7 +331,13 @@ pub(super) async fn edit_profile_in(
         }
     };
     let result = tokio::task::spawn_blocking(move || {
-        hub.edit_profile(&access.organization.id, &id, &edit.name, edit.settings)?;
+        hub.edit_profile(
+            &access.organization.id,
+            &id,
+            &edit.name,
+            edit.settings,
+            edit.clear_wifi_password,
+        )?;
         let what = format!("edited the profile {}", edit.name);
         hub.note(&access.organization.id, &access.account.email, what, None);
         Ok::<_, ProfileError>(())

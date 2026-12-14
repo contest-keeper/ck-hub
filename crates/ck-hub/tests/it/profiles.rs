@@ -535,6 +535,45 @@ async fn the_wifi_password_is_kept_encrypted_and_never_returned_over_http() {
 }
 
 #[tokio::test]
+async fn the_page_learns_whether_a_wifi_password_is_saved_and_can_remove_it() {
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
+    put(
+        &s,
+        &s.ana,
+        "w",
+        wifi_profile("venue", Some("hunter2-hunter2")),
+    )
+    .await;
+    let path = "/api/v1/orgs/one/profiles/w";
+    let shown = send(&s.app, "GET", path, Some(&s.ana), None).await;
+    assert_eq!(shown.json()["wifi_password_saved"], json!(true));
+    assert!(!String::from_utf8_lossy(&shown.bytes).contains("hunter2"));
+    let edit = |remove: Value| {
+        send(
+            &s.app,
+            "PUT",
+            "/api/v1/orgs/one/profiles/w/settings",
+            Some(&s.ana),
+            Some(
+                json!({ "name": "w", "settings": { "wifi": { "ssid": "venue" } }, "clear_wifi_password": remove }),
+            ),
+        )
+    };
+    // Without the flag the saved password stays; with it, it goes.
+    assert_eq!(edit(json!(false)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        stored_wifi_password(&s, "w").as_deref(),
+        Some("hunter2-hunter2")
+    );
+    assert_eq!(edit(json!(true)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(stored_wifi_password(&s, "w"), None);
+    let shown = send(&s.app, "GET", path, Some(&s.ana), None).await;
+    assert_eq!(shown.json()["wifi_password_saved"], json!(false));
+}
+
+#[tokio::test]
 async fn without_a_key_the_hub_keeps_no_wifi_password() {
     let Some(s) = setup().await else { return };
     put(

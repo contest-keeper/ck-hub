@@ -3650,7 +3650,6 @@ function contestSites(name, members) {
 
 // Profiles: seen and edited here; made in Keeper Forge. Only admins can read them.
 let profiles = [];
-let editingProfile = null;
 const profileUrl = (id) => "/api/v1/orgs/" + encodeURIComponent(org) + "/profiles" + (id ? "/" + encodeURIComponent(id) : "");
 
 async function loadProfiles() {
@@ -3698,7 +3697,7 @@ function siteList(sites) {
   text.rows = Math.max(6, sites.length + 1);
   text.spellcheck = false;
   text.setAttribute("aria-label", "Allowed sites, one per line");
-  box.append(text, el("p", "muted", "One site per line, such as example.com; each includes its subdomains. With no lines, a stick keeps the list its image came with."));
+  box.append(text);
   // A line left as it was is kept as it was; a typed address is cut down to its site name.
   const read = () => [...new Set(text.value.split("\n").map((line) => line.trim()).filter(Boolean)
     .map((line) => (sites.includes(line) ? line : siteName(line.replace(/^\*\./, "")) || line)))];
@@ -3721,13 +3720,35 @@ const newProfileId = () => "p-" + Array.from(crypto.getRandomValues(new Uint8Arr
 // bookmarks, Codeforces and the C++ reference). The Keeper OS image itself ships an empty list.
 const DEFAULT_PROFILE_SITES = [".codeforces.com", ".cppreference.com"];
 
-// What a new profile starts as: the keys of the Keeper settings (ck-protocol `Settings`) a profile owns. The contest,
-// the team and the site are not here: the contest and the stick give them. Other keys are left out, so a stick fills
-// them from its own defaults.
+// The Keeper OS documentation pages a language puts in the bookmarks: where the stick unpacks each package
+// (/opt/ck-docs/<package>/, ck-os docs.rs). The language is not a setting of its own: a profile has it while its bookmarks
+// hold these pages. shortcut: Python and Java join this table when their packages exist.
+const DOCS_ROOT = "file:///opt/ck-docs/";
+const LANGUAGES = {
+  cpp: {
+    label: "C++",
+    bookmarks: [
+      ["C++ reference (offline)", DOCS_ROOT + "cppreference/en/cpp.html"],
+      ["Start here: Keeper OS", DOCS_ROOT + "start-here/index.html"],
+      ["C++ on Keeper OS", DOCS_ROOT + "cpp-guide/index.html"],
+      ["Where to look things up", DOCS_ROOT + "look-things-up/index.html"],
+    ],
+  },
+};
+const languageOf = (url) => Object.keys(LANGUAGES).find((key) => LANGUAGES[key].bookmarks.some(([, address]) => address === url));
+
+function languageMarks(key) {
+  return key ? LANGUAGES[key].bookmarks.map(([title, url]) => ({ title, url })) : [];
+}
+
+// A new profile starts with C++ selected, so its bookmarks hold the C++ pages.
 function blankProfile() {
   return {
     id: newProfileId(), name: "", isNew: true,
-    settings: { allowed_domains: [...DEFAULT_PROFILE_SITES], recording: { mode: "low" }, block_bluetooth: false },
+    settings: {
+      allowed_domains: [...DEFAULT_PROFILE_SITES], recording: { mode: "low" }, block_bluetooth: false,
+      branding: { bookmarks: languageMarks("cpp").map((m) => ({ ...m })) },
+    },
   };
 }
 
@@ -3736,10 +3757,10 @@ function withoutContestKeys(settings) {
   return settings;
 }
 
-// A titled group of rows in the profile form; the label sits left of its field.
+// A titled group of rows in a tab of the profile dialog; the label sits left of its field.
 function profileSection(title, ...rows) {
-  const box = el("fieldset", "pf-sec");
-  box.append(el("legend", "", title), ...rows);
+  const box = el("section", "pf-sec");
+  box.append(el("h3", "", title), ...rows);
   return box;
 }
 
@@ -3749,104 +3770,246 @@ function profileCheck(input, text) {
   return label;
 }
 
-// Only the main fields are shown; whatever else the settings hold is sent back as it was, except the contest, team
-// and site of an older profile, which belong to the contest and the stick and are dropped on the next save.
-// A new profile (`isNew`) is created with the id made for it; `onSaved` and `onCancel` let a caller other than the
-// Profiles page (the setup guide) carry on after the save and the cancel.
-function profileForm(profile) {
+// The one place that explains a field: a small (i) button whose tooltip and label carry the text.
+function infoButton(text) {
+  const button = iconButton(text, "i-info");
+  button.classList.add("pf-info");
+  return button;
+}
+
+function profileRow(label, control, info, forId) {
+  const row = el("div", "field");
+  const text = el("span", "pf-label");
+  const name = el("label", "", label);
+  if (forId) name.htmlFor = forId;
+  text.appendChild(name);
+  if (info) text.appendChild(infoButton(info));
+  row.append(text, control);
+  return row;
+}
+
+const profileInput = (id, value, max) => {
+  const input = el("input", "input");
+  input.id = "pf-" + id;
+  input.value = value || "";
+  if (max) input.maxLength = max;
+  return input;
+};
+
+// The bookmarks: the ones a language brings are fixed (tagged), the profile's own can be edited and removed.
+function bookmarkEditor(marks, langSelect) {
+  const box = el("div", "pf-marks");
+  const list = el("div", "stack");
+  const own = marks.filter((m) => !languageOf(m.url)).map((m) => ({ title: m.title || "", url: m.url || "" }));
+  const drawRows = () => {
+    const rows = [];
+    for (const m of languageMarks(langSelect.value)) {
+      const row = el("div", "pf-mark");
+      row.append(el("span", "pf-mark-name", m.title), el("span", "pill on", LANGUAGES[langSelect.value].label));
+      rows.push(row);
+    }
+    own.forEach((m, i) => {
+      const row = el("div", "pf-mark own");
+      const title = el("input", "input"); title.value = m.title; title.maxLength = 100; title.placeholder = "Name";
+      title.setAttribute("aria-label", "Bookmark name");
+      const url = el("input", "input"); url.value = m.url; url.maxLength = 500; url.placeholder = "Address";
+      url.setAttribute("aria-label", "Bookmark address");
+      title.addEventListener("input", () => { m.title = title.value; });
+      url.addEventListener("input", () => { m.url = url.value; });
+      const remove = iconButton("Remove bookmark", "i-x");
+      remove.addEventListener("click", () => { own.splice(i, 1); drawRows(); });
+      row.append(title, url, remove);
+      rows.push(row);
+    });
+    list.replaceChildren(...rows);
+  };
+  const add = kitButton("Add a bookmark", "btn sm", () => {
+    own.push({ title: "", url: "" });
+    drawRows();
+    list.querySelector(".pf-mark.own:last-child input").focus();
+  });
+  langSelect.addEventListener("change", drawRows);
+  drawRows();
+  box.append(list, add);
+  // Language pages first, then the profile's own; a half-filled row is left out.
+  const read = () => [...languageMarks(langSelect.value), ...own.map((m) => ({ title: m.title.trim(), url: m.url.trim() })).filter((m) => m.title && m.url)];
+  return { box, read };
+}
+
+// The Wi-Fi password: the Hub never gets the saved one back, only whether there is one. Typing sets a new one;
+// Remove clears it; leaving it alone keeps it (the server keeps it while the network name stays).
+function wifiPassword(saved) {
+  const box = el("div", "pf-pass");
+  const state = { clear: false, typed: "" };
+  const input = el("input", "input"); input.type = "password"; input.id = "pf-wifi-password"; input.autocomplete = "new-password"; input.maxLength = 200;
+  const eye = iconButton("Show password", "i-eye");
+  eye.addEventListener("click", () => {
+    const shown = input.type === "text";
+    input.type = shown ? "password" : "text";
+    eye.setAttribute("aria-label", shown ? "Show password" : "Hide password");
+    eye.title = eye.getAttribute("aria-label");
+  });
+  const draw = () => {
+    if (saved && !state.clear && !state.changing) {
+      const change = kitButton("Change", "btn sm", () => { state.changing = true; draw(); input.focus(); });
+      const remove = kitButton("Remove", "btn sm", () => { state.clear = true; draw(); });
+      box.replaceChildren(el("span", "pf-saved", "••••••••  saved"), change, remove);
+    } else if (state.clear) {
+      box.replaceChildren(el("span", "pf-saved", "The saved password will be removed"), kitButton("Undo", "btn sm", () => { state.clear = false; draw(); }));
+    } else {
+      box.replaceChildren(input, eye);
+    }
+  };
+  draw();
+  return { box, state, input };
+}
+
+// The dialog to make or change a profile: five tabs. Whatever else the settings hold is sent back as it was, except the
+// contest, team and site of an older profile, which belong to the contest and the stick and are dropped on the next save.
+// A new profile (`isNew`) is created with the id made for it; `onSaved` lets a caller other than the Profiles page (the setup
+// guide) carry on after the save.
+function openProfileDialog(profile) {
   const settings = profile.settings;
   const recording = settings.recording || (settings.recording = {});
   const branding = settings.branding || {};
-  const name = el("input", "input"); name.value = profile.name; name.dataset.key = "pf-profile-name";
-  const domains = siteList(settings.allowed_domains || []);
-  const mode = choice(RECORDING_CHOICES, recording.mode || "off");
-  const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
-  const otherWifi = el("input"); otherWifi.type = "checkbox"; otherWifi.checked = !!settings.allow_other_wifi;
-  const usb = el("input"); usb.type = "checkbox"; usb.checked = !!settings.block_usb_storage;
-  const ssid = el("input", "input"); ssid.value = (settings.wifi && settings.wifi.ssid) || "";
+  const name = profileInput("profile-name", profile.name, 100);
+  name.dataset.key = "pf-profile-name";
+  const pattern = profileInput("computer-name", branding.computer_name_pattern, 63);
+  pattern.placeholder = "{team}-{n}";
   const identity = el("input"); identity.type = "checkbox"; identity.checked = settings.identity_required === "name";
-  const display = el("input", "input"); display.value = branding.display_name || ""; display.maxLength = 100;
-  const welcome = el("textarea", "input"); welcome.value = branding.welcome_text || ""; welcome.rows = 3; welcome.maxLength = 2000;
-  const form = el("form", "pf-form");
-  form.append(
-    profileSection("General", profileField("Profile name", name),
-      profileCheck(identity, "Ask each contestant for their name when the stick starts")),
-    profileSection("Network", profileField("Allowed sites", domains.box), profileField("Wi-Fi network name", ssid),
-      profileCheck(otherWifi, "Let the contestant add other Wi-Fi networks"), profileCheck(bluetooth, "Block Bluetooth")),
-    profileSection("Recording", profileField("Screen recording", mode)),
-    profileSection("Branding", profileField("Name on the desktop", display), profileField("Welcome text", welcome)),
-    profileSection("Advanced", profileCheck(usb, "Block other USB storage devices"),
-      el("p", "muted", "Anything else the profile holds is kept as it is. The contest, team and site come from the contest and the stick, not from here.")),
-  );
-  const save = el("button", "btn pri", profile.saveLabel || "Save profile");
-  const cancel = el("button", "btn", profile.cancelLabel || "Cancel");
-  cancel.type = "button";
-  cancel.addEventListener("click", profile.onCancel || (() => { editRequest += 1; editingProfile = null; render(); }));
-  const buttons = el("div", "row form-actions");
-  buttons.append(save, cancel);
-  const message = el("p", "hint");
-  message.setAttribute("role", "status");
-  form.append(buttons, message);
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    // An older profile may still hold these; they belong to the contest and the stick.
-    withoutContestKeys(settings);
-    settings.allowed_domains = domains.read();
-    recording.mode = mode.value;
-    settings.block_bluetooth = bluetooth.checked;
-    settings.allow_other_wifi = otherWifi.checked;
-    if (usb.checked) settings.block_usb_storage = true; else delete settings.block_usb_storage;
-    const brand = { ...(settings.branding || {}), display_name: display.value.trim(), welcome_text: welcome.value.trim() };
-    if (settings.branding || brand.display_name || brand.welcome_text) settings.branding = brand;
-    if (ssid.value.trim()) settings.wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() }; else delete settings.wifi;
-    // Only "name" is this checkbox's to set; another value (the team name) stays until it is ticked.
-    if (identity.checked) settings.identity_required = "name"; else if (settings.identity_required === "name") delete settings.identity_required;
-    // A new profile goes through the route Keeper Forge saves with (the client makes the id); an existing one is edited.
-    const name_ = name.value.trim();
-    save.disabled = true;
-    let sent = { ok: true };
-    if (profile.isNew) {
-      // The create route does not check site names and the edit route does, so the sites go in with the second save.
-      sent = await call("PUT", "/api/v1/profiles/" + encodeURIComponent(profile.id), { name: name_, settings: { ...settings, allowed_domains: [] }, wallpaper: null });
-      if (sent.ok) profile.isNew = false;
-    }
-    if (sent.ok) sent = await call("PUT", profileUrl(profile.id) + "/settings", { name: name_, settings });
-    save.disabled = false;
-    if (!sent.ok) {
-      // The create route takes the one organization of the account; with several it cannot tell where the profile goes.
-      message.textContent = sent.status === 409
-        ? "This account belongs to several organizations, so a profile cannot be made here. Make it in Keeper Forge, or sign in with an account of one organization."
-        : (sent.data && sent.data.error) || "The profile could not be saved (HTTP " + sent.status + ").";
-      return;
-    }
-    message.textContent = "";
-    await loadProfiles();
-    if (profile.onSaved) { profile.onSaved({ id: profile.id, name: name_, settings }); return; }
-    editingProfile = null;
-    render();
+  const display = profileInput("desktop-name", branding.display_name, 100);
+  const welcome = el("textarea", "input"); welcome.id = "pf-welcome-message"; welcome.value = branding.welcome_text || ""; welcome.rows = 3; welcome.maxLength = 2000;
+  const ssid = profileInput("wifi-name", settings.wifi && settings.wifi.ssid, 32);
+  const password = wifiPassword(!!profile.wifiPasswordSaved);
+  const otherWifi = el("input"); otherWifi.type = "checkbox"; otherWifi.checked = !!settings.allow_other_wifi;
+  const domains = siteList(settings.allowed_domains || []);
+  domains.text.id = "pf-allowed-sites";
+  domains.text.rows = 4;
+  const language = choice([["", "None"], ...Object.entries(LANGUAGES).map(([key, value]) => [key, value.label])], languageOf(((branding.bookmarks || [])[0] || {}).url) || (branding.bookmarks || []).map((m) => languageOf(m.url)).find(Boolean) || "");
+  language.id = "pf-language";
+  const marks = bookmarkEditor(branding.bookmarks || [], language);
+  const mode = choice(RECORDING_CHOICES, recording.mode || "off");
+  mode.id = "pf-screen-recording";
+  const bluetooth = el("input"); bluetooth.type = "checkbox"; bluetooth.checked = !!settings.block_bluetooth;
+  const usb = el("input"); usb.type = "checkbox"; usb.checked = !!settings.block_usb_storage;
+  const fileList = el("div", "pf-files");
+  fileList.append(...(settings.files || []).map((file) => el("span", "", file.name || "")));
+  if (!fileList.childElementCount) fileList.appendChild(el("span", "muted", "None"));
+
+  const panels = [
+    ["General", [
+      profileSection("Profile", profileRow("Profile name", name, null, name.id),
+        profileRow("Computer name", pattern, "Placeholders: {team}, {site} and {n}", pattern.id),
+        profileRow("Contestant login", profileCheck(identity, "Ask each contestant for their name"))),
+      profileSection("Desktop", profileRow("Name on the desktop", display, null, display.id),
+        profileRow("Welcome message", welcome, null, welcome.id)),
+    ]],
+    ["Network", [
+      profileSection("Wi-Fi", profileRow("Network name", ssid, null, ssid.id),
+        profileRow("Password", password.box, "Leave empty if the network has no password", password.input.id),
+        profileRow("Other networks", profileCheck(otherWifi, "Allow other networks"))),
+      profileSection("Websites", profileRow("Allowed sites", domains.box, "One site per line. The contest's judge is added when the sticks are written.", domains.text.id)),
+      profileSection("Documentation and bookmarks", profileRow("Language", language, "Puts its offline documentation on the stick and in the browser bookmarks", language.id),
+        profileRow("Bookmarks", marks.box)),
+    ]],
+    ["Recording", [profileSection("Recording", profileRow("Screen recording", mode, null, mode.id))]],
+    ["Devices", [profileSection("Devices", profileCheck(bluetooth, "Block Bluetooth"), profileCheck(usb, "Block other USB storage devices"))]],
+    ["Advanced", [profileSection("Files", profileRow("Files", fileList,
+      "Files are added in Keeper Forge or with the contest's documents; saving here keeps them."))]],
+  ];
+
+  const bar = el("div", "tabs pf-tabs");
+  bar.setAttribute("role", "tablist");
+  const views = [];
+  const select = (index, focus) => {
+    views.forEach(({ tab, view }, i) => {
+      tab.setAttribute("aria-selected", String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+      view.hidden = i !== index;
+    });
+    if (focus) views[index].tab.focus();
+  };
+  panels.forEach(([label, sections], i) => {
+    const tab = el("button", "", label);
+    tab.type = "button";
+    tab.id = "pf-tab-" + i;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", "pf-panel-" + i);
+    const view = el("div", "pf-panel stack");
+    view.id = "pf-panel-" + i;
+    view.setAttribute("role", "tabpanel");
+    view.setAttribute("aria-labelledby", tab.id);
+    view.append(...sections);
+    tab.addEventListener("click", () => select(i, false));
+    tab.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (step) { event.preventDefault(); select((i + step + panels.length) % panels.length, true); }
+    });
+    bar.appendChild(tab);
+    views.push({ tab, view });
   });
-  return form;
+  select(0, false);
+
+  const message = el("p", "hint");
+  message.setAttribute("role", "alert");
+  const cancel = kitButton("Cancel", "btn", () => ui.close());
+  const save = kitButton(profile.saveLabel || "Save profile", "btn pri", null, "submit");
+  const ui = openKit({
+    title: profile.isNew ? "New profile" : "Edit profile", sub: profile.isNew ? "" : profile.name, size: "large", sticky: true,
+    body: [bar, ...views.map((v) => v.view), message], foot: [cancel, save], focus: name,
+    onSubmit: async () => {
+      const name_ = name.value.trim();
+      if (!name_) { message.textContent = "Please name the profile."; select(0, false); name.focus(); return; }
+      // An older profile may still hold these; they belong to the contest and the stick.
+      withoutContestKeys(settings);
+      settings.allowed_domains = domains.read();
+      recording.mode = mode.value;
+      settings.block_bluetooth = bluetooth.checked;
+      settings.allow_other_wifi = otherWifi.checked;
+      if (usb.checked) settings.block_usb_storage = true; else delete settings.block_usb_storage;
+      const brand = { ...(settings.branding || {}), display_name: display.value.trim(), welcome_text: welcome.value.trim(), bookmarks: marks.read() };
+      if (pattern.value.trim()) brand.computer_name_pattern = pattern.value.trim(); else delete brand.computer_name_pattern;
+      if (settings.branding || brand.display_name || brand.welcome_text || brand.bookmarks.length || brand.computer_name_pattern) settings.branding = brand;
+      if (ssid.value.trim()) {
+        const wifi = { ...(settings.wifi || {}), ssid: ssid.value.trim() };
+        if (password.input.value && !password.state.clear) wifi.password = password.input.value; else delete wifi.password;
+        settings.wifi = wifi;
+      } else delete settings.wifi;
+      // Only "name" is this checkbox's to set; another value (the team name) stays until it is ticked.
+      if (identity.checked) settings.identity_required = "name"; else if (settings.identity_required === "name") delete settings.identity_required;
+      // A new profile goes through the route Keeper Forge saves with (the client makes the id); an existing one is edited.
+      save.disabled = true;
+      let sent = { ok: true };
+      if (profile.isNew) {
+        // The create route does not check site names and the edit route does, so the sites go in with the second save.
+        sent = await call("PUT", "/api/v1/profiles/" + encodeURIComponent(profile.id), { name: name_, settings: { ...settings, allowed_domains: [], wifi: undefined }, wallpaper: null });
+        if (sent.ok) profile.isNew = false;
+      }
+      if (sent.ok) sent = await call("PUT", profileUrl(profile.id) + "/settings", { name: name_, settings, clear_wifi_password: password.state.clear && !password.input.value });
+      save.disabled = false;
+      if (!sent.ok) {
+        // The create route takes the one organization of the account; with several it cannot tell where the profile goes.
+        message.textContent = sent.status === 409
+          ? "This account belongs to several organizations, so a profile cannot be made here. Make it in Keeper Forge, or sign in with an account of one organization."
+          : (sent.data && sent.data.error) || "The profile could not be saved (HTTP " + sent.status + ").";
+        return;
+      }
+      await loadProfiles();
+      ui.close();
+      if (profile.onSaved) profile.onSaved({ id: profile.id, name: name_, settings });
+      else render();
+    },
+  });
 }
 
-document.getElementById("profile-new").addEventListener("click", () => {
-  editRequest += 1;
-  editingProfile = blankProfile();
-  document.getElementById("profiles").replaceChildren();
-  render("pf-profile-name");
-});
+document.getElementById("profile-new").addEventListener("click", () => openProfileDialog(blankProfile()));
 
-let editRequest = 0;
 async function editProfile(id) {
-  const mine = ++editRequest;
   const response = await fetch(profileUrl(id), { cache: "no-store" });
-  // An answer to an earlier Edit click must not replace the form opened since.
-  if (mine !== editRequest) return;
   if (!response.ok) { document.getElementById("profile-msg").textContent = "The profile could not be loaded. Please try again."; return; }
+  document.getElementById("profile-msg").textContent = "";
   const loaded = await response.json();
-  if (mine !== editRequest) return;
-  editingProfile = loaded;
-  document.getElementById("profiles").replaceChildren();
-  render();
+  openProfileDialog({ ...loaded, wifiPasswordSaved: loaded.wifi_password_saved });
 }
 
 function drawProfiles() {
@@ -3855,19 +4018,8 @@ function drawProfiles() {
   const box = document.getElementById("profiles");
   const card = document.getElementById("profiles-card");
   card.hidden = !isAdmin();
-  const creating = !!(editingProfile && editingProfile.isNew);
-  document.getElementById("profiles-empty").hidden = profiles.length > 0 || creating;
-  document.getElementById("profile-new").hidden = creating;
-  // A redraw every few seconds must not throw away what the admin typed, even after the focus left a field.
-  if (editingProfile && box.querySelector("form")) return;
-  const fresh = [];
-  if (creating) {
-    const wrap = el("div", "card well stack");
-    wrap.append(el("h3", "", "New profile"), profileForm(editingProfile));
-    fresh.push(wrap);
-  }
-  box.replaceChildren(...fresh, ...profiles.map((profile) => {
-    const open = editingProfile && editingProfile.id === profile.id;
+  document.getElementById("profiles-empty").hidden = profiles.length > 0;
+  box.replaceChildren(...profiles.map((profile) => {
     const users = contests.filter((c) => c.default_profile_id === profile.id).map((c) => c.name);
     const wrap = el("div", "card well stack");
     const head = el("div", "row");
@@ -3876,15 +4028,11 @@ function drawProfiles() {
     if (profiles.some((p) => p.id !== profile.id && p.name === profile.name)) head.appendChild(el("span", "pill warn", "Same name as another"));
     head.appendChild(el("span", "grow"));
     if (profile.updated_at) head.appendChild(el("span", "muted", "Changed " + new Date(profile.updated_at).toLocaleDateString()));
-    const edit = el("button", "btn sm", open ? "Hide" : "Edit");
+    const edit = el("button", "btn sm", "Edit");
     edit.type = "button";
-    edit.setAttribute("aria-expanded", String(!!open));
-    edit.addEventListener("click", () => {
-      if (open) { editRequest += 1; editingProfile = null; render(); } else void editProfile(profile.id);
-    });
+    edit.addEventListener("click", () => void editProfile(profile.id));
     head.appendChild(edit);
     wrap.appendChild(head);
-    if (open) wrap.appendChild(profileForm(editingProfile));
     return wrap;
   }));
 }
@@ -3948,15 +4096,10 @@ function setupProfileStep() {
     body.appendChild(profileField("Profile", pick));
   }
   if (setup.pick === "new") {
-    setup.draft = setup.draft || blankProfile();
-    body.appendChild(profileForm({
-      ...setup.draft, saveLabel: "Save and continue", cancelLabel: "Not now", onCancel: () => helpDialog.close(),
-      onSaved: (saved) => {
-        setup.profile = { id: saved.id, name: saved.name };
-        setup.draft = null;
-        setupGo(3);
-      },
-    }));
+    body.appendChild(setupFoot(setupButton("Create the profile", "btn pri", () => openProfileDialog({
+      ...blankProfile(), saveLabel: "Save and continue",
+      onSaved: (saved) => { setup.profile = { id: saved.id, name: saved.name }; setupGo(3); },
+    }))));
     return body;
   }
   const chosen = profiles.find((p) => p.id === setup.pick);
@@ -4121,7 +4264,7 @@ function drawSetup() {
   const text = el("span");
   text.append(el("b", "", "What still needs a local tool. "), "Writing a USB drive and its settings file need the computer’s disk, which a browser cannot reach. The Hub gives the image and the code.");
   warn.appendChild(text);
-  box.replaceChildren(el("p", "ck-muted", "A first-run guide in the Hub: profile, contest, sticks. It uses the Hub’s own profile form and enrolment codes."), panel, ...(setup.step === 4 ? [warn] : []));
+  box.replaceChildren(el("p", "ck-muted", "A first-run guide in the Hub: profile, contest, sticks. It uses the Hub’s own profile dialog and enrolment codes."), panel, ...(setup.step === 4 ? [warn] : []));
   const added = setup.baseline === null ? 0 : Math.max(0, sticks.length - setup.baseline);
   if (added !== setup.seen) {
     setup.seen = added;
@@ -6721,7 +6864,6 @@ document.getElementById("org").addEventListener("change", (event) => {
   contestsOrg = null;
   siteLists = noSites();
   profiles = [];
-  editingProfile = null;
   contestsLoaded = false;
   confirmingMember = null;
   confirmingRole = null;
