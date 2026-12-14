@@ -751,4 +751,29 @@ async fn a_profile_made_by_the_setup_guide_is_read_back_and_edited() {
     )
     .await;
     assert_eq!(edit.status, StatusCode::NO_CONTENT);
+
+    // The language and the offline docs bookmarks are kept; a bad language or address is refused.
+    let mut with_docs = settings.clone();
+    with_docs["language"] = json!("cpp");
+    with_docs["branding"] = json!({ "bookmarks": [
+        { "title": "cppreference", "url": "file:///opt/ck-docs/cppreference/index.html" }
+    ] });
+    let edit_with = async |settings: Value| {
+        send(
+            &s.app,
+            "PUT",
+            "/api/v1/orgs/one/profiles/p-9fk3x0a1b2c3/settings",
+            Some(&s.ana),
+            Some(json!({ "name": "Finals", "settings": settings })),
+        )
+        .await
+        .status
+    };
+    assert_eq!(edit_with(with_docs.clone()).await, StatusCode::NO_CONTENT);
+    let mut bad_language = with_docs.clone();
+    bad_language["language"] = json!("C++");
+    assert_ne!(edit_with(bad_language).await, StatusCode::NO_CONTENT);
+    let mut bad_url = with_docs;
+    bad_url["branding"]["bookmarks"][0]["url"] = json!("file:///opt/ck-docs/../etc/passwd");
+    assert_ne!(edit_with(bad_url).await, StatusCode::NO_CONTENT);
 }
