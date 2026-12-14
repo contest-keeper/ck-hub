@@ -350,6 +350,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .layer(DefaultBodyLimit::max(docs::METADATA_BYTES)),
         )
         .route(
+            "/api/v1/orgs/{slug}/docs/file",
+            post(docs::upload_file).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/orgs/{slug}/docs/{id}/chunks/{index}",
             axum::routing::put(docs::put_block),
         )

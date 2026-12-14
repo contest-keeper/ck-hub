@@ -8,6 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
 };
+use base64::Engine as _;
 use ck_protocol::{MAX_DOC_PACKAGES, MAX_DOCS_ARCHIVE_BYTES, is_valid_doc_name, is_valid_sha256};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
@@ -16,7 +17,8 @@ use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
     denied, json, require_in, streamed, unavailable,
 };
-use crate::documentation::{DocError, DocFile, DocInput, DocKind, DocUpload, curated};
+use crate::doc_file;
+use crate::documentation::{DocError, DocFile, DocInput, DocKind, DocUpload, curated, label};
 use crate::download::encode;
 use crate::recordings::{Blobs, CHUNK_BYTES};
 
@@ -235,6 +237,101 @@ pub(super) async fn complete(
             None,
         );
         Ok(cache_free(saved.file))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct FileInput {
+    filename: String,
+    title: String,
+    #[serde(default)]
+    languages: Vec<String>,
+    data_base64: String,
+}
+
+/// An admin adds one file from their computer to the shared library in a single request. The Hub
+/// wraps it into a package, then stores and publishes it like a chunked upload.
+pub(super) async fn upload_file(
+    State(hub): State<Arc<Hub>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    let Ok(slot) = FINALIZERS.acquire().await else {
+        return unavailable();
+    };
+    work(move || {
+        let _slot = slot;
+        let org = &access.organization.id;
+        let input: FileInput = serde_json::from_slice(&body)
+            .map_err(|_| DocError::Bad("expected filename, title, languages and data_base64"))?;
+        // The name is only a label for the file type; the stored name is made from its safe characters.
+        if !ck_protocol::is_valid_stick_file_name(&input.filename)
+            || !label(&input.title, 100)
+            || input.languages.len() > 8
+            || !input
+                .languages
+                .iter()
+                .all(|language| matches!(language.as_str(), "c" | "cpp" | "python3"))
+        {
+            return Err(DocError::Bad(
+                "the file name, title or languages are not valid",
+            ));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&input.data_base64)
+            .map_err(|_| DocError::Bad("data_base64 is not valid base64"))?;
+        let package = doc_file::package(&input.filename, &input.title, &bytes)?;
+        let stem: String = input
+            .filename
+            .rsplit_once('.')
+            .map_or(input.filename.as_str(), |(stem, _)| stem)
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(80)
+            .collect();
+        let stored = DocInput {
+            filename: format!("{stem}.tar.zst"),
+            size: package.len() as u64,
+            blocks: package
+                .chunks(CHUNK_BYTES)
+                .map(ck_crypto::sha256_hex)
+                .collect(),
+        };
+        let mut upload = DocUpload::new(stored, (hub.clock)())?;
+        input.title.trim().clone_into(&mut upload.file.name);
+        upload.file.languages = input.languages;
+        let reserved = reserve(&hub, org, &upload)?;
+        if reserved.ready() {
+            return Ok((StatusCode::CREATED, cache_free(reserved.file)).into_response());
+        }
+        let blobs = blobs(&hub)?;
+        for (index, chunk) in (0u32..).zip(package.chunks(CHUNK_BYTES)) {
+            reserved.stage(blobs, org, index, chunk)?;
+        }
+        let sha = reserved.check(blobs, org)?;
+        let saved = hub
+            .store
+            .publish_doc(org, &reserved, &sha)?
+            .ok_or(DocError::NotFound)?;
+        hub.note(
+            org,
+            &access.account.email,
+            format!("added the document {}", input.filename),
+            None,
+        );
+        Ok((StatusCode::CREATED, cache_free(saved.file)).into_response())
     })
     .await
 }
@@ -479,6 +576,19 @@ fn preview_body(
     let (content_type, limit) = match file.kind {
         DocKind::Html => ("text/html; charset=utf-8", PREVIEW_BYTES),
         DocKind::Pdf => ("application/pdf", PREVIEW_BYTES),
+        DocKind::Text if file.filename.to_ascii_lowercase().ends_with(".md") => {
+            if file.size > PREVIEW_BYTES {
+                return Err(DocError::Bad(
+                    "This file is too large to preview. Download it instead.",
+                ));
+            }
+            reader
+                .take(PREVIEW_BYTES)
+                .read_to_end(&mut body)
+                .map_err(|_| DocError::Unavailable)?;
+            let page = doc_file::markdown_page(&file.name, &String::from_utf8_lossy(&body));
+            return Ok(("text/html; charset=utf-8", page.into_bytes()));
+        }
         DocKind::Text => ("text/plain; charset=utf-8", PREVIEW_BYTES),
         DocKind::TarZst => {
             let decoder =
