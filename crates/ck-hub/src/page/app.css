@@ -659,7 +659,6 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
   #view-overview .hub-big { font-size: var(--k-fs-h1); }
   #view-overview > .ck-panel[aria-label="Summary"] { padding: var(--k-s-4); }
   #overview-tiles { grid-template-columns: 1fr; }
-  .hub-split { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Messages: the sticks on the left, one thread and the box to write in on the right. */
@@ -881,8 +880,11 @@ textarea { resize: none; }
 @keyframes k-expand-in { from { grid-template-rows: 0fr; opacity: 0; } }
 
 /* Contests: the list on the left, the chosen contest on the right. */
-.hub-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--k-gap); align-items: start; }
-.hub-split:has(> #contest-side[hidden]) { grid-template-columns: minmax(0, 1fr); }
+#contests-card { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--k-gap); align-items: start; }
+#contests-card:has(> #contest-side[hidden]) { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 600px) {
+  #contests-card { grid-template-columns: minmax(0, 1fr); }
+}
 #contest-list .ck-list { border: 0; border-radius: 0; }
 #contest-list .more-btn { margin: var(--k-s-2) var(--k-pad); }
 .contest-pick { align-items: start; min-height: 62px; }
