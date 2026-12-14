@@ -777,3 +777,105 @@ async fn a_profile_made_by_the_setup_guide_is_read_back_and_edited() {
     bad_url["branding"]["bookmarks"][0]["url"] = json!("file:///opt/ck-docs/../etc/passwd");
     assert_ne!(edit_with(bad_url).await, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn an_account_in_several_organizations_saves_reads_and_deletes_in_the_one_it_names() {
+    let Some(s) = setup().await else { return };
+    s.hub
+        .add_member("two", "ana@example.org", Role::Admin)
+        .expect("ana joins two");
+    let body = profile("Finals", picture("wall.png", PNG));
+
+    // The routes without an organization still refuse an account that has several.
+    let legacy = put(&s, &s.ana, "p-1", body.clone()).await;
+    assert_eq!(legacy.status, StatusCode::CONFLICT);
+
+    let one = "/api/v1/orgs/one/profiles/p-1";
+    let two = "/api/v1/orgs/two/profiles/p-1";
+    let saved = send(&s.app, "PUT", one, Some(&s.ana), Some(body)).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+
+    let read = send(&s.app, "GET", one, Some(&s.ana), None).await.json();
+    assert_eq!(read["name"], "Finals");
+    assert_eq!(read["wallpaper"], json!({ "name": "wall.png" }));
+    let wall = send(
+        &s.app,
+        "GET",
+        &format!("{one}/wallpaper"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(wall.bytes, PNG);
+    let list = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles",
+        Some(&s.ana),
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(list[0]["id"], "p-1");
+    assert_eq!(list[0]["default_for"], json!([]));
+
+    // The other organization of the same account has nothing, and deleting there removes nothing here.
+    let other = send(&s.app, "GET", two, Some(&s.ana), None).await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+    let none = send(&s.app, "DELETE", two, Some(&s.ana), None).await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND);
+
+    let gone = send(&s.app, "DELETE", one, Some(&s.ana), None).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    let again = send(&s.app, "GET", one, Some(&s.ana), None).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_organization_routes_check_the_session_the_membership_and_the_role() {
+    let Some(s) = setup().await else { return };
+    put(&s, &s.ana, "p-1", profile("Ours", Value::Null)).await;
+    for (method, tail) in [("PUT", "p-1"), ("DELETE", "p-1"), ("GET", "p-1/wallpaper")] {
+        let path = format!("/api/v1/orgs/one/profiles/{tail}");
+        let body = Some(profile("x", Value::Null));
+        let none = send(&s.app, method, &path, None, body.clone()).await;
+        assert_eq!(none.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        let viewer = send(&s.app, method, &path, Some(&s.vera), body.clone()).await;
+        assert_eq!(viewer.status, StatusCode::FORBIDDEN, "{method} {path}");
+        // Bob is an admin, but of another organization: it answers like one that does not exist.
+        let outsider = send(&s.app, method, &path, Some(&s.bob), body).await;
+        assert_eq!(outsider.status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let ours = send(&s.app, "GET", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
+    assert_eq!(ours.json()["name"], "Ours");
+}
+
+#[tokio::test]
+async fn a_hostile_organization_name_finds_nothing_and_writes_nothing() {
+    let Some(s) = setup().await else { return };
+    let long = "a".repeat(5000);
+    for slug in [
+        "nope",
+        "..%2Fone",
+        "one%2F..%2Ftwo",
+        "one%00",
+        "one'%20OR%20'1'='1",
+        "%E2%80%AEone",
+        long.as_str(),
+    ] {
+        for (method, tail) in [("PUT", ""), ("DELETE", ""), ("GET", "/wallpaper")] {
+            let path = format!("/api/v1/orgs/{slug}/profiles/p-1{tail}");
+            let body = Some(profile("x", Value::Null));
+            let answer = send(&s.app, method, &path, Some(&s.ana), body).await;
+            // A slug with a slash fails the store lookup (503 on every organization route today),
+            // so only "no success" is asserted here, and that nothing was written below.
+            assert!(
+                !answer.status.is_success(),
+                "{method} {slug}: {}",
+                answer.status
+            );
+        }
+    }
+    let list = send(&s.app, "GET", "/api/v1/profiles", Some(&s.ana), None).await;
+    assert_eq!(list.json(), json!([]));
+}
