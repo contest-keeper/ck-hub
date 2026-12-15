@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.2](https://github.com/contest-keeper/ck-hub/compare/v0.10.1...v0.10.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* polish hub KPIs, responsive tables, mobile drawer, and inputs ([#424](https://github.com/contest-keeper/ck-hub/issues/424)) ([5d2f049](https://github.com/contest-keeper/ck-hub/commit/5d2f0496a63d9a0ab4788526f7350d35930d3b1e))
+* polish quick-search, board counts, room recording, compact rows, and pluralization ([#426](https://github.com/contest-keeper/ck-hub/issues/426)) ([fce649b](https://github.com/contest-keeper/ck-hub/commit/fce649b3ec1775cc44bfe4fc3204b799f4ad134b))
+* surface red self-tests in needs-attention, fix drawer overflow and board wrap ([#427](https://github.com/contest-keeper/ck-hub/issues/427)) ([00b680e](https://github.com/contest-keeper/ck-hub/commit/00b680e733297553337224dc4de57070bbaf8a1c))
+
 ## [0.10.1](https://github.com/contest-keeper/ck-hub/compare/v0.10.0...v0.10.1) (2026-12-14)
 
 
