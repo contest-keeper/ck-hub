@@ -330,7 +330,11 @@ pub(super) async fn send_batch_in(
                 "sent a batch ({}) to {} {}: {} queued, {} skipped",
                 kinds.join(", "),
                 batch.targets,
-                if batch.targets == 1 { "stick" } else { "sticks" },
+                if batch.targets == 1 {
+                    "stick"
+                } else {
+                    "sticks"
+                },
                 batch.queued,
                 batch.skipped
             ),
