@@ -5202,7 +5202,7 @@ function contestRooms(contest, members) {
   box.appendChild(bar);
   const tiles = el("div", "tiles");
   tiles.append(netTile(inRoom.filter((s) => s.online).length + " of " + inRoom.length, "Online"), netTile(String(bad), "Need a look", bad > 0),
-    netTile(String(inRoom.filter((s) => s.last?.recorder === "recording").length), "Recording"), netTile(String(inRoom.reduce((n, s) => n + (s.submissions || 0), 0)), "Submissions"));
+    netTile(String(inRoom.filter((s) => s.online && s.last?.recorder === "recording").length), "Recording"), netTile(String(inRoom.reduce((n, s) => n + (s.submissions || 0), 0)), "Submissions"));
   box.appendChild(tiles);
   const shown = inRoom.filter((s) => !roomProblems || roomRank(s) < 3).sort(byRoomRank);
   if (!shown.length) box.appendChild(el("p", "ck-muted", "No sticks match this view."));
@@ -7971,7 +7971,7 @@ function searchAll(text) {
   if (!q) return [];
   const has = (value) => String(value || "").toLowerCase().includes(q);
   const found = [];
-  for (const s of sticks) if (has(teamName(s)) || has(s.stick_id) || has(s.current_user)) found.push({ group: "Sticks", text: teamName(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
+  for (const s of sticks) if (has(teamName(s)) || has(s.reported_person) || has(s.team) || has(s.site) || has(s.stick_id) || has(s.current_user) || has(s.machine_number)) found.push({ group: "Sticks", text: withPerson(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
   if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
   for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
   for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
@@ -8084,8 +8084,9 @@ function drawBoard(shown) {
     board.appendChild(skeleton(5));
     return;
   }
-  const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
-  const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok" };
+  const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && isOffline(s)], ["Online", (s) => !needsLook(s) && s.online]];
+  if (shown.some((s) => !isInactive(s) && !needsLook(s) && neverSeen(s))) columns.push(["Not activated", (s) => !needsLook(s) && neverSeen(s)]);
+  const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok", "Not activated": "" };
   for (const [title, test] of columns) {
     const inColumn = shown.filter((s) => !isInactive(s) && test(s));
     const column = el("section", "ck-board-col");

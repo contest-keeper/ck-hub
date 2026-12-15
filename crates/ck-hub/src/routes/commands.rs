@@ -226,7 +226,11 @@ pub(super) async fn send_messages_in(
         hub.note_marked(
             &access.organization.id,
             &access.account.email,
-            format!("sent a message to {} sticks", sent.sent),
+            format!(
+                "sent a message to {} {}",
+                sent.sent,
+                if sent.sent == 1 { "stick" } else { "sticks" }
+            ),
             None,
             Mark {
                 batch: batch.as_ref(),
@@ -323,9 +327,14 @@ pub(super) async fn send_batch_in(
             &access.organization.id,
             &access.account.email,
             format!(
-                "sent a batch ({}) to {} sticks: {} queued, {} skipped",
+                "sent a batch ({}) to {} {}: {} queued, {} skipped",
                 kinds.join(", "),
                 batch.targets,
+                if batch.targets == 1 {
+                    "stick"
+                } else {
+                    "sticks"
+                },
                 batch.queued,
                 batch.skipped
             ),
