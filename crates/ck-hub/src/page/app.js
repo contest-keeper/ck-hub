@@ -214,7 +214,7 @@ const isInactive = (stick) => isArchived(stick) || isRetired(stick);
 const neverSeen = (stick) => (!stick.activated || !stick.last) && !isInactive(stick);
 const isOffline = (stick) => !stick.online && !!stick.last && !isInactive(stick);
 // Only real warnings. A stick that is just offline has its own chip and pill.
-const needsLook = (stick) => !isInactive(stick) && stick.warnings.length > 0;
+const needsLook = (stick) => !isInactive(stick) && (stick.warnings.length > 0 || stick.self_test?.status === "red");
 
 // What each warning means in plain words and what to do about it. The Hub's warnings are free text,
 // so a warning it does not know gets a general pointer.
@@ -1347,13 +1347,13 @@ function commandHistory(stick) {
     box.appendChild(el("p", "muted", "No commands have been sent."));
     return box;
   }
-  box.appendChild(table(["Time", "Command", "By", "State"],
+  box.appendChild(proofTable(["Time", "Command", "By", "State"],
     cached.data.map((c) => [[
       new Date(c.created_at).toLocaleTimeString(),
       commandText(c),
       c.sent_by,
       c.action?.type === "screenshot" && c.state === "done" ? link("View picture", "/api/v1/orgs/" + encodeURIComponent(org) + "/commands/" + encodeURIComponent(c.id) + "/screenshot") : commandState(c),
-    ], c.state === "refused" || c.state === "failed" ? "refused" : ""])));
+    ], c.state === "refused" || c.state === "failed" ? "refused" : ""]), "commands"));
   return box;
 }
 
@@ -1845,6 +1845,10 @@ async function changeStick(stick, method, suffix, body, done) {
   const result = await call(method, path, body);
   confirmingDelete.delete(stick.stick_id);
   if (result.ok) {
+    if (method === "DELETE" && chosen === stick.stick_id) {
+      chosen = null;
+      closeDetail();
+    }
     notice(done, true);
     await refresh();
   } else {
