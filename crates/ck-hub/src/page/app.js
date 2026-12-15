@@ -91,6 +91,10 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
     box.appendChild(list);
   }
   const addRows = (listed, key) => {
+    if (!listed.length) {
+      box.appendChild(el("p", "ck-muted", only ? "No suspect submissions." : "No submissions yet."));
+      return;
+    }
     const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
     box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
       shown.map((s) => [[
@@ -210,7 +214,7 @@ const isInactive = (stick) => isArchived(stick) || isRetired(stick);
 const neverSeen = (stick) => (!stick.activated || !stick.last) && !isInactive(stick);
 const isOffline = (stick) => !stick.online && !!stick.last && !isInactive(stick);
 // Only real warnings. A stick that is just offline has its own chip and pill.
-const needsLook = (stick) => !isInactive(stick) && stick.warnings.length > 0;
+const needsLook = (stick) => !isInactive(stick) && (stick.warnings.length > 0 || stick.self_test?.status === "red");
 
 // What each warning means in plain words and what to do about it. The Hub's warnings are free text,
 // so a warning it does not know gets a general pointer.
@@ -1241,9 +1245,10 @@ function notesPanel(target) {
   box.appendChild(el("h3", "", "Notes"));
   const draft = noteDrafts.get(target.key) || { text: "", send: false, busy: false, note: "", bad: false };
   noteDrafts.set(target.key, draft);
-  const input = el("textarea");
+  const input = el("textarea", "ck-input hub-note-input");
   input.maxLength = 500;
-  input.rows = 2;
+  input.rows = 3;
+  input.placeholder = "Add a note…";
   input.value = draft.text;
   input.dataset.key = "note-text:" + target.key;
   input.setAttribute("aria-label", "New note about " + target.label);
@@ -1342,13 +1347,13 @@ function commandHistory(stick) {
     box.appendChild(el("p", "muted", "No commands have been sent."));
     return box;
   }
-  box.appendChild(table(["Time", "Command", "By", "State"],
+  box.appendChild(proofTable(["Time", "Command", "By", "State"],
     cached.data.map((c) => [[
       new Date(c.created_at).toLocaleTimeString(),
       commandText(c),
       c.sent_by,
       c.action?.type === "screenshot" && c.state === "done" ? link("View picture", "/api/v1/orgs/" + encodeURIComponent(org) + "/commands/" + encodeURIComponent(c.id) + "/screenshot") : commandState(c),
-    ], c.state === "refused" || c.state === "failed" ? "refused" : ""])));
+    ], c.state === "refused" || c.state === "failed" ? "refused" : ""]), "commands"));
   return box;
 }
 
@@ -1840,6 +1845,10 @@ async function changeStick(stick, method, suffix, body, done) {
   const result = await call(method, path, body);
   confirmingDelete.delete(stick.stick_id);
   if (result.ok) {
+    if (method === "DELETE" && chosen === stick.stick_id) {
+      chosen = null;
+      closeDetail();
+    }
     notice(done, true);
     await refresh();
   } else {
@@ -2889,7 +2898,10 @@ function batchSitesCell(stick) {
   if (whole) return whole;
   if (!stick.sites_state) return "Unknown";
   if (!stick.allowed_sites.length) return "No extra sites";
-  return stick.sites_state === "applied" ? el("span", "pill on", "Extra sites applied") : el("span", "pill new", "Extra sites need a newer image");
+  if (stick.sites_state === "applied") return el("span", "pill on", "Extra sites applied");
+  const outdated = el("span", "pill new", "Outdated image");
+  outdated.title = "Extra sites need a newer Keeper OS image";
+  return outdated;
 }
 const notRecording = (stick) => stick.online && stick.last?.recorder !== "recording";
 const BATCH_SHOW = { all: () => true, online: (s) => s.online, offline: isOffline, recording: (s) => s.online && s.last?.recorder === "recording", quiet: notRecording, sites: waitingSites };
@@ -3589,6 +3601,11 @@ function wallEditor(target, count, canReset, start, kind = WHOLE_LIST) {
 
 // Whether the stick has the saved list. Nothing to say when nothing was saved and its image can take one.
 function sitesPill(stick) {
+  if (stick.firewall.state === "unsupported") {
+    const pill = el("span", "pill new", "Outdated image");
+    pill.title = "Firewall needs a newer Keeper OS image";
+    return pill;
+  }
   const known = WALL_STATES[stick.firewall.state];
   return known ? el("span", "pill " + known[1], "Firewall " + known[0]) : null;
 }
@@ -4370,9 +4387,10 @@ function juryReportLinks(name) {
 
 // Optional CSV `handle,name[,team]` for the page and the report. Textual only: nothing is checked against it.
 function namesUpload(name) {
-  const row = el("div", "row");
-  const label = el("label", "hint", "Names CSV (handle,name,team) ");
-  const input = el("input");
+  const row = el("div", "hub-file-row");
+  const label = el("label", "hub-file-label");
+  label.append(el("span", "ck-hint", "Names CSV (handle,name,team)"));
+  const input = el("input", "hub-file-input");
   input.type = "file";
   input.accept = ".csv,text/csv,text/plain";
   const status = el("span", "muted");
@@ -4650,7 +4668,7 @@ async function editContestDocs(contest) {
   status.appendChild(skeleton(2));
   const choices = el("div", "ck-list");
   const uploadRow = el("div", "ck-row-gap");
-  const kit = openKit({ title: "Documents for contestants", size: "medium", body: [intro, status, choices, uploadRow], foot: [kitButton("Done", "btn pri", () => kit.close())] });
+  const kit = openKit({ title: "Documents for contestants", size: "medium", body: [intro, status, choices, uploadRow], foot: [kitButton("Cancel", "btn", () => kit.close())] });
   const dialog = kit.dialog;
   try {
     let [catalog, selected] = await Promise.all([call("GET", base), call("GET", url)]);
@@ -4748,7 +4766,7 @@ async function editContestDocs(contest) {
       }
     });
     uploadRow.append(file, upload);
-    row.appendChild(save);
+    kit.foot.appendChild(save);
     show();
   } catch (error) {
     status.textContent = error.message || "Could not load the document library.";
@@ -4919,8 +4937,12 @@ function contestNeeds(members, data) {
 // Offline, failing readiness, a warning or a firewall still waiting: the sticks "Needs a look" shows.
 const stickProblem = (stick) => rank(stick) <= 1 || (!!stick.readiness && stick.readiness.status !== "ready") || stick.firewall?.state === "pending";
 
+function stickIssuesList(stick) {
+  return [...new Set([...stick.warnings, ...(stick.readiness && stick.readiness.status !== "ready" ? stick.readiness.issues : [])])];
+}
+
 function stickIssues(stick) {
-  return [...new Set([...stick.warnings, ...(stick.readiness && stick.readiness.status !== "ready" ? stick.readiness.issues : [])])].join(" · ");
+  return stickIssuesList(stick).join(" · ");
 }
 
 function pickContestTab(id) {
@@ -5086,14 +5108,14 @@ function roomCard(room) {
   bar.appendChild(fill);
   const dots = el("span", "hub-dots");
   dots.setAttribute("role", "img");
-  dots.setAttribute("aria-label", online + " of " + room.members.length + " sticks online, " + look + " need a look, " + offline + " offline");
+  dots.setAttribute("aria-label", online + " of " + room.members.length + (room.members.length === 1 ? " stick online, " : " sticks online, ") + look + (look === 1 ? " needs a look, " : " need a look, ") + offline + " offline");
   for (const stick of room.members) {
     const dot = el("i", "hub-dot hub-dot--" + dotTone(stick));
     dot.title = teamName(stick) + ": " + roomStatus(stick);
     dots.appendChild(dot);
   }
   const badges = el("span", "row");
-  if (look) badges.appendChild(el("span", "pill warn", look + " need a look"));
+  if (look) badges.appendChild(el("span", "pill warn", look + (look === 1 ? " needs a look" : " need a look")));
   if (offline) badges.appendChild(el("span", "pill off", offline + " offline"));
   card.append(big, bar, dots, badges);
   const said = room.members.filter((s) => roomRank(s) === 0).slice(0, 2).map((s) => {
@@ -5184,7 +5206,7 @@ function contestRooms(contest, members) {
   box.appendChild(bar);
   const tiles = el("div", "tiles");
   tiles.append(netTile(inRoom.filter((s) => s.online).length + " of " + inRoom.length, "Online"), netTile(String(bad), "Need a look", bad > 0),
-    netTile(String(inRoom.filter((s) => s.last?.recorder === "recording").length), "Recording"), netTile(String(inRoom.reduce((n, s) => n + (s.submissions || 0), 0)), "Submissions"));
+    netTile(String(inRoom.filter((s) => s.online && s.last?.recorder === "recording").length), "Recording"), netTile(String(inRoom.reduce((n, s) => n + (s.submissions || 0), 0)), "Submissions"));
   box.appendChild(tiles);
   const shown = inRoom.filter((s) => !roomProblems || roomRank(s) < 3).sort(byRoomRank);
   if (!shown.length) box.appendChild(el("p", "ck-muted", "No sticks match this view."));
@@ -5313,8 +5335,18 @@ function contestSticks(contest, members) {
     const ready = el("td");
     const known = stick.readiness && READINESS[stick.readiness.status];
     ready.appendChild(known ? el("span", "pill " + known[1], known[0]) : document.createTextNode("—"));
-    const issues = stickIssues(stick);
-    if (issues) ready.appendChild(el("div", "hub-sub", issues));
+    const issues = stickIssuesList(stick);
+    if (issues.length === 1) {
+      ready.appendChild(el("div", "hub-sub", issues[0]));
+    } else if (issues.length > 1) {
+      const details = el("details", "hub-ready-details");
+      details.addEventListener("click", (event) => event.stopPropagation());
+      details.appendChild(el("summary", "hub-sub", issues.length + " issues"));
+      const list = el("ul", "hub-ready-list");
+      for (const issue of issues) list.appendChild(el("li", "", issue));
+      details.appendChild(list);
+      ready.appendChild(details);
+    }
     const signed = el("td");
     signed.appendChild(document.createTextNode(stick.reported_person || stick.current_user || "Nobody signed in"));
     signed.appendChild(el("div", "hub-sub", stick.last ? ago(stick.last.seconds_ago) : "Never reported"));
@@ -5337,7 +5369,11 @@ function contestOverview(contest, members, data) {
 
 function contestSubmissions(contest) {
   const box = el("div", "ck-stack");
-  if (!contest.rounds.length) box.appendChild(el("p", "hint", "No judge round is configured. Only stick reports are shown."));
+  if (!contest.rounds.length) {
+    const empty = el("section", "ck-panel ck-stack");
+    empty.append(el("p", "ck-muted", "No judge round is configured yet. Add a judge round in Setup to see submissions here."));
+    box.appendChild(empty);
+  }
   for (const round of contest.rounds) {
     const panel = el("section", "ck-panel ck-stack");
     panel.appendChild(contestPanel(round.round_id, round.judge, contest.name, true));
@@ -5558,11 +5594,15 @@ function drawOverview() {
     a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
     return a;
   };
+  const attnCount = live.filter((s) => needsLook(s) && !contestOver(s)).length;
+  const offlineAlerts = live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length;
+  const roundCount = contests.reduce((n, c) => n + c.rounds.length, 0);
   const tiles = [
-    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online", live.filter(needsLook).length + " need a look, " + live.filter(isOffline).length + " offline, " + live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length + " offline alerts"),
-    tile("/contests", "Contests", String(contests.length), contests.reduce((n, c) => n + c.rounds.length, 0) + " judge rounds"),
+    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online",
+      attnCount + (attnCount === 1 ? " needs a look, " : " need a look, ") + live.filter(isOffline).length + " offline, " + offlineAlerts + (offlineAlerts === 1 ? " offline alert" : " offline alerts")),
+    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : ""),
   ];
-  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", String(profiles.length), "Settings written to sticks"));
+  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : ""));
   document.getElementById("overview-tiles").replaceChildren(...tiles);
   drawOverviewContests(live);
   drawOverviewActivity();
@@ -5746,7 +5786,7 @@ function drawSticks() {
     counts.all += 1;
     if (stick.online) counts.online += 1;
     if (isOffline(stick)) counts.offline += 1;
-    if (needsLook(stick)) counts.attn += 1;
+    if (needsLook(stick) && !contestOver(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
   document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
@@ -5761,7 +5801,7 @@ function drawSticks() {
   const navCount = document.getElementById("nav-count");
   navCount.hidden = counts.attn === 0;
   navCount.textContent = counts.attn;
-  navCount.setAttribute("aria-label", counts.attn + " need a look");
+  navCount.setAttribute("aria-label", counts.attn + (counts.attn === 1 ? " needs a look" : " need a look"));
   drawTools();
 
   drawAttention();
@@ -5772,7 +5812,7 @@ function drawSticks() {
   const chips = [];
   if (filter !== "all") chips.push([document.querySelector('#status-filter option[value="' + filter + '"]')?.textContent || filter, () => setFilter("all")]);
   if (makers.sticks.size) chips.push([makerText(makers.sticks), () => { makers.sticks.clear(); render(); }]);
-  const chipBox = chipRow(chips, shown.length + " of " + counts.all + " sticks", () => { makers.sticks.clear(); setFilter("all"); });
+  const chipBox = chipRow(chips, shown.length + " of " + counts.all + (counts.all === 1 ? " stick" : " sticks"), () => { makers.sticks.clear(); setFilter("all"); });
   chipBox.id = "stick-chips";
   document.getElementById("stick-chips").replaceWith(chipBox);
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
@@ -5793,9 +5833,17 @@ function drawSticks() {
       box.addEventListener("change", () => { if (box.checked) bulk.add(stick.stick_id); else bulk.delete(stick.stick_id); render(); });
       check.appendChild(box);
     }
+    const statusCell = cell(row, "");
+    const statusWrap = el("span", "hub-status-pills");
     const pill = statusPill(stick);
     pill.title = stateOf(stick);
-    cell(row, "").appendChild(pill);
+    statusWrap.appendChild(pill);
+    if (needsLook(stick)) {
+      const warn = el("span", "pill warn", stick.warnings.length === 1 ? "Warning" : stick.warnings.length + " warnings");
+      warn.title = stick.warnings.join("\n");
+      statusWrap.appendChild(warn);
+    }
+    statusCell.appendChild(statusWrap);
     const name = cell(row, "");
     const pick = el("button", "ck-th-btn hub-rowbtn", stick.machine_number ? "Machine " + stick.machine_number : "Stick");
     pick.type = "button";
@@ -6104,6 +6152,15 @@ function forgeCodeInfo(forgeAsk) {
   return { pairingCode, validPairingCode };
 }
 let forgeCompleted = false;
+document.getElementById("forge-back")?.addEventListener("click", () => {
+  forgeCompleted = false;
+  for (const id of ["forge-who", "forge-org", "forge-code"]) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = "";
+  }
+  const res = document.getElementById("forge-result");
+  if (res) { res.textContent = ""; res.hidden = true; }
+});
 
 function showForge(email, orgs) {
   if (forgeCompleted) return;
@@ -6161,6 +6218,8 @@ function forgeMessage(kind, text) {
 function forgeDone(text) {
   forgeCompleted = true;
   forgeMessage("ok", text);
+  document.getElementById("forge-code-box").hidden = true;
+  document.getElementById("forge-code-form").hidden = true;
   document.getElementById("forge-yes").hidden = true;
   document.getElementById("forge-no").hidden = true;
 }
@@ -6260,7 +6319,7 @@ function show(next) {
     shown.classList.add("page-in");
     shown.addEventListener("animationend", (e) => { if (e.target === shown) shown.classList.remove("page-in"); });
   }
-  document.title = TITLES[next] + " · Keeper Hub";
+  document.title = (next === "login" ? MODES[mode].title : TITLES[next]) + " · Keeper Hub";
 }
 
 const RANK = { owner: 3, admin: 2, viewer: 1 };
@@ -6573,13 +6632,17 @@ async function loadPeople() {
   drawPeople();
 }
 
-async function loadStaff(isStaff) {
+async function loadStaff(canStaff) {
   const panel = document.getElementById("staff");
-  panel.hidden = !isStaff;
-  if (!isStaff) return;
-  await loadPending();
+  panel.hidden = !canStaff;
+  if (!canStaff) return;
+  const pendingOk = await loadPending();
+  if (!pendingOk) { panel.hidden = true; return; }
   const result = await call("GET", "/api/v1/staff/organizations");
-  if (!result.ok) return;
+  if (!result.ok) {
+    if (result.status === 403 || result.status === 404) panel.hidden = true;
+    return;
+  }
   const rows = document.getElementById("all-orgs");
   rows.replaceChildren();
   for (const entry of result.data) {
@@ -6594,10 +6657,10 @@ async function loadStaff(isStaff) {
 let pendingShown = null;
 async function loadPending() {
   const result = await call("GET", "/api/v1/staff/accounts");
-  if (!result.ok) return;
+  if (!result.ok) return result.status !== 403 && result.status !== 404;
   // Redrawn only on a change, so the periodic refresh does not take the focus off a button.
   const next = JSON.stringify(result.data);
-  if (next === pendingShown) return;
+  if (next === pendingShown) return true;
   pendingShown = next;
   const rows = document.getElementById("pending-accounts");
   rows.replaceChildren();
@@ -6619,6 +6682,7 @@ async function loadPending() {
     rows.appendChild(row);
   }
   if (!result.data.length) rows.appendChild(el("li", "ck-hint", "No accounts are waiting for approval."));
+  return true;
 }
 
 let navGen = 0;
@@ -6778,7 +6842,7 @@ async function refresh() {
       return;
     }
     if (page === "people") {
-      await loadStaff(account.staff === true);
+      await loadStaff(account.staff === true && account.totp === true);
       if (myGen !== navGen) return;
     }
     if (!org) {
@@ -6918,6 +6982,7 @@ function setMode(next) {
   document.getElementById("to-forgot").hidden = next !== "login";
   document.getElementById("new-here").hidden = next !== "login";
   document.getElementById("to-login").hidden = next === "login";
+  if (view === "login") document.title = m.title + " · Keeper Hub";
   say("", false);
 }
 
@@ -7118,9 +7183,10 @@ setInterval(() => {
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
 function drawTools() {
-  // Sticks of an ended contest are left out of the counters, as of the bell.
+  // All sticks & Online always match the table; Needs attention & Offline exclude ended contests just like matchesFilter().
+  const active = sticks.filter((s) => !isInactive(s));
   const live = sticks.filter((s) => !isInactive(s) && !contestOver(s));
-  const n = { all: live.length, online: live.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: live.filter(neverSeen).length };
+  const n = { all: active.length, online: active.filter((s) => s.online).length, attn: live.filter(needsLook).length, offline: live.filter(isOffline).length, new: active.filter(neverSeen).length };
   for (const [id, key] of [["t-all", "all"], ["t-online", "online"], ["t-attn", "attn"], ["t-offline", "offline"]]) document.getElementById(id).textContent = n[key];
   const email = (document.getElementById("who-name").textContent || "").split(" · ")[0];
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
@@ -7147,7 +7213,10 @@ function drawTools() {
     const row = el("button", "menu-item attn-item attn-" + item.kind);
     row.type = "button";
     row.setAttribute("role", "menuitem");
-    row.append(el("span", "pill " + tone, words), el("b", "", item.title), el("span", "attn-sub", [when(item.at), item.label].filter(Boolean).join(" · ")));
+    const sub = el("span", "attn-sub");
+    const parts = [when(item.at), item.label].filter(Boolean);
+    for (const part of parts) sub.appendChild(el("span", "", part));
+    row.append(el("span", "pill " + tone, words), el("b", "", item.title), sub);
     row.addEventListener("click", () => { closeMenus(); markRead(item.key); item.run(); });
     menu.append(row);
   }
@@ -7530,7 +7599,9 @@ function drawHistory() {
   searchBox.append(useIcon("search"), search);
   const { rows, all, total } = historyRows();
   const shownEntries = () => all.filter((e) => rows.some((r) => r === e || (r.batch && r.batch === e.batch)));
-  const exportButton = iconButton("Export CSV", "i-download");
+  const exportButton = el("button", "ck-btn ck-btn--sm");
+  exportButton.type = "button";
+  exportButton.append(useIcon("download"), "Export CSV");
   exportButton.dataset.key = "hist-export";
   exportButton.addEventListener("click", () => exportHistory(shownEntries()));
   tools.append(chips, searchBox, el("span", "grow"), exportButton);
@@ -7904,7 +7975,7 @@ function searchAll(text) {
   if (!q) return [];
   const has = (value) => String(value || "").toLowerCase().includes(q);
   const found = [];
-  for (const s of sticks) if (has(teamName(s)) || has(s.stick_id) || has(s.current_user)) found.push({ group: "Sticks", text: teamName(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
+  for (const s of sticks) if (has(teamName(s)) || has(s.reported_person) || has(s.team) || has(s.site) || has(s.stick_id) || has(s.current_user) || has(s.machine_number)) found.push({ group: "Sticks", text: withPerson(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
   if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
   for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
   for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
@@ -7936,7 +8007,10 @@ const railToggle = document.getElementById("rail-toggle");
 function setRail(collapsed) {
   document.getElementById("frame").dataset.rail = collapsed ? "collapsed" : "open";
   railToggle.setAttribute("aria-pressed", String(collapsed));
-  railToggle.title = collapsed ? "Expand navigation" : "Collapse navigation";
+  railToggle.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "Expand navigation" : "Collapse navigation";
+  railToggle.setAttribute("aria-label", label);
+  railToggle.title = label;
   try { localStorage.setItem("ck-rail", collapsed ? "collapsed" : "open"); } catch (error) { /* the choice lasts until the page closes */ }
 }
 railToggle.addEventListener("click", () => setRail(railToggle.getAttribute("aria-pressed") !== "true"));
@@ -8014,8 +8088,9 @@ function drawBoard(shown) {
     board.appendChild(skeleton(5));
     return;
   }
-  const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && !s.online], ["Online", (s) => !needsLook(s) && s.online]];
-  const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok" };
+  const columns = [["Needs attention", (s) => needsLook(s)], ["Offline", (s) => !needsLook(s) && isOffline(s)], ["Online", (s) => !needsLook(s) && s.online]];
+  if (shown.some((s) => !isInactive(s) && !needsLook(s) && neverSeen(s))) columns.push(["Not activated", (s) => !needsLook(s) && neverSeen(s)]);
+  const TONES = { "Needs attention": "ck-pill--warn", Offline: "", Online: "ck-pill--ok", "Not activated": "" };
   for (const [title, test] of columns) {
     const inColumn = shown.filter((s) => !isInactive(s) && test(s));
     const column = el("section", "ck-board-col");
@@ -8045,7 +8120,7 @@ function drawBoard(shown) {
     board.appendChild(column);
   }
   const total = sticks.filter((s) => !isInactive(s)).length;
-  board.appendChild(el("p", "ck-muted hub-board-foot", shown.filter((s) => !isInactive(s)).length + " of " + total + " sticks, grouped by status"));
+  board.appendChild(el("p", "ck-muted hub-board-foot", shown.filter((s) => !isInactive(s)).length + " of " + total + (total === 1 ? " stick" : " sticks") + ", grouped by status"));
 }
 
 for (const button of document.querySelectorAll("[data-view]")) {
@@ -8338,7 +8413,9 @@ function drawHelpMenu() {
   const mail = el("a", "ck-menu-item hub-help-item");
   mail.href = "mailto:" + SUPPORT;
   mail.setAttribute("role", "menuitem");
-  mail.append(useIcon("mail"), el("span", "grow", "Contact support"), el("span", "ck-hint", SUPPORT));
+  const mailText = el("span", "hub-help-stack");
+  mailText.append(el("span", "", "Contact support"), el("span", "ck-hint", SUPPORT));
+  mail.append(useIcon("mail"), mailText);
   menu.appendChild(mail);
 }
 
@@ -8372,10 +8449,13 @@ document.getElementById("acct-totp").addEventListener("click", async () => {
     }
     const begun = await call("POST", "/api/v1/totp/begin");
     if (!begun.ok) { failed(begun); return; }
-    const key = el("div", "setup-code ck-mono", begun.data.secret);
-    const copy = iconButton("Copy the key", "i-copy");
+    const key = el("code", "setup-code ck-mono", begun.data.secret);
+    const copy = el("button", "btn sm", "");
+    copy.type = "button";
+    copy.append(useIcon("copy"), "Copy");
+    copy.setAttribute("aria-label", "Copy the key");
     copy.addEventListener("click", () => { void navigator.clipboard?.writeText(begun.data.secret); });
-    const keyRow = el("div", "row");
+    const keyRow = el("div", "hub-totp-row");
     keyRow.append(key, copy);
     const typed = await askFields({ title: "Turn on two-factor sign-in", ok: "Turn on",
       intro: "Add this key to your authenticator app (time based, 6 digits), then enter the code it shows. Turning this on logs you out everywhere.",
@@ -8391,7 +8471,9 @@ document.getElementById("acct-logout").addEventListener("click", () => { closeMe
 // Narrow screens: the navigation slides over the page.
 const shell = document.getElementById("frame");
 const navScrim = document.getElementById("nav-scrim");
-function setNavOpen(open) {
+function setNavOpen(open, animate = true) {
+  if (animate) shell.dataset.railAnim = "true";
+  else delete shell.dataset.railAnim;
   shell.dataset.railOpen = String(open);
   navScrim.hidden = !open;
   document.getElementById("nav-open").setAttribute("aria-expanded", String(open));
@@ -8401,6 +8483,8 @@ document.getElementById("nav-close").addEventListener("click", () => setNavOpen(
 navScrim.addEventListener("click", () => setNavOpen(false));
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") setNavOpen(false); });
 document.getElementById("side").addEventListener("click", (event) => { if (event.target.closest("a[href], #rail-toggle")) setNavOpen(false); });
+const desktopRailMq = matchMedia("(min-width: 600px)");
+desktopRailMq.addEventListener("change", () => setNavOpen(false, false));
 
 // Pages of the table, the row height, and the two actions of the page header.
 document.getElementById("page-prev").addEventListener("click", () => { pageNo = Math.max(0, pageNo - 1); render(); });

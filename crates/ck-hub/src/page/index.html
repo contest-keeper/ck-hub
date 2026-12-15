@@ -114,7 +114,7 @@
     <div class="ck-menu hub-up" id="acct-menu" role="menu" aria-label="Account" hidden>
       <div class="hub-who"><b id="acct-name"></b><span class="ck-hint" id="acct-email"></span><span class="ck-hint" id="acct-org"></span></div>
       <button class="ck-menu-item" type="button" role="menuitem" id="acct-appearance"><svg class="ck-ico" aria-hidden="true"><use href="#i-palette"/></svg>Appearance</button>
-      <button class="ck-menu-item" type="button" role="menuitem" id="acct-totp">Two-factor sign-in</button>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-totp"><svg class="ck-ico" aria-hidden="true"><use href="#i-lock"/></svg>Two-factor sign-in</button>
       <button class="ck-menu-item" type="button" role="menuitem" id="acct-logout"><svg class="ck-ico" aria-hidden="true"><use href="#i-log-out"/></svg>Log out</button>
     </div></span>
     <span id="org-name" hidden></span><span id="who-name" hidden></span><button id="logout" type="button" hidden>Log out</button>
@@ -175,11 +175,12 @@
   <div class="ck-center hub-narrow" id="forge-center" hidden>
   <section id="forge" class="ck-panel" aria-live="polite">
     <div class="ck-stack ck-auth-heading"><h1 class="ck-h1">Connect Keeper Forge</h1><p class="ck-muted">Allow Keeper Forge to register sticks for your organization.</p></div>
-    <form class="ck-field" id="forge-code-form" hidden><label class="ck-label" for="forge-code-input">Code shown in Keeper Forge</label><div class="hub-inline"><input class="ck-input ck-mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="ck-btn ck-btn--primary" type="submit">Continue</button></div></form>
+    <form class="ck-field" id="forge-code-form" hidden><label class="ck-label" for="forge-code-input">Code shown in Keeper Forge</label><input class="ck-input ck-mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="ck-btn ck-btn--primary" type="submit" id="forge-code-submit">Continue</button></form>
     <div class="ck-panel ck-panel--solid hub-pair" id="forge-code-box" hidden><span class="ck-muted">Does this match the code shown in Keeper Forge?</span><b class="ck-mono hub-code" id="forge-code"></b><span class="ck-muted">The code expires in 10 minutes.</span></div>
     <dl class="ck-props ck-props--stacked"><div><dt>Signed in as</dt><dd id="forge-who"></dd></div><div><dt>Organization</dt><dd id="forge-org"></dd></div></dl>
     <div id="forge-result" class="ck-note" role="alert" hidden></div>
     <div class="hub-inline"><button class="ck-btn ck-btn--primary" type="button" id="forge-yes">Yes, connect Keeper Forge</button><button class="ck-btn" type="button" id="forge-no">No</button></div>
+    <div class="hub-forge-back"><a class="ck-link" href="/" id="forge-back">Back to Hub</a></div>
   </section>
   </div>
   <section id="view-overview" class="ck-stack" hidden>
