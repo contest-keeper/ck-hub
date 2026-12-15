@@ -2732,7 +2732,7 @@ th[aria-sort="descending"] .ck-th-btn svg {
 /* ----- board ----- */
 .ck-board {
   display: grid;
-  grid-template-columns: repeat(3, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: var(--k-gap);
   padding: var(--k-pad);
   overflow-x: auto;
