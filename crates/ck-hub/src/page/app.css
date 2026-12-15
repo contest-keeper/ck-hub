@@ -888,7 +888,7 @@ textarea { resize: none; }
 @keyframes k-expand-in { from { grid-template-rows: 0fr; opacity: 0; } }
 
 /* Contests: the list on the left, the chosen contest on the right. */
-#contests-card { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--k-gap); align-items: start; }
+#contests-card { display: grid; grid-template-columns: 276px minmax(0, 1fr); gap: var(--k-gap); align-items: start; }
 #contests-card:has(> #contest-side[hidden]) { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 960px) {
   #contests-card { grid-template-columns: minmax(0, 1fr); }
@@ -1171,6 +1171,11 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 #forge-code-form .ck-btn--primary { width: 100%; }
 .ck-select select, .ck-chrome-select select { -webkit-appearance: none; -moz-appearance: none; appearance: none; background-image: none; padding-right: 28px; }
 .ck-select select::picker-icon, .ck-chrome-select select::picker-icon { display: none; }
+.ck-table[data-density="compact"] td { padding: 4px 10px; font-size: 0.92em; }
+.ck-table[data-density="compact"] th { padding: 0 10px; }
+#view-history .ck-table { min-width: 0; }
+#view-history .ck-table td, #view-history .ck-table th { padding: 10px 12px; }
+.ck-toolbar input[type="search"] { min-width: min(230px, 100%); }
 .hub-file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .hub-file-label { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .hub-file-input { font-size: var(--k-t-sm); color: var(--k-muted); max-width: 100%; }
