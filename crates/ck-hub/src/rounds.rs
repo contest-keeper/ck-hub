@@ -185,6 +185,8 @@ mod tests {
             default_profile_id: None,
             rounds,
             notice_language: None,
+            starts_at: None,
+            ends_at: None,
         };
         let round = |id| Round {
             judge: JudgeKind::Codeforces,

@@ -593,6 +593,7 @@ impl Hub {
             .or_else(|| {
                 crate::contests::window_near(rounds.iter().filter_map(|(_, view)| view.round), now)
             })
+            .or_else(|| contest.window())
             .or_else(|| {
                 crate::contests::window_near(
                     sticks.iter().filter_map(|stick| {
