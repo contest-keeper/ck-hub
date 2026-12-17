@@ -392,6 +392,26 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .net p.bad { color: var(--bad); font-weight: 600; }
 .net .tools label, label.tools { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 13px; }
 .net .tools input[type="checkbox"] { width: 20px; height: 20px; }
+.dev-toggle { min-height: 32px; cursor: pointer; }
+.dev-toggle input[type="checkbox"] { width: 16px; height: 16px; }
+.dev-changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.dev-change { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 6px 10px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); font-size: 13.5px; }
+.dev-change.refused { background: var(--bad-bg); color: var(--bad); }
+.dev-time { font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.dev-list { display: flex; flex-direction: column; gap: 6px; }
+.dev-item { border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); background: var(--panel); }
+.dev-item.dev-attention { background: var(--warn-bg); }
+.dev-item.refused { background: var(--bad-bg); }
+.dev-summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 8px 10px; font-size: 13.5px; }
+.dev-name { font-weight: 600; overflow-wrap: anywhere; }
+.dev-state { font-size: 12.5px; }
+.dev-note { flex: 1 0 100%; font-size: 12.5px; color: var(--warn); }
+.dev-item.refused .dev-note { color: var(--bad); }
+.dev-meta { padding: 0 10px 10px; }
+.dev-group { border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); padding: 6px 10px; }
+.dev-group-summary { cursor: pointer; font-weight: 600; font-size: 13.5px; padding: 2px 0; }
+.dev-group[open] .dev-list { margin-top: 8px; }
+.dev-head-attention { color: var(--warn); }
 td .sub { display: block; }
 @media (max-width: 640px) {
   .hero .big { font-size: 44px; }

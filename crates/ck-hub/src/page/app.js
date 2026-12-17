@@ -2063,6 +2063,49 @@ function deviceName(device) {
   return device.name || [device.bus, device.class].join(" · ");
 }
 
+function deviceItem(item, attention) {
+  const cls = "dev-item" + (attention ? " dev-attention" : "") + (item.mismatch ? " refused" : "");
+  const details = el("details", cls);
+  const summary = el("summary", "dev-summary");
+  summary.appendChild(el("span", "dev-name", item.label));
+  if (item.mismatch || item.blocked) {
+    const state = item.mismatch ? deviceState(item) : "Blocked";
+    summary.appendChild(el("span", "dev-state" + (item.mismatch ? " bad" : " muted"), state));
+  }
+  if (item.note) summary.appendChild(el("span", "dev-note", item.note));
+  details.appendChild(summary);
+  const meta = el("div", "dev-meta");
+  meta.appendChild(plainProofTable(
+    ["Name", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+    item.entries.map((d) => [[
+      d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
+      deviceState(d),
+    ], d.blocked === d.allowed ? "refused" : ""]),
+  ));
+  details.appendChild(meta);
+  return details;
+}
+
+function deviceChangeRow(entry) {
+  const actions = { added: "Added", removed: "Removed", changed: "Changed" };
+  const row = el("li", "dev-change" + (entry.mismatch ? " refused" : ""));
+  const at = new Date(entry.received_at);
+  const time = el("span", "dev-time muted", at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  time.title = at.toLocaleString();
+  row.appendChild(time);
+  row.appendChild(el("span", "dev-name", entry.label));
+  row.appendChild(el("span", "dev-action", actions[entry.action] || entry.action));
+  if (entry.action === "changed" && entry.before && entry.after) {
+    row.appendChild(el("span", "muted", deviceState(entry.before) + " → " + deviceState(entry.after)));
+  } else {
+    const sample = entry.after || entry.before;
+    if (sample && (entry.mismatch || sample.blocked)) {
+      row.appendChild(el("span", entry.mismatch ? "bad" : "muted", deviceState(sample)));
+    }
+  }
+  return row;
+}
+
 function showDevices(stick, status, data) {
   const box = el("div", "net stack");
   const protection = { full: "Full", partial: "Partial", none: "Unprotected" }[stick.protection?.level ?? status.protection] || "Not reported";
@@ -2081,19 +2124,50 @@ function showDevices(stick, status, data) {
 
   const triggers = { boot: "Boot", change: "Change", selftest: "Self-test" };
   const last = data?.latest;
+  const grouped = data?.grouped;
+  const summary = data?.grouped_history;
   if (last) {
     box.appendChild(el("p", "", "Hub received " + new Date(last.received_at).toLocaleString()
       + " · " + triggers[last.trigger] + " · " + (last.policy_in_force ? "Controls in force" : "Controls reported unapplied")));
-    if (last.devices.length) {
-      box.appendChild(moreRows(plainProofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
-        last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
-          deviceState(d)], d.blocked === d.allowed ? "refused" : ""])), 3, "devices", "devices:" + stick.stick_id));
-    } else {
-      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
-    }
   }
 
-  if (data?.history?.length) {
+  const stickKey = stick.stick_id || "";
+  const allKey = "devices-all:" + stickKey;
+  const builtInKey = "devices-builtin:" + stickKey;
+  const showAll = openMore.has(allKey);
+  const defaultChanges = Array.isArray(summary)
+    ? summary.filter((c) => c.group !== "technical" && !c.baseline)
+    : [];
+  const hiddenChanges = Array.isArray(summary) ? summary.length - defaultChanges.length : 0;
+  const hiddenTech = grouped ? grouped.technical.length : 0;
+
+  if (hiddenTech > 0 || hiddenChanges > 0) {
+    const toggle = el("label", "tools dev-toggle");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = showAll;
+    check.addEventListener("change", () => {
+      if (check.checked) openMore.add(allKey);
+      else openMore.delete(allKey);
+      render();
+    });
+    toggle.appendChild(check);
+    const parts = [];
+    if (hiddenTech > 0) parts.push(hiddenTech + " technical");
+    if (hiddenChanges > 0) parts.push(hiddenChanges + (hiddenChanges === 1 ? " hidden change" : " hidden changes"));
+    toggle.appendChild(el("span", "", showAll ? "Show everything" : "Show everything (" + parts.join(", ") + ")"));
+    box.appendChild(toggle);
+  }
+
+  if (Array.isArray(summary)) {
+    const visibleChanges = showAll ? summary : defaultChanges;
+    if (visibleChanges.length) {
+      box.appendChild(el("h3", "", "Added or removed during the contest"));
+      const list = el("ul", "dev-changes");
+      for (const entry of visibleChanges) list.appendChild(deviceChangeRow(entry));
+      box.appendChild(list);
+    }
+  } else if (data?.history?.length) {
     box.appendChild(el("h3", "", "Inventory history"));
     const describe = (d) => deviceName(d) + " (" + deviceState(d) + ")";
     box.appendChild(proofTable(["Hub receipt time", "Trigger", "Change", "Device"],
@@ -2103,6 +2177,57 @@ function showDevices(stick, status, data) {
         before && after ? describe(before) + " → " + describe(after) : describe(after || before),
       ]])), "devices-history"));
   }
+
+  if (last && grouped) {
+    const total = grouped.attention.length + grouped.plugged_in.length + grouped.built_in.length + grouped.technical.length;
+    if (!total) {
+      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
+    } else {
+      if (grouped.attention.length) {
+        box.appendChild(el("h3", "dev-head-attention", "Needs attention"));
+        const list = el("div", "dev-list");
+        for (const item of grouped.attention) list.appendChild(deviceItem(item, true));
+        box.appendChild(list);
+      }
+      box.appendChild(el("h3", "", "Plugged in"));
+      if (grouped.plugged_in.length) {
+        const list = el("div", "dev-list");
+        for (const item of grouped.plugged_in) list.appendChild(deviceItem(item, false));
+        box.appendChild(list);
+      } else {
+        box.appendChild(el("p", "muted", "No plugged-in devices reported."));
+      }
+      if (grouped.built_in.length) {
+        const count = grouped.built_in.length;
+        const group = el("details", "dev-group");
+        group.open = openMore.has(builtInKey);
+        group.appendChild(el("summary", "dev-group-summary", count === 1 ? "1 built-in device" : count + " built-in devices"));
+        group.addEventListener("toggle", () => {
+          if (group.open) openMore.add(builtInKey);
+          else openMore.delete(builtInKey);
+        });
+        const list = el("div", "dev-list");
+        for (const item of grouped.built_in) list.appendChild(deviceItem(item, false));
+        group.appendChild(list);
+        box.appendChild(group);
+      }
+      if (showAll && grouped.technical.length) {
+        box.appendChild(el("h3", "", "Technical (" + grouped.technical.length + ")"));
+        const list = el("div", "dev-list");
+        for (const item of grouped.technical) list.appendChild(deviceItem(item, false));
+        box.appendChild(list);
+      }
+    }
+  } else if (last) {
+    if (last.devices.length) {
+      box.appendChild(moreRows(plainProofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+        last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
+          deviceState(d)], d.blocked === d.allowed ? "refused" : ""])), 3, "devices", "devices:" + stick.stick_id));
+    } else {
+      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
+    }
+  }
+
   if (last || data?.history?.length) {
     box.appendChild(el("p", "muted", "The inventory shows devices visible to the booted OS. An unprotected image can omit or misreport devices. Passive hardware and disconnected equipment are outside the OS’s view."));
   }
