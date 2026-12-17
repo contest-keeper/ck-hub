@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use base64::Engine;
-use ck_protocol::{Action, EventKind, FIRST_PREV_HASH, StickId};
+use ck_protocol::{EventKind, FIRST_PREV_HASH, StickId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
@@ -585,7 +585,10 @@ impl Hub {
                     } else {
                         "info"
                     },
-                    summary: format!("Command: {}", describe_action(&command.action)),
+                    summary: format!(
+                        "Command: {}",
+                        crate::commands::action_type(&command.action).replace('_', " ")
+                    ),
                     detail: Some(format!("By {} · {}", command.sent_by, command.state)),
                     picture: None,
                 });
@@ -694,27 +697,4 @@ fn describe_device(device: &ck_protocol::Device) -> String {
         "unclassified"
     };
     format!("{name} ({}, {state})", device.bus)
-}
-
-fn describe_action(action: &Action) -> &'static str {
-    match action {
-        Action::Message { .. } => "send message",
-        Action::LockScreen => "lock screen",
-        Action::UnlockScreen => "unlock screen",
-        Action::Shutdown => "shut down",
-        Action::Screenshot => "take screenshot",
-        Action::StartRecording => "start recording",
-        Action::StopRecording => "stop recording",
-        Action::SetAllowedSites { .. } => "add allowed sites",
-        Action::ReplaceAllowedSites { .. } => "replace allowed sites",
-        Action::ResetAllowedSites => "reset allowed sites",
-        Action::SetIdentityRequired { .. } => "set identity requirement",
-        Action::Resend { .. } => "resend events",
-        Action::SelfTest => "run self-test",
-        Action::Pause { .. } => "pause",
-        Action::Resume => "resume",
-        Action::SetContestWindow { .. } => "set contest window",
-        Action::Note { .. } => "send note to stick",
-        _ => "other",
-    }
 }

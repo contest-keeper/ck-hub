@@ -1938,6 +1938,7 @@ mod evidence_view {
 
     #[tokio::test]
     #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    #[allow(clippy::too_many_lines)] // One scenario: accept, extend, then each refusal.
     async fn a_newer_valid_evidence_log_replaces_the_old_one_and_invalid_ones_are_rejected() {
         let Some(s) = encrypted_setup() else { return };
         let owner = cookie(&s.app, "owner@example.org").await;

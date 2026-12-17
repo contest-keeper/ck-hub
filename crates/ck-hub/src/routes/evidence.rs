@@ -65,25 +65,12 @@ pub(super) async fn evidence_of(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || {
-        hub.evidence_of(&access.organization.id, &access.account, &id)
-    })
-    .await
-    {
-        Ok(Ok(Some(list))) => {
-            ([("cache-control", "private, no-store")], Json(list)).into_response()
-        }
-        Ok(Ok(None)) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "The stick was not found." })),
-        )
-            .into_response(),
-        Ok(Err(error)) => {
-            tracing::error!("{error}");
-            unavailable()
-        }
-        Err(_) => unavailable(),
-    }
+    stick_view(
+        tokio::task::spawn_blocking(move || {
+            hub.evidence_of(&access.organization.id, &access.account, &id)
+        })
+        .await,
+    )
 }
 
 pub(super) async fn evidence_timeline(
@@ -95,11 +82,17 @@ pub(super) async fn evidence_timeline(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || {
-        hub.evidence_timeline_of(&access.organization.id, &id)
-    })
-    .await
-    {
+    stick_view(
+        tokio::task::spawn_blocking(move || hub.evidence_timeline_of(&access.organization.id, &id))
+            .await,
+    )
+}
+
+/// Answers a per-stick read: the body, 404 for an unknown stick, 503 for a store or task failure.
+fn stick_view<T: serde::Serialize, E: std::fmt::Display>(
+    joined: Result<Result<Option<T>, E>, tokio::task::JoinError>,
+) -> Response {
+    match joined {
         Ok(Ok(Some(list))) => {
             ([("cache-control", "private, no-store")], Json(list)).into_response()
         }
