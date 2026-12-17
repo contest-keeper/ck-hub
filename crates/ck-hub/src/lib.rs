@@ -12,6 +12,7 @@ mod boot_report;
 mod codeforces;
 mod commands;
 mod contest;
+mod contest_size;
 mod contestant_deletion;
 mod contestant_preview;
 mod contests;
@@ -107,6 +108,7 @@ pub use commands::{
     MAX_OPEN_PER_STICK, MAX_PER_MINUTE, MIN_LIFETIME_SECONDS, StoredCommand,
 };
 pub use contest::{ContestRow, ContestView, MatchedBy};
+pub use contest_size::{Settings as ContestSizeSettings, Size, run_contest_size};
 pub use contests::{ContestError, WindowSource, resolve_contest_window, validate_contest_times};
 pub use cosmos_store::{CosmosAuth, CosmosStore};
 pub use credentials::CredentialScope;

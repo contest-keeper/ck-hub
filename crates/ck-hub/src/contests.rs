@@ -341,6 +341,26 @@ impl Hub {
         Ok(mode)
     }
 
+    /// For the contest-size job, which starts with an empty cache: asks the judges about the rounds of
+    /// contests not over, so `contest_mode` can read their windows. A contest whose profile (or, without
+    /// one, typed) window ended more than `grace` ago is skipped, so old contests cost no judge request.
+    pub fn warm_unfinished_rounds(&self, grace: Duration) -> Result<(), StoreError> {
+        let now = (self.clock)();
+        let mut open = Vec::new();
+        for organization in self.store.organizations()? {
+            for contest in self.store.contests(&organization.id)? {
+                let own = profile_window(&*self.store, &organization.id, &contest)?
+                    .or_else(|| contest.window());
+                if own.is_some_and(|w| w.end.checked_add(grace).is_some_and(|end| end < now)) {
+                    continue;
+                }
+                open.push(contest);
+            }
+        }
+        self.warm_rounds(&open);
+        Ok(())
+    }
+
     /// Fills the cache `contest_mode` reads. Slow when a judge is: run it after answering.
     pub fn warm_all_rounds(&self) {
         if let Ok((_, _, contests)) = self.contest_windows() {
