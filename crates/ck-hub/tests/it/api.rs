@@ -3805,11 +3805,14 @@ async fn contest_times_are_saved_validated_preserved_and_follow_precedence() {
     assert_eq!(private["configured_ends_at"], serde_json::json!(typed_end));
 
     // The unknown judge round with typed fallback times does not block contest_mode (not Unknown).
+    // Restore the clock afterward so the owner's session cookie stays valid for the next HTTP calls.
+    let initial_now = *setup.now.lock().expect("clock");
     *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-14 08:00 UTC);
     let mode = setup
         .hub
         .contest_mode(Duration::minutes(30), Duration::minutes(15))
         .expect("typed fallback keeps contest_mode known");
+    *setup.now.lock().expect("clock") = initial_now;
     assert!(!mode.up);
     assert_eq!(
         mode.next_start,
