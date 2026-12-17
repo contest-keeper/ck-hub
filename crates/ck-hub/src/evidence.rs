@@ -142,16 +142,19 @@ impl crate::Hub {
             None
         };
         for (judge, round_id) in rounds.into_iter().collect::<HashSet<_>>() {
-            let configured = profile_window.filter(|_| {
-                assigned.is_some_and(|contest| {
-                    contest
-                        .rounds
-                        .contains(&crate::store::Round { judge, round_id })
-                })
+            let follows_round = assigned.is_some_and(|contest| {
+                contest
+                    .rounds
+                    .contains(&crate::store::Round { judge, round_id })
             });
+            let configured = profile_window.filter(|_| follows_round);
+            let typed = assigned
+                .and_then(crate::store::Contest::window)
+                .filter(|_| follows_round);
             let window = credential_window.or_else(|| {
                 configured
                     .or_else(|| self.known_round_of(judge, round_id))
+                    .or(typed)
                     .map(|w| (w.start, w.end))
             });
             if let Some((start, end)) = window {

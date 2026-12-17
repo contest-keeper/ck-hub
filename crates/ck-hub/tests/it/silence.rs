@@ -417,6 +417,8 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
                 default_profile_id: None,
                 rounds: vec![round],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -560,6 +562,8 @@ fn shared_judge_round_keeps_named_contest_windows_and_rosters_apart() {
                     default_profile_id: Some(name.to_owned()),
                     rounds: vec![round],
                     notice_language: None,
+                    starts_at: None,
+                    ends_at: None,
                 },
             )
             .expect("contest");

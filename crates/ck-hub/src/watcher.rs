@@ -343,6 +343,7 @@ struct Following {
     window: Option<RoundWindow>,
     window_asked: Option<OffsetDateTime>,
     organizer_window: Option<RoundWindow>,
+    typed_window: Option<RoundWindow>,
 }
 
 impl Following {
@@ -353,6 +354,7 @@ impl Following {
             window: None,
             window_asked: None,
             organizer_window: None,
+            typed_window: None,
         }
     }
 
@@ -376,11 +378,16 @@ impl Following {
             round_id: job.contest_id,
         };
         match crate::contests::windows_for_round(job.store, job.organization, round) {
-            Ok(windows) => {
-                let next = crate::contests::window_near(windows, now);
+            Ok((profile_windows, typed_windows)) => {
+                let next = crate::contests::window_near(profile_windows, now);
                 if self.organizer_window != next {
                     self.caught_up = false;
                     self.organizer_window = next;
+                }
+                let next_typed = crate::contests::window_near(typed_windows, now);
+                if self.typed_window != next_typed {
+                    self.caught_up = false;
+                    self.typed_window = next_typed;
                 }
             }
             Err(error) => {
@@ -409,7 +416,13 @@ fn follow_step(
     state: &mut Following,
 ) -> Duration {
     state.refresh_window(job, now);
-    match phase(state.organizer_window.or(state.window), now) {
+    let effective = crate::contests::resolve_contest_window(
+        state.organizer_window,
+        state.window,
+        state.typed_window,
+    )
+    .map(|(window, _)| window);
+    match phase(effective, now) {
         Phase::Before(start) => {
             let until = (start - now).unsigned_abs();
             return until.clamp(Duration::from_secs(1), BEFORE_START_CHECK);
@@ -846,6 +859,8 @@ mod tests {
                         round_id: 7,
                     }],
                     notice_language: None,
+                    starts_at: None,
+                    ends_at: None,
                 },
             )
             .expect("contest");
