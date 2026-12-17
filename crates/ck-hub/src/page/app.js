@@ -243,8 +243,11 @@ function issuesOf(stick) {
       : { text: "Offline " + silentFor(alert) + " during the contest", bad: true,
         fix: "Please check the power cable and the network at this machine now. The alert closes when the stick reports again." });
   } else if (isOffline(stick)) {
-    list.push({ text: "Offline for " + span(stick.last.seconds_ago), bad: true,
-      fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
+    const text = "Offline for " + span(stick.last.seconds_ago);
+    list.push(outsideContest(stick)
+      ? { text, muted: true }
+      : { text, bad: true,
+        fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
   }
   for (const warning of stick.warnings) list.push({ text: warning, fix: fixFor(warning), bad: /do not agree with the judge/.test(warning) });
   return list;
@@ -2299,10 +2302,10 @@ function detailTabs(stick, shownTabs, activeTab) {
 function overviewPanel(stick) {
   const panel = el("div", "stack");
   for (const issue of issuesOf(stick)) {
-    const note = el("div", "attn" + (issue.bad ? " bad" : ""));
+    const note = el("div", "attn" + (issue.bad ? " bad" : issue.muted ? " muted" : ""));
     const why = el("div", "why");
     why.appendChild(el("b", "", issue.text));
-    why.appendChild(el("span", "", issue.fix));
+    if (issue.fix) why.appendChild(el("span", "", issue.fix));
     note.appendChild(why);
     panel.appendChild(note);
   }
@@ -7821,10 +7824,21 @@ function drawHistory() {
 // A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
 // notifying, as they go offline while the room packs up. Their own pages still show everything.
 const QUIET_AFTER_MS = 30 * 60 * 1000;
+const QUIET_BEFORE_MS = 30 * 60 * 1000;
+function contestOf(stick) {
+  return stick && contestsOrg === org && contests.find((c) => c.name === stick.contest);
+}
 function contestOver(stick) {
-  const contest = stick && contestsOrg === org && contests.find((c) => c.name === stick.contest);
+  const contest = contestOf(stick);
   return !!(contest && contest.ends_at && Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS);
 }
+function beforeContest(stick) {
+  const contest = contestOf(stick);
+  return !!(contest && contest.starts_at && Date.now() < Date.parse(contest.starts_at) - QUIET_BEFORE_MS);
+}
+// Outside the contest window (more than 30 min before start or after end). Without a known boundary
+// this returns false so an offline stick keeps its red check-power/network advice.
+const outsideContest = (stick) => contestOver(stick) || beforeContest(stick);
 const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
 
 // The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
