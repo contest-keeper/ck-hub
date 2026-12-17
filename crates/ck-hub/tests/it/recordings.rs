@@ -2117,20 +2117,16 @@ mod evidence_view {
             .expect("req");
         assert_eq!(call(&s.app, req).await.0, StatusCode::FORBIDDEN);
 
-        // Add an organiser note and a command so the timeline is non-empty even without a log.
-        s.hub
-            .add_organizer_note(
-                "default",
-                &ck_hub::Account {
-                    id: "owner".into(),
-                    email: "owner@example.org".into(),
-                    staff: false,
-                },
-                "stick-a",
-                "checked seat",
-                false,
-            )
-            .expect("note");
+        // Add an organiser note so the timeline is non-empty even without a log.
+        let req = Request::post("/api/v1/orgs/default/sticks/stick-a/notes")
+            .header("content-type", "application/json")
+            .header("cookie", &owner)
+            .body(Body::from(
+                json!({ "text": "checked seat", "send_to_stick": false }).to_string(),
+            ))
+            .expect("req");
+        let (status, body, _) = call(&s.app, req).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
 
         let req = Request::get("/api/v1/orgs/default/sticks/stick-a/evidence/timeline")
             .header("cookie", &owner)
