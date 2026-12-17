@@ -214,6 +214,7 @@ impl Hub {
                 }
                 let window = configured
                     .or_else(|| self.known_round_of(round.judge, round.round_id))
+                    .or_else(|| contest.window())
                     .or_else(|| {
                         scope.map(|scope| RoundWindow {
                             start: scope.valid_from,

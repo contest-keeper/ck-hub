@@ -1144,6 +1144,8 @@ fn contests_contract(store: &dyn Store) {
         default_profile_id: profile.map(str::to_owned),
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
 
     store
@@ -1177,6 +1179,22 @@ fn contests_contract(store: &dyn Store) {
         .put_contest(&one, &contest("Alpha", Some("p-2")))
         .expect("write");
     assert_eq!(store.contests(&one).expect("read")[0].notice_language, None);
+    // Typed start and end times round-trip to microsecond precision and are cleared by `None`.
+    let start = OffsetDateTime::from_unix_timestamp(1_794_477_600).expect("start");
+    let end = OffsetDateTime::from_unix_timestamp(1_794_484_800).expect("end");
+    let timed = ck_hub::Contest {
+        starts_at: Some(start),
+        ends_at: Some(end),
+        ..contest("Alpha", Some("p-2"))
+    };
+    store.put_contest(&one, &timed).expect("write");
+    assert_eq!(store.contests(&one).expect("read")[0], timed);
+    store
+        .put_contest(&one, &contest("Alpha", Some("p-2")))
+        .expect("write");
+    let cleared = &store.contests(&one).expect("read")[0];
+    assert_eq!(cleared.starts_at, None);
+    assert_eq!(cleared.ends_at, None);
     // A name is kept under its bytes in hexadecimal, which is an id of 255 characters at 123 bytes:
     // a longer name (up to 200 characters) is kept under a hash instead.
     for name in ["x".repeat(123), "y".repeat(124), "é".repeat(200)] {

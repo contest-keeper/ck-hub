@@ -24,6 +24,7 @@ const ORGANIZER_PASSWORD: &str = "correct horse battery";
 
 struct Setup {
     dir: TempDir,
+    hub: Arc<Hub>,
     app: Router,
     now: Arc<Mutex<OffsetDateTime>>,
     store: Arc<TestCosmos>,
@@ -129,9 +130,11 @@ fn build(judge: Option<Arc<dyn Judge>>, with_images: bool) -> Option<Setup> {
     } else {
         hub
     };
-    let app = router(Arc::new(hub));
+    let hub = Arc::new(hub);
+    let app = router(Arc::clone(&hub));
     Some(Setup {
         dir,
+        hub,
         app,
         now,
         store,
@@ -2512,6 +2515,8 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -2529,6 +2534,8 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     round_id: 99,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -2850,6 +2857,8 @@ async fn the_contest_list_says_when_each_contest_starts_and_ends() {
             })
             .collect(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     let organization = setup
         .store
@@ -2929,6 +2938,8 @@ async fn countdown_updates_are_signed_capability_gated_and_limited_per_stick() {
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("kept");
@@ -3032,6 +3043,8 @@ async fn an_organizer_window_overrides_a_rescheduled_gym_on_the_list_and_on_stic
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -3149,6 +3162,8 @@ async fn the_contest_list_does_not_wait_for_the_judge() {
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("kept");
@@ -3262,6 +3277,8 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
         default_profile_id: None,
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     for org in [&default.id, &private.id] {
         setup.store.put_contest(org, &contest).expect("kept");
@@ -3377,6 +3394,8 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
                         round_id: 2285,
                     }],
                     notice_language: None,
+                    starts_at: None,
+                    ends_at: None,
                 },
             )
             .expect("contest");
@@ -3516,6 +3535,8 @@ fn assign_readiness_contest(
                 default_profile_id: Some("spring".into()),
                 rounds: Vec::new(),
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -3634,6 +3655,8 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         default_profile_id: None,
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let viewer = organizer_cookie(&setup.app).await;
@@ -3667,6 +3690,8 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         default_profile_id: None,
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let kept = setup.store.contest_names(&org.id, "Spring").expect("names");
@@ -3735,6 +3760,158 @@ async fn the_notice_language_of_a_contest_is_saved_listed_and_limited_to_the_sti
     let body = r#"{"default_profile_id":null,"rounds":[],"notice_language":null}"#;
     assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(language().await, None);
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end API and contest_mode round-trip on one setup"
+)]
+async fn contest_times_are_saved_validated_preserved_and_follow_precedence() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    let save = |name: &str, body: &str| {
+        Request::put(format!("/api/v1/orgs/default/contests/{name}"))
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", owner.clone())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("request")
+    };
+    let fetch_list = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("host", "hub.example.org")
+            .header("cookie", owner.clone())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        (
+            serde_json::from_str::<serde_json::Value>(&text).expect("json"),
+            text,
+        )
+    };
+    let typed_start = "2026-11-14T09:00:00Z";
+    let typed_end = "2026-11-14T11:00:00Z";
+
+    // Invalid ranges and half-specified bounds are refused without saving.
+    for bad in [
+        format!(r#"{{"default_profile_id":null,"rounds":[],"starts_at":"{typed_start}"}}"#),
+        format!(r#"{{"default_profile_id":null,"rounds":[],"ends_at":"{typed_end}"}}"#),
+        format!(
+            r#"{{"default_profile_id":null,"rounds":[],"starts_at":"{typed_end}","ends_at":"{typed_end}"}}"#
+        ),
+        format!(
+            r#"{{"default_profile_id":null,"rounds":[],"starts_at":"{typed_end}","ends_at":"{typed_start}"}}"#
+        ),
+    ] {
+        let (status, text) = call(&setup.app, save("Private", &bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
+    }
+
+    // Valid typed times on a contest with an unknown judge round (99) are saved and exposed.
+    let private_body = format!(
+        r#"{{"default_profile_id":null,"rounds":[{{"judge":"codeforces","round_id":99}}],"starts_at":"{typed_start}","ends_at":"{typed_end}"}}"#
+    );
+    let (status, text) = call(&setup.app, save("Private", &private_body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+
+    // An unrelated save that omits starts_at/ends_at keeps the stored typed times.
+    let keep_body = r#"{"default_profile_id":null,"rounds":[{"judge":"codeforces","round_id":99}],"notice_language":"ro"}"#;
+    let (status, text) = call(&setup.app, save("Private", keep_body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+
+    let (list, _) = fetch_list().await;
+    let private = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|c| c["name"] == "Private")
+        .expect("Private");
+    assert_eq!(private["starts_at"], serde_json::json!(typed_start));
+    assert_eq!(private["ends_at"], serde_json::json!(typed_end));
+    assert_eq!(private["window_source"], serde_json::json!("contest"));
+    assert_eq!(
+        private["configured_starts_at"],
+        serde_json::json!(typed_start)
+    );
+    assert_eq!(private["configured_ends_at"], serde_json::json!(typed_end));
+
+    // The unknown judge round with typed fallback times does not block contest_mode (not Unknown).
+    // Restore the clock afterward so the owner's session cookie stays valid for the next HTTP calls.
+    let initial_now = *setup.now.lock().expect("clock");
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-14 08:00 UTC);
+    let mode = setup
+        .hub
+        .contest_mode(Duration::minutes(30), Duration::minutes(15))
+        .expect("typed fallback keeps contest_mode known");
+    *setup.now.lock().expect("clock") = initial_now;
+    assert!(!mode.up);
+    assert_eq!(
+        mode.next_start,
+        Some(time::macros::datetime!(2026-11-14 09:00 UTC))
+    );
+
+    // Contest with known judge round (2285: 2026-11-12 10:00-12:00 UTC) AND typed fallback times:
+    // judge wins for effective starts_at/ends_at, while configured_* preserves the typed times.
+    let public_body = format!(
+        r#"{{"default_profile_id":null,"rounds":[{{"judge":"codeforces","round_id":2285}}],"starts_at":"{typed_start}","ends_at":"{typed_end}"}}"#
+    );
+    let (status, text) = call(&setup.app, save("Public", &public_body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    setup.hub.warm_all_rounds();
+    let (list, raw_text) = fetch_list().await;
+    // Ensure starts_at is not serialized twice per contest object.
+    assert_eq!(
+        raw_text.matches("\"starts_at\":").count(),
+        2,
+        "unexpected duplicate starts_at in {raw_text}"
+    );
+    let public = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|c| c["name"] == "Public")
+        .expect("Public");
+    assert_eq!(
+        public["starts_at"],
+        serde_json::json!("2026-11-12T10:00:00Z")
+    );
+    assert_eq!(public["ends_at"], serde_json::json!("2026-11-12T12:00:00Z"));
+    assert_eq!(public["window_source"], serde_json::json!("judge"));
+    assert_eq!(
+        public["configured_starts_at"],
+        serde_json::json!(typed_start)
+    );
+    assert_eq!(public["configured_ends_at"], serde_json::json!(typed_end));
+
+    // Clearing typed times with null removes them.
+    let clear_body = r#"{"default_profile_id":null,"rounds":[],"starts_at":null,"ends_at":null}"#;
+    let (status, text) = call(&setup.app, save("Private", clear_body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    let (list, _) = fetch_list().await;
+    let private = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|c| c["name"] == "Private")
+        .expect("Private");
+    assert!(private.get("starts_at").is_none());
+    assert!(private.get("ends_at").is_none());
+    assert!(private.get("configured_starts_at").is_none());
+    assert!(private.get("configured_ends_at").is_none());
+
+    // During Public's typed window (Nov 14 09:30), contest_mode is NOT up because the judge's
+    // window (Nov 12 10:00-12:00) won over the typed fallback.
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-14 09:30 UTC);
+    let mode = setup
+        .hub
+        .contest_mode(Duration::minutes(30), Duration::minutes(15))
+        .expect("judge window known");
+    assert!(!mode.up);
 }
 
 /// The page files are kept for a year and sent gzipped on request; the page and the API are never
