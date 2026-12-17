@@ -3207,6 +3207,41 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
     assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }
 
+/// Outside the contest window (more than 30 min before start or after end), an offline stick's
+/// overview banner shows only the muted offline duration without the red check-power advice.
+#[tokio::test]
+async fn the_script_mutes_offline_advice_outside_the_contest_window() {
+    let Some(setup) = setup() else { return };
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(script.contains("Date.now() < Date.parse(contest.starts_at) - QUIET_BEFORE_MS"));
+    assert!(
+        script.contains(
+            "const outsideContest = (stick) => contestOver(stick) || beforeContest(stick);"
+        )
+    );
+    assert!(script.contains("list.push(outsideContest(stick)\n      ? { text, muted: true }"));
+    assert!(script.contains("issue.muted ? \" muted\" : \"\""));
+    assert!(script.contains("if (issue.fix) why.appendChild(el(\"span\", \"\", issue.fix));"));
+
+    let (_, css) = call(
+        &setup.app,
+        Request::get("/assets/app.css")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(css.contains(".attn.muted{background:var(--soft);color:var(--muted)}"));
+    assert!(css.contains(
+        ":root[data-look=\"classic\"] .attn.muted{border-color:var(--line);background:var(--soft);color:var(--muted)}"
+    ));
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
