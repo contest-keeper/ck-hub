@@ -4,7 +4,7 @@ use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
     denied, json, require_in, unavailable,
 };
-use crate::contests::{ContestError, profile_window};
+use crate::contests::{ContestError, WindowSource};
 use crate::store::{Contest, Round, StoreError};
 
 /// A contest is a name, a profile id and at most one round.
@@ -17,6 +17,25 @@ struct ContestInput {
     /// Absent keeps the stored language, `null` clears it, a code sets it.
     #[serde(default)]
     notice_language: Language,
+    /// Absent keeps the stored start time, `null` clears it, an RFC 3339 timestamp sets it.
+    #[serde(default)]
+    starts_at: OptionalTimestamp,
+    /// Absent keeps the stored end time, `null` clears it, an RFC 3339 timestamp sets it.
+    #[serde(default)]
+    ends_at: OptionalTimestamp,
+}
+
+#[derive(Default)]
+enum OptionalTimestamp {
+    #[default]
+    Keep,
+    Set(Option<time::OffsetDateTime>),
+}
+
+impl<'de> serde::Deserialize<'de> for OptionalTimestamp {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        time::serde::rfc3339::option::deserialize(d).map(Self::Set)
+    }
 }
 
 #[derive(Default)]
@@ -33,23 +52,46 @@ impl<'de> serde::Deserialize<'de> for Language {
 }
 
 /// A contest as listed. Not `Debug`, so the password cannot end up in a log.
+/// Fields are written out instead of flattening `Contest` so `starts_at`/`ends_at` carry the
+/// effective window without colliding with the stored fallback bounds.
 #[derive(serde::Serialize)]
 struct Listed {
-    #[serde(flatten)]
-    contest: Contest,
+    name: String,
+    default_profile_id: Option<String>,
+    rounds: Vec<Round>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice_language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     admin_password: Option<String>,
+    /// Effective start time (profile, then judge, then typed on the contest).
     #[serde(
         with = "time::serde::rfc3339::option",
         skip_serializing_if = "Option::is_none"
     )]
     starts_at: Option<time::OffsetDateTime>,
-    /// When its last round ends. The page stops notifying about the contest's sticks after it.
+    /// Effective end time (profile, then judge, then typed on the contest). The page stops
+    /// notifying about the contest's sticks after it.
     #[serde(
         with = "time::serde::rfc3339::option",
         skip_serializing_if = "Option::is_none"
     )]
     ends_at: Option<time::OffsetDateTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_source: Option<WindowSource>,
+    /// Start time typed by the organiser on the contest itself, even when overridden by the profile
+    /// or judge.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    configured_starts_at: Option<time::OffsetDateTime>,
+    /// End time typed by the organiser on the contest itself, even when overridden by the profile
+    /// or judge.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    configured_ends_at: Option<time::OffsetDateTime>,
 }
 
 fn listed(
@@ -67,13 +109,18 @@ fn listed(
             let admin_password = writes_sticks
                 .then(|| hub.admin_password(organization, &contest.name))
                 .transpose()?;
-            let window = profile_window(hub.store.as_ref(), organization, &contest)?
-                .or_else(|| hub.contest_round_window(&contest));
+            let resolved = hub.effective_contest_window(organization, &contest)?;
             Ok(Listed {
-                contest,
+                name: contest.name,
+                default_profile_id: contest.default_profile_id,
+                rounds: contest.rounds,
+                notice_language: contest.notice_language,
                 admin_password,
-                starts_at: window.map(|window| window.start),
-                ends_at: window.map(|window| window.end),
+                starts_at: resolved.map(|(window, _)| window.start),
+                ends_at: resolved.map(|(window, _)| window.end),
+                window_source: resolved.map(|(_, source)| source),
+                configured_starts_at: contest.starts_at,
+                configured_ends_at: contest.ends_at,
             })
         })
         .collect::<Result<_, StoreError>>()?;
@@ -142,12 +189,22 @@ pub(super) async fn save_contest(
             Language::Set(language) => language,
             Language::Keep => stored.as_ref().and_then(|c| c.notice_language.clone()),
         };
+        let starts_at = match input.starts_at {
+            OptionalTimestamp::Set(at) => at,
+            OptionalTimestamp::Keep => stored.as_ref().and_then(|c| c.starts_at),
+        };
+        let ends_at = match input.ends_at {
+            OptionalTimestamp::Set(at) => at,
+            OptionalTimestamp::Keep => stored.as_ref().and_then(|c| c.ends_at),
+        };
         hub.put_contest(
             &access.organization.id,
             &name,
             input.default_profile_id,
             input.rounds,
             notice_language,
+            starts_at,
+            ends_at,
         )?;
         hub.note(
             &access.organization.id,

@@ -107,7 +107,7 @@ pub use commands::{
     MAX_OPEN_PER_STICK, MAX_PER_MINUTE, MIN_LIFETIME_SECONDS, StoredCommand,
 };
 pub use contest::{ContestRow, ContestView, MatchedBy};
-pub use contests::ContestError;
+pub use contests::{ContestError, WindowSource, resolve_contest_window, validate_contest_times};
 pub use cosmos_store::{CosmosAuth, CosmosStore};
 pub use credentials::CredentialScope;
 pub use delegation::Delegation;
