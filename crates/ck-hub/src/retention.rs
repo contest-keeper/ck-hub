@@ -187,7 +187,11 @@ impl Hub {
                 return None;
             }
             for round in &contest.rounds {
-                floor = floor.min(self.known_round_of(round.judge, round.round_id)?.start);
+                floor = floor.min(
+                    self.known_round_of(round.judge, round.round_id)
+                        .or_else(|| contest.window())?
+                        .start,
+                );
             }
         }
         Some(floor)

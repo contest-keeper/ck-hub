@@ -798,9 +798,9 @@ impl Hub {
             .or_else(|| {
                 let cached = self.contest_round_window(&contest);
                 if self.round_refresh_due(&contest, now) {
-                    refresh_window(contest);
+                    refresh_window(contest.clone());
                 }
-                cached
+                cached.or_else(|| contest.window())
             });
         let Some(window) = window else {
             return Ok(None);
@@ -2018,7 +2018,8 @@ impl Hub {
                     now,
                 )
             })
-            .or(judge_window);
+            .or(judge_window)
+            .or_else(|| selected.and_then(Contest::window));
         let current: Vec<_> = roster
             .iter()
             .filter(assigned)
@@ -2039,7 +2040,8 @@ impl Hub {
             {
                 let other_window =
                     crate::contests::profile_window(&*self.store, organization, other)?
-                        .or(judge_window);
+                        .or(judge_window)
+                        .or_else(|| other.window());
                 if other_window.is_none_or(|w| w.start < window.end && window.start < w.end) {
                     ambiguous = true;
                     break;
@@ -2484,12 +2486,9 @@ impl Hub {
                 let window = if let Some(window) = readiness_windows.get(&contest.name) {
                     *window
                 } else {
-                    let window = crate::contests::profile_window(
-                        self.store.as_ref(),
-                        organization,
-                        contest,
-                    )?
-                    .or_else(|| self.contest_round_window(contest));
+                    let window = self
+                        .effective_contest_window(organization, contest)?
+                        .map(|(window, _)| window);
                     readiness_windows.insert(contest.name.clone(), window);
                     window
                 };
@@ -2690,7 +2689,7 @@ impl Hub {
     /// `heartbeat_network_changed`, kept for a minute while the window runs and for good once it
     /// ended. shortcut: a receipt that arrives late (queued) for an ended window is not seen until
     /// a restart; upgrade to a folded flag if that matters.
-    fn network_changed_cached(
+    pub(crate) fn network_changed_cached(
         &self,
         organization: &str,
         stick: &StickId,

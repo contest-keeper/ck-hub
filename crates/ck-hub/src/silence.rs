@@ -40,9 +40,20 @@ pub(crate) fn windows_of<'a>(
     let rounds = contests
         .iter()
         .filter(move |contest| contest.name == name)
-        .flat_map(|contest| &contest.rounds)
-        .filter_map(move |r| round(r.judge, r.round_id))
-        .map(|window| (window.start, window.end));
+        .flat_map(move |contest| {
+            let mut windows: Vec<(OffsetDateTime, OffsetDateTime)> = contest
+                .rounds
+                .iter()
+                .filter_map(|r| round(r.judge, r.round_id))
+                .map(|window| (window.start, window.end))
+                .collect();
+            if windows.is_empty()
+                && let Some(window) = contest.window()
+            {
+                windows.push((window.start, window.end));
+            }
+            windows
+        });
     scope.into_iter().chain(rounds)
 }
 
@@ -234,6 +245,8 @@ mod tests {
                 round_id: 7,
             }],
             notice_language: None,
+            starts_at: None,
+            ends_at: None,
         }];
         let asked = Cell::new(0);
         let now = OffsetDateTime::from_unix_timestamp(1_794_481_200).expect("11:00");

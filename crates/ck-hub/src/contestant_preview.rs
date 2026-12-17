@@ -111,6 +111,7 @@ impl Hub {
         };
         let window = profile_window(&*self.store, organization, contest)?
             .or_else(|| round.and_then(|round| self.round_of(round.judge, round.round_id)))
+            .or_else(|| contest.window())
             .filter(|window| window.start < window.end && window.start <= (self.clock)())
             .ok_or(PreviewError::UnknownWindow)?;
         let contest_end = window.end;

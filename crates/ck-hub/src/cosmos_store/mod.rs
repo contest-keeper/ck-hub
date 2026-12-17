@@ -1935,6 +1935,17 @@ impl Store for CosmosStore {
         self.x_delete_recording(organization, id)
     }
 
+    fn replace_recording(
+        &self,
+        organization: &str,
+        old_id: &str,
+        new_id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        self.x_replace_recording(organization, old_id, new_id, now, expires_at)
+    }
+
     fn privacy_notice(&self, organization: &str) -> Result<Option<String>, StoreError> {
         self.x_privacy_notice(organization)
     }

@@ -14,7 +14,9 @@ use ck_hub::{
     Registry, Role, StorageImages, Store, StoreError, VjudgeClient, Watchers, add_member,
     create_user, register_sticks, router,
 };
-use ck_hub::{Inbox, Ingress, VERSION, ingress_router, link_base};
+use ck_hub::{
+    ContestSizeSettings, Inbox, Ingress, Size, VERSION, ingress_router, link_base, run_contest_size,
+};
 use clap::{Args, Parser, Subcommand};
 use time::OffsetDateTime;
 
@@ -49,6 +51,36 @@ enum Command {
     /// Run the proxy in front of the Hub, which queues what sticks send while the Hub cannot take
     /// it, and shows the status page
     Ingress(IngressArgs),
+    /// One run of the job that sets the Hub's size around contests: reads the contests, and changes
+    /// the size in Azure only when it differs. Any error keeps the size
+    ContestSize(ContestSizeArgs),
+}
+
+#[derive(Args)]
+struct ContestSizeArgs {
+    #[command(flatten)]
+    database: DatabaseArgs,
+    /// The Azure resource id of the Hub's container app
+    #[arg(long, env = "CK_HUB_APP_ID")]
+    hub_app_id: String,
+    /// Minutes before a contest starts that the bigger size begins
+    #[arg(long, env = "CK_LEAD_MINUTES", default_value_t = 30)]
+    lead_minutes: i64,
+    /// Minutes after a contest ends that the bigger size stays
+    #[arg(long, env = "CK_GRACE_MINUTES", default_value_t = 15)]
+    grace_minutes: i64,
+    #[arg(long, env = "CK_UP_CPU")]
+    up_cpu: String,
+    #[arg(long, env = "CK_UP_MEMORY")]
+    up_memory: String,
+    #[arg(long, env = "CK_UP_MIN_REPLICAS")]
+    up_min_replicas: u32,
+    #[arg(long, env = "CK_DOWN_CPU")]
+    down_cpu: String,
+    #[arg(long, env = "CK_DOWN_MEMORY")]
+    down_memory: String,
+    #[arg(long, env = "CK_DOWN_MIN_REPLICAS")]
+    down_min_replicas: u32,
 }
 
 #[derive(Args)]
@@ -375,6 +407,7 @@ async fn main() -> ExitCode {
         Some(Command::RevokeStaff(args)) => set_staff(args, false).await,
         Some(Command::ImportRegistry(args)) => import_registry(args).await,
         Some(Command::Ingress(args)) => run_ingress(args).await,
+        Some(Command::ContestSize(args)) => run_contest_size_job(args).await,
         None => run(cli.serve).await,
     };
     match result {
@@ -839,6 +872,44 @@ fn settings_signing_key(text: Option<&str>) -> Result<Option<ConfigSigningKey>, 
         .map_err(|_| "CK_CONFIG_SIGNING_KEY is not a settings signing key".to_owned())?;
     tracing::info!(key = %key.verifying_key().key_id(), "stick settings signing is on");
     Ok(Some(key))
+}
+
+/// One run of the contest-size job. The database is only read, and the judges are public.
+async fn run_contest_size_job(args: ContestSizeArgs) -> Result<(), String> {
+    let up = Size::parse(&args.up_cpu, &args.up_memory, args.up_min_replicas)?;
+    let down = Size::parse(&args.down_cpu, &args.down_memory, args.down_min_replicas)?;
+    if !args.hub_app_id.starts_with("/subscriptions/") {
+        return Err("CK_HUB_APP_ID must be an Azure resource id".to_owned());
+    }
+    let client_id = args.database.cosmos_client_id.clone();
+    let store: Arc<dyn Store> = Arc::new(connect_cosmos(args.database.settings()?).await?);
+    // The store owns a runtime, which must be dropped on a blocking thread: the hub goes there.
+    tokio::task::spawn_blocking(move || {
+        let hub = Hub::new(
+            Registry::empty(),
+            store,
+            None,
+            Box::new(OffsetDateTime::now_utc),
+        )
+        .with_judge(Arc::new(CodeforcesClient::new(
+            "https://codeforces.com",
+            None,
+        )))
+        .with_vjudge(Arc::new(VjudgeClient::new("https://vjudge.net")));
+        run_contest_size(
+            &hub,
+            &ContestSizeSettings {
+                app_id: args.hub_app_id,
+                client_id,
+                lead: time::Duration::minutes(args.lead_minutes),
+                grace: time::Duration::minutes(args.grace_minutes),
+                up,
+                down,
+            },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Runs the proxy until it is told to stop, then keeps the status history.

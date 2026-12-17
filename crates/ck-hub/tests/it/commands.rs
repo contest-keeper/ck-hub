@@ -2362,6 +2362,8 @@ async fn a_contest_note_is_kept_for_admins_listed_and_not_sent_to_a_stick() {
                 default_profile_id: None,
                 rounds: vec![],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
