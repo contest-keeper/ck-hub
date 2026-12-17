@@ -3435,7 +3435,8 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
         .expect("request");
     let (status, html) = call(&setup.app, request).await;
     assert_eq!(status, StatusCode::OK, "{html}");
-    assert!(html.contains("Matched (weak)"));
+    assert!(html.contains("Suspect"));
+    assert!(!html.contains("Matched (weak)"));
     assert!(html.contains("did not verify this event with an online boot key"));
     let sticks = people
         .iter()

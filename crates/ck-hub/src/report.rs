@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::account_watch::{self, AlertView};
 use crate::boot_report;
 use crate::contest::{ContestRow, ContestView, MatchedBy};
+use crate::evidence::WeakReason;
 use crate::fallback::{self, FallbackWindow};
 use crate::flags::{self, Flag};
 mod pdf;
@@ -310,8 +311,9 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                 sub.row.detail.as_deref().unwrap_or(""),
                 match sub.row.matched_by {
                     None => "",
-                    Some(_) if sub.row.weak_reasons.is_empty() => "strong",
-                    Some(_) => "weak",
+                    Some(_) if WeakReason::any_suspect(&sub.row.weak_reasons) => "weak",
+                    Some(_) if !sub.row.weak_reasons.is_empty() => "note",
+                    Some(_) => "strong",
                 },
                 name,
                 team,
@@ -434,7 +436,7 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
             for sub in &person.submissions {
                 let row = &sub.row;
                 let result = match row.matched_by {
-                    Some(_) if !row.weak_reasons.is_empty() => "Matched (weak)",
+                    Some(_) if row.suspect => "Suspect",
                     Some(MatchedBy::Id) => "Matched by ID",
                     Some(MatchedBy::Time) => "Matched by time",
                     None if row.suspect => "No matching stick report (flagged)",

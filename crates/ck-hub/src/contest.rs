@@ -167,9 +167,9 @@ pub(crate) fn view(
         let suspect = if stranger {
             roster_flag.is_some()
         } else {
-            explained.is_none() || time_off || !weak_reasons.is_empty()
+            explained.is_none() || time_off || WeakReason::any_suspect(weak_reasons)
         };
-        let (reason, detail) = if suspect {
+        let (reason, detail) = if suspect || !weak_reasons.is_empty() {
             Reason::of(explained.is_some(), time_off, time_gap_s, weak_reasons)
         } else {
             (None, None)
@@ -222,7 +222,7 @@ pub(crate) fn view(
         names: Vec::new(),
         roster_flags: Vec::new(),
         participants_refusal: None,
-        matched: rows.iter().filter(|row| row.stick_id.is_some() && row.weak_reasons.is_empty()).count(),
+        matched: rows.iter().filter(|row| row.stick_id.is_some() && !row.suspect).count(),
         suspect: rows.iter().chain(&unseen).filter(|row| row.suspect).count(),
         submissions_not_from_a_stick: unseen,
         submissions: rows,

@@ -12,7 +12,7 @@ use crate::judge::{EventKey, JudgeSubmission, SubmitEvent};
 pub enum Verdict {
     /// Came from the stick event with this key.
     Matched(EventKey),
-    /// A stick reported it, but the report alone cannot clear this submission.
+    /// A stick reported it, with warning signs or notes that remain attached to the match.
     MatchedWeak(EventKey, Vec<WeakReason>),
     /// No stick reported it. This is what the Hub flags.
     Unmatched,
@@ -33,8 +33,8 @@ impl Verdict {
         }
     }
 
-    fn from_event(evidence: &Evidence, event: &SubmitEvent, by_id: bool) -> Self {
-        let reasons = weight(evidence, event, by_id);
+    fn from_event(evidence: &Evidence, event: &SubmitEvent) -> Self {
+        let reasons = weight(evidence, event);
         if reasons.is_empty() {
             Self::Matched(event.key.clone())
         } else {
@@ -71,7 +71,7 @@ pub(crate) fn match_with_evidence(
                 && event.submission_id == submission.submission_id
                 && event.contest_id == submission.contest_id
             {
-                let verdict = Verdict::from_event(evidence, event, true);
+                let verdict = Verdict::from_event(evidence, event);
                 if matches!(verdict, Verdict::Matched(_)) {
                     best = Some((e, verdict));
                     break;
@@ -114,7 +114,7 @@ pub(crate) fn match_with_evidence(
         }
         if let Some((e, _)) = best {
             claimed[e] = true;
-            verdicts[i] = Verdict::from_event(evidence, &events[e], false);
+            verdicts[i] = Verdict::from_event(evidence, &events[e]);
         }
     }
     verdicts
@@ -183,14 +183,19 @@ mod tests {
     }
 
     #[test]
-    fn a_time_only_match_does_not_clear_a_judge_submission() {
-        let verdicts = match_submissions(
-            &[judge(99, "a", "A", 0)],
-            &[event(1, "a", "A", 2, None)],
-            WINDOW,
-        );
+    fn a_time_only_match_is_not_flagged_as_time_match() {
+        let mut seen = event(1, "a", "A", 2, None);
+        seen.online_keyed = true;
+        let verdicts = match_submissions(&[judge(99, "a", "A", 0)], &[seen], WINDOW);
         assert_eq!(verdicts[0].key(), Some(&key(1)));
-        assert!(verdicts[0].weak_reasons().contains(&WeakReason::TimeMatch));
+        assert!(!verdicts[0].weak_reasons().contains(&WeakReason::TimeMatch));
+        assert!(
+            verdicts[0]
+                .weak_reasons()
+                .iter()
+                .copied()
+                .all(|reason| !reason.is_suspect())
+        );
     }
 
     #[test]
