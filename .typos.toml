@@ -16,3 +16,5 @@ introdus = "introdus"
 concurent = "concurent"
 exclusiv = "exclusiv"
 elemente = "elemente"
+# Intel High Definition Audio (ALSA jack input prefix), not a misspelling of "had".
+HDA = "HDA"
