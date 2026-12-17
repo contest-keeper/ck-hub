@@ -2690,7 +2690,7 @@ impl Hub {
     /// `heartbeat_network_changed`, kept for a minute while the window runs and for good once it
     /// ended. shortcut: a receipt that arrives late (queued) for an ended window is not seen until
     /// a restart; upgrade to a folded flag if that matters.
-    fn network_changed_cached(
+    pub(crate) fn network_changed_cached(
         &self,
         organization: &str,
         stick: &StickId,

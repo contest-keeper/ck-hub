@@ -175,9 +175,9 @@ pub(crate) fn latest<'a>(
 }
 
 #[derive(Serialize)]
-struct DeviceChange {
-    before: Option<Device>,
-    after: Option<Device>,
+pub(crate) struct DeviceChange {
+    pub(crate) before: Option<Device>,
+    pub(crate) after: Option<Device>,
 }
 
 fn identity(device: &Device) -> (&str, &str, Option<&str>, Option<&str>) {
@@ -222,11 +222,11 @@ fn changes(previous: &[Device], current: &[Device]) -> Vec<DeviceChange> {
 }
 
 #[derive(Serialize)]
-struct HistoryEntry {
+pub(crate) struct HistoryEntry {
     #[serde(with = "time::serde::rfc3339")]
-    received_at: OffsetDateTime,
-    trigger: DeviceTrigger,
-    changes: Vec<DeviceChange>,
+    pub(crate) received_at: OffsetDateTime,
+    pub(crate) trigger: DeviceTrigger,
+    pub(crate) changes: Vec<DeviceChange>,
 }
 
 fn history(
@@ -278,7 +278,7 @@ fn history(
 pub(crate) struct DeviceView {
     status: DeviceStatus,
     latest: Option<DeviceSnapshot>,
-    history: Vec<HistoryEntry>,
+    pub(crate) history: Vec<HistoryEntry>,
 }
 
 impl Hub {

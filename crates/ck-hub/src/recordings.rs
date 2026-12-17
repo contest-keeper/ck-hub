@@ -59,6 +59,14 @@ pub const MAX_SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest evidence log a stick may upload. A view reads the whole log into memory.
 pub const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Prefix for an in-progress replacement of a completed evidence log. Valid client file names
+/// never start with a dot, so this lock name cannot collide with a real file or be requested directly.
+const STAGED_LOG_PREFIX: &str = ".next.";
+
+fn staged_log_name(file: &str) -> String {
+    format!("{STAGED_LOG_PREFIX}{file}")
+}
+
 /// The first bytes of every JPEG file.
 const JPEG_START: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
@@ -670,6 +678,11 @@ impl Blobs for MemoryBlobs {
 enum EvidenceRecord {
     Done(UploadStatus),
     Open(Recording),
+    /// A staged replacement row and the completed row it will atomically swap with on commit.
+    Replace {
+        staged: Recording,
+        old: Recording,
+    },
 }
 
 /// What an evidence file is, once its name, hash, size and (for a picture) encryption are right.
@@ -830,6 +843,65 @@ impl Hub {
         }
     }
 
+    fn read_blob_bytes(&self, blob: &str, limit: u64) -> Result<Vec<u8>, RecordingError> {
+        let (blobs, _) = self.blobs()?;
+        let mut bytes = Vec::new();
+        blobs
+            .open(blob)
+            .inspect_err(|error| self.record_blob_error(error))?
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| RecordingError::Unavailable)?;
+        Ok(bytes)
+    }
+
+    fn discard_recording(&self, organization: &str, recording: &Recording) {
+        if let Ok((blobs, _)) = self.blobs() {
+            let _ = blobs.delete(&recording.blob(organization));
+        }
+        let _ = self.store.delete_recording(organization, &recording.id);
+    }
+
+    /// Fails closed unless `new_bytes` is a strictly longer, byte-for-byte prefix-preserving
+    /// extension of `old` whose entire hash chain decrypts and verifies with the organization's key.
+    fn verify_log_replacement(
+        &self,
+        organization: &str,
+        old: &Recording,
+        new_bytes: &[u8],
+    ) -> Result<(), RecordingError> {
+        // Guard: prevent shrinking, rewriting history, or substituting another boot's log.
+        if old.kind != Kind::Log || !old.is_complete() || new_bytes.len() as u64 <= old.size {
+            return Err(RecordingError::Conflict {
+                message: "this file name was already used for other content",
+                next_chunk: old.next_chunk,
+            });
+        }
+        let old_bytes = self.read_blob_bytes(&old.blob(organization), MAX_LOG_BYTES)?;
+        if ck_crypto::sha256_hex(&old_bytes) != old.sha256
+            || new_bytes.len() <= old_bytes.len()
+            || !new_bytes.starts_with(&old_bytes)
+        {
+            return Err(RecordingError::Conflict {
+                message: "this file name was already used for other content",
+                next_chunk: old.next_chunk,
+            });
+        }
+        // Guard: refuse to replace an accepted log with one that cannot be decrypted or breaks the hash chain.
+        let identity = self
+            .sessions
+            .organization_identity(self.store.as_ref(), organization)
+            .map_err(|_| RecordingError::Unavailable)?;
+        let (_, problem) = crate::evidence_log::open_log(new_bytes, &identity, &[]);
+        if problem.is_some() {
+            return Err(RecordingError::Conflict {
+                message: "the replacement evidence log failed verification",
+                next_chunk: old.next_chunk,
+            });
+        }
+        Ok(())
+    }
+
     /// Starts an upload, or finds the one already started for this file of the stick.
     ///
     /// # Errors
@@ -850,6 +922,7 @@ impl Hub {
         )
     }
 
+    #[allow(clippy::too_many_lines)] // Validates the upload request and resolves any existing or staged log row.
     pub(crate) fn start_upload_with(
         &self,
         auth: UploadAuth<'_>,
@@ -890,27 +963,67 @@ impl Hub {
             return Err(RecordingError::BadRequest("the duration is not valid"));
         }
         let existing = self.store.recordings_of(&organization, &stick, 10_000)?;
+        let mut target_file = request.file.clone();
+        let mut freed_open = 0usize;
+        let mut freed_bytes = 0u64;
         if let Some(same) = existing.iter().find(|r| r.file == request.file) {
-            if same.size != request.size || same.sha256 != request.sha256 {
+            if same.size == request.size && same.sha256 == request.sha256 {
+                return Ok(UploadStatus::of(same));
+            }
+            // Guard: only evidence logs may be replaced with a strictly longer snapshot of the same boot.
+            if kind != Kind::Log || same.kind != Kind::Log || request.size <= same.size {
                 return Err(RecordingError::Conflict {
                     message: "this file name was already used for other content",
                     next_chunk: same.next_chunk,
                 });
             }
-            return Ok(UploadStatus::of(same));
+            if same.is_complete() {
+                // Stage beside the completed log so the accepted copy stays intact until verification passes.
+                let staged = staged_log_name(&request.file);
+                if let Some(pending) = existing.iter().find(|r| r.file == staged) {
+                    if pending.size == request.size && pending.sha256 == request.sha256 {
+                        return Ok(UploadStatus::of(pending));
+                    }
+                    if request.size <= pending.size {
+                        return Err(RecordingError::Conflict {
+                            message: "this file name was already used for other content",
+                            next_chunk: pending.next_chunk,
+                        });
+                    }
+                    self.discard_recording(&organization, pending);
+                    if !pending.is_complete() {
+                        freed_open += 1;
+                    }
+                    freed_bytes = freed_bytes.saturating_add(pending.size);
+                }
+                target_file = staged;
+            } else {
+                // An unfinished shorter log upload is superseded by the newer snapshot.
+                self.discard_recording(&organization, same);
+                freed_open += 1;
+                freed_bytes = freed_bytes.saturating_add(same.size);
+            }
         }
-        let open = existing.iter().filter(|r| !r.is_complete()).count();
+        let open = existing
+            .iter()
+            .filter(|r| !r.is_complete())
+            .count()
+            .saturating_sub(freed_open);
         if open >= MAX_OPEN_PER_STICK {
             return Err(RecordingError::TooMany);
         }
-        let kept: u64 = existing.iter().map(|r| r.size).sum();
+        let kept: u64 = existing
+            .iter()
+            .map(|r| r.size)
+            .sum::<u64>()
+            .saturating_sub(freed_bytes);
         if kept + request.size > MAX_STICK_BYTES {
             return Err(RecordingError::TooBig);
         }
         let recording = Recording {
             id: new_recording_id(),
             stick_id: stick.to_string(),
-            file: request.file.clone(),
+            file: target_file.clone(),
             kind,
             size: request.size,
             sha256: request.sha256.clone(),
@@ -928,7 +1041,7 @@ impl Hub {
         self.store
             .recordings_of(&organization, &stick, 10_000)?
             .iter()
-            .find(|r| r.file == request.file)
+            .find(|r| r.file == target_file)
             .map(UploadStatus::of)
             .ok_or(RecordingError::Unavailable)
     }
@@ -1152,6 +1265,7 @@ impl Hub {
         )
     }
 
+    #[allow(clippy::too_many_lines)] // Commits staged chunks and atomically swaps staged log replacements.
     pub(crate) fn complete_upload_with(
         &self,
         auth: UploadAuth<'_>,
@@ -1213,9 +1327,55 @@ impl Hub {
                 .inspect_err(|error| self.record_blob_error(error))?;
         }
         let now = (self.clock)();
+        let expires_at = now + Duration::days(days);
+        if let Some(target) = recording.file.strip_prefix(STAGED_LOG_PREFIX) {
+            let new_bytes = self.read_blob_bytes(&blob, MAX_LOG_BYTES)?;
+            let hash_ok = new_bytes.len() as u64 == recording.size
+                && ck_crypto::sha256_hex(&new_bytes) == recording.sha256;
+            let old = self
+                .store
+                .recordings_of(&organization, &stick, 10_000)?
+                .into_iter()
+                .find(|r| r.file == target);
+            let verified = match old {
+                Some(ref old) if hash_ok => {
+                    self.verify_log_replacement(&organization, old, &new_bytes)
+                }
+                _ => Err(RecordingError::Conflict {
+                    message: "the replacement evidence log failed verification",
+                    next_chunk: 0,
+                }),
+            };
+            if let Err(error) = verified {
+                self.discard_recording(&organization, &recording);
+                return Err(error);
+            }
+            let Some(old) = old else {
+                self.discard_recording(&organization, &recording);
+                return Err(RecordingError::Unavailable);
+            };
+            if !self.store.replace_recording(
+                &organization,
+                &old.id,
+                &recording.id,
+                now,
+                expires_at,
+            )? {
+                self.discard_recording(&organization, &recording);
+                return Err(RecordingError::Conflict {
+                    message: "the evidence log changed while this update was uploading",
+                    next_chunk: 0,
+                });
+            }
+            self.metrics.count(crate::metrics::Metric::Uploads);
+            // Best-effort cleanup of the superseded blob once the store row atomically points to the new one.
+            let _ = blobs.delete(&old.blob(&organization));
+            let after = self.own_recording(&organization, &stick, id)?;
+            return Ok(UploadStatus::of(&after));
+        }
         if self
             .store
-            .complete_recording(&organization, id, now, now + Duration::days(days))?
+            .complete_recording(&organization, id, now, expires_at)?
         {
             self.metrics.count(crate::metrics::Metric::Uploads);
         }
@@ -1252,11 +1412,14 @@ impl Hub {
         )?;
         let kind = evidence_kind(file, sha256, bytes)?;
         let size = bytes.len() as u64;
-        let recording = match self.evidence_record(organization, &id, file, kind, sha256, size)? {
-            EvidenceRecord::Done(status) => return Ok(status),
-            EvidenceRecord::Open(recording) => recording,
-        };
+        let (recording, replaced) =
+            match self.evidence_record(organization, &id, file, kind, sha256, size, bytes)? {
+                EvidenceRecord::Done(status) => return Ok(status),
+                EvidenceRecord::Open(recording) => (recording, None),
+                EvidenceRecord::Replace { staged, old } => (staged, Some(old)),
+            };
         let now = (self.clock)();
+        let expires_at = now + Duration::days(days);
         let blob = recording.blob(organization);
         let mut ids = Vec::new();
         for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
@@ -1274,12 +1437,26 @@ impl Hub {
         blobs
             .commit(&blob, &ids, kind.content_type())
             .inspect_err(|error| self.record_blob_error(error))?;
-        if self.store.complete_recording(
-            organization,
-            &recording.id,
-            now,
-            now + Duration::days(days),
-        )? {
+        if let Some(old) = replaced {
+            if !self.store.replace_recording(
+                organization,
+                &old.id,
+                &recording.id,
+                now,
+                expires_at,
+            )? {
+                self.discard_recording(organization, &recording);
+                return Err(RecordingError::Conflict {
+                    message: "the evidence log changed while this update was uploading",
+                    next_chunk: 0,
+                });
+            }
+            self.metrics.count(crate::metrics::Metric::Uploads);
+            let _ = blobs.delete(&old.blob(organization));
+        } else if self
+            .store
+            .complete_recording(organization, &recording.id, now, expires_at)?
+        {
             self.metrics.count(crate::metrics::Metric::Uploads);
         }
         // The file name is in the text, so each upload is its own entry in the activity log.
@@ -1300,7 +1477,9 @@ impl Hub {
     }
 
     /// The record an evidence file is written to: the one the stick left part way (the content is
-    /// proven by the hash, so it is finished here), or a new one. Complete already: nothing to write.
+    /// proven by the hash, so it is finished here), a staged replacement for a shorter completed log,
+    /// or a new one. Complete already: nothing to write.
+    #[allow(clippy::too_many_arguments)]
     fn evidence_record(
         &self,
         organization: &str,
@@ -1309,31 +1488,75 @@ impl Hub {
         kind: Kind,
         sha256: &str,
         size: u64,
+        bytes: &[u8],
     ) -> Result<EvidenceRecord, RecordingError> {
         let existing = self.store.recordings_of(organization, id, 10_000)?;
+        let mut target_file = file.to_owned();
+        let mut old_to_replace = None;
+        let mut freed_open = 0usize;
+        let mut freed_bytes = 0u64;
         if let Some(same) = existing.iter().find(|r| r.file == file) {
-            if same.size != size || same.sha256 != sha256 || same.kind != kind {
+            if same.size == size && same.sha256 == sha256 && same.kind == kind {
+                return Ok(if same.is_complete() {
+                    EvidenceRecord::Done(UploadStatus::of(same))
+                } else {
+                    EvidenceRecord::Open(same.clone())
+                });
+            }
+            if kind != Kind::Log || same.kind != Kind::Log || size <= same.size {
                 return Err(RecordingError::Conflict {
                     message: "this file name was already used for other content",
                     next_chunk: same.next_chunk,
                 });
             }
-            return Ok(if same.is_complete() {
-                EvidenceRecord::Done(UploadStatus::of(same))
+            if same.is_complete() {
+                // Verify before creating a staging row so invalid uploads leave nothing behind.
+                self.verify_log_replacement(organization, same, bytes)?;
+                let staged = staged_log_name(file);
+                if let Some(pending) = existing.iter().find(|r| r.file == staged) {
+                    if pending.size == size && pending.sha256 == sha256 && !pending.is_complete() {
+                        return Ok(EvidenceRecord::Replace {
+                            staged: pending.clone(),
+                            old: same.clone(),
+                        });
+                    }
+                    self.discard_recording(organization, pending);
+                    if !pending.is_complete() {
+                        freed_open += 1;
+                    }
+                    freed_bytes = freed_bytes.saturating_add(pending.size);
+                }
+                target_file = staged;
+                old_to_replace = Some(same.clone());
             } else {
-                EvidenceRecord::Open(same.clone())
-            });
+                self.discard_recording(organization, same);
+                freed_open += 1;
+                freed_bytes = freed_bytes.saturating_add(same.size);
+            }
         }
-        if existing.iter().filter(|r| !r.is_complete()).count() >= MAX_OPEN_PER_STICK {
+        if existing
+            .iter()
+            .filter(|r| !r.is_complete())
+            .count()
+            .saturating_sub(freed_open)
+            >= MAX_OPEN_PER_STICK
+        {
             return Err(RecordingError::TooMany);
         }
-        if existing.iter().map(|r| r.size).sum::<u64>() + size > MAX_STICK_BYTES {
+        if existing
+            .iter()
+            .map(|r| r.size)
+            .sum::<u64>()
+            .saturating_sub(freed_bytes)
+            + size
+            > MAX_STICK_BYTES
+        {
             return Err(RecordingError::TooBig);
         }
         let recording = Recording {
             id: new_recording_id(),
             stick_id: id.to_string(),
-            file: file.to_owned(),
+            file: target_file,
             kind,
             size,
             sha256: sha256.to_owned(),
@@ -1350,7 +1573,13 @@ impl Hub {
                 next_chunk: 0,
             });
         }
-        Ok(EvidenceRecord::Open(recording))
+        Ok(match old_to_replace {
+            Some(old) => EvidenceRecord::Replace {
+                staged: recording,
+                old,
+            },
+            None => EvidenceRecord::Open(recording),
+        })
     }
 
     /// The recordings of a stick of the organization, newest first, or `None` for an id that is not

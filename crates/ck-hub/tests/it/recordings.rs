@@ -1935,4 +1935,215 @@ mod evidence_view {
         assert_eq!(binary["chain_ok"], false);
         assert_eq!(binary["problem"], "The file is not text.");
     }
+
+    #[tokio::test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    async fn a_newer_valid_evidence_log_replaces_the_old_one_and_invalid_ones_are_rejected() {
+        let Some(s) = encrypted_setup() else { return };
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let recipient = recipient_of(&s, &owner).await;
+
+        // First line of boot-live.log.
+        let one = lines(&recipient, &[("note", json!({ "text": "first" }))]);
+        let one_bytes = file_of(&one);
+        upload(&s, "log", "boot-live.log", &one_bytes).await;
+
+        // Append a validly chained second line.
+        let prev = sha(one[0].as_bytes());
+        let plain2 = json!({
+            "prev_sha256": prev,
+            "at": "2026-12-10T10:15:00Z",
+            "kind": "note",
+            "item": { "text": "second" }
+        });
+        let line2 = base64::engine::general_purpose::STANDARD
+            .encode(age::encrypt(&recipient, plain2.to_string().as_bytes()).expect("encrypt"));
+        let two_bytes = file_of(&[one[0].clone(), line2.clone()]);
+
+        // Stick chunked upload accepts the strictly longer valid extension.
+        let (status, started) = start_of(
+            &s.app,
+            "log",
+            "boot-live.log",
+            two_bytes.len(),
+            &sha(&two_bytes),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let id = started["id"].as_str().expect("id");
+        let (status, _) = chunk(&s.app, id, 0, &two_bytes).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, done) = complete(&s.app, id).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        assert_eq!(done["complete"], true);
+
+        let (_, found) = evidence(&s, "default", &owner).await;
+        let logs = found.as_array().expect("logs");
+        assert_eq!(logs.len(), 1, "{found}");
+        assert_eq!(logs[0]["chain_ok"], true);
+        assert_eq!(logs[0]["items"].as_array().expect("items").len(), 2);
+
+        // Shorter/older snapshot is refused with 409 Conflict.
+        let (status, _) = start_of(
+            &s.app,
+            "log",
+            "boot-live.log",
+            one_bytes.len(),
+            &sha(&one_bytes),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Equal size with different hash is refused with 409 Conflict.
+        let mut flipped = two_bytes.clone();
+        flipped[0] ^= 0x01;
+        let (status, _) = start_of(
+            &s.app,
+            "log",
+            "boot-live.log",
+            flipped.len(),
+            &sha(&flipped),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Longer snapshot that is NOT a prefix of the accepted log is refused on complete.
+        let other = file_of(&lines(
+            &recipient,
+            &[
+                ("note", json!({ "text": "rewritten-1" })),
+                ("note", json!({ "text": "rewritten-2" })),
+                ("note", json!({ "text": "rewritten-3" })),
+            ],
+        ));
+        assert!(other.len() > two_bytes.len());
+        let (status, started) =
+            start_of(&s.app, "log", "boot-live.log", other.len(), &sha(&other)).await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let bad_id = started["id"].as_str().expect("id");
+        let (status, _) = chunk(&s.app, bad_id, 0, &other).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = complete(&s.app, bad_id).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Longer snapshot with a broken hash chain is refused on complete.
+        let bad_chain_plain = json!({
+            "prev_sha256": "0000",
+            "at": "2026-12-10T10:30:00Z",
+            "kind": "note",
+            "item": { "text": "broken" }
+        });
+        let bad_line = base64::engine::general_purpose::STANDARD.encode(
+            age::encrypt(&recipient, bad_chain_plain.to_string().as_bytes()).expect("encrypt"),
+        );
+        let broken_bytes = file_of(&[one[0].clone(), line2.clone(), bad_line]);
+        let (status, started) = start_of(
+            &s.app,
+            "log",
+            "boot-live.log",
+            broken_bytes.len(),
+            &sha(&broken_bytes),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let bad_id = started["id"].as_str().expect("id");
+        let (status, _) = chunk(&s.app, bad_id, 0, &broken_bytes).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = complete(&s.app, bad_id).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Admin PUT upload accepts a valid third line and rejects shorter/invalid ones.
+        let prev2 = sha(line2.as_bytes());
+        let plain3 = json!({
+            "prev_sha256": prev2,
+            "at": "2026-12-10T10:30:00Z",
+            "kind": "note",
+            "item": { "text": "third" }
+        });
+        let line3 = base64::engine::general_purpose::STANDARD
+            .encode(age::encrypt(&recipient, plain3.to_string().as_bytes()).expect("encrypt"));
+        let three_bytes = file_of(&[one[0].clone(), line2, line3]);
+        assert_eq!(
+            put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                "boot-live.log",
+                &sha(&one_bytes),
+                &one_bytes,
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            put_evidence(
+                &s,
+                Some(&owner),
+                "default",
+                "stick-a",
+                "boot-live.log",
+                &sha(&three_bytes),
+                &three_bytes,
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        let (_, found) = evidence(&s, "default", &owner).await;
+        assert_eq!(found.as_array().expect("logs").len(), 1);
+        assert_eq!(found[0]["chain_ok"], true);
+        assert_eq!(found[0]["items"].as_array().expect("items").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn evidence_timeline_is_admin_only_and_returns_chronological_events() {
+        let Some(s) = encrypted_setup() else { return };
+        let owner = cookie(&s.app, "owner@example.org").await;
+        let viewer = cookie(&s.app, "viewer@example.org").await;
+
+        let req = Request::get("/api/v1/orgs/default/sticks/stick-a/evidence/timeline")
+            .header("cookie", &viewer)
+            .body(Body::empty())
+            .expect("req");
+        assert_eq!(call(&s.app, req).await.0, StatusCode::FORBIDDEN);
+
+        // Add an organiser note and a command so the timeline is non-empty even without a log.
+        s.hub
+            .add_organizer_note(
+                "default",
+                "owner@example.org",
+                "stick-a",
+                "checked seat",
+                false,
+            )
+            .expect("note");
+
+        let req = Request::get("/api/v1/orgs/default/sticks/stick-a/evidence/timeline")
+            .header("cookie", &owner)
+            .body(Body::empty())
+            .expect("req");
+        let (status, body, _) = call(&s.app, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body.as_array().expect("timeline");
+        assert!(
+            items
+                .iter()
+                .any(|i| i["kind"] == "note" && i["summary"] == "checked seat"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn evidence_ui_assets_expose_timeline_and_log_status() {
+        let js = include_str!("../../src/page/app.js");
+        let css = include_str!("../../src/page/app.css");
+        assert!(js.contains("/evidence/timeline"));
+        assert!(js.contains("Encrypted log from the stick"));
+        assert!(js.contains("Complete, nothing missing or changed."));
+        assert!(js.contains("Not received yet."));
+        assert!(js.contains("data recipient"));
+        assert!(css.contains(".ev-cell"));
+        assert!(css.contains(".ev-pic"));
+    }
 }

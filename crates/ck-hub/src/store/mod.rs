@@ -1470,6 +1470,18 @@ pub trait Store: Send + Sync {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
 
+    /// Atomically replaces a completed recording (`old_id`) with a staged replacement (`new_id`),
+    /// transferring the target file name and `created_at` to `new_id`, marking it complete, and
+    /// releasing `new_id`'s staging file-name lock. Returns `false` if either row is missing or changed.
+    fn replace_recording(
+        &self,
+        organization: &str,
+        old_id: &str,
+        new_id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
+
     /// The saved privacy notice of an organization (W7 7.4), if it wrote one.
     fn privacy_notice(&self, organization: &str) -> Result<Option<String>, StoreError>;
 
