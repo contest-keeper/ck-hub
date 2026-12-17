@@ -3226,6 +3226,7 @@ async fn the_script_mutes_offline_advice_outside_the_contest_window() {
         )
     );
     assert!(script.contains("list.push(outsideContest(stick)\n      ? { text, muted: true }"));
+    assert!(script.contains("muted: \"ck-muted\""));
     assert!(script.contains("issue.muted ? \" muted\" : \"\""));
     assert!(script.contains("if (issue.fix) why.appendChild(el(\"span\", \"\", issue.fix));"));
 
@@ -3236,9 +3237,9 @@ async fn the_script_mutes_offline_advice_outside_the_contest_window() {
             .expect("request"),
     )
     .await;
-    assert!(css.contains(".attn.muted{background:var(--soft);color:var(--muted)}"));
+    assert!(css.contains(".attn.ck-muted{background:var(--soft);color:var(--muted)}"));
     assert!(css.contains(
-        ":root[data-look=\"classic\"] .attn.muted{border-color:var(--line);background:var(--soft);color:var(--muted)}"
+        ":root[data-look=\"classic\"] .attn.ck-muted{border-color:var(--line);background:var(--soft);color:var(--muted)}"
     ));
 }
 
