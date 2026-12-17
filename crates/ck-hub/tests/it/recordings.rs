@@ -1971,9 +1971,9 @@ mod evidence_view {
         .await;
         assert_eq!(status, StatusCode::OK, "{started}");
         let id = started["id"].as_str().expect("id");
-        let (status, _) = chunk(&s.app, id, 0, &two_bytes).await;
+        let (status, _) = chunk(&s.app, "stick-a", "token-of-stick-a", id, 0, &two_bytes).await;
         assert_eq!(status, StatusCode::OK);
-        let (status, done) = complete(&s.app, id).await;
+        let (status, done) = complete(&s.app, "stick-a", "token-of-stick-a", id).await;
         assert_eq!(status, StatusCode::OK, "{done}");
         assert_eq!(done["complete"], true);
 
@@ -2021,9 +2021,9 @@ mod evidence_view {
             start_of(&s.app, "log", "boot-live.log", other.len(), &sha(&other)).await;
         assert_eq!(status, StatusCode::OK, "{started}");
         let bad_id = started["id"].as_str().expect("id");
-        let (status, _) = chunk(&s.app, bad_id, 0, &other).await;
+        let (status, _) = chunk(&s.app, "stick-a", "token-of-stick-a", bad_id, 0, &other).await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _) = complete(&s.app, bad_id).await;
+        let (status, _) = complete(&s.app, "stick-a", "token-of-stick-a", bad_id).await;
         assert_eq!(status, StatusCode::CONFLICT);
 
         // Longer snapshot with a broken hash chain is refused on complete.
@@ -2047,9 +2047,17 @@ mod evidence_view {
         .await;
         assert_eq!(status, StatusCode::OK, "{started}");
         let bad_id = started["id"].as_str().expect("id");
-        let (status, _) = chunk(&s.app, bad_id, 0, &broken_bytes).await;
+        let (status, _) = chunk(
+            &s.app,
+            "stick-a",
+            "token-of-stick-a",
+            bad_id,
+            0,
+            &broken_bytes,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _) = complete(&s.app, bad_id).await;
+        let (status, _) = complete(&s.app, "stick-a", "token-of-stick-a", bad_id).await;
         assert_eq!(status, StatusCode::CONFLICT);
 
         // Admin PUT upload accepts a valid third line and rejects shorter/invalid ones.
@@ -2112,7 +2120,11 @@ mod evidence_view {
         s.hub
             .add_organizer_note(
                 "default",
-                "owner@example.org",
+                &ck_hub::Account {
+                    id: "owner".into(),
+                    email: "owner@example.org".into(),
+                    staff: false,
+                },
                 "stick-a",
                 "checked seat",
                 false,
