@@ -1291,6 +1291,20 @@ function notesPanel(target) {
 // The evidence logs of a stick, decrypted by the Hub. Each fetch is a look in the activity log, so it
 // is made once when the tab opens and again only on "Reload".
 const evidenceLists = new Map();
+const evidenceTimelines = new Map();
+
+const TIMELINE_LABELS = {
+  alert: "Firewall alert",
+  submission: "Suspect submission",
+  restart: "Restart",
+  offline: "Offline",
+  device: "Device",
+  account: "Account",
+  pc: "PC",
+  network: "Network",
+  command: "Command",
+  note: "Note",
+};
 
 async function fetchEvidence(stick) {
   const session = sessionEnds;
@@ -1308,24 +1322,90 @@ async function fetchEvidence(stick) {
   render();
 }
 
+async function fetchEvidenceTimeline(stick) {
+  const session = sessionEnds;
+  const mine = { data: null, failed: false };
+  evidenceTimelines.set(stick.stick_id, mine);
+  let result = { ok: false };
+  try {
+    result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/evidence/timeline");
+  } catch {
+    // a network failure shows as "could not be loaded"; Reload tries again
+  }
+  if (session !== sessionEnds || evidenceTimelines.get(stick.stick_id) !== mine) return;
+  evidenceTimelines.set(stick.stick_id, { data: result.ok ? result.data : null, failed: !result.ok });
+  render();
+}
+
+function evidenceTimelineCell(item) {
+  const cell = el("div", "ev-cell");
+  cell.appendChild(el("div", "", item.summary));
+  if (item.detail) cell.appendChild(el("div", "hint", item.detail));
+  if (item.picture) {
+    const img = el("img", "thumb");
+    img.src = recordingUrl(item.picture);
+    img.alt = "Screen capture for " + item.summary;
+    img.loading = "lazy";
+    const anchor = el("a", "ev-pic");
+    anchor.href = recordingUrl(item.picture);
+    anchor.target = "_blank";
+    anchor.rel = "noopener";
+    anchor.appendChild(img);
+    cell.appendChild(anchor);
+  }
+  return cell;
+}
+
 function evidencePanel(stick) {
   const box = el("div", "net");
   box.appendChild(el("h3", "", "Evidence"));
   box.appendChild(el("p", "hint", "Opening this tab is written to the activity log."));
   const cached = evidenceLists.get(stick.stick_id);
+  const timeline = evidenceTimelines.get(stick.stick_id);
   if (!cached) void fetchEvidence(stick);
-  const reload = act("Reload", "evidence-reload", () => { evidenceLists.delete(stick.stick_id); render(); }, "btn sm");
+  if (!timeline) void fetchEvidenceTimeline(stick);
+  const reload = act("Reload", "evidence-reload", () => {
+    evidenceLists.delete(stick.stick_id);
+    evidenceTimelines.delete(stick.stick_id);
+    render();
+  }, "btn sm");
   box.appendChild(reload);
+
+  box.appendChild(el("h4", "", "Timeline"));
+  if (!timeline || (!timeline.data && !timeline.failed)) {
+    box.appendChild(skeleton());
+  } else if (timeline.failed) {
+    box.appendChild(el("p", "bad", "The timeline could not be loaded. Please try again."));
+  } else if (!timeline.data.length) {
+    box.appendChild(el("p", "muted", "No notable events have been recorded yet."));
+  } else {
+    box.appendChild(proofTable(
+      ["Time", "Type", "Event"],
+      timeline.data.map((item) => [[
+        new Date(item.at).toLocaleString(),
+        el("span", "pill " + (item.level === "bad" ? "off" : item.level === "warn" ? "warn" : "info"), TIMELINE_LABELS[item.kind] || item.kind),
+        evidenceTimelineCell(item),
+      ], item.level === "bad" ? "refused" : item.level === "warn" ? "unconfirmed" : ""]),
+      "evidence-timeline",
+    ));
+  }
+
+  box.appendChild(el("h4", "", "Encrypted log from the stick"));
   if (!cached || (!cached.data && !cached.failed)) {
     box.appendChild(skeleton());
   } else if (cached.failed) {
-    box.appendChild(el("p", "bad", "The evidence could not be loaded. Please try again."));
+    box.appendChild(el("p", "bad", "The evidence log could not be loaded. Please try again."));
   } else if (!cached.data.length) {
-    box.appendChild(el("p", "muted", "No evidence logs have arrived from this stick."));
+    box.appendChild(el("p", "muted", "Not received yet."));
+    if (stick.last && Array.isArray(stick.last.capabilities) && !stick.last.capabilities.includes("evidence")) {
+      box.appendChild(el("p", "hint", "This stick has no encryption key (data recipient) configured, so it does not keep an encrypted evidence log. Sticks created in Keeper Forge without signing in to the Hub do not receive one."));
+    } else {
+      box.appendChild(el("p", "hint", "The log of this start arrives periodically during the contest or the next time the stick is started."));
+    }
   }
   for (const log of cached && cached.data ? cached.data : []) {
     box.appendChild(el("h4", "", log.file));
-    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "No line is missing or changed between the first and the last." : log.problem));
+    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "Complete, nothing missing or changed." : log.problem));
     if (log.items.length) {
       box.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
     }
@@ -2238,7 +2318,10 @@ function detailHead(stick) {
 
 function pickTab(stick, id) {
   // One fetch per opening of the Evidence tab: leaving it drops the list.
-  if (detailTab === "evidence" && id !== "evidence") evidenceLists.delete(stick.stick_id);
+  if (detailTab === "evidence" && id !== "evidence") {
+    evidenceLists.delete(stick.stick_id);
+    evidenceTimelines.delete(stick.stick_id);
+  }
   detailTab = id;
   detailMore = false;
   detailFade = true;
@@ -6958,6 +7041,7 @@ async function refresh() {
       // Nor are the recordings and their pictures.
       recordingLists.clear();
       evidenceLists.clear();
+      evidenceTimelines.clear();
       recordingViews.clear();
       thumbs.clear();
       // An open stick or picture would stay on top of the sign-in page.
@@ -7036,7 +7120,7 @@ async function refresh() {
       listedAt = null;
       activity = [];
       activityOrg = org;
-      if (account.email !== myEmail) evidenceLists.clear(); // a late answer for the old account finds its entry gone and is dropped
+      if (account.email !== myEmail) { evidenceLists.clear(); evidenceTimelines.clear(); } // a late answer for the old account finds its entry gone and is dropped
       clearHealth();
       // Also where the picker was not used: an invitation, or an organization that is gone.
       resetBatch();
@@ -7987,6 +8071,7 @@ function openStick(id) {
   if (currentPage() !== "overview") navigate("/sticks");
   detailTab = "overview";
   evidenceLists.clear();
+  evidenceTimelines.clear();
   selectStick(id);
 }
 

@@ -1239,3 +1239,5 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .pf-files { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; }
 @media (max-width: 640px) { .pf-sec > .ck-field { grid-template-columns: 1fr; } .pf-label { padding-top: 0; } }
 .pf-sec > .check { padding: 0 14px; }
+.ev-cell { display: flex; flex-direction: column; gap: 4px; }
+.ev-pic { display: inline-block; margin-top: 2px; }

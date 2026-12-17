@@ -152,6 +152,7 @@ macro_rules! store_methods {
         fn complete_recording(&self, organization: &str, id: &str, now: OffsetDateTime, expires_at: OffsetDateTime) -> Result<bool, StoreError>;
         fn due_recordings(&self, organization: &str, now: OffsetDateTime, abandoned_before: OffsetDateTime) -> Result<Vec<Recording>, StoreError>;
         fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
+        fn replace_recording(&self, organization: &str, old_id: &str, new_id: &str, now: OffsetDateTime, expires_at: OffsetDateTime) -> Result<bool, StoreError>;
         fn open_offline(&self, organization: &str, span: &OfflineSpan) -> Result<bool, StoreError>;
         fn close_offline(&self, organization: &str, stick: &StickId, to: OffsetDateTime, hub_outage: bool) -> Result<Option<OfflineSpan>, StoreError>;
         fn offline_spans(&self, organization: &str, since: OffsetDateTime) -> Result<Vec<OfflineSpan>, StoreError>;

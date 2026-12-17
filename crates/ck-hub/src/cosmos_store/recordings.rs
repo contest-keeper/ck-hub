@@ -13,6 +13,7 @@ use super::{CosmosStore, failed, from_micros, micros};
 use crate::recordings::{Kind, Recording};
 use crate::store::StoreError;
 use azure_data_cosmos::TransactionalBatch;
+use azure_data_cosmos::options::{BatchDeleteOptions, BatchReplaceOptions, Precondition};
 
 #[derive(Serialize, Deserialize)]
 struct RecordingDoc {
@@ -263,5 +264,49 @@ impl CosmosStore {
             .delete_item(doc.id, None);
         // `false`: somebody else deleted it first, which is what was asked for.
         self.commit(batch).map(|_| ())
+    }
+
+    pub(super) fn x_replace_recording(
+        &self,
+        organization: &str,
+        old_id: &str,
+        new_id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        let Some((old_doc, old_etag)) = self.read::<RecordingDoc>(organization, &doc_id(old_id))?
+        else {
+            return Ok(false);
+        };
+        let Some((mut new_doc, new_etag)) =
+            self.read::<RecordingDoc>(organization, &doc_id(new_id))?
+        else {
+            return Ok(false);
+        };
+        // Guard: only an open staged row of the same stick under a distinct name may replace `old_id`,
+        // otherwise we would delete the target file-name lock or overwrite another stick's recording.
+        if old_doc.completed_us.is_none()
+            || new_doc.completed_us.is_some()
+            || new_doc.stick != old_doc.stick
+            || new_doc.file == old_doc.file
+        {
+            return Ok(false);
+        }
+        let staging_lock = file_id(&new_doc.stick, &new_doc.file);
+        new_doc.file = old_doc.file;
+        new_doc.created_us = old_doc.created_us;
+        new_doc.ord = ord(old_doc.created_us, new_id);
+        new_doc.completed_us = Some(micros(now));
+        new_doc.expires_us = Some(micros(expires_at));
+        let old_match =
+            BatchDeleteOptions::default().with_precondition(Precondition::if_match(old_etag));
+        let new_match =
+            BatchReplaceOptions::default().with_precondition(Precondition::if_match(new_etag));
+        let batch = TransactionalBatch::new(organization.to_owned())
+            .delete_item(old_doc.id, Some(old_match))
+            .delete_item(staging_lock, None)
+            .replace_item(new_doc.id.clone(), &new_doc, Some(new_match))
+            .map_err(failed)?;
+        self.commit(batch)
     }
 }
