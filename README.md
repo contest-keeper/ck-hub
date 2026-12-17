@@ -148,7 +148,6 @@ The proxy also serves a public status page at `/status`.
 - Not tested end to end with a real contest on real sticks.
 - Watching Kilonova is not built.
 - Run one copy only: login lockouts are counted in memory.
-- A production deployment does not exist yet.
 
 ## Test
 
