@@ -144,6 +144,7 @@ fn heartbeat(stick: &str) -> Heartbeat {
         protection: None,
         clock_offset_ms: None,
         devices_sha256: None,
+        battery: None,
     }
 }
 

@@ -227,6 +227,7 @@ function fixFor(warning) {
   if (/^Settings refused/.test(warning)) return "If the settings are incorrect, please create this stick again in Keeper Forge.";
   if (/^Settings changed/.test(warning)) return "The stick may have been edited. If no change was expected, please create it again in Keeper Forge.";
   if (/^Reports lost/.test(warning)) return "If Keeper Hub or the network was down, wait: reports still queued clear this warning when they arrive. If it stays, they are lost (a stick that cannot send drops new reports once its queue is full), so do not treat this stick's activity as complete. Check its recordings or ask the team.";
+  if (/^Battery \d+%$/.test(warning)) return "Connect the laptop to power.";
   return "Open the details for more information.";
 }
 
@@ -2328,7 +2329,7 @@ function detailHead(stick) {
   const who = el("div", "detail-who");
   const line = el("div", "row");
   line.appendChild(el("h2", "", teamName(stick)));
-  line.append(statusPill(stick), recorderPill(stick));
+  line.append(statusPill(stick), recorderPill(stick), ...batteryPill(stick));
   who.appendChild(line);
   const place = [machineOf(stick), stick.last ? stick.last.hostname : "", stick.contest].filter(Boolean).join(" · ");
   if (place) who.appendChild(el("span", "muted", place));
@@ -2695,6 +2696,15 @@ function stickMessages(stick, key = "reply", quick = false) {
   panel.appendChild(send);
   if (reply.note) panel.appendChild(el("p", reply.bad ? "bad" : "hint", reply.note));
   return panel;
+}
+
+// The laptop's battery, only while the stick is online and reports one (a PC has none). The Hub's
+// "Battery N%" warning below 20% while not charging is the alert; the pill is just the level.
+function batteryPill(stick) {
+  const battery = stick.online && stick.last?.battery;
+  if (!battery) return [];
+  const low = battery.percent < 20 && !battery.charging;
+  return [el("span", "pill " + (low ? "warn" : "new"), (battery.charging ? "Charging " : "Battery ") + battery.percent + "%")];
 }
 
 // What the stick is recording, from its latest report; an offline stick's last word may be old.
@@ -5418,7 +5428,7 @@ function roomTile(stick) {
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
   if (place) tile.appendChild(el("span", "ck-muted", place));
   const badges = el("div", "row");
-  badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick));
+  badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick), ...batteryPill(stick));
   tile.append(badges,
     el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
     el("span", "", "Self-test · " + selfTestText(stick.self_test)),

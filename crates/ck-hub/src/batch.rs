@@ -362,6 +362,7 @@ mod tests {
                 protection: None,
                 clock_offset_ms: None,
                 devices_sha256: None,
+                battery: None,
             };
             store.record_heartbeat(&org, heartbeat, now).expect("write");
         }
