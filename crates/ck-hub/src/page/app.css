@@ -800,7 +800,7 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .rec-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-self: stretch; }
 .rec-sub { font-size: .86em; opacity: .85; }
 .rec-body .ck-pill { white-space: normal; }
-.act-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; }
+.act-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: var(--k-s-3) var(--k-pad); }
 .act-tools > .input { flex: 1 1 240px; width: auto; }
 .act-tools > select.input { flex: 0 1 220px; }
 .act-sub { display: block; font-size: .86em; opacity: .85; }
@@ -1025,7 +1025,7 @@ button.contest-pick[aria-current="true"] { background: var(--k-sel-bg); }
 .act-side:empty { display: none; }
 @media (max-width: 1200px) { .act-layout.has-side { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1380px) { #frame:not([data-rail="collapsed"]) .act-layout.has-side { grid-template-columns: minmax(0, 1fr); } }
-.act-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; background: var(--acc-soft, var(--k-sel-bg)); }
+.act-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: var(--k-s-2) var(--k-pad); background: var(--acc-soft, var(--k-sel-bg)); }
 .act-bar .grow, .act-ran .grow, .act-form .grow { flex: 1 1 auto; }
 .act-tools > .ck-seg { flex: 0 0 auto; }
 .act-panel { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 14px; }
@@ -1065,7 +1065,7 @@ td.hist-time { padding-top: revert; white-space: nowrap; }
 .hist-tools > select.ck-input { flex: 0 0 auto; }
 .hist-tools > .ck-seg { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; }
 .act-tools > input[type="search"] { flex: 1 1 250px; min-width: min(220px, 100%); }
-.ck-panel--flush > .cmd-bar { padding: 10px 12px; }
+.ck-panel--flush > .cmd-bar { padding: var(--k-s-3) var(--k-pad); }
 #history .ck-table th, #history .ck-table td:nth-child(2), #history .ck-table td:nth-child(4) { white-space: nowrap; }
 #history .ck-table th:nth-child(3), #history .ck-table td:nth-child(3) { width: 42%; min-width: 220px; }
 .hist-tools > .ck-input { min-width: 0; }
@@ -1433,3 +1433,20 @@ body { min-height: 0; }
 }
 /* Classic: the kit's smallest labels (10 to 11px) follow the same knob, so nothing there is under 12px. */
 :root[data-look="classic"] :is(.ck-overline, .ck-step-num, .ck-step-group, .ck-chrome-badge, .ck-avatar, .ck-rail-group, .ck-find-key, .ck-find-group) { font-size: var(--k-t-xs); }
+
+/* Alignment pass: one control height in a row, one inner edge in a flush panel. */
+/* A small button beside a field or a segmented control takes their height, so the row has one height and one centre line. */
+:is(.ck-toolbar, .act-tools, .hist-filterbar, .row, .ck-row-gap, .hub-inline, .hub-file-row, .ck-input-wrap):has(> :is(.ck-input, .ck-select, .ck-seg, .ck-toolbar-search, .hub-maker)) > .ck-btn--sm:not(.ck-btn--icon) { min-height: var(--k-ctl-h); }
+/* The history table's outer cells line up with the panel's title and toolbar, as every other flush table does. */
+#view-history .ck-table :is(td, th):first-child { padding-left: var(--k-pad); }
+#view-history .ck-table :is(td, th):last-child { padding-right: var(--k-pad); }
+/* A member's role select sits on the line of its Remove button, at the same height. */
+#members > .ck-row > select { min-height: var(--k-ctl-h-sm); }
+/* Classic: the attention sub-line and the history times were the last text under 12px. */
+:root[data-look="classic"] :is(.attn-sub, .hist-time) { font-size: var(--k-t-xs); }
+/* The contest filter spans the list like the search above it, so both share one left and one right edge. */
+#contest-filter { display: flex; }
+#contest-filter > button { flex: 1; }
+/* Profile dialog: its fields, password row and checkboxes take the one control height, and each label sits on its field's first line. */
+.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec .check, .pf-pass, .pf-mark:not(.own) { min-height: var(--k-ctl-h); }
+.pf-label { padding-top: max(0px, calc((var(--k-ctl-h) - 1lh) / 2)); }
