@@ -1,11 +1,13 @@
 // Every judge submission of one contest across all sticks, opened from a stick's submissions.
 const contestViews = new Map();
 const openContests = new Set();
-// Contests where the admin asked for every submission; otherwise only the suspect ones are listed, if any.
-const showEvery = new Set();
-// How many rows of a contest are drawn: a public round has thousands, which freezes the page.
-const contestRows = new Map();
-const ROW_STEP = 200;
+// What the admin filtered and opened in one contest's submissions, kept because the page is drawn again every few seconds.
+// Accounts are drawn ACCOUNT_STEP at a time: a public round has thousands of submissions, which freezes the page.
+const contestFilters = new Map();
+const ACCOUNT_STEP = 20;
+const SUBMISSION_STATES = [["", "All statuses"], ["suspect", "Suspect"], ["matched", "Matched"], ["unreported", "Not reported"]];
+const SUBMISSION_SINCE = [["0", "Any time"], ["15", "Last 15 min"], ["60", "Last hour"], ["180", "Last 3 hours"]];
+const submissionState = (s) => (s.suspect ? "suspect" : s.matched_by ? "matched" : "unreported");
 const contestRequests = new Map();
 
 // A contest of one organization: the maps above must not mix organizations.
@@ -66,19 +68,6 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
   if (data.roster_note) box.appendChild(el("p", "hint", data.roster_note));
   // Said before any list: a list from an unread judge must not look like "all clear".
   if (data.judge_stale) box.appendChild(el("p", "bad", "Judge not read" + (data.judge_read_at ? " since " + new Date(data.judge_read_at).toLocaleString() : " yet") + ". The list below may be missing submissions."));
-  const only = data.suspect > 0 && !showEvery.has(key);
-  const label = el("label", "check", " Only suspect");
-  const check = el("input");
-  check.type = "checkbox";
-  check.checked = only;
-  check.disabled = !data.suspect;
-  check.dataset.key = "contest-only:" + key;
-  check.addEventListener("change", () => {
-    if (check.checked) showEvery.delete(key); else showEvery.add(key);
-    render();
-  });
-  label.prepend(check);
-  box.appendChild(label);
   const stickName = (id) => {
     const stick = sticks.find((s) => s.stick_id === id);
     return stick ? teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "") : id;
@@ -90,41 +79,92 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
     }
     box.appendChild(list);
   }
-  const addRows = (listed, key) => {
-    if (!listed.length) {
-      box.appendChild(el("p", "ck-muted", only ? "No suspect submissions." : "No submissions yet."));
-      return;
-    }
-    const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
-    box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
-      shown.map((s) => [[
-        new Date(s.submitted_at).toLocaleTimeString(),
-        handleWithName(s.handles[0], kind, data.site, data.names),
-        s.problem,
-        s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-        s.stick_id ? stickName(s.stick_id)
-          : s.roster_flag ? "Handle never seen on a stick"
-          : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
-          : "No stick report",
-        s.matched_by
-          ? s.suspect ? "Suspect" + (s.detail ? ". " + s.detail : "")
-            : (s.matched_by === "id" ? "Matched (id)" : "Matched (time, " + s.time_gap_s + " s apart)") + (s.detail ? " · Note: " + s.detail : "")
-          : "—",
-      ], s.suspect ? "refused" : "ok"]), "contest:" + key));
-    if (listed.length > shown.length) {
-      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
-        contestRows.set(key, shown.length + ROW_STEP);
-        render();
-      }));
-    }
+  const everything = [...data.submissions, ...(data.submissions_not_from_a_stick ?? [])];
+  if (!everything.length) {
+    box.appendChild(el("p", "ck-muted", "No submissions yet."));
+    return box;
+  }
+  let view = contestFilters.get(key);
+  if (!view) {
+    view = { q: "", problem: "", status: "", since: "0", shown: ACCOUNT_STEP };
+    contestFilters.set(key, view);
+  }
+  const problems = [...new Set(everything.map((s) => s.problem).filter(Boolean))].sort();
+  if (!problems.includes(view.problem)) view.problem = "";
+  const change = (field) => (event) => { view[field] = event.target.value; view.shown = ACCOUNT_STEP; render(); };
+  const select = (field, label, options) => {
+    const input = el("select", "input");
+    for (const [value, text] of options) input.appendChild(Object.assign(el("option", "", text), { value }));
+    input.value = view[field];
+    input.dataset.key = "contest-" + field + ":" + key;
+    input.setAttribute("aria-label", label);
+    input.addEventListener("change", change(field));
+    return input;
   };
-  addRows(data.submissions.filter((s) => !only || s.suspect), key);
-  const unseen = (data.submissions_not_from_a_stick ?? []).filter((s) => !only || s.suspect);
-  if (unseen.length) {
-    box.appendChild(el("h3", "", "Submissions not from a stick"));
-    addRows(unseen, key + ":no-stick");
+  const tools = el("div", "tools");
+  const search = el("input", "input");
+  search.type = "search";
+  search.placeholder = "Search an account";
+  search.value = view.q;
+  search.dataset.key = "contest-q:" + key;
+  search.setAttribute("aria-label", "Search an account");
+  search.addEventListener("input", change("q"));
+  tools.append(search, select("problem", "Problem", [["", "All problems"], ...problems.map((p) => [p, "Problem " + p])]), select("status", "Status", SUBMISSION_STATES), select("since", "Time", SUBMISSION_SINCE));
+  box.appendChild(tools);
+
+  const q = view.q.trim().toLowerCase();
+  const since = view.since === "0" ? 0 : Date.now() - Number(view.since) * 60000;
+  const nameOf = (handle) => data.names?.find((n) => handle && n.handle.toLowerCase() === handle.toLowerCase())?.name || "";
+  const groups = new Map();
+  for (const s of everything) {
+    const handle = s.handles[0] || "";
+    if (q && !(handle.toLowerCase().includes(q) || nameOf(handle).toLowerCase().includes(q))) continue;
+    if (view.problem && s.problem !== view.problem) continue;
+    if (view.status && submissionState(s) !== view.status) continue;
+    if (since && new Date(s.submitted_at).getTime() < since) continue;
+    if (!groups.has(handle)) groups.set(handle, []);
+    groups.get(handle).push(s);
+  }
+  const accounts = [...groups.entries()].map(([handle, list]) => ({ handle, list, suspect: list.filter((s) => s.suspect).length }));
+  // Suspect accounts first, then the busiest.
+  accounts.sort((a, b) => b.suspect - a.suspect || b.list.length - a.list.length || a.handle.localeCompare(b.handle));
+  const total = accounts.reduce((n, g) => n + g.list.length, 0);
+  box.appendChild(el("p", "muted", plural(total, "submission", "submissions") + " · " + plural(accounts.length, "account", "accounts")));
+  if (!accounts.length) {
+    box.appendChild(el("p", "ck-muted", "Nothing matches these filters."));
+    return box;
+  }
+  const list = el("div", "sublist");
+  for (const g of accounts.slice(0, view.shown)) {
+    const rows = g.list.map((s) => submissionRow(s, kind, data, stickName));
+    const cells = [handleWithName(g.handle, kind, data.site, data.names), plural(g.list.length, "submission", "submissions")];
+    if (g.suspect) cells.push(statePill(g.suspect + " suspect", "off"));
+    list.appendChild(subRow("account:" + key + ":" + g.handle, cells, subList("acct:" + key + ":" + g.handle, rows), g.suspect ? "refused" : "group"));
+  }
+  box.appendChild(list);
+  if (accounts.length > view.shown) {
+    box.appendChild(act("Show more (" + view.shown + " of " + accounts.length + " accounts)", "contest-more:" + key, () => { view.shown += ACCOUNT_STEP; render(); }));
   }
   return box;
+}
+
+// One submission of an account on the contest page: the same one-line row as on the stick page.
+function submissionRow(s, kind, data, stickName) {
+  const state = submissionState(s);
+  const where = s.stick_id ? stickName(s.stick_id) : s.roster_flag ? "Handle never seen on a stick" : "No stick report";
+  const how = s.matched_by ? (s.matched_by === "id" ? "Matched by id" : "Matched by time, " + s.time_gap_s + " s apart") : "";
+  const facts = [where, how, s.detail ? "Note: " + s.detail : ""].filter(Boolean);
+  return {
+    key: "sub:" + data.contest_id + ":" + (s.submission_id || s.stick_submission_id || s.submitted_at) + ":" + (s.handles[0] || ""),
+    cells: [
+      el("span", "when", new Date(s.submitted_at).toLocaleTimeString()),
+      s.problem || "—",
+      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
+      statePill(state === "suspect" ? "suspect" : state === "matched" ? "matched" : "not reported", state === "suspect" ? "off" : state === "matched" ? "on" : "new"),
+    ],
+    detail: el("div", "subdetail", facts.join(" · ")),
+    className: s.suspect ? "refused" : "",
+  };
 }
 
 // Written in two parts: the page must hold no outside address as text; this is only a name the browser needs.

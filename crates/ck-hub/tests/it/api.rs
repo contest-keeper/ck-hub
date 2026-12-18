@@ -2340,6 +2340,11 @@ async fn stick_submissions_are_compact_and_not_listed_twice() {
     );
     assert!(script.contains("const isMatch = (j) => j.from_stick && !j.suspect"));
     assert!(script.contains("Pages visited on the judges"));
+    // The contest page groups per account (suspect first) and pages the accounts, never one long list.
+    assert!(
+        script.contains("b.suspect - a.suspect") && script.contains("view.shown += ACCOUNT_STEP")
+    );
+    assert!(script.contains("submissionState(s) !== view.status"));
 }
 
 /// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
