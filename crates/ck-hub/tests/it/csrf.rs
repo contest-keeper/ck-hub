@@ -122,6 +122,7 @@ pub(crate) const READ_ONLY: &[&str] = &[
     "/api/v1/orgs/{slug}/profiles",
     "/api/v1/orgs/{slug}/profiles/{id}",
     "/api/v1/orgs/{slug}/profiles/{id}/wallpaper",
+    "/api/v1/orgs/{slug}/profiles/{id}/wifi-password",
     "/api/v1/orgs/{slug}/recordings/{recording_id}/view",
     "/api/v1/orgs/{slug}/sticks/{id}/devices",
     "/api/v1/orgs/{slug}/sticks/{id}/evidence",

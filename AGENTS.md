@@ -54,6 +54,6 @@ Run before committing: cargo fmt --all; cargo clippy --all-targets -- -D warning
   promotions into `main` use merge commits after all required checks pass.
 - Commit and PR titles: `type: lowercase imperative subject` (e.g. `feat: add ESP config reader`).
 - No `Co-Authored-By` trailers, "Generated with" lines or other tool attribution in commits or PRs.
-- Never store, log or send passwords, cookies, session ids or tokens. The user types credentials. Exception: profile Wi-Fi passwords synced from Forge may be stored encrypted at rest with `CK_SECRET_KEY` (AES-256-GCM in `password_enc`), and are never returned in plaintext or ciphertext by Hub HTTP profile read endpoints (`profile_view` strips both `password` and `password_enc`).
+- Never store, log or send passwords, cookies, session ids or tokens. The user types credentials. Exception: profile Wi-Fi passwords synced from Forge may be stored encrypted at rest with `CK_SECRET_KEY` (AES-256-GCM in `password_enc`), and are never returned in plaintext or ciphertext by Hub HTTP profile read endpoints (`profile_view` strips both `password` and `password_enc`). The one exception: `GET /api/v1/orgs/{slug}/profiles/{id}/wifi-password` returns the decrypted password of one profile only to a signed-in admin of that organization, for Forge to write sticks, over TLS, with `no-store`, never logged.
 - Ask before deleting, force pushing or anything that leaves this machine.
 - Skills: `/ck:next-step` for the next plan step, `/ck:commit-pr` to commit and open a PR.
