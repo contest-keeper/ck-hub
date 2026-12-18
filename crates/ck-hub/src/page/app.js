@@ -1070,8 +1070,9 @@ function act(label, key, onClick, className) {
 }
 
 // Actions on one stick. Commands need the stick online; the reason is said, not only shown by a grey button.
-// The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
-const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
+// The recording action to leave out: Start while the recorder runs, Stop while its mode is off. "waiting" is
+// both a stopped recorder and one waiting for its start time, so both actions show then.
+const recordingToggleHidden = (stick) => ({ recording: "start_recording", "low disk": "start_recording", off: "stop_recording" })[stick.last?.recorder] || null;
 
 function alertPicture(a) {
   if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
@@ -2045,6 +2046,8 @@ function facts(stick) {
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
+  // Only here, in the details: the low-battery warning is the alert.
+  for (const pill of batteryPill(stick)) add("Battery", pill);
   // Set from Keeper Forge; absent until the stick and the Hub report it.
   add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
@@ -2513,7 +2516,7 @@ function detailHead(stick) {
   const who = el("div", "detail-who");
   const line = el("div", "row");
   line.appendChild(el("h2", "", teamName(stick)));
-  line.append(statusPill(stick), recorderPill(stick), ...batteryPill(stick));
+  line.append(statusPill(stick), recorderPill(stick));
   who.appendChild(line);
   const place = [machineOf(stick), stick.last ? stick.last.hostname : "", stick.contest].filter(Boolean).join(" · ");
   if (place) who.appendChild(el("span", "muted", place));
@@ -2901,12 +2904,6 @@ function batteryPill(stick) {
   pill.append(gauge, el("span", "", percent + "%"));
   if (charging) pill.appendChild(el("span", "batt-bolt"));
   return [pill];
-}
-
-function connectionCell(stick) {
-  const line = el("span", "row");
-  line.append(statusPill(stick), ...batteryPill(stick));
-  return line;
 }
 
 // What the stick is recording, from its latest report; an offline stick's last word may be old.
@@ -3548,7 +3545,7 @@ function batchTable(shown) {
     const seen = el("span", "act-sub", s.last ? ago(s.last.seconds_ago) : "Never");
     const who = el("span");
     who.append(person, seen);
-    for (const [label, value] of [["Connection", connectionCell(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
+    for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
       cell(row, value).dataset.label = label;
     }
   }
@@ -5466,23 +5463,14 @@ function contestNeeds(members, data) {
   const count = (n, one, many) => (n ? n + " " + (n === 1 ? one : many) : "");
   return [
     count(live.filter(isOffline).length, "stick offline", "sticks offline"),
-    count(live.filter((s) => s.readiness?.status === "failing").length, "failing readiness", "failing readiness"),
     count(live.filter(needsLook).length, "stick with a warning", "sticks with a warning"),
     count(live.filter((s) => s.firewall?.state === "pending").length, "stick waiting for its firewall", "sticks waiting for their firewall"),
     count((data && data.suspect) || 0, "suspect submission", "suspect submissions"),
   ].filter(Boolean);
 }
 
-// Offline, failing readiness, a warning or a firewall still waiting: the sticks "Needs a look" shows.
-const stickProblem = (stick) => rank(stick) <= 1 || (!!stick.readiness && stick.readiness.status !== "ready") || stick.firewall?.state === "pending";
-
-function stickIssuesList(stick) {
-  return [...new Set([...stick.warnings, ...(stick.readiness && stick.readiness.status !== "ready" ? stick.readiness.issues : [])])];
-}
-
-function stickIssues(stick) {
-  return stickIssuesList(stick).join(" · ");
-}
+// Offline, a warning or a firewall still waiting: the sticks "Needs a look" shows.
+const stickProblem = (stick) => rank(stick) <= 1 || stick.firewall?.state === "pending";
 
 function pickContestTab(id) {
   if (id === contestTab) return;
@@ -5615,7 +5603,7 @@ function roomRank(stick) {
   const status = roomStatus(stick);
   return openOffline(stick) || stick.warnings?.length || stick.self_test?.status === "red" || stick.last?.recorder === "low disk" ? 0
     : status === "Offline" ? 1
-    : (stick.readiness && stick.readiness.status !== "ready") || ["none", "partial"].includes(stick.protection?.level) || stick.self_test?.status === "amber" ? 2 : 3;
+    : ["none", "partial"].includes(stick.protection?.level) || stick.self_test?.status === "amber" ? 2 : 3;
 }
 const byRoomRank = (a, b) => roomRank(a) - roomRank(b) || teamName(a).localeCompare(teamName(b), undefined, { numeric: true });
 
@@ -5639,7 +5627,7 @@ function roomCard(room) {
   const online = room.members.filter((s) => s.online).length;
   const offline = room.members.filter((s) => roomStatus(s) === "Offline").length;
   const look = room.members.filter((s) => roomRank(s) === 0 && roomStatus(s) !== "Offline").length;
-  const networks = [...new Set(room.members.map((s) => s.readiness?.network || s.venue_network).filter(Boolean))];
+  const networks = [...new Set(room.members.map((s) => s.venue_network).filter(Boolean))];
   const top = el("span", "hub-split");
   top.append(el("h3", "ck-h3", room.name), useIcon("chevron-right"));
   card.append(top, el("span", "hub-sub", [networks.join(", "), plural(room.members.length, "stick", "sticks")].filter(Boolean).join(" · ")));
@@ -5687,7 +5675,7 @@ function roomTile(stick) {
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
   if (place) tile.appendChild(el("span", "ck-muted", place));
   const badges = el("div", "row");
-  badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick), ...batteryPill(stick));
+  badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick));
   tile.append(badges,
     el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
     el("span", "", alert ? "1 open alert" : "0 open alerts"));
@@ -5781,13 +5769,11 @@ function drawCrumbs(contest) {
   });
 }
 
-const READINESS = { failing: ["Failing", "off"], warning: ["Warning", "warn"], ready: ["Ready", "on"] };
-
 // Problem sticks first; a click opens the stick panel; the ones past STICK_KEEP open on "+N more sticks".
 function contestSticks(contest, members) {
   const panel = el("section", "ck-panel ck-panel--flush");
   const head = el("div", "ck-panel-head");
-  head.appendChild(el("h2", "ck-h2", "Sticks and readiness"));
+  head.appendChild(el("h2", "ck-h2", "Sticks"));
   head.appendChild(el("span", "muted", "Problems first"));
   panel.appendChild(head);
   if (!members.length) {
@@ -5850,7 +5836,7 @@ function contestSticks(contest, members) {
   const table = el("table", "ck-table");
   table.setAttribute("aria-label", "Sticks of the contest");
   const header = el("tr");
-  for (const name of ["Team", "Connection", "Readiness", "Signed in"]) {
+  for (const name of ["Team", "Connection", "Warnings", "Signed in"]) {
     const th = el("th", "", name);
     th.scope = "col";
     header.appendChild(th);
@@ -5868,19 +5854,18 @@ function contestSticks(contest, members) {
     // The whole row opens the stick panel; the button is for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     who.appendChild(pick);
-    const place = [machineOf(stick), stick.readiness?.network || stick.venue_network].filter(Boolean).join(" · ");
+    const place = [machineOf(stick), stick.venue_network].filter(Boolean).join(" · ");
     if (place) who.appendChild(el("div", "hub-sub", place));
     const state = el("td");
     const pill = statusPill(stick);
     pill.title = stateOf(stick);
     state.appendChild(pill);
     const ready = el("td");
-    const known = stick.readiness && READINESS[stick.readiness.status];
-    ready.appendChild(known ? el("span", "pill " + known[1], known[0]) : document.createTextNode("—"));
-    const issues = stickIssuesList(stick);
-    if (issues.length === 1) {
+    const issues = stick.warnings;
+    if (!issues.length) ready.append("—");
+    else if (issues.length === 1) {
       ready.appendChild(el("div", "hub-sub", issues[0]));
-    } else if (issues.length > 1) {
+    } else {
       const details = el("details", "hub-ready-details");
       details.addEventListener("click", (event) => event.stopPropagation());
       details.appendChild(el("summary", "hub-sub", issues.length + " issues"));
@@ -6501,7 +6486,7 @@ function drawSticks() {
   empty.hidden = shown.length > 0;
   if (!sticksLoaded) { if (!empty.firstElementChild) empty.replaceChildren(skeleton(5)); } else empty.textContent = sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
-  // The contests page opens the same stick panel from its readiness table.
+  // The contests page opens the same stick panel from its sticks table.
   if (!["sticks", "overview", "contests"].includes(currentPage())) return;
   const current = sticks.find((s) => s.stick_id === selected);
   detailPanel(current);
@@ -8807,7 +8792,7 @@ const HELP_ARTICLES = [
   ] },
 ];
 const HELP_CHECKLIST = [
-  ["Before", ["Check each stick's readiness on the contest's Overview", "Set the allowed sites (the firewall) on the contest's Setup tab", "Set the judge round of the contest"]],
+  ["Before", ["Check that no stick shows a warning on the contest's Overview", "Set the allowed sites (the firewall) on the contest's Setup tab", "Set the judge round of the contest"]],
   ["During", ["Watch the contest's Overview and Sticks", "Message everyone from Messages", "Pause the contest from Actions if needed", "Send an action to many sticks; History tags it Global"]],
   ["After", ["Open the jury report from the contest's header", "Export History as CSV before it passes 30 days"]],
 ];
@@ -8817,7 +8802,6 @@ const HELP_GLOSSARY = [
   ["Profile", "what a stick does in a contest: allowed sites, recording, wallpaper."],
   ["Round", "one judge round of a contest, with its own number."],
   ["Firewall", "the allowed sites; everything else is blocked."],
-  ["Readiness", "the check of a stick before the contest starts."],
   ["Global action", "one action sent to many sticks at once; History tags it Global."],
 ];
 // Taken from CHANGELOG.md (the release notes), newest first.

@@ -384,7 +384,7 @@ fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well
         const ok = {{ online: true, last: {{}}, warnings: [] }};
         const members = [
           ok,
-          {{ online: false, last: {{}}, warnings: [], readiness: {{ status: "failing" }} }},
+          {{ online: false, last: {{}}, warnings: [] }},
           {{ online: true, last: {{}}, warnings: ["Disk 91% full"] }},
           {{ online: true, last: {{}}, warnings: [], firewall: {{ state: "pending" }} }},
           {{ online: false, last: {{}}, warnings: [], archived_at: "2026-12-08" }},
@@ -406,7 +406,6 @@ fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well
         serde_json::json!([
             [
                 "1 stick offline",
-                "1 failing readiness",
                 "1 stick with a warning",
                 "1 stick waiting for its firewall",
                 "3 suspect submissions"
@@ -598,5 +597,24 @@ fn a_contest_window_names_the_end_day_only_when_it_differs() {
     assert_eq!(
         said,
         serde_json::json!([true, true, "4 h", true, "3 h 30 min"])
+    );
+}
+
+/// A stopped recorder reports `waiting` (the service is down, the mode is not off), so Start must be offered
+/// then; only a running recorder hides Start, only a mode of off hides Stop.
+#[test]
+fn start_recording_is_offered_unless_the_stick_records() {
+    let script = format!(
+        "{}\nconsole.log(JSON.stringify(['off', 'waiting', 'low disk', 'recording'].map((recorder) => recordingToggleHidden({{ last: {{ recorder }} }}))));",
+        line_source("const recordingToggleHidden"),
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    let hidden: serde_json::Value = serde_json::from_slice(&output.stdout).expect("hidden");
+    assert_eq!(
+        hidden,
+        serde_json::json!(["stop_recording", null, "start_recording", "start_recording"])
     );
 }

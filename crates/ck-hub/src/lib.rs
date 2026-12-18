@@ -62,7 +62,6 @@ mod org_data;
 mod pause;
 mod privacy;
 mod profiles;
-mod readiness;
 mod recordings;
 mod refusals;
 mod register;
