@@ -237,6 +237,7 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
           grouped_history: [
             {{ received_at: '2026-11-12T10:00:19Z', trigger: 'change', action: 'removed', label: evil, group: 'plugged_in', mismatch: false, before: device }},
             {{ received_at: '2026-11-12T10:00:00Z', trigger: 'boot', action: 'added', label: 'USB hub: Root Hub', group: 'technical', mismatch: false, after: hub }},
+            {{ received_at: '2026-11-12T10:00:00Z', trigger: 'boot', action: 'added', label: 'Camera: Built-in Webcam', group: 'built_in', mismatch: false, after: disk }},
           ],
         }};
         const status = {{ state: 'current', flags: [] }};
@@ -273,7 +274,7 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
         &hash,
         "Devices from boot to now",
         "Needs attention",
-        "1 built-in device",
+        "Built in (1)",
         "Show everything",
         "Removed",
         "Blocked",
@@ -287,12 +288,14 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
         );
     }
     assert!(
-        !shown[0].contains("Root Hub"),
-        "technical device must stay hidden until Show everything is enabled: {}",
+        !shown[0].contains("Root Hub") && !shown[0].contains("Built-in Webcam"),
+        "technical and built-in history must stay hidden until Show everything is enabled: {}",
         shown[0]
     );
     assert!(
-        shown[1].contains("Root Hub") && shown[1].contains("Technical (1)"),
+        shown[1].contains("Root Hub")
+            && shown[1].contains("Technical (1)")
+            && shown[1].contains("Built-in Webcam"),
         "technical device must appear when Show everything is enabled: {}",
         shown[1]
     );
