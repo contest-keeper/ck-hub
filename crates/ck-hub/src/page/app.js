@@ -236,7 +236,9 @@ function issuesOf(stick) {
   if (isInactive(stick)) return [];
   const list = [];
   const alert = openOffline(stick);
-  if (alert) {
+  // An alert still open after the contest is over reads like any other offline stick: grey, no advice.
+  if (alert && contestOver(stick) && !alert.hub_outage) list.push({ text: "Offline for " + silentFor(alert), muted: true });
+  else if (alert) {
     list.push(alert.hub_outage
       ? { text: "Hub outage: no reports for " + silentFor(alert), bad: false,
         fix: "Keeper Hub could not be reached during this time, so it is not held against the team. It clears when the stick reports again." }
