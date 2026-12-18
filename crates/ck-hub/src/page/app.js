@@ -89,7 +89,7 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
     view = { q: "", problem: "", status: "", since: "0", shown: ACCOUNT_STEP };
     contestFilters.set(key, view);
   }
-  const problems = [...new Set(everything.map((s) => s.problem).filter(Boolean))].sort();
+  const problems = [...new Set(everything.map((s) => s.problem).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
   if (!problems.includes(view.problem)) view.problem = "";
   const change = (field) => (event) => { view[field] = event.target.value; view.shown = ACCOUNT_STEP; render(); };
   const select = (field, label, options) => {
