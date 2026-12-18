@@ -34,14 +34,6 @@ pub struct BootStart {
     pub(crate) report: Option<BootReport>,
 }
 
-impl BootStart {
-    pub(crate) fn is_protected(&self) -> bool {
-        self.report
-            .as_ref()
-            .is_some_and(|report| crate::boot_report::protection_level(report.protection) == "full")
-    }
-}
-
 /// A first start is normal. Once a stick has booted, only a reported clean shutdown explains a reboot.
 pub(crate) fn unexplained_reboot(boots: &[BootStart], event_at: OffsetDateTime) -> bool {
     boots.iter().enumerate().any(|(index, boot)| {

@@ -142,7 +142,7 @@ fn contestant(out: &mut Vec<String>, person: &Contestant) {
     for sub in &person.submissions {
         let row = &sub.row;
         let result = match row.matched_by {
-            Some(_) if !row.weak_reasons.is_empty() => "matched (weak)",
+            Some(_) if row.suspect => "suspect",
             Some(MatchedBy::Id) => "matched by ID",
             Some(MatchedBy::Time) => "matched by time",
             None if row.suspect => "no matching stick report (flagged)",

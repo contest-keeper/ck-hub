@@ -106,8 +106,10 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
           : s.roster_flag ? "Handle never seen on a stick"
           : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
           : "No stick report",
-        s.weak_reasons?.length ? "Matched (weak). " + s.detail
-          : s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
+        s.matched_by
+          ? s.suspect ? "Suspect" + (s.detail ? ". " + s.detail : "")
+            : (s.matched_by === "id" ? "Matched (id)" : "Matched (time, " + s.time_gap_s + " s apart)") + (s.detail ? " · Note: " + s.detail : "")
+          : "—",
       ], s.suspect ? "refused" : "ok"]), "contest:" + key));
     if (listed.length > shown.length) {
       box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
@@ -586,8 +588,10 @@ function proofSection(box, data) {
         contestLink(j.contest_id, data.site),
         j.problem,
         j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
-        j.weak_reasons?.length ? "Matched (weak). " + j.detail
-          : j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
+        j.from_stick
+          ? j.suspect ? "SUSPECT: " + (j.detail || "time is " + Math.abs(j.time_gap_s) + " s off")
+            : "Matched" + (j.detail ? " · Note: " + j.detail : "")
+          : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
       ], j.suspect ? "refused" : "ok"]), "seen:" + name));
   }
   // Said even when the list is empty: an empty list alone reads as "submitted nothing".
@@ -601,7 +605,9 @@ function proofSection(box, data) {
         h.contest_id ? contestLink(h.contest_id, data.site) : "outside any contest",
         h.problem || "—",
         h.submission_id ? (h.contest_id || kind === "vjudge" ? submissionLink(h.contest_id, h.submission_id, kind, data.site) : "#" + h.submission_id) : "—",
-        h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick") : h.in_contest ? "this contest" : "—",
+        h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick")
+          : h.detail ? (h.in_contest ? "this contest · Note: " + h.detail : "Note: " + h.detail)
+          : h.in_contest ? "this contest" : "—",
       ], h.suspect ? "refused" : ""]), "history:" + name));
   }
   // One list for both judges (the API sends it on the first view only), so each row names its judge.
