@@ -79,7 +79,7 @@ test("a redraw keeps the scroll, the focus and caret, what was typed, the ticks 
   fold.open = true; fold.dataset.opened = "1";
   log.scrollTop = 900; // read to the end
   note.focus(); note.selectionStart = 2; note.selectionEnd = 5;
-  keepUi(() => draw("newer from the hub"));
+  keepUi(() => draw("newer from the hub"), undefined, true);
   const [main2] = doc.body.children;
   const [row2, note2, fold2, log2] = main2.children;
   assert.notEqual(main2, main, "the draw built new nodes");
@@ -91,4 +91,12 @@ test("a redraw keeps the scroll, the focus and caret, what was typed, the ticks 
   assert.equal(log2.scrollTop, 900, "a log read to the end follows it");
   assert.equal(doc.activeElement, note2);
   assert.deepEqual([note2.selectionStart, note2.selectionEnd], [2, 5]);
+});
+
+test("a draw after a click shows what the click set, not the text that was typed before it (Send, Clear selection)", () => {
+  draw("draft");
+  const field = doc.body.children[0].children[0].children[0];
+  field.value = "sent text"; field.dataset.edited = "1";
+  keepUi(() => draw(""));
+  assert.equal(doc.body.children[0].children[0].children[0].value, "");
 });

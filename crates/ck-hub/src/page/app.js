@@ -673,8 +673,6 @@ const ACTIVITY_WHAT = {
   contest_registration: "Registration for a contest",
 };
 
-// The judges whose "Earlier accounts" group is open; the page redraws every few seconds.
-const earlierOpen = new Set();
 
 // The rows the admin opened, kept because the page is drawn again every few seconds.
 const subOpen = new Set();
@@ -792,8 +790,7 @@ function proofSection(box, data) {
   // suspect here (the contest page still checks them against every stick).
   if (earlier.length) {
     const group = el("details", "hub-earlier");
-    group.open = earlierOpen.has(name);
-    group.addEventListener("toggle", () => { if (group.open) earlierOpen.add(name); else earlierOpen.delete(name); });
+    group.dataset.key = "earlier:" + name;
     group.appendChild(el("summary", "", "Earlier accounts on this stick (" + earlier.length + ")"));
     group.appendChild(judgeTable(earlier, "earlier"));
     box.appendChild(group);
@@ -817,8 +814,7 @@ function proofSection(box, data) {
   // One list for both judges (the API sends it on the first view only), so each row names its judge.
   if (data.activity && data.activity.length) {
     const group = el("details", "hub-earlier");
-    group.open = earlierOpen.has("activity");
-    group.addEventListener("toggle", () => { if (group.open) earlierOpen.add("activity"); else earlierOpen.delete("activity"); });
+    group.dataset.key = "earlier:activity";
     const sum = el("summary", "", "Pages visited on the judges (" + data.activity.length + ")");
     sum.dataset.key = "activity-sum";
     group.appendChild(sum);
@@ -2811,8 +2807,9 @@ function uiSnapshot() {
   return { x: scrollX, y: scrollY, boxes, fields, opened, focus };
 }
 
-function uiRestore(snap, goto) {
-  for (const f of snap.fields) {
+function uiRestore(snap, goto, typed) {
+  // Only a refresh puts back what was typed: a click (Send, Save, Clear selection) has set what its draw shows.
+  for (const f of typed ? snap.fields : []) {
     const n = uiFind(f.key);
     if (!n || n.tagName !== f.tag || n.type !== f.type) continue;
     if (n.type === "checkbox" || n.type === "radio") n.checked = f.checked; else n.value = f.value;
@@ -2845,10 +2842,10 @@ function uiRestore(snap, goto) {
   }
 }
 
-function keepUi(draw, goto) {
+function keepUi(draw, goto, refreshed) {
   const snap = uiSnapshot();
   draw();
-  uiRestore(snap, goto);
+  uiRestore(snap, goto, refreshed);
 }
 
 // Draw again only when what the draw reads has changed. `holder` remembers the last signature.
@@ -3957,11 +3954,12 @@ function drawActions() {
 // The refresh draws only when the data it brought, the page or the minute (for "3 min ago") is different.
 const drawn = {};
 function renderIfChanged() {
-  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) render();
+  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) keepUi(drawAll, undefined, true);
 }
 
+const drawAll = () => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); };
 function render(goto) {
-  keepUi(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
+  keepUi(drawAll, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -5161,7 +5159,7 @@ async function loadHealth(requested, generation, session) {
     if (!response.ok) throw new Error("Health unavailable");
     healthStatus = status.ok ? status.data : healthStatus;
     request.health = response.data;
-    drawHealth(response.data, requested, session);
+    drawHealth(response.data, requested, session, true);
   } catch (error) {
     if (healthRequest === request && generation === navGen && session === sessionEnds && requested === org) {
       healthData.replaceChildren(el("p", "bad", "The health data could not be loaded. This page will retry."));
@@ -5185,7 +5183,7 @@ function statusTile(tone, icon, label, value, note) {
   return tile;
 }
 
-function drawHealth(health, requested, session) {
+function drawHealth(health, requested, session, refreshed) {
   // Only the operator's admins receive the Hub-wide block, and only they may edit public incidents.
   const operator = health.version !== undefined;
   const status = healthStatus && healthStatus.components;
@@ -5243,7 +5241,7 @@ function drawHealth(health, requested, session) {
   }
   sections.push(incidentsCard(requested, session, operator));
   if (!operator) sections.push(el("p", "ck-muted", "Queue depth, dead letters and hourly counts are shown to the operator's admins only."));
-  keepUi(() => healthData.replaceChildren(...sections));
+  keepUi(() => healthData.replaceChildren(...sections), undefined, refreshed);
 }
 
 // The open incidents of the public status page. An operator admin publishes one in the right-hand panel and marks it resolved.
