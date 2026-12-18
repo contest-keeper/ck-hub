@@ -555,3 +555,48 @@ fn the_battery_gauge_is_tinted_by_level_and_read_out_in_words() {
         ])
     );
 }
+
+// The contest list says when a contest runs on one line: the end's day only when it is not the start's day.
+#[test]
+fn a_contest_window_names_the_end_day_only_when_it_differs() {
+    let script = format!(
+        r#"{}
+        {}
+        {}
+        const time = (iso) => new Date(iso).toLocaleString([], {{ hour: "2-digit", minute: "2-digit" }});
+        const day = (iso) => new Date(iso).toLocaleString([], DAY_FORMAT);
+        const same = windowRange("2026-12-20T16:00:00Z", "2026-12-20T20:00:00Z");
+        const night = windowRange("2026-12-20T22:00:00Z", "2026-12-21T01:30:00Z");
+        console.log(JSON.stringify([
+          same[0] === day("2026-12-20T16:00:00Z"), same[1] === time("2026-12-20T20:00:00Z"), same[2],
+          night[1] === day("2026-12-21T01:30:00Z"), night[2]]));"#,
+        line_source("const DAY_FORMAT"),
+        function_source("lasting"),
+        function_source("windowRange")
+    );
+    let output = match Command::new("node")
+        .args(["-e", &script])
+        .env("TZ", "UTC")
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let said: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a JSON list");
+    assert_eq!(
+        said,
+        serde_json::json!([true, true, "4 h", true, "3 h 30 min"])
+    );
+}

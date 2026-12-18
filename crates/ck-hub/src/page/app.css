@@ -939,6 +939,11 @@ button.contest-pick[aria-current="true"] { background: var(--k-sel-bg); }
 .contest-filter { padding: var(--k-s-2) var(--k-pad); border-bottom: 1px solid var(--k-line-soft); }
 .contest-pick-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .contest-pick-name .hub-sub { white-space: normal; }
+.contest-about { display: flex; flex-direction: column; gap: 4px; }
+.contest-round { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--k-t-sm); }
+.contest-judge { padding: 0 6px; border: 1px solid var(--k-line-strong); border-radius: var(--k-radius-pill); font-size: var(--k-loz-fs); font-weight: var(--k-loz-weight); line-height: 1.5; color: var(--k-muted); white-space: nowrap; }
+.contest-when { font-size: var(--k-t-sm); color: var(--k-muted); font-variant-numeric: tabular-nums; }
+.contest-when time, .contest-when > span { white-space: nowrap; }
 .contest-alert .row { gap: var(--k-s-2); }
 .ck-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--k-s-2); }
 .ck-panel--flush > .ck-toolbar { border-bottom: 1px solid var(--k-line); }

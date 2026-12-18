@@ -4846,11 +4846,37 @@ function roundState(window, now) {
   return now < Date.parse(window.end) ? ["Running", "on"] : ["Ended", "new"];
 }
 
-// A round's line: judge and number, then when it runs, as the judge says.
-function roundLine(round, data) {
-  const window = data && data.round;
-  return judgeName(round.judge) + " round " + round.round_id
-    + (window ? " · " + new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")" : "");
+// A round's line: the judge as a small label, then the round number.
+function roundLabel(round) {
+  const line = el("span", "contest-round");
+  line.append(el("span", "contest-judge", judgeName(round.judge)), "Round " + round.round_id);
+  return line;
+}
+
+// ["Sat 20 Dec, 16:00", "20:00", "4 h"]: the end's day is left out when it is the start's.
+function windowRange(start, end) {
+  const from = new Date(start);
+  const to = new Date(end);
+  const sameDay = from.toDateString() === to.toDateString();
+  return [from.toLocaleString([], DAY_FORMAT), to.toLocaleString([], sameDay ? { hour: "2-digit", minute: "2-digit" } : DAY_FORMAT), lasting(start, end)];
+}
+
+// When a contest runs, in local time; the time zone and the UTC times are in the tooltip.
+function windowLine(window) {
+  const line = el("span", "contest-when");
+  if (!window) {
+    line.textContent = "Times not set";
+    return line;
+  }
+  const [from, to, length] = windowRange(window.start, window.end);
+  const at = (iso, text) => { const t = el("time", "", text); t.dateTime = iso; return t; };
+  // A narrow list breaks the line only before "to", never inside the end or the duration.
+  const rest = el("span");
+  rest.append("to ", at(window.end, to), " (" + length + ")");
+  line.append(at(window.start, from), " ", rest);
+  const utc = (iso) => new Date(iso).toISOString().slice(0, 16).replace("T", " ");
+  line.title = "Local time (" + Intl.DateTimeFormat().resolvedOptions().timeZone + "). UTC: " + utc(window.start) + " to " + utc(window.end);
+  return line;
 }
 
 // The report and its downloads, in the header of the contest.
@@ -5529,14 +5555,12 @@ function contestHead(contest, data) {
   top.appendChild(juryReportLinks(contest.name));
   panel.appendChild(top);
   // A contest has one round. One stored with more keeps them until an admin chooses which stays.
-  const lines = contest.rounds.map((round) => roundLine(round, contestViews.get(contestKey(round.round_id, round.judge, contest.name))?.data));
   const window = contestWindow(contest, data);
-  const hasRoundWindow = contest.rounds.some((round) => contestViews.get(contestKey(round.round_id, round.judge, contest.name))?.data?.round);
-  const span = window ? new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")" : "";
-  const summary = lines.length
-    ? lines.join(" · ") + (!hasRoundWindow && span ? " · " + span : "")
-    : (span ? "No judge round · " + span : "No judge round is configured. Only stick reports are shown.");
-  panel.appendChild(el("p", "muted", summary));
+  const about = el("div", "contest-about");
+  if (contest.rounds.length) about.append(...contest.rounds.map(roundLabel));
+  else about.appendChild(el("span", "muted", "No judge round is configured. Only stick reports are shown."));
+  if (window || contest.rounds.length) about.appendChild(windowLine(window));
+  panel.appendChild(about);
   panel.appendChild(contestTabs(data));
   return panel;
 }
@@ -6099,7 +6123,6 @@ function deleteContest(contest) {
   return panel;
 }
 
-const SHORT_DAY = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
 // all, live, soon or ended: a contest with no round is only in "all".
 const contestKind = (state) => (state ? { Running: "live", "Not started": "soon", Ended: "ended" }[state[0]] : undefined);
 
@@ -6113,9 +6136,9 @@ function contestRow(contest, data, state) {
   if (contest.name === contestPick) button.setAttribute("aria-current", "true");
   const left = el("span", "contest-pick-name");
   left.appendChild(el("b", "", contest.name));
+  if (round) left.appendChild(roundLabel(round));
   const window = contestWindow(contest, data);
-  const when = window ? " · " + new Date(window.start).toLocaleString([], SHORT_DAY) : "";
-  left.appendChild(el("span", "hub-sub", (round ? judgeName(round.judge) + " " + round.round_id : "No round set") + when));
+  if (window || round) left.appendChild(windowLine(window));
   const side = el("span", "contest-pick-side");
   if (state) side.appendChild(el("span", "pill " + state[1], state[0]));
   side.appendChild(el("span", "hub-sub", members.length ? members.filter((s) => s.online).length + " of " + members.length + " online" : "No sticks"));
