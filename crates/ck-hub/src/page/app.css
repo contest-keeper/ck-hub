@@ -190,6 +190,12 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 .pill.off{background:var(--bad-bg);color:var(--bad)}
 .pill.new{background:var(--soft);color:var(--muted)}
 .pill.warn{background:var(--warn-bg);color:var(--warn)}
+.pill.batt{gap:5px;padding-left:8px;font-variant-numeric:tabular-nums}
+.pill.batt::before{display:none}
+.batt-gauge{position:relative;width:22px;height:11px;border:1.5px solid currentColor;border-radius:3px;padding:1px;box-sizing:border-box}
+.batt-gauge::after{content:"";position:absolute;right:-4px;top:2.5px;width:2px;height:3px;border-radius:0 1px 1px 0;background:currentColor}
+.batt-gauge i{display:block;height:100%;max-width:100%;border-radius:1px;background:currentColor}
+.batt-bolt{width:7px;height:11px;background:currentColor;clip-path:polygon(60% 0,0 58%,45% 58%,35% 100%,100% 40%,55% 40%)}
 :root[data-look="classic"] .pill{border-radius:0}
 :root[data-look="classic"] .pill::before{border-radius:0}
 :root[data-look="classic"] .pill.on{background:#0a6f6c;color:#fff}
