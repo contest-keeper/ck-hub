@@ -1455,10 +1455,46 @@ async function fetchEvidenceTimeline(stick) {
   render();
 }
 
-function evidenceTimelineCell(item) {
+// Newest first; neighbours with the same kind, level and text (and no picture) become one row with a count.
+function groupTimeline(items) {
+  const rows = [];
+  for (const item of [...items].sort((x, y) => new Date(y.at) - new Date(x.at))) {
+    const last = rows[rows.length - 1];
+    if (last && !item.picture && !last.item.picture && last.item.kind === item.kind && last.item.level === item.level && last.item.summary === item.summary && last.item.detail === item.detail) {
+      last.times.push(item.at);
+    } else {
+      rows.push({ item, times: [item.at] });
+    }
+  }
+  return rows;
+}
+
+// Rows the owner opened stay open when the page redraws; a row is named by its newest time and text.
+const evidenceOpen = new Set();
+
+function evidenceRow({ item, times }) {
+  const level = item.level === "bad" ? " refused" : item.level === "warn" ? " unconfirmed" : "";
+  const head = [
+    Object.assign(el("span", "ev-time muted", new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), { title: new Date(item.at).toLocaleString() }),
+    el("span", "pill " + (item.level === "bad" ? "off" : item.level === "warn" ? "warn" : "new"), TIMELINE_LABELS[item.kind] || item.kind),
+    el("span", "ev-text", item.summary.replace(/^Firewall alert: /, "") + (times.length > 1 ? "  x" + times.length : "")),
+  ];
+  const more = times.length > 1 || item.detail || item.picture;
+  if (!more) {
+    const row = el("div", "ev-row" + level);
+    row.append(...head);
+    return row;
+  }
+  const row = el("details", "ev-row" + level);
+  const key = selected + "|" + item.at + "|" + item.kind + "|" + item.summary;
+  row.open = evidenceOpen.has(key);
+  row.addEventListener("toggle", () => { if (row.open) evidenceOpen.add(key); else evidenceOpen.delete(key); });
+  const summary = el("summary", "ev-head");
+  summary.append(...head);
+  row.appendChild(summary);
   const cell = el("div", "ev-cell");
-  cell.appendChild(el("div", "", item.summary));
   if (item.detail) cell.appendChild(el("div", "hint", item.detail));
+  if (times.length > 1) cell.appendChild(el("div", "hint", times.map((t) => new Date(t).toLocaleTimeString()).join(" · ")));
   if (item.picture) {
     const img = el("img", "thumb");
     img.src = recordingUrl(item.picture);
@@ -1471,65 +1507,66 @@ function evidenceTimelineCell(item) {
     anchor.appendChild(img);
     cell.appendChild(anchor);
   }
-  return cell;
+  row.appendChild(cell);
+  return row;
+}
+
+// One pill for the stick's own log: complete, damaged, or not received.
+function logStatusPill(stick, cached) {
+  if (!cached || (!cached.data && !cached.failed)) return el("span", "pill new", "Log loading");
+  if (cached.failed) return el("span", "pill off", "Log not loaded");
+  if (!cached.data.length) {
+    const noKey = stick.last && Array.isArray(stick.last.capabilities) && !stick.last.capabilities.includes("evidence");
+    const pill = el("span", "pill new", "Log not received yet");
+    if (noKey) pill.title = "This stick has no data recipient key, so it keeps no encrypted log.";
+    return pill;
+  }
+  const bad = cached.data.find((log) => !log.chain_ok);
+  if (!bad) return el("span", "pill on", "Log complete");
+  const pill = el("span", "pill off", "Log damaged");
+  pill.title = bad.problem || "";
+  return pill;
 }
 
 function evidencePanel(stick) {
   const box = el("div", "net");
-  box.appendChild(el("h3", "", "Evidence"));
-  box.appendChild(el("p", "hint", "Opening this tab is written to the activity log."));
   const cached = evidenceLists.get(stick.stick_id);
   const timeline = evidenceTimelines.get(stick.stick_id);
   if (!cached) void fetchEvidence(stick);
   if (!timeline) void fetchEvidenceTimeline(stick);
+  const bar = el("div", "row");
+  bar.appendChild(logStatusPill(stick, cached));
   const reload = act("Reload", "evidence-reload", () => {
     evidenceLists.delete(stick.stick_id);
     evidenceTimelines.delete(stick.stick_id);
     render();
   }, "btn sm");
-  box.appendChild(reload);
+  reload.title = "Each look at this tab is written to the activity log.";
+  bar.appendChild(reload);
+  box.appendChild(bar);
 
-  box.appendChild(el("h4", "", "Timeline"));
   if (!timeline || (!timeline.data && !timeline.failed)) {
     box.appendChild(skeleton());
   } else if (timeline.failed) {
     box.appendChild(el("p", "bad", "The timeline could not be loaded. Please try again."));
   } else if (!timeline.data.length) {
-    box.appendChild(el("p", "muted", "No notable events have been recorded yet."));
+    box.appendChild(el("p", "muted", "No notable events yet."));
   } else {
-    box.appendChild(proofTable(
-      ["Time", "Type", "Event"],
-      timeline.data.map((item) => [[
-        new Date(item.at).toLocaleString(),
-        el("span", "pill " + (item.level === "bad" ? "off" : item.level === "warn" ? "warn" : "info"), TIMELINE_LABELS[item.kind] || item.kind),
-        evidenceTimelineCell(item),
-      ], item.level === "bad" ? "refused" : item.level === "warn" ? "unconfirmed" : ""]),
-      "evidence-timeline",
-    ));
+    const list = el("div", "ev-list");
+    for (const row of groupTimeline(timeline.data)) list.appendChild(evidenceRow(row));
+    box.appendChild(list);
   }
 
-  box.appendChild(el("h4", "", "Encrypted log from the stick"));
-  if (!cached || (!cached.data && !cached.failed)) {
-    box.appendChild(skeleton());
-  } else if (cached.failed) {
-    box.appendChild(el("p", "bad", "The evidence log could not be loaded. Please try again."));
-  } else if (!cached.data.length) {
-    box.appendChild(el("p", "muted", "Not received yet."));
-    if (stick.last && Array.isArray(stick.last.capabilities) && !stick.last.capabilities.includes("evidence")) {
-      box.appendChild(el("p", "hint", "This stick has no encryption key (data recipient) configured, so it does not keep an encrypted evidence log. Sticks created in Keeper Forge without signing in to the Hub do not receive one."));
-    } else {
-      box.appendChild(el("p", "hint", "The log of this start arrives periodically during the contest or the next time the stick is started."));
+  // The stick's own lines, for a dispute: the timeline above is made from them.
+  if (cached && cached.data && cached.data.length) {
+    const raw = el("details", "ev-raw");
+    raw.appendChild(el("summary", "muted", "Raw log lines"));
+    for (const log of cached.data) {
+      raw.appendChild(el("h4", "", log.file));
+      if (!log.chain_ok) raw.appendChild(el("p", "bad", log.problem));
+      if (log.items.length) raw.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
     }
-  }
-  for (const log of cached && cached.data ? cached.data : []) {
-    box.appendChild(el("h4", "", log.file));
-    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "Complete, nothing missing or changed." : log.problem));
-    if (log.items.length) {
-      box.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
-    }
-    for (const i of log.items) {
-      if (i.picture) box.appendChild(link("Picture " + (i.item.file || i.picture), recordingUrl(i.picture)));
-    }
+    box.appendChild(raw);
   }
   return box;
 }
@@ -3979,6 +4016,37 @@ function stickSites(stick) {
   return box;
 }
 
+// The profile's list of a contest, shown when no list is saved: sticks keep that one. Cached for 30 s.
+const profileViews = new Map();
+const profileExpanded = new Set();
+
+function profileListBox(contest) {
+  const key = org + ":" + contest;
+  const cached = profileViews.get(key);
+  if (!cached || Date.now() - cached.at > 30000) {
+    profileViews.set(key, { at: Date.now(), profile: cached ? cached.profile : undefined });
+    profileSites(contest).then((profile) => profileViews.set(key, { at: Date.now(), profile }), () => {}).then(() => render());
+  }
+  const box = el("div", "stack");
+  const profile = cached && cached.profile;
+  if (!profile) {
+    box.appendChild(el("p", "muted", cached && cached.profile === null ? "No list saved: each stick keeps its own profile list." : "No list saved: each stick keeps the list of its profile."));
+    return box;
+  }
+  box.appendChild(el("p", "muted", "Profile \"" + profile.name + "\", kept by each stick:"));
+  const open = profileExpanded.has(key);
+  const list = open ? profile.sites : profile.sites.slice(0, 8);
+  box.appendChild(sitePills(list, "Nothing: every site is blocked"));
+  if (profile.sites.length > 8) {
+    const toggle = act(open ? "Show fewer" : "+" + (profile.sites.length - 8) + " more", "profile-sites-more", () => {
+      if (open) profileExpanded.delete(key); else profileExpanded.add(key);
+      render();
+    }, "btn sm");
+    box.appendChild(toggle);
+  }
+  return box;
+}
+
 function contestSites(name, members) {
   const box = el("div", "stack");
   const live = members.filter((s) => !isInactive(s));
@@ -3991,7 +4059,7 @@ function contestSites(name, members) {
   if (counts.childElementCount) box.appendChild(counts);
   const saved = ownSites(siteLists.contest_firewalls, name);
   if (saved) box.appendChild(sitePills(saved, "Nothing: every site is blocked"));
-  else box.appendChild(el("p", "muted", "No list saved: each stick keeps the list of its profile."));
+  else box.appendChild(profileListBox(name));
   const own = live.length - follow.length;
   if (own) box.appendChild(el("p", "muted", own + (own === 1 ? " stick has its own list" : " sticks have their own lists") + " and ignores this one until reset."));
   const canReset = !!(saved || ownSites(siteLists.contests, name));

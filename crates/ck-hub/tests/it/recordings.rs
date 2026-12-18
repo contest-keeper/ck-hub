@@ -2148,10 +2148,10 @@ mod evidence_view {
         let js = include_str!("../../src/page/app.js");
         let css = include_str!("../../src/page/app.css");
         assert!(js.contains("/evidence/timeline"));
-        assert!(js.contains("Encrypted log from the stick"));
-        assert!(js.contains("Complete, nothing missing or changed."));
-        assert!(js.contains("Not received yet."));
+        assert!(js.contains("Log complete"));
+        assert!(js.contains("Log not received yet"));
         assert!(js.contains("data recipient"));
+        assert!(js.contains("kept by each stick"));
         assert!(css.contains(".ev-cell"));
         assert!(css.contains(".ev-pic"));
     }
