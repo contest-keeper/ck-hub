@@ -1047,10 +1047,9 @@ function bluetoothSection(stick) {
   const c = stick.last?.connectivity;
   const devices = c?.bluetooth || [];
   const alerts = stick.bluetooth_alerts || [];
-  if (!c && !alerts.length) return box;
-  box.appendChild(el("h3", "", "Bluetooth devices"));
-  if (!devices.length) box.appendChild(el("p", "muted", "No Bluetooth devices reported."));
-  else {
+  if (!devices.length && !alerts.length) return box;
+  if (devices.length) {
+    box.appendChild(el("h3", "", "Bluetooth devices"));
     box.appendChild(proofTable(["Device", "Kind", "State", "Signal", "Sent"], devices.map((d) => [[
       act(d.name || d.address, "bt:" + d.address, () => {
         openDevice.set(stick.stick_id, openDevice.get(stick.stick_id) === d.address ? null : d.address);
@@ -2162,9 +2161,7 @@ function showDevices(stick, status, data) {
   const allKey = "devices-all:" + stickKey;
   const builtInKey = "devices-builtin:" + stickKey;
   const showAll = openMore.has(allKey);
-  const defaultChanges = Array.isArray(summary)
-    ? summary.filter((c) => c.group !== "technical" && !c.baseline)
-    : [];
+  const defaultChanges = Array.isArray(summary) ? summary.filter((c) => c.group !== "technical") : [];
   const hiddenChanges = Array.isArray(summary) ? summary.length - defaultChanges.length : 0;
   const hiddenTech = grouped ? grouped.technical.length : 0;
 
@@ -2189,7 +2186,7 @@ function showDevices(stick, status, data) {
   if (Array.isArray(summary)) {
     const visibleChanges = showAll ? summary : defaultChanges;
     if (visibleChanges.length) {
-      box.appendChild(el("h3", "", "Added or removed during the contest"));
+      box.appendChild(el("h3", "", "Devices from boot to now"));
       const list = el("ul", "dev-changes");
       for (const entry of visibleChanges) list.appendChild(deviceChangeRow(entry));
       box.appendChild(list);
@@ -2255,9 +2252,6 @@ function showDevices(stick, status, data) {
     }
   }
 
-  if (last || data?.history?.length) {
-    box.appendChild(el("p", "muted", "The inventory shows devices visible to the booted OS. An unprotected image can omit or misreport devices. Passive hardware and disconnected equipment are outside the OS’s view."));
-  }
   return box;
 }
 
