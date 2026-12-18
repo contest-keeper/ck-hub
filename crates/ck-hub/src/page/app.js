@@ -794,7 +794,8 @@ function networkPanel(stick) {
         entries.map((e) => [[
           new Date(e.t * 1000).toLocaleTimeString(),
           e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
-          e.blocked ? "Refused" : "Allowed (" + e.status + ")",
+          (e.blocked ? "Refused" : "Allowed (" + e.status + ")") +
+            ({ user: ", opened by the user", page: ", opened by a page", "probably page": ", probably loaded by a page" }[e.origin] || ""),
           bytesText(e.bytes),
         ], e.blocked ? "refused" : ""]), site.name));
     } else {
