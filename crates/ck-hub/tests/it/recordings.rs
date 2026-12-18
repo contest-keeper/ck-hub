@@ -2151,7 +2151,7 @@ mod evidence_view {
         assert!(js.contains("Log complete"));
         assert!(js.contains("Log not received yet"));
         assert!(js.contains("data recipient"));
-        assert!(js.contains("kept by each stick"));
+        assert!(js.contains("new sticks start from it; a stick may differ"));
         assert!(css.contains(".ev-cell"));
         assert!(css.contains(".ev-pic"));
     }

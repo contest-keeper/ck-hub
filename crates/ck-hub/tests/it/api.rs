@@ -2338,7 +2338,9 @@ async fn stick_submissions_are_compact_and_not_listed_twice() {
     assert!(
         script.contains("subList(\"reported:\" + name") && script.contains("subList(\"activity\"")
     );
-    assert!(script.contains("const isMatch = (j) => j.from_stick && !j.suspect"));
+    assert!(script.contains(
+        "const isMatch = (j) => j.from_stick && reported.has(j.stick_submission_id) && !j.suspect"
+    ));
     assert!(script.contains("Pages visited on the judges"));
     // The contest page groups per account (suspect first) and pages the accounts, never one long list.
     assert!(
