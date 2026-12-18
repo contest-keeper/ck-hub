@@ -4007,6 +4007,28 @@ mod tests {
             .expect("hb");
     }
 
+    /// The page reads `last.battery` of the stick list; a stored heartbeat must keep it on the way.
+    #[test]
+    fn the_stick_list_carries_the_battery_of_the_last_heartbeat() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let heartbeat: Heartbeat = serde_json::from_value(json!({
+            "stick_id": "stick-a", "boot_id": "boot-1", "seq": 1, "sent_at": "2027-01-15T08:00:00Z",
+            "uptime_s": 5, "hostname": "pc", "image_version": "1", "config_sha256": "0".repeat(64),
+            "team": "A", "site": "Lab", "recording": {"mode": "off", "state": "off"},
+            "battery": {"percent": 73, "charging": true}
+        }))
+        .expect("heartbeat");
+        store.record_heartbeat(&org, heartbeat, t0).expect("hb");
+        let sticks = serde_json::to_value(hub.sticks(&org).expect("sticks")).expect("json");
+        assert_eq!(
+            sticks[0]["last"]["battery"],
+            json!({"percent": 73, "charging": true})
+        );
+    }
+
     type CacheHubSetup = (
         tempfile::TempDir,
         Hub,
