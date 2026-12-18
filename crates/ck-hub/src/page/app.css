@@ -1245,7 +1245,7 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .ev-row:not(details), .ev-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
 .ev-head { cursor: pointer; }
 .ev-time { min-width: 44px; }
-.ev-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ev-text { min-width: 0; overflow-wrap: anywhere; }
 .ev-raw { margin-top: 14px; }
 .ev-pic { display: inline-block; margin-top: 2px; }
 

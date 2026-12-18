@@ -98,6 +98,7 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
     input.value = view[field];
     input.dataset.key = "contest-" + field + ":" + key;
     input.setAttribute("aria-label", label);
+    input.dataset.live = "true"; // else a redraw skips while the control has focus
     input.addEventListener("change", change(field));
     return input;
   };
@@ -108,6 +109,7 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
   search.value = view.q;
   search.dataset.key = "contest-q:" + key;
   search.setAttribute("aria-label", "Search an account");
+  search.dataset.live = "true";
   search.addEventListener("input", change("q"));
   tools.append(search, select("problem", "Problem", [["", "All problems"], ...problems.map((p) => [p, "Problem " + p])]), select("status", "Status", SUBMISSION_STATES), select("since", "Time", SUBMISSION_SINCE));
   box.appendChild(tools);
@@ -610,6 +612,7 @@ function subRow(key, cells, detail, className) {
   row.open = subOpen.has(key);
   row.addEventListener("toggle", () => { if (row.open) subOpen.add(key); else subOpen.delete(key); });
   const head = el("summary");
+  head.dataset.key = "sub:" + key;
   fill(head);
   row.append(head, detail);
   return row;
@@ -696,7 +699,8 @@ function proofSection(box, data) {
           : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
     ], j.suspect ? "refused" : "ok"]), tag + ":" + name);
   // A match is already one "found" row above; only what the stick did not report, or has a note, is listed here.
-  const isMatch = (j) => j.from_stick && !j.suspect && !j.detail && !j.from_other_stick;
+  const reported = new Set(data.submissions.map((s) => s.submission_id).filter(Boolean));
+  const isMatch = (j) => j.from_stick && reported.has(j.stick_submission_id) && !j.suspect && !j.detail && !j.from_other_stick;
   const current = data.judge.filter((j) => !j.earlier && !isMatch(j));
   const matched = data.judge.filter((j) => !j.earlier && isMatch(j)).length;
   const earlier = data.judge.filter((j) => j.earlier);
@@ -736,7 +740,9 @@ function proofSection(box, data) {
     const group = el("details", "hub-earlier");
     group.open = earlierOpen.has("activity");
     group.addEventListener("toggle", () => { if (group.open) earlierOpen.add("activity"); else earlierOpen.delete("activity"); });
-    group.appendChild(el("summary", "", "Pages visited on the judges (" + data.activity.length + ")"));
+    const sum = el("summary", "", "Pages visited on the judges (" + data.activity.length + ")");
+    sum.dataset.key = "activity-sum";
+    group.appendChild(sum);
     group.appendChild(subList("activity", data.activity.map(activityRow)));
     box.appendChild(group);
   }
@@ -893,7 +899,9 @@ function networkPanel(stick) {
     const adv = el("details", "dev-group");
     adv.open = view.open.has(key) || q !== "";
     adv.addEventListener("toggle", () => { if (adv.open) view.open.add(key); else view.open.delete(key); });
-    adv.appendChild(el("summary", "dev-group-summary", summary));
+    const sum = el("summary", "dev-group-summary", summary);
+    sum.dataset.key = "adv-sum:" + key;
+    adv.appendChild(sum);
     adv.appendChild(body);
     return adv;
   };
@@ -942,7 +950,7 @@ function networkPanel(stick) {
       group.appendChild(el("p", "hint", refusedOnly ? "No requests were refused among the most recent ones." : "No recent requests are listed for this site."));
     }
     if (pageEntries.length && entries.length) {
-      group.appendChild(advanced("Advanced: loaded by pages (" + pageEntries.reduce((n, e) => n + e.count, 0) + ")", "adv:" + site.name, entryTable(pageEntries, site.name)));
+      group.appendChild(advanced("Advanced: loaded by pages (" + pageEntries.reduce((n, e) => n + e.count, 0) + ")", "adv:" + site.name, entryTable(pageEntries, site.name + " (pages)")));
     } else if (pageEntries.length) {
       group.appendChild(entryTable(pageEntries, site.name));
     }
@@ -1140,7 +1148,9 @@ function networkSection(stick) {
     ]);
     if (more.childElementCount) {
       const adv = el("details", "dev-group");
-      adv.appendChild(el("summary", "dev-group-summary", "Advanced"));
+      const sum = el("summary", "dev-group-summary", "Advanced");
+      sum.dataset.key = "net-adv:" + (n.interface || n.name || "");
+      adv.appendChild(sum);
       adv.appendChild(more);
       box.appendChild(adv);
     }
@@ -1530,6 +1540,7 @@ function evidenceRow({ item, times }) {
   row.open = evidenceOpen.has(key);
   row.addEventListener("toggle", () => { if (row.open) evidenceOpen.add(key); else evidenceOpen.delete(key); });
   const summary = el("summary", "ev-head");
+  summary.dataset.key = "ev:" + key;
   summary.append(...head);
   row.appendChild(summary);
   const cell = el("div", "ev-cell");
@@ -1600,7 +1611,9 @@ function evidencePanel(stick) {
   // The stick's own lines, for a dispute: the timeline above is made from them.
   if (cached && cached.data && cached.data.length) {
     const raw = el("details", "ev-raw");
-    raw.appendChild(el("summary", "muted", "Raw log lines"));
+    const rawSum = el("summary", "muted", "Raw log lines");
+    rawSum.dataset.key = "ev-raw";
+    raw.appendChild(rawSum);
     for (const log of cached.data) {
       raw.appendChild(el("h4", "", log.file));
       if (!log.chain_ok) raw.appendChild(el("p", "bad", log.problem));
@@ -4056,24 +4069,26 @@ function stickSites(stick) {
   return box;
 }
 
-// The profile's list of a contest, shown when no list is saved: sticks keep that one. Cached for 30 s.
+// The profile's default list of a contest, shown when no list is saved. Cached for 30 s.
 const profileViews = new Map();
 const profileExpanded = new Set();
 
 function profileListBox(contest) {
   const key = org + ":" + contest;
+  const box = el("div", "stack");
+  // The profile is for admins; a viewer after a sign-out must not see what an admin cached.
+  if (!isAdmin()) { profileViews.clear(); return box; }
   const cached = profileViews.get(key);
   if (!cached || Date.now() - cached.at > 30000) {
     profileViews.set(key, { at: Date.now(), profile: cached ? cached.profile : undefined });
     void profileSites(contest).then((profile) => profileViews.set(key, { at: Date.now(), profile }), () => {}).then(() => render());
   }
-  const box = el("div", "stack");
   const profile = cached && cached.profile;
   if (!profile) {
-    box.appendChild(el("p", "muted", cached && cached.profile === null ? "No list saved: each stick keeps its own profile list." : "No list saved: each stick keeps the list of its profile."));
+    box.appendChild(el("p", "muted", cached && cached.profile === null ? "No list saved: sticks keep their own profile list." : "No list saved."));
     return box;
   }
-  box.appendChild(el("p", "muted", "Profile \"" + profile.name + "\", kept by each stick:"));
+  box.appendChild(el("p", "muted", "Default profile \"" + profile.name + "\" (new sticks start from it; a stick may differ):"));
   const open = profileExpanded.has(key);
   const list = open ? profile.sites : profile.sites.slice(0, 8);
   box.appendChild(sitePills(list, "Nothing: every site is blocked"));

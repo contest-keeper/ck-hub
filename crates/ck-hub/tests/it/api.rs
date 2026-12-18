@@ -2319,7 +2319,7 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("stick.network_alerts"));
     assert!(script.contains("panel.appendChild(networkAlerts(stick))"));
     // Each table pages on its own: two judges' histories must not share a page number.
-    assert!(script.contains("\"history:\" + name") && script.contains("\"contest:\" + key"));
+    assert!(script.contains("\"history:\" + name") && script.contains("\"acct:\" + key"));
     // The alerts of one Bluetooth device and the full list page apart.
     assert!(script.contains("\"bt:\" + id") && script.contains("\"device:\" + d.address"));
 }
