@@ -226,6 +226,7 @@ async fn heartbeat_walling(
         protection: None,
         clock_offset_ms: None,
         devices_sha256: None,
+        battery: None,
     };
     let (status, json) = post_heartbeat(app, token, &heartbeat).await;
     assert_eq!(status, StatusCode::OK, "{json}");

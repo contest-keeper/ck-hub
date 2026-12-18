@@ -165,10 +165,7 @@ pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
     if let Some(at) = window.and_then(|window| fingerprint_change(input.boots, window)) {
         found.push(Flag {
             kind: "fingerprint_change",
-            text: format!(
-                "The stick's fingerprint changed at {}: it may have moved to another laptop.",
-                hhmm(at)
-            ),
+            text: format!("The laptop changed at {}.", hhmm(at)),
         });
     }
 
@@ -513,7 +510,7 @@ mod tests {
             .filter(|flag| flag.kind == "fingerprint_change")
             .collect();
         assert_eq!(moves.len(), 1);
-        assert!(moves[0].text.contains("moved to another laptop"));
+        assert!(moves[0].text.contains("The laptop changed at"));
         let mut after_move = input(&starts);
         after_move.window = Some((at(301), at(400)));
         assert!(!kinds(&window_flags(&after_move)).contains(&"fingerprint_change"));

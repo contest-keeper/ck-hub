@@ -102,6 +102,7 @@ fn heartbeat(seq: u64) -> Vec<u8> {
         protection: None,
         clock_offset_ms: None,
         devices_sha256: None,
+        battery: None,
     })
     .expect("json")
 }
