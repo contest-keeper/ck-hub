@@ -91,7 +91,7 @@ use organizations::{
 use pause::{end_pause_in, start_contest_pause_in, start_pause_in};
 use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
-    edit_profile_in, list_profiles, profile_in, profile_wallpaper, profile_wallpaper_in,
+    edit_profile_in, list_profiles, no_store, profile_in, profile_wallpaper, profile_wallpaper_in,
     profiles_in, read_profile, remove_profile, remove_profile_in, save_profile, save_profile_in,
     wifi_password_in,
 };
@@ -473,7 +473,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         .route(
             "/api/v1/orgs/{slug}/profiles/{id}/wifi-password",
-            get(wifi_password_in),
+            get(wifi_password_in).layer(axum::middleware::map_response(no_store)),
         )
         .route(
             "/api/v1/orgs/{slug}/profiles/{id}/settings",

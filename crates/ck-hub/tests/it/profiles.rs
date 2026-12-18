@@ -625,10 +625,16 @@ async fn only_an_admin_of_the_organization_reads_the_wifi_password_and_it_is_not
         assert_eq!(answer.cache_control.as_deref(), Some("private, no-store"));
         assert!(!String::from_utf8_lossy(&answer.bytes).contains("hunter2"));
     }
-    for missing in ["open", "nobody"] {
+    // %FF fails in the path extractor, before the handler runs.
+    let missing = [
+        ("open", StatusCode::NOT_FOUND),
+        ("nobody", StatusCode::NOT_FOUND),
+        ("%FF", StatusCode::BAD_REQUEST),
+    ];
+    for (missing, status) in missing {
         let path = format!("/api/v1/orgs/one/profiles/{missing}/wifi-password");
         let answer = send(&s.app, "GET", &path, Some(&s.ana), None).await;
-        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(answer.status, status, "{missing}");
         assert_eq!(answer.cache_control.as_deref(), Some("private, no-store"));
     }
     // The profile read keeps leaving it out.

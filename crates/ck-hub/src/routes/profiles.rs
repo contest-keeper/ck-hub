@@ -167,7 +167,7 @@ pub(super) async fn wifi_password_in(
         }))
     })
     .await;
-    let mut response = match password {
+    match password {
         Ok(Some(password)) => Json(json!({ "password": password })).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -175,8 +175,12 @@ pub(super) async fn wifi_password_in(
         )
             .into_response(),
         Err(response) => *response,
-    };
-    // Every answer, refusals too: a cached one could outlive a password saved or a role changed.
+    }
+}
+
+/// Every answer of the Wi-Fi password route, refusals and extractor errors too: a cached one could
+/// outlive a password saved or a role changed.
+pub(super) async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
