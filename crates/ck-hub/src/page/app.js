@@ -5243,7 +5243,7 @@ function drawHealth(health, requested, session) {
   }
   sections.push(incidentsCard(requested, session, operator));
   if (!operator) sections.push(el("p", "ck-muted", "Queue depth, dead letters and hourly counts are shown to the operator's admins only."));
-  healthData.replaceChildren(...sections);
+  keepUi(() => healthData.replaceChildren(...sections));
 }
 
 // The open incidents of the public status page. An operator admin publishes one in the right-hand panel and marks it resolved.
@@ -7668,7 +7668,7 @@ async function refresh() {
     show(page);
     if (guideWanted) { guideWanted = false; openHelp("guide"); }
     // Not waited for: the page does not depend on the log. It never rejects.
-    void loadActivity().then(() => { drawTools(); if (page === "history" || detailTab === "activity") render(); });
+    void loadActivity().then(() => { drawTools(); if (page === "history" || detailTab === "activity") renderIfChanged(); });
     if (page === "forge") {
       refreshFailed = false;
       problem.hidden = true;
