@@ -5,7 +5,8 @@ const openContests = new Set();
 // Accounts are drawn ACCOUNT_STEP at a time: a public round has thousands of submissions, which freezes the page.
 const contestFilters = new Map();
 const ACCOUNT_STEP = 20;
-const SUBMISSION_STATES = [["", "All statuses"], ["suspect", "Suspect"], ["matched", "Matched"], ["unreported", "Not reported"]];
+const SUBMISSION_STATES = [["", "All"], ["suspect", "Suspect"], ["matched", "Matched"], ["unreported", "Not reported"]];
+const STATE_PILL = { suspect: ["suspect", "off"], matched: ["matched", "on"], unreported: ["not reported", "new"] };
 const SUBMISSION_SINCE = [["0", "Any time"], ["15", "Last 15 min"], ["60", "Last hour"], ["180", "Last 3 hours"]];
 const submissionState = (s) => (s.suspect ? "suspect" : s.matched_by ? "matched" : "unreported");
 const contestRequests = new Map();
@@ -91,7 +92,7 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
   }
   const problems = [...new Set(everything.map((s) => s.problem).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
   if (!problems.includes(view.problem)) view.problem = "";
-  const change = (field) => (event) => { view[field] = event.target.value; view.shown = ACCOUNT_STEP; render(); };
+  const set = (field, value) => { view[field] = value; view.shown = ACCOUNT_STEP; render(); };
   const select = (field, label, options) => {
     const input = el("select", "input");
     for (const [value, text] of options) input.appendChild(Object.assign(el("option", "", text), { value }));
@@ -99,31 +100,51 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
     input.dataset.key = "contest-" + field + ":" + key;
     input.setAttribute("aria-label", label);
     input.dataset.live = "true"; // else a redraw skips while the control has focus
-    input.addEventListener("change", change(field));
+    input.addEventListener("change", (event) => set(field, event.target.value));
     return input;
   };
-  const tools = el("div", "tools");
-  const search = el("input", "input");
-  search.type = "search";
-  search.placeholder = "Search an account";
-  search.value = view.q;
-  search.dataset.key = "contest-q:" + key;
-  search.setAttribute("aria-label", "Search an account");
-  search.dataset.live = "true";
-  search.addEventListener("input", change("q"));
-  tools.append(search, select("problem", "Problem", [["", "All problems"], ...problems.map((p) => [p, "Problem " + p])]), select("status", "Status", SUBMISSION_STATES), select("since", "Time", SUBMISSION_SINCE));
-  box.appendChild(tools);
-
   const q = view.q.trim().toLowerCase();
   const since = view.since === "0" ? 0 : Date.now() - Number(view.since) * 60000;
-  const nameOf = (handle) => data.names?.find((n) => handle && n.handle.toLowerCase() === handle.toLowerCase())?.name || "";
-  const groups = new Map();
-  for (const s of everything) {
+  const nameOf = (handle) => data.names?.find((n) => handle && n.handle.toLowerCase() === handle.toLowerCase());
+  // Every filter but the status: each status button then says how many it would show.
+  const pool = everything.filter((s) => {
     const handle = s.handles[0] || "";
-    if (q && !(handle.toLowerCase().includes(q) || nameOf(handle).toLowerCase().includes(q))) continue;
-    if (view.problem && s.problem !== view.problem) continue;
+    if (q && !(handle.toLowerCase().includes(q) || (nameOf(handle)?.name || "").toLowerCase().includes(q))) return false;
+    if (view.problem && s.problem !== view.problem) return false;
+    return !(since && new Date(s.submitted_at).getTime() < since);
+  });
+  const counts = { "": pool.length, suspect: 0, matched: 0, unreported: 0 };
+  for (const s of pool) counts[submissionState(s)]++;
+
+  const bar = el("div", "sx-bar");
+  const search = el("input", "input sx-search");
+  search.type = "search";
+  search.placeholder = "Search handle or name";
+  search.value = view.q;
+  search.dataset.key = "contest-q:" + key;
+  search.setAttribute("aria-label", "Search handle or name");
+  search.dataset.live = "true";
+  search.addEventListener("input", (event) => set("q", event.target.value));
+  const seg = el("div", "ck-seg sx-seg");
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-label", "Status");
+  for (const [value, text] of SUBMISSION_STATES) {
+    const b = el("button");
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(view.status === value));
+    b.dataset.key = "contest-status:" + key + ":" + value;
+    b.append(el("span", "", text), el("span", "sx-n", String(counts[value])));
+    b.addEventListener("click", () => set("status", value));
+    seg.appendChild(b);
+  }
+  bar.append(search, select("problem", "Problem", [["", "All problems"], ...problems.map((p) => [p, "Problem " + p])]), select("since", "Time", SUBMISSION_SINCE), seg);
+  box.appendChild(bar);
+
+  const groups = new Map();
+  for (const s of pool) {
     if (view.status && submissionState(s) !== view.status) continue;
-    if (since && new Date(s.submitted_at).getTime() < since) continue;
+    const handle = s.handles[0] || "";
     if (!groups.has(handle)) groups.set(handle, []);
     groups.get(handle).push(s);
   }
@@ -131,42 +152,99 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
   // Suspect accounts first, then the busiest.
   accounts.sort((a, b) => b.suspect - a.suspect || b.list.length - a.list.length || a.handle.localeCompare(b.handle));
   const total = accounts.reduce((n, g) => n + g.list.length, 0);
-  box.appendChild(el("p", "muted", plural(total, "submission", "submissions") + " · " + plural(accounts.length, "account", "accounts")));
+  const filtered = view.q || view.problem || view.status || view.since !== "0";
+  const clear = () => { Object.assign(view, { q: "", problem: "", status: "", since: "0", shown: ACCOUNT_STEP }); render(); };
+  const summary = el("div", "sx-summary");
+  summary.appendChild(el("span", "", plural(total, "submission", "submissions") + " · " + plural(accounts.length, "account", "accounts")));
+  if (filtered) summary.appendChild(act("Clear filters", "contest-clear:" + key, clear, "btn sm ghost"));
+  box.appendChild(summary);
   if (!accounts.length) {
-    box.appendChild(el("p", "ck-muted", "Nothing matches these filters."));
+    box.appendChild(el("p", "sx-empty", "Nothing matches these filters."));
     return box;
   }
-  const list = el("div", "sublist");
-  for (const g of accounts.slice(0, view.shown)) {
-    const rows = g.list.map((s) => submissionRow(s, kind, data, stickName));
-    const cells = [handleWithName(g.handle, kind, data.site, data.names), plural(g.list.length, "submission", "submissions")];
-    if (g.suspect) cells.push(statePill(g.suspect + " suspect", "off"));
-    list.appendChild(subRow("account:" + key + ":" + g.handle, cells, subList("acct:" + key + ":" + g.handle, rows), g.suspect ? "refused" : "group"));
-  }
+  const list = el("div", "sx-list");
+  for (const g of accounts.slice(0, view.shown)) list.appendChild(accountCard(g, key, kind, data, nameOf(g.handle), stickName));
   box.appendChild(list);
   if (accounts.length > view.shown) {
-    box.appendChild(act("Show more (" + view.shown + " of " + accounts.length + " accounts)", "contest-more:" + key, () => { view.shown += ACCOUNT_STEP; render(); }));
+    box.appendChild(act("Show more · " + view.shown + " of " + accounts.length + " accounts", "contest-more:" + key, () => { view.shown += ACCOUNT_STEP; render(); }, "btn sm sx-more"));
   }
   return box;
 }
 
-// One submission of an account on the contest page: the same one-line row as on the stick page.
+// A <details> whose open state outlives the page's redraw every few seconds.
+function keptOpen(tag, className, id) {
+  const node = el(tag, className);
+  node.open = subOpen.has(id);
+  node.addEventListener("toggle", () => { if (node.open) subOpen.add(id); else subOpen.delete(id); });
+  return node;
+}
+
+// One account: an initial, the handle and uploaded name, and its submissions counted per status.
+function accountCard(g, key, kind, data, known, stickName) {
+  const id = "account:" + key + ":" + g.handle;
+  const card = keptOpen("details", "sx-acct" + (g.suspect ? " is-suspect" : ""), id);
+  const head = el("summary", "sx-head");
+  head.dataset.key = "sub:" + id;
+  const avatar = el("span", "sx-avatar", (g.handle || "?").charAt(0).toUpperCase());
+  avatar.setAttribute("aria-hidden", "true");
+  const who = el("span", "sx-who");
+  const name = known ? known.name + (known.team ? " · " + known.team : "") : "";
+  who.append(el("b", "", g.handle || "No handle"), ...(name ? [el("span", "sx-name", name)] : []));
+  who.title = g.handle + (name ? " · " + name : "");
+  const tally = el("span", "sx-tally");
+  for (const state of ["suspect", "unreported", "matched"]) {
+    const n = g.list.filter((s) => submissionState(s) === state).length;
+    if (n) tally.appendChild(statusMark(n + " " + STATE_PILL[state][0], state));
+  }
+  head.append(avatar, who, tally, useIcon("chevron-down"));
+  const body = el("div", "sx-body");
+  const profile = handleLink(g.handle, kind, data.site);
+  if (profile.nodeName === "A") {
+    profile.textContent = judgeName(kind) + " profile";
+    profile.className = "sx-profile";
+    body.appendChild(profile);
+  }
+  body.appendChild(paged("acct:" + key + ":" + g.handle, g.list, (part) => {
+    const rows = el("div", "sx-rows");
+    for (const s of part) rows.appendChild(submissionRow(s, kind, data, stickName));
+    return rows;
+  }));
+  card.append(head, body);
+  return card;
+}
+
+// Matched is the usual case, so it is quiet text; only what needs a look is a pill.
+const statusMark = (text, state) => (state === "matched" ? el("span", "sx-quiet", text) : statePill(text, STATE_PILL[state][1]));
+
+// One submission: time, problem, judge id and status on one line; the rest in a key-value grid.
 function submissionRow(s, kind, data, stickName) {
   const state = submissionState(s);
-  const where = s.stick_id ? stickName(s.stick_id) : s.roster_flag ? "Handle never seen on a stick" : "No stick report";
-  const how = s.matched_by ? (s.matched_by === "id" ? "Matched by id" : "Matched by time, " + s.time_gap_s + " s apart") : "";
-  const facts = [where, how, s.detail ? "Note: " + s.detail : ""].filter(Boolean);
-  return {
-    key: "sub:" + data.contest_id + ":" + (s.submission_id || s.stick_submission_id || s.submitted_at) + ":" + (s.handles[0] || ""),
-    cells: [
-      el("span", "when", new Date(s.submitted_at).toLocaleTimeString()),
-      s.problem || "—",
-      s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-      statePill(state === "suspect" ? "suspect" : state === "matched" ? "matched" : "not reported", state === "suspect" ? "off" : state === "matched" ? "on" : "new"),
-    ],
-    detail: el("div", "subdetail", facts.join(" · ")),
-    className: s.suspect ? "refused" : "",
+  const judgeId = s.submission_id || s.stick_submission_id;
+  const id = "sub:" + data.contest_id + ":" + (judgeId || s.submitted_at) + ":" + (s.handles[0] || "");
+  const row = keptOpen("details", "sx-sub is-" + state, id);
+  const head = el("summary", "sx-line");
+  head.dataset.key = "sub:" + id;
+  const at = new Date(s.submitted_at);
+  head.append(
+    el("span", "sx-time", at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })),
+    el("span", "sx-prob", s.problem || "—"),
+    Object.assign(el("span", "sx-id", judgeId ? "#" + judgeId : "No id"), { title: judgeId ? "#" + judgeId : "" }),
+    statusMark(STATE_PILL[state][0], state),
+    useIcon("chevron-down"),
+  );
+  const facts = el("dl", "sx-facts");
+  const add = (label, value) => {
+    const dd = el("dd", "", typeof value === "string" ? value : undefined);
+    if (typeof value !== "string") dd.appendChild(value);
+    facts.append(el("dt", "", label), dd);
   };
+  add("Date", at.toLocaleDateString());
+  if (judgeId) add("Judge", Object.assign(submissionLink(data.contest_id, judgeId, kind, data.site), { textContent: "Open on " + judgeName(kind) }));
+  add("Stick", s.stick_id ? stickName(s.stick_id) : s.roster_flag ? "Handle never seen on a stick" : "No stick reported it");
+  if (s.matched_by) add("Matched", s.matched_by === "id" ? "By submission id" : "By time, " + s.time_gap_s + " s apart");
+  if (s.detail) add(s.suspect ? "Why suspect" : "Note", s.detail);
+  row.append(head, facts);
+  return row;
 }
 
 // Written in two parts: the page must hold no outside address as text; this is only a name the browser needs.
@@ -526,15 +604,6 @@ function handleLink(handle, kind, site) {
   if (!handle) return document.createTextNode("—");
   if (!/^[A-Za-z0-9_.-]{1,24}$/.test(handle)) return document.createTextNode(handle);
   return link(handle, site + (kind === "vjudge" ? "/user/" : "/profile/") + handle);
-}
-
-// The handle, with the organiser's uploaded name after it when there is one (text only, never markup).
-function handleWithName(handle, kind, site, names) {
-  const span = el("span");
-  span.appendChild(handleLink(handle, kind, site));
-  const known = handle && names?.find((n) => n.handle.toLowerCase() === handle.toLowerCase());
-  if (known) span.appendChild(document.createTextNode(" (" + known.name + (known.team ? ", " + known.team : "") + ")"));
-  return span;
 }
 
 function contestLink(contest, site) {
@@ -5895,7 +5964,7 @@ function contestOverview(contest, members, data) {
 }
 
 function contestSubmissions(contest) {
-  const box = el("div", "ck-stack");
+  const box = el("div", "ck-stack sx-root");
   if (!contest.rounds.length) {
     const empty = el("section", "ck-panel ck-stack");
     empty.append(el("p", "ck-muted", "No judge round is configured yet. Add a judge round in Setup to see submissions here."));

@@ -2347,6 +2347,8 @@ async fn stick_submissions_are_compact_and_not_listed_twice() {
         script.contains("b.suspect - a.suspect") && script.contains("view.shown += ACCOUNT_STEP")
     );
     assert!(script.contains("submissionState(s) !== view.status"));
+    // Each status choice says how many it would show under the other filters.
+    assert!(script.contains("counts[submissionState(s)]++"));
 }
 
 /// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
