@@ -6320,64 +6320,111 @@ function contestPage(contest) {
   return page;
 }
 
-// The overview: one card for each page, each with its numbers, each a link to the page.
+// The contests the Overview shows: the ones running now (until the same 30 min after the end as contestOver), else the
+// last to end, and the next to start. One without a known start and end is left to the Contests page.
+function overviewPicks(list, now, graceMs) {
+  const known = list.filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end));
+  const live = known.filter((c) => c.start <= now && now <= c.end + graceMs);
+  const ended = known.filter((c) => now > c.end + graceMs).sort((a, b) => b.end - a.end);
+  const next = known.filter((c) => c.start > now).sort((a, b) => a.start - b.start)[0] || null;
+  return { live, last: live.length ? null : ended[0] || null, next };
+}
+
+// "3 h 20 min" or, past a day and a half, "8 days".
+const fromNow = (a, b) => (b - a >= 1.5 * 864e5 ? Math.round((b - a) / 864e5) + " days" : lasting(new Date(a).toISOString(), new Date(b).toISOString()));
+
+// A link that opens a contest of the Contests page on one of its tabs.
+function contestLink(contest, tab, className, text) {
+  const a = el("a", className, text);
+  a.href = "/contests";
+  a.addEventListener("click", () => { contestPick = contest.name; contestTab = tab; });
+  return a;
+}
+
+// The overview, one screen: the contest now (or the last one) with its numbers, what needs a person, the latest
+// activity and the next contest. The other contests are on the Contests page.
 function drawOverview() {
-  const live = sticks.filter((s) => !isInactive(s));
-  const tile = (href, title, big, note) => {
-    const a = el("a", "card well stack");
-    a.href = href;
-    a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
-    return a;
-  };
-  const attnCount = live.filter((s) => needsLook(s) && !contestOver(s)).length;
-  const offlineAlerts = live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length;
-  const roundCount = contests.reduce((n, c) => n + c.rounds.length, 0);
-  const tiles = [
-    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online",
-      attnCount + (attnCount === 1 ? " needs a look, " : " need a look, ") + live.filter(isOffline).length + " offline, " + offlineAlerts + (offlineAlerts === 1 ? " offline alert" : " offline alerts")),
-    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : ""),
-  ];
-  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : ""));
-  document.getElementById("overview-tiles").replaceChildren(...tiles);
-  drawOverviewContests(live);
+  const now = Date.now();
+  const picks = overviewPicks(contests.map((contest) => {
+    const window = contestWindow(contest, roundData(contest));
+    return { contest, start: window ? Date.parse(window.start) : NaN, end: window ? Date.parse(window.end) : NaN };
+  }), now, QUIET_AFTER_MS);
+  const focus = picks.live.length ? picks.live : picks.last ? [picks.last] : [];
+  const heads = focus.map(({ contest, start, end }) => {
+    const head = el("div", "ov-head");
+    const [state, tone] = roundState({ start: new Date(start).toISOString(), end: new Date(end).toISOString() }, now);
+    head.append(el("span", "ov-eyebrow", now <= end ? "Now" : picks.live.length ? "Just ended" : "Last contest"),
+      contestLink(contest, "overview", "ov-name", contest.name), el("span", "pill " + tone, state));
+    const time = el("span", "muted ov-when", new Date(start).toLocaleString([], DAY_FORMAT) + " to " + new Date(end).toLocaleString([], DAY_FORMAT));
+    time.appendChild(el("b", "", now < end ? " · ends in " + fromNow(now, end) : " · ended " + fromNow(end, now) + " ago"));
+    head.appendChild(time);
+    return head;
+  });
+  document.getElementById("overview-focus").replaceChildren(...heads);
+
+  const tiles = document.getElementById("overview-tiles");
+  if (!sticksLoaded) { if (!tiles.querySelector(".skel")) tiles.replaceChildren(skeleton(1)); }
+  else {
+    const live = sticks.filter((s) => !isInactive(s));
+    const sticksLink = (value) => { const a = el("a"); a.href = "/sticks"; a.addEventListener("click", () => setFilter(value)); return a; };
+    const tile = (a, title, big, note, tone) => {
+      a.className = ck("ov-tile" + (tone ? " " + tone : ""));
+      a.replaceChildren(el("span", "ov-label", title), el("b", "", big), el("span", "muted", note));
+      return a;
+    };
+    const offline = live.filter(isOffline).length;
+    const look = live.filter((s) => needsLook(s) && !contestOver(s)).length;
+    const list = [
+      tile(sticksLink(offline ? "offline" : "all"), "Online", live.filter((s) => s.online).length + " / " + live.length, offline ? offline + " offline" : "All reporting", offline && "warn"),
+      tile(sticksLink("attn"), "Need a look", String(look), look ? "Sticks with a warning" : "No warnings", look && "warn"),
+    ];
+    for (const { contest } of focus) {
+      const data = roundData(contest);
+      const go = contestLink(contest, "submissions", "", "");
+      const label = "Submissions" + (focus.length > 1 ? " · " + contest.name : "");
+      list.push(data ? tile(go, label, String(data.submissions.length), data.suspect ? data.suspect + " suspect" : "None suspect", data.suspect && "bad")
+        : tile(go, label, "–", contest.rounds.length ? "" : "No judge round"));
+    }
+    tiles.replaceChildren(...list);
+  }
+  document.getElementById("overview-now").hidden = sticksLoaded && !focus.length && !sticks.length;
+  drawOverviewContests(picks.next, now);
   drawOverviewActivity();
 }
 
-// One line for each contest: when its round runs, and how many of its sticks are online.
-function drawOverviewContests(live) {
+// The next contest in one line, and the way to all of them.
+function drawOverviewContests(next, now) {
   const box = document.getElementById("overview-contests");
   if (!contests.length) { box.replaceChildren(); return; }
-  const rows = contests.map((contest) => {
-    const members = live.filter((s) => s.contest === contest.name);
-    const round = contest.rounds[0];
-    const cached = round && contestViews.get(contestKey(round.round_id, round.judge, contest.name));
-    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge, contest.name);
-    const window = contestWindow(contest, cached && cached.data);
-    const row = el("a", "card well row");
-    row.href = "/contests";
-    row.appendChild(el("b", "", contest.name));
-    if (window) {
-      const [text, tone] = roundState(window, Date.now());
-      row.appendChild(el("span", "pill " + tone, text));
-      row.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT)));
-    }
-    row.appendChild(el("span", "grow"));
-    row.appendChild(el("span", "muted", members.filter((s) => s.online).length + " of " + members.length + " online"));
-    return row;
-  });
-  box.replaceChildren(el("h2", "ck-h2", "Contests"), ...rows);
+  const row = el("div", "ck-panel ov-next");
+  if (next) {
+    row.append(el("span", "ov-eyebrow", "Next"), contestLink(next.contest, "overview", "ov-name", next.contest.name),
+      el("span", "muted", new Date(next.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(next.end).toLocaleString([], DAY_FORMAT) + " · in " + fromNow(now, next.start)));
+  } else row.appendChild(el("span", "muted", "No contest planned"));
+  const all = el("a", "ck-link ov-all", "All contests (" + contests.length + ")");
+  all.href = "/contests";
+  row.appendChild(all);
+  box.replaceChildren(row);
 }
 
 // The latest things done in the organization, for admins, who are the ones the Hub tells.
 function drawOverviewActivity() {
   const box = document.getElementById("overview-activity");
   const entries = worthTelling();
-  if (!isAdmin() || !entries.length) { box.replaceChildren(); return; }
-  const list = el("ul", "ck-list");
+  box.hidden = !isAdmin() || !entries.length;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const list = el("ul", "ov-list");
   for (const entry of entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
-    list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
+    const li = el("li");
+    const seconds = Math.max(0, Math.round((Date.now() - Date.parse(entry.at)) / 1000));
+    li.append(el("span", "ov-text", (entry.actor ? entry.actor + ": " : "") + entry.what), el("span", "muted", seconds < 86400 ? ago(seconds) : when(entry.at)));
+    list.appendChild(li);
   }
-  box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
+  const more = el("a", "ck-link", "History");
+  more.href = "/history";
+  const head = el("div", "ov-panel-head");
+  head.append(el("h2", "ck-h2", "Recent activity"), more);
+  box.replaceChildren(head, list);
 }
 
 function drawContests() {
@@ -6539,15 +6586,6 @@ function drawSticks() {
     if (needsLook(stick) && !contestOver(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
-  document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
-  document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
-  document.getElementById("hero-note").textContent = !sticksLoaded ? "" : counts.all === 0
-    ? "No sticks yet. Create them in Keeper Forge."
-    : [
-      counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
-      counts.offline ? counts.offline + " offline" : "",
-      counts.new ? counts.new + " not activated" : "",
-    ].filter(Boolean).join(" · ");
   const navCount = document.getElementById("nav-count");
   navCount.hidden = counts.attn === 0;
   navCount.textContent = counts.attn;
@@ -8487,16 +8525,15 @@ function newsRows() {
 // What needs a person now, worked out from the sticks as they are: the bell and the overview show the
 // same list, worst first.
 const ATTENTION = [
-  // [kind, pill, tone, filter]
-  ["blocked", "Blocked site", "off", "Blocked sites"],
-  ["bluetooth", "Bluetooth", "off", "Bluetooth"],
-  ["verify", "Verify contestant", "warn", "Verify"],
-  ["warning", "Warning", "warn", "Warnings"],
-  ["message", "Message", "info", "Messages"],
-  ["offline", "Offline", "new", "Offline"],
+  // [kind, pill, tone]
+  ["blocked", "Blocked site", "off"],
+  ["bluetooth", "Bluetooth", "off"],
+  ["verify", "Verify contestant", "warn"],
+  ["warning", "Warning", "warn"],
+  ["message", "Message", "info"],
+  ["offline", "Offline", "new"],
 ];
 const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
-let attentionShow = "all";
 const BELL_LIMIT = 30;
 const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
 
@@ -8584,40 +8621,28 @@ function markRead(key) {
   drawTools();
 }
 
-// The list on the overview, with a filter for each kind.
+// The list on the overview: one line for each item, worst first, the rest behind "+N more".
 function drawAttention() {
   const box = document.getElementById("attn-list");
-  box.hidden = !sticksLoaded;
-  box.replaceChildren();
+  box.hidden = !sticksLoaded || !sticks.length;
   const items = attention();
   const read = readItems();
-  if (!items.some((item) => item.kind === attentionShow)) attentionShow = "all";
-  const head = el("div", "attn-head");
-  head.appendChild(el("h2", "ck-h2 grow", "Needs attention"));
-  box.appendChild(head);
-  if (!items.length) { box.appendChild(el("p", "muted", "Nothing needs attention.")); return; }
-  const bar = el("div", "cmd-bar");
-  for (const [kind, , , filterName] of [["all", "", "", "All"], ...ATTENTION]) {
-    const found = kind === "all" ? items.length : items.filter((item) => item.kind === kind).length;
-    if (!found) continue;
-    const button = act(filterName + " · " + found, "attn-show:" + kind, () => { attentionShow = kind; render(); }, attentionShow === kind ? "btn sm pri" : "btn sm");
-    button.setAttribute("aria-pressed", String(attentionShow === kind));
-    bar.appendChild(button);
-  }
-  box.appendChild(bar);
-  const list = el("ul", "attn-rows");
-  for (const item of items.filter((i) => attentionShow === "all" || i.kind === attentionShow)) {
+  const head = el("div", "ov-panel-head");
+  head.appendChild(el("h2", "ck-h2", "Needs attention"));
+  if (items.length) head.appendChild(el("span", "pill warn", String(items.length)));
+  if (!items.length) { box.replaceChildren(head, el("p", "muted", "Nothing needs attention.")); return; }
+  const rows = items.map((item) => {
     const [, words, tone] = attentionKind(item.kind);
     const fresh = !read.has(item.key);
-    const row = list.appendChild(el("li", "card attn-row attn-" + item.kind + (fresh ? " unread" : "")));
-    const text = el("div", "attn-text");
-    text.append(el("b", "", item.title), el("span", "attn-sub", item.detail));
-    if (fresh) text.appendChild(el("span", "sr", "Unread"));
-    const open = act(item.label, "attn-open:" + item.key, () => { markRead(item.key); item.run(); });
+    const row = el("li", "attn-row attn-" + item.kind + (fresh ? " unread" : ""));
+    const text = el("span", "attn-text", item.title);
+    if (fresh) text.appendChild(el("span", "sr", " (unread)"));
+    const open = act(item.label, "attn-open:" + item.key, () => { markRead(item.key); item.run(); }, "btn sm");
     open.setAttribute("aria-label", item.label + ": " + item.title);
-    row.append(el("span", "pill " + tone, words), text, el("span", "attn-sub", when(item.at)), open);
-  }
-  box.appendChild(list);
+    row.append(el("span", "pill " + tone, words), text, open);
+    return row;
+  });
+  box.replaceChildren(head, moreList(rows, LIST_KEEP, "items", "attn-more", "ul", "attn-rows"));
 }
 
 // What changed since the list this browser saw last. With nothing seen before there is nothing to

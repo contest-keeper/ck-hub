@@ -184,12 +184,13 @@
   </section>
   </div>
   <section id="view-overview" class="ck-stack" hidden>
-    <div class="ck-panel" aria-label="Summary"><div class="hub-big"><span id="n-online"></span> <small id="n-of"></small></div><p class="ck-muted" id="hero-note"></p></div>
-    <section class="ck-stack" id="attn-list" aria-label="Needs a look" hidden></section>
     <div class="ck-stack" id="overview-setup"></div>
-    <div class="ck-tiles" id="overview-tiles"></div>
-    <div class="ck-stack" id="overview-contests"></div>
-    <div class="ck-stack" id="overview-activity"></div>
+    <section class="ck-panel" id="overview-now" aria-label="Summary"><div class="ck-stack" id="overview-focus"></div><div id="overview-tiles"></div></section>
+    <div class="ov-grid">
+      <section class="ck-panel" id="attn-list" aria-label="Needs attention" hidden></section>
+      <section class="ck-panel" id="overview-activity" aria-label="Recent activity" hidden></section>
+    </div>
+    <div id="overview-contests"></div>
   </section>
   <section id="view-sticks" class="ck-stack" hidden>
     <div class="ck-tiles" id="stick-tiles" aria-live="polite">
