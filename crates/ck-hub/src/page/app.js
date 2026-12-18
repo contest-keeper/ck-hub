@@ -1070,8 +1070,9 @@ function act(label, key, onClick, className) {
 }
 
 // Actions on one stick. Commands need the stick online; the reason is said, not only shown by a grey button.
-// The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
-const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
+// The recording action to leave out: Start while the recorder runs, Stop while its mode is off. "waiting" is
+// both a stopped recorder and one waiting for its start time, so both actions show then.
+const recordingToggleHidden = (stick) => ({ recording: "start_recording", "low disk": "start_recording", off: "stop_recording" })[stick.last?.recorder] || null;
 
 function alertPicture(a) {
   if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
