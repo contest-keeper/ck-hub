@@ -2319,9 +2319,34 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("stick.network_alerts"));
     assert!(script.contains("panel.appendChild(networkAlerts(stick))"));
     // Each table pages on its own: two judges' histories must not share a page number.
-    assert!(script.contains("\"history:\" + name") && script.contains("\"contest:\" + key"));
+    assert!(script.contains("\"history:\" + name") && script.contains("\"acct:\" + key"));
     // The alerts of one Bluetooth device and the full list page apart.
     assert!(script.contains("\"bt:\" + id") && script.contains("\"device:\" + d.address"));
+}
+
+/// The stick's submissions are one line each with an expander, and a match is not listed twice.
+#[tokio::test]
+async fn stick_submissions_are_compact_and_not_listed_twice() {
+    let Some(setup) = setup() else { return };
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(
+        script.contains("subList(\"reported:\" + name") && script.contains("subList(\"activity\"")
+    );
+    assert!(script.contains(
+        "const isMatch = (j) => j.from_stick && reported.has(j.stick_submission_id) && !j.suspect"
+    ));
+    assert!(script.contains("Pages visited on the judges"));
+    // The contest page groups per account (suspect first) and pages the accounts, never one long list.
+    assert!(
+        script.contains("b.suspect - a.suspect") && script.contains("view.shown += ACCOUNT_STEP")
+    );
+    assert!(script.contains("submissionState(s) !== view.status"));
 }
 
 /// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
