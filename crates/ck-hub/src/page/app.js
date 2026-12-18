@@ -939,7 +939,7 @@ function networkPanel(stick) {
         const shot = el("figure", "shot");
         const picture = alertPicture(a);
         shot.appendChild(typeof picture === "string" ? el("span", "muted", picture) : picture);
-        shot.appendChild(el("figcaption", "muted", new Date(a.at).toLocaleTimeString() + " · " + a.what));
+        shot.appendChild(el("figcaption", "muted", [new Date(a.at).toLocaleTimeString(), a.what, pictureDelay(a)].filter(Boolean).join(" · ")));
         shots.appendChild(shot);
       }
       group.appendChild(shots);
@@ -1082,6 +1082,13 @@ function alertPicture(a) {
   return img;
 }
 
+// How far the picture is from the moment of the alert, from sticks that say when it was taken.
+function pictureDelay(a) {
+  const s = Math.round((Date.parse(a.screenshot_at) - Date.parse(a.at)) / 1000);
+  if (!a.recording_id || Number.isNaN(s)) return "";
+  return s === 0 ? "picture at that moment" : "picture " + Math.abs(s) + " s " + (s < 0 ? "before" : "after");
+}
+
 // Something odd the firewall caught, with the picture the stick took then. Stop recording sits beside it.
 function networkAlerts(stick) {
   const box = el("div", "stack");
@@ -1093,7 +1100,7 @@ function networkAlerts(stick) {
   } else {
     box.appendChild(el("h3", "", "Network alerts"));
     box.appendChild(proofTable(["Time", "Host", "Picture"],
-      alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)], "refused"])));
+      alerts.map((a) => [[[new Date(a.at).toLocaleString(), pictureDelay(a)].filter(Boolean).join(" · "), a.what, alertPicture(a)], "refused"])));
   }
   if (isAdmin() && stick.last?.recording_control === true && stick.last.recorder !== "off") {
     const draft = draftOf(stick);
@@ -8329,7 +8336,7 @@ function attentionOf(stick) {
     list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, title, detail, label, run });
   const [alert, ...earlier] = stick.network_alerts || [];
   if (alert) {
-    const picture = alert.recording_id ? "Screenshot taken" : alert.screenshot ? "Screenshot on its way" : "No screenshot";
+    const picture = alert.recording_id ? ["Screenshot taken", pictureDelay(alert)].filter(Boolean).join(", ") : alert.screenshot ? "Screenshot on its way" : "No screenshot";
     const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
     add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
