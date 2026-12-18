@@ -152,6 +152,36 @@ async fn read(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: Strin
     }
 }
 
+/// The one place the Wi-Fi password leaves the Hub: to an admin of the profile's organization,
+/// whose Forge writes it on sticks. Not logged, not cached; 404 when the profile has none.
+pub(super) async fn wifi_password_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let password = with_profiles(hub, &headers, Some(slug), move |hub, org| {
+        Ok(hub.profile(org, &id)?.and_then(|mut p| {
+            p.settings
+                .pointer_mut("/wifi/password")
+                .map(serde_json::Value::take)
+        }))
+    })
+    .await;
+    match password {
+        Ok(Some(password)) => (
+            [(CACHE_CONTROL, "private, no-store")],
+            Json(json!({ "password": password })),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The profile has no saved Wi-Fi password." })),
+        )
+            .into_response(),
+        Err(response) => *response,
+    }
+}
+
 pub(super) async fn save_profile(
     State(hub): State<Arc<Hub>>,
     Path(id): Path<String>,

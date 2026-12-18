@@ -573,6 +573,72 @@ async fn the_page_learns_whether_a_wifi_password_is_saved_and_can_remove_it() {
     assert_eq!(shown.json()["wifi_password_saved"], json!(false));
 }
 
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn only_an_admin_of_the_organization_reads_the_wifi_password_and_it_is_not_logged() {
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
+    // Global, because the store work runs on other threads; nothing else in this binary sets one.
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let installed = tracing::subscriber::set_global_default(subscriber).is_ok();
+    put(
+        &s,
+        &s.ana,
+        "w",
+        wifi_profile("venue", Some("hunter2-hunter2")),
+    )
+    .await;
+    put(&s, &s.ana, "open", wifi_profile("cafe", None)).await;
+    let path = "/api/v1/orgs/one/profiles/w/wifi-password";
+
+    let admin = send(&s.app, "GET", path, Some(&s.ana), None).await;
+    assert_eq!(admin.status, StatusCode::OK);
+    assert_eq!(admin.json(), json!({ "password": "hunter2-hunter2" }));
+    assert_eq!(admin.cache_control.as_deref(), Some("private, no-store"));
+    let refused = [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(&s.vera), StatusCode::FORBIDDEN),
+        // Bob is an admin, but of another organization: it answers like one that does not exist.
+        (Some(&s.bob), StatusCode::NOT_FOUND),
+    ];
+    for (cookie, status) in refused {
+        let answer = send(&s.app, "GET", path, cookie.map(String::as_str), None).await;
+        assert_eq!(answer.status, status);
+        assert!(!String::from_utf8_lossy(&answer.bytes).contains("hunter2"));
+    }
+    for missing in ["open", "nobody"] {
+        let path = format!("/api/v1/orgs/one/profiles/{missing}/wifi-password");
+        let answer = send(&s.app, "GET", &path, Some(&s.ana), None).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+    }
+    // The profile read keeps leaving it out.
+    assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
+    if installed {
+        let logged = String::from_utf8_lossy(&log.0.lock().expect("log")).into_owned();
+        assert!(!logged.contains("hunter2"), "{logged}");
+    } else {
+        eprintln!("skipped the log check: another test set the global subscriber");
+    }
+}
+
 #[tokio::test]
 async fn without_a_key_the_hub_keeps_no_wifi_password() {
     let Some(s) = setup().await else { return };
