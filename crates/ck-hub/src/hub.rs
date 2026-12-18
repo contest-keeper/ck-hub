@@ -274,6 +274,9 @@ pub struct LastHeartbeat {
     pub queue: Option<ck_protocol::QueueState>,
     /// The stick's clock minus the Hub's, in ms, as the stick measured it at its last reply.
     pub clock_offset_ms: Option<i64>,
+    /// The laptop's battery; absent on a PC without one and from a stick that does not report it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery: Option<ck_protocol::Battery>,
     /// What the stick says it can do; the page offers a capability button only for one listed.
     pub capabilities: Vec<String>,
 }
@@ -2462,6 +2465,7 @@ impl Hub {
                 .and_then(|s| s.heartbeat.queue.as_ref()?.full_since)
                 .map(ck_protocol::Timestamp::as_offset_date_time);
             let clock_offset_ms = seen.as_ref().and_then(|s| s.heartbeat.clock_offset_ms);
+            let battery = seen.as_ref().and_then(|s| s.heartbeat.battery);
             let device_status = crate::device_inventory::DeviceStatus::new(
                 seen.as_ref(),
                 summary.latest_devices.as_ref(),
@@ -2534,6 +2538,7 @@ impl Hub {
                 connectivity: s.heartbeat.connectivity.clone(),
                 queue: s.heartbeat.queue.clone(),
                 clock_offset_ms: s.heartbeat.clock_offset_ms,
+                battery: s.heartbeat.battery,
                 capabilities: s.heartbeat.capabilities.clone(),
             });
             let mut view = StickView {
@@ -2611,6 +2616,7 @@ impl Hub {
                             .map(|flag| flag.text),
                     );
                     found.extend(clock_warning(clock_offset_ms));
+                    found.extend(battery_warning(battery));
                     found.extend(refusal_warning(&refused));
                     found.extend(
                         spans
@@ -3601,6 +3607,16 @@ pub(crate) fn clock_warning(offset_ms: Option<i64>) -> Option<String> {
     })
 }
 
+/// A laptop below this percent and not charging will stop soon, and a stick that stops loses the
+/// contest's record.
+const BATTERY_LOW_PERCENT: u8 = 20;
+
+pub(crate) fn battery_warning(battery: Option<ck_protocol::Battery>) -> Option<String> {
+    let battery = battery?;
+    (battery.percent < BATTERY_LOW_PERCENT && !battery.charging)
+        .then(|| format!("Battery {}%", battery.percent))
+}
+
 fn time_span(seconds: u64) -> String {
     if seconds >= 3600 {
         format!("{} h {} min", seconds / 3600, seconds % 3600 / 60)
@@ -3745,6 +3761,22 @@ fn minute_of(at: &OffsetDateTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_low_battery_warns_only_while_not_charging() {
+        let battery = |percent, charging| Some(ck_protocol::Battery { percent, charging });
+        assert_eq!(
+            battery_warning(battery(14, false)).as_deref(),
+            Some("Battery 14%")
+        );
+        assert_eq!(
+            battery_warning(battery(19, false)).as_deref(),
+            Some("Battery 19%")
+        );
+        assert_eq!(battery_warning(battery(20, false)), None);
+        assert_eq!(battery_warning(battery(5, true)), None);
+        assert_eq!(battery_warning(None), None);
+    }
+
     use super::*;
     use crate::kept_events::kept_event_bytes;
     use crate::store::KeptEvent;
@@ -3968,6 +4000,7 @@ mod tests {
                     protection: None,
                     clock_offset_ms: None,
                     devices_sha256: None,
+                    battery: None,
                 },
                 at,
             )
