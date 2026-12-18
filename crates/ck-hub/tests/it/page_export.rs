@@ -511,3 +511,47 @@ fn the_setup_guide_and_the_messages_panel_are_in_the_page() {
         assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
     }
 }
+
+/// The battery gauge: only for an online stick that reports one; its tint says the state (charging green, under
+/// 20% red, under 40% amber) and screen readers hear the level in words.
+#[test]
+fn the_battery_gauge_is_tinted_by_level_and_read_out_in_words() {
+    let script = format!(
+        "const el = (tag, className, text) => ({{ className: className || '', text, attrs: {{}}, style: {{}}, children: [],\
+           setAttribute(k, v) {{ this.attrs[k] = v; }}, appendChild(c) {{ this.children.push(c); return c; }},\
+           append(...c) {{ this.children.push(...c); }} }});\n{}\n\
+         const show = (online, battery) => batteryPill({{ online, last: {{ battery }} }}).map((p) =>\
+           [p.className, p.attrs['aria-label'], p.children[0].children[0].style.width, p.children.length]);\n\
+         console.log(JSON.stringify([show(false, {{ percent: 50, charging: false }}), show(true, undefined),\
+           show(true, {{ percent: 73, charging: true }}), show(true, {{ percent: 39, charging: false }}),\
+           show(true, {{ percent: 19, charging: false }}), show(true, {{ percent: 19, charging: true }}),\
+           show(true, {{ percent: 40, charging: false }})]));",
+        function_source("batteryPill")
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let seen: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        seen,
+        serde_json::json!([
+            [],
+            [],
+            [["pill batt on", "Battery 73%, charging", "73%", 3]],
+            [["pill batt warn", "Battery 39%", "39%", 2]],
+            [["pill batt off", "Battery 19%", "19%", 2]],
+            [["pill batt on", "Battery 19%, charging", "19%", 3]],
+            [["pill batt new", "Battery 40%", "40%", 2]],
+        ])
+    );
+}

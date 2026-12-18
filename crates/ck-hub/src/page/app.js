@@ -2883,12 +2883,30 @@ function stickMessages(stick, key = "reply", quick = false) {
 }
 
 // The laptop's battery, only while the stick is online and reports one (a PC has none). The Hub's
-// "Battery N%" warning below 20% while not charging is the alert; the pill is just the level.
+// "Battery N%" warning below 20% while not charging is the alert; the gauge shows the level by its fill and tint.
 function batteryPill(stick) {
   const battery = stick.online && stick.last?.battery;
   if (!battery) return [];
-  const low = battery.percent < 20 && !battery.charging;
-  return [el("span", "pill " + (low ? "warn" : "new"), (battery.charging ? "Charging " : "Battery ") + battery.percent + "%")];
+  const { percent, charging } = battery;
+  const tone = charging ? "on" : percent < 20 ? "off" : percent < 40 ? "warn" : "new";
+  const pill = el("span", "pill batt " + tone);
+  const label = "Battery " + percent + "%" + (charging ? ", charging" : "");
+  pill.setAttribute("role", "img");
+  pill.setAttribute("aria-label", label);
+  pill.title = label;
+  const gauge = el("span", "batt-gauge");
+  const fill = el("i");
+  fill.style.width = percent + "%";
+  gauge.appendChild(fill);
+  pill.append(gauge, el("span", "", percent + "%"));
+  if (charging) pill.appendChild(el("span", "batt-bolt"));
+  return [pill];
+}
+
+function connectionCell(stick) {
+  const line = el("span", "row");
+  line.append(statusPill(stick), ...batteryPill(stick));
+  return line;
 }
 
 // What the stick is recording, from its latest report; an offline stick's last word may be old.
@@ -3530,7 +3548,7 @@ function batchTable(shown) {
     const seen = el("span", "act-sub", s.last ? ago(s.last.seconds_ago) : "Never");
     const who = el("span");
     who.append(person, seen);
-    for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
+    for (const [label, value] of [["Connection", connectionCell(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
       cell(row, value).dataset.label = label;
     }
   }
