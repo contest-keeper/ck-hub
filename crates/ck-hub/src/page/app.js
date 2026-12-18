@@ -2120,7 +2120,7 @@ function deviceChangeRow(entry) {
   time.title = at.toLocaleString();
   row.appendChild(time);
   row.appendChild(el("span", "dev-name", entry.label));
-  row.appendChild(el("span", "dev-action", actions[entry.action] || entry.action));
+  row.appendChild(el("span", "dev-action", entry.trigger === "boot" && entry.action === "added" ? "At boot" : actions[entry.action] || entry.action));
   if (entry.action === "changed" && entry.before && entry.after) {
     row.appendChild(el("span", "muted", deviceState(entry.before) + " → " + deviceState(entry.after)));
   } else {

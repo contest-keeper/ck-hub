@@ -457,7 +457,7 @@ fn is_internal_display(name: &str) -> bool {
 
 /// The stick reports no marker for itself, so the boot stick is the only USB storage in the boot
 /// report. With two or more the Hub cannot tell which is ours and shows them all.
-fn boot_stick(stored: &[StoredEvent], boot: Option<&str>) -> Option<String> {
+fn boot_stick(stored: &[StoredEvent], boot: Option<&str>) -> Option<Device> {
     let first = stored
         .iter()
         .filter(|s| s.event.kind == EventKind::Devices && Some(s.event.boot_id.as_str()) == boot)
@@ -470,17 +470,30 @@ fn boot_stick(stored: &[StoredEvent], boot: Option<&str>) -> Option<String> {
         .iter()
         .filter(|d| d.bus == "usb" && d.class == "storage");
     match (usb_storage.next(), usb_storage.next()) {
-        (Some(only), None) => only.serial_sha256.clone(),
+        (Some(only), None) if only.serial_sha256.is_some() => Some(only.clone()),
         _ => None,
     }
 }
 
 /// The boot stick is standard, so it goes under "Show everything", unless its state is wrong.
-fn classify_for(device: &Device, boot_stick: Option<&str>) -> (DeviceGroup, Option<&'static str>) {
-    let ours = boot_stick.is_some()
-        && device.bus == "usb"
-        && device.class == "storage"
-        && device.serial_sha256.as_deref() == boot_stick;
+fn classify_for(
+    device: &Device,
+    boot_stick: Option<&Device>,
+) -> (DeviceGroup, Option<&'static str>) {
+    // Serial and vendor/product must both match, so a lookalike drive stays visible.
+    let ours = boot_stick.is_some_and(|own| {
+        (
+            &own.bus,
+            &own.class,
+            &own.vendor_product,
+            &own.serial_sha256,
+        ) == (
+            &device.bus,
+            &device.class,
+            &device.vendor_product,
+            &device.serial_sha256,
+        )
+    });
     if ours && device.allowed != device.blocked {
         (DeviceGroup::Technical, Some(BOOT_STICK_NOTE))
     } else {
@@ -730,7 +743,7 @@ fn merge_physical(devices: &[Device]) -> Vec<Vec<Device>> {
     groups.into_iter().map(|g| g.entries).collect()
 }
 
-fn group_devices(devices: &[Device], boot_stick: Option<&str>) -> GroupedDevices {
+fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevices {
     let mut items: Vec<GroupedDevice> = merge_physical(devices)
         .into_iter()
         .map(|entries| {
@@ -797,7 +810,7 @@ fn group_devices(devices: &[Device], boot_stick: Option<&str>) -> GroupedDevices
 
 fn summarize_history(
     entries: &[HistoryEntry],
-    boot_stick: Option<&str>,
+    boot_stick: Option<&Device>,
 ) -> Vec<DeviceChangeSummary> {
     let mut out = Vec::new();
     for entry in entries {
@@ -906,8 +919,8 @@ impl Hub {
         let boot_stick = boot_stick(&stored, boot);
         let grouped = latest
             .as_ref()
-            .map(|snapshot| group_devices(&snapshot.report.devices, boot_stick.as_deref()));
-        let grouped_history = summarize_history(&history, boot_stick.as_deref());
+            .map(|snapshot| group_devices(&snapshot.report.devices, boot_stick.as_ref()));
+        let grouped_history = summarize_history(&history, boot_stick.as_ref());
         Ok(Some(DeviceView {
             status,
             latest,
@@ -1784,8 +1797,11 @@ mod tests {
         let later = report_at("b", 2, "change", &[ours.clone(), theirs.clone()], START);
         let stored = [later, boot];
         let own = boot_stick(&stored, Some("b"));
-        assert_eq!(own.as_deref(), Some("aa"));
-        let grouped = group_devices(&[ours, theirs], own.as_deref());
+        assert_eq!(own.as_ref(), Some(&ours));
+        let mut lookalike = ours.clone();
+        lookalike.vendor_product = Some("0781:9999".to_owned());
+        assert_eq!(group_devices(&[lookalike], own.as_ref()).attention.len(), 1);
+        let grouped = group_devices(&[ours, theirs], own.as_ref());
         assert_eq!(grouped.technical.len(), 1);
         assert_eq!(grouped.technical[0].note.as_deref(), Some(BOOT_STICK_NOTE));
         assert_eq!(grouped.attention.len(), 1);
@@ -1807,7 +1823,7 @@ mod tests {
     fn a_boot_stick_with_a_wrong_state_still_needs_attention() {
         let mut ours = usb_drive("aa");
         ours.allowed = false;
-        let grouped = group_devices(&[ours], Some("aa"));
+        let grouped = group_devices(&[ours.clone()], Some(&ours));
         assert_eq!(grouped.attention.len(), 1);
     }
 
