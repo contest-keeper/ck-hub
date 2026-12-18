@@ -1966,7 +1966,7 @@ mod tests {
         let mut twin = ours.clone();
         twin.allowed = false;
         let grouped = group_devices(&[ours.clone(), twin], Some(&ours));
-        assert!(grouped.technical.is_empty());
+        assert_eq!(grouped.technical.len(), 0);
     }
 
     #[test]
