@@ -1189,6 +1189,8 @@ mod tests {
             serial_sha256: serial.map(str::to_owned),
             allowed,
             blocked,
+            boot: None,
+            internal: None,
         }
     }
 

@@ -33,6 +33,9 @@ pub struct AlertView {
     pub what: String,
     /// The stick's name for the picture, when it took one.
     pub screenshot: Option<String>,
+    /// When the picture shows the screen, from sticks that say it: the page shows how far it is from t.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub screenshot_at: Option<OffsetDateTime>,
     /// The recording that holds the picture once it has arrived, to open at
     /// `/api/v1/orgs/{slug}/recordings/{id}/view`.
     pub recording_id: Option<String>,
@@ -98,6 +101,10 @@ fn every_alert(stored: &[StoredEvent], recordings: &[Recording]) -> Vec<AlertVie
             Some(AlertView {
                 at: item.event.sent_at.as_offset_date_time(),
                 what: alert.what,
+                screenshot_at: alert
+                    .screenshot_at
+                    .filter(|_| screenshot.is_some())
+                    .map(ck_protocol::Timestamp::as_offset_date_time),
                 screenshot,
                 recording_id,
             })
@@ -905,9 +912,14 @@ mod tests {
             alert(
                 1,
                 0,
-                json!({"what": "a.example:443", "screenshot": "shot-1.jpg"}),
+                json!({"what": "a.example:443", "screenshot": "shot-1.jpg", "screenshot_at": "2026-11-10T09:29:59Z"}),
             ),
-            alert(2, 10, json!({"what": "b.example:80"})),
+            // A picture time without a picture means nothing.
+            alert(
+                2,
+                10,
+                json!({"what": "b.example:80", "screenshot_at": "2026-11-10T09:29:59Z"}),
+            ),
             alert(
                 3,
                 20,
@@ -946,6 +958,9 @@ host"}),
         // The picture of the newest has not finished uploading: no link yet.
         assert_eq!(seen[0].recording_id, None);
         assert_eq!(seen[2].recording_id.as_deref(), Some("r1"));
+        assert!(seen[2].screenshot_at.is_some());
+        assert_eq!(seen[1].screenshot_at, None);
+        assert_eq!(seen[0].screenshot_at, None, "an older stick does not say");
     }
 
     #[test]
