@@ -5,7 +5,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ck_hub::{Hub, PasswordCost, Registry, Role, router};
+use ck_hub::{Hub, PasswordCost, Registry, Role, Store, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -28,6 +28,7 @@ const WEBP_ANIMATED: &[u8] =
 struct Setup {
     app: Router,
     hub: Arc<Hub>,
+    store: Arc<TestCosmos>,
     org_one: String,
     ana: String,
     bob: String,
@@ -42,7 +43,7 @@ async fn setup_with(key: Option<&str>) -> Option<Setup> {
     let store = Arc::new(TestCosmos::new()?);
     let mut hub = Hub::new(
         Registry::empty(),
-        store,
+        Arc::clone(&store) as _,
         None,
         Box::new(time::OffsetDateTime::now_utc),
     )
@@ -73,6 +74,7 @@ async fn setup_with(key: Option<&str>) -> Option<Setup> {
         vera: cookie_for(&app, "vera").await,
         app,
         hub,
+        store,
         org_one,
     })
 }
@@ -284,6 +286,69 @@ async fn deleting_removes_the_profile() {
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
     let again = send(&s.app, "DELETE", "/api/v1/profiles/p-1", Some(&s.ana), None).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_profile_a_contest_starts_from_is_deleted_only_when_forced() {
+    let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
+        return;
+    };
+    let mut body = wifi_profile("venue", Some("hunter2-hunter2"));
+    body["wallpaper"] = picture("wall.png", PNG);
+    put(&s, &s.ana, "p-1", body).await;
+    let contest = ck_hub::Contest {
+        name: "Spring".to_owned(),
+        default_profile_id: Some("p-1".to_owned()),
+        rounds: vec![],
+        notice_language: None,
+        starts_at: None,
+        ends_at: None,
+    };
+    s.store.put_contest(&s.org_one, &contest).expect("contest");
+    let path = "/api/v1/orgs/one/profiles/p-1";
+
+    let refused = send(&s.app, "DELETE", path, Some(&s.ana), None).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.json()["contests"], json!(["Spring"]));
+    let kept = send(&s.app, "GET", path, Some(&s.ana), None).await;
+    assert_eq!(kept.status, StatusCode::OK);
+
+    let forced = send(
+        &s.app,
+        "DELETE",
+        &format!("{path}?force=true"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(forced.status, StatusCode::NO_CONTENT);
+    let wall = send(
+        &s.app,
+        "GET",
+        &format!("{path}/wallpaper"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(wall.status, StatusCode::NOT_FOUND);
+    // The contest loses its default, or the Hub would refuse its next save for an unknown profile.
+    let spring = s
+        .store
+        .contest(&s.org_one, "Spring")
+        .expect("read")
+        .expect("contest");
+    assert_eq!(spring.default_profile_id, None);
+    // A new profile with the same id and network must not find the old sealed password.
+    put(&s, &s.ana, "p-1", wifi_profile("venue", None)).await;
+    let password = send(
+        &s.app,
+        "GET",
+        &format!("{path}/wifi-password"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(password.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

@@ -48,6 +48,8 @@ Work in progress. It works today:
 - People: accounts and organizations with owner, admin and viewer roles, invitations, and mail through Azure
   Communication Services.
 - Keeper Forge: sign-in through the browser, stick registration, contest profiles and signed stick settings.
+  Admins edit and delete profiles on the Profiles page too; a contest's default profile is deleted only after
+  a second confirmation, which takes it off that contest.
 - With Azure Storage: image downloads, and recordings and screenshots uploaded by sticks.
 - Optional `ck-hub ingress`: a proxy that queues what sticks send in Azure Service Bus while the Hub cannot
   take it, and shows a status page.

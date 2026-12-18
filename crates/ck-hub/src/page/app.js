@@ -4604,9 +4604,28 @@ function drawProfiles() {
     edit.type = "button";
     edit.addEventListener("click", () => void editProfile(profile.id));
     head.appendChild(edit);
+    const remove = el("button", "btn sm danger", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", () => void deleteProfile(profile));
+    head.appendChild(remove);
     wrap.appendChild(head);
     return wrap;
   }));
+}
+
+// A contest's default profile is deleted only after a second yes: the Hub answers 409 and names the contests.
+async function deleteProfile(profile) {
+  const msg = document.getElementById("profile-msg");
+  if (!await askConfirm({ title: "Delete profile?", text: "\"" + profile.name + "\" is removed from the Hub with its wallpaper and Wi-Fi password. Sticks already written keep working.", ok: "Delete profile", danger: true })) return;
+  let sent = await call("DELETE", profileUrl(profile.id));
+  if (sent.status === 409) {
+    const text = (sent.data && sent.data.error) || "Contests start from this profile.";
+    if (!await askConfirm({ title: "Delete it anyway?", text, ok: "Delete profile", danger: true })) return;
+    sent = await call("DELETE", profileUrl(profile.id) + "?force=true");
+  }
+  msg.textContent = sent.ok || sent.status === 404 ? "" : (sent.data && sent.data.error) || "The profile could not be deleted (HTTP " + sent.status + ").";
+  await Promise.all([loadProfiles(), loadContests()]);
+  render();
 }
 
 // Set up: a first-run guide for a profile, a contest and sticks, without Keeper Forge. The organization exists

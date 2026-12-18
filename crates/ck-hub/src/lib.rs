@@ -141,7 +141,8 @@ pub use org_data::OrganizationDataKey;
 pub use pause::{ContestPause, PauseError, PauseOutcome};
 pub use privacy::PrivacyError;
 pub use profiles::{
-    MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
+    MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileDeletion, ProfileError, ProfileInput,
+    WallpaperInput,
 };
 pub use recordings::{
     ABANDONED_DAYS, AzureBlobs, BlobError, Blobs, CHUNK_BYTES, DEFAULT_RETENTION_DAYS, Kind,
