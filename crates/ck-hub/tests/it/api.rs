@@ -3551,6 +3551,19 @@ async fn a_failed_self_test_and_partial_protection_are_warnings() {
             StatusCode::OK
         );
     }
+    // The protection is read for the boot the stick's heartbeat names.
+    let body = heartbeat_body("stick-a", "boot-1234567890", 1);
+    let request = Request::post("/api/v1/heartbeat")
+        .extension(axum::extract::ConnectInfo(
+            "203.0.113.91:12345"
+                .parse::<std::net::SocketAddr>()
+                .expect("address"),
+        ))
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(TOKEN_A, &body))
+        .body(Body::from(body))
+        .expect("request");
+    assert_eq!(call(&setup.app, request).await.0, StatusCode::OK);
     let cookie = organizer_cookie(&setup.app).await;
     let request = Request::get("/api/v1/orgs/default/sticks")
         .header("cookie", &cookie)
