@@ -551,6 +551,9 @@ const ACTIVITY_WHAT = {
   contest_registration: "Registration for a contest",
 };
 
+// The judges whose "Earlier accounts" group is open; the page redraws every few seconds.
+const earlierOpen = new Set();
+
 function proofSection(box, data) {
   const kind = data.kind;
   const name = judgeName(kind);
@@ -581,20 +584,35 @@ function proofSection(box, data) {
         !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
       ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"]), "reported:" + name));
   }
-  if (data.judge.length) {
-    box.appendChild(el("h4", "", "Seen on " + name));
-    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "From this stick"],
-      data.judge.map((j) => [[
-        new Date(j.submitted_at).toLocaleTimeString(),
-        handleLink(j.handles[0], kind, data.site),
-        contestLink(j.contest_id, data.site),
-        j.problem,
-        j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
-        j.from_stick
+  const judgeTable = (rows, tag) => proofTable(["Time", "User", "Contest", "Problem", "Submission", "From this stick"],
+    rows.map((j) => [[
+      new Date(j.submitted_at).toLocaleTimeString(),
+      handleLink(j.handles[0], kind, data.site),
+      contestLink(j.contest_id, data.site),
+      j.problem,
+      j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
+      j.from_other_stick ? j.detail
+        : j.earlier ? "an earlier account on this stick"
+        : j.from_stick
           ? j.suspect ? "SUSPECT: " + (j.detail || "time is " + Math.abs(j.time_gap_s) + " s off")
             : "Matched" + (j.detail ? " · Note: " + j.detail : "")
           : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
-      ], j.suspect ? "refused" : "ok"]), "seen:" + name));
+    ], j.suspect ? "refused" : "ok"]), tag + ":" + name);
+  const current = data.judge.filter((j) => !j.earlier);
+  const earlier = data.judge.filter((j) => j.earlier);
+  if (current.length) {
+    box.appendChild(el("h4", "", "Seen on " + name));
+    box.appendChild(judgeTable(current, "seen"));
+  }
+  // An account stops belonging to the stick when another signs in; its later submissions are not
+  // suspect here (the contest page still checks them against every stick).
+  if (earlier.length) {
+    const group = el("details", "hub-earlier");
+    group.open = earlierOpen.has(name);
+    group.addEventListener("toggle", () => { if (group.open) earlierOpen.add(name); else earlierOpen.delete(name); });
+    group.appendChild(el("summary", "", "Earlier accounts on this stick (" + earlier.length + ")"));
+    group.appendChild(judgeTable(earlier, "earlier"));
+    box.appendChild(group);
   }
   // Said even when the list is empty: an empty list alone reads as "submitted nothing".
   if (data.history_note) box.appendChild(el("p", "bad", data.history_note));

@@ -95,6 +95,10 @@ pub struct StickSubmission {
 }
 
 #[derive(Debug, Serialize, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the page reads"
+)]
 pub struct JudgeRow {
     /// The judge's id; `None` for a `VJudge` ranking row.
     pub submission_id: Option<u64>,
@@ -116,6 +120,13 @@ pub struct JudgeRow {
     /// Why it is a suspect, for the page to badge; `None` when it is not one.
     pub reason: Option<Reason>,
     pub detail: Option<String>,
+    /// Made with an account that was signed in on this stick before another one took over: the
+    /// stick no longer speaks for it, so it is listed apart and is not a suspect here. The contest
+    /// page still checks it against every stick.
+    pub earlier: bool,
+    /// Another stick of the organization reported it, so it is not a suspect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_other_stick: Option<String>,
 }
 
 /// Why a judge submission does not match what the sticks reported.
@@ -626,6 +637,7 @@ pub(crate) fn view_with_grace(
         .filter(|event| event.accepted)
         .cloned()
         .collect();
+    let owned = ownership(&stored, &handles);
     let (mut judged, covered, note) = ask_judge(kind.label(), ask, &handles, &contests, &events);
     dedup_judged(&mut judged);
 
@@ -661,12 +673,35 @@ pub(crate) fn view_with_grace(
             suspect: reason.is_some(),
             reason,
             detail,
+            earlier: false,
+            from_other_stick: None,
         });
+    }
+    // An account belongs to the stick from its sign-in until another account signs in on it.
+    // What a stick did not report, made after that, is not this stick's to judge.
+    for row in &mut rows {
+        if !row.from_stick
+            && !row.handles.iter().any(|handle| {
+                owned.iter().any(|w| {
+                    w.handle.eq_ignore_ascii_case(handle)
+                        && w.from <= row.submitted_at
+                        && w.to.is_none_or(|to| row.submitted_at < to)
+                })
+            })
+        {
+            row.earlier = true;
+            row.suspect = false;
+            row.reason = None;
+            row.detail = None;
+        }
     }
     let suspect = rows.iter().filter(|r| r.suspect).count();
     // The cached stick list tracks disagreements with the judge. Evidence weight also depends
     // on continuity data that can change without a new submission or a fresh judge read.
-    let disagreements = rows.iter().filter(|r| r.time_off || !r.from_stick).count();
+    let disagreements = rows
+        .iter()
+        .filter(|r| !r.earlier && (r.time_off || !r.from_stick))
+        .count();
     rows.sort_by_key(|row| std::cmp::Reverse(row.submitted_at));
     rows.truncate(MAX_ROWS);
 
@@ -703,6 +738,85 @@ pub(crate) fn view_with_grace(
         judge_note: note,
     };
     (view, next_grace_at, disagreements + not_on_judge)
+}
+
+/// When an account was the one signed in on the stick: from its sign-in until another account
+/// signed in. One that was only seen submitting has no sign-in to end, so it holds from then on.
+struct Owned {
+    handle: String,
+    from: OffsetDateTime,
+    to: Option<OffsetDateTime>,
+}
+
+/// Each judge is read on its own, so an account on another judge does not end this one's.
+fn ownership(stored: &[&StoredEvent], handles: &[(String, OffsetDateTime)]) -> Vec<Owned> {
+    let mut logins: Vec<(OffsetDateTime, String)> = stored
+        .iter()
+        .filter(|item| item.event.kind == EventKind::Login)
+        .filter_map(|item| {
+            let handle =
+                text(&item.event.payload, ["handle", "username"]).filter(|h| is_handle(h))?;
+            Some((happened_at(item), handle))
+        })
+        .collect();
+    logins.sort();
+    let mut owned: Vec<Owned> = Vec::new();
+    for (at, handle) in logins {
+        let current = owned.last_mut().filter(|last| last.to.is_none());
+        if current
+            .as_ref()
+            .is_some_and(|last| last.handle.eq_ignore_ascii_case(&handle))
+        {
+            continue;
+        }
+        if let Some(last) = current {
+            last.to = Some(at);
+        }
+        owned.push(Owned {
+            handle,
+            from: at,
+            to: None,
+        });
+    }
+    for (handle, first) in handles {
+        if !owned.iter().any(|w| w.handle.eq_ignore_ascii_case(handle)) {
+            owned.push(Owned {
+                handle: handle.clone(),
+                from: *first,
+                to: None,
+            });
+        }
+    }
+    owned
+}
+
+/// A judge submission no event of this stick explains, but one of another stick of the organization
+/// does: it is not the stick's suspect, and the page says where it came from.
+pub(crate) fn credit_other_sticks(view: &mut SubmissionsView, others: &[SubmitEvent]) {
+    for row in view.judge.iter_mut().filter(|row| !row.from_stick) {
+        let found = others.iter().find(|event| {
+            event.contest_id == row.contest_id
+                && match row.submission_id {
+                    Some(id) => event.submission_id == Some(id),
+                    None => {
+                        event.problem_index == row.problem
+                            && (event.at - row.submitted_at).abs() <= WINDOW
+                    }
+                }
+                && row
+                    .handles
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(&event.handle))
+        });
+        let Some(event) = found else { continue };
+        if row.suspect {
+            view.suspect -= 1;
+        }
+        row.suspect = false;
+        row.reason = None;
+        row.detail = Some(format!("Submitted from stick {}", event.key.0));
+        row.from_other_stick = Some(event.key.0.clone());
+    }
 }
 
 /// Earliest instant at which an unexplained covered submission will pass its grace window.
@@ -891,6 +1005,75 @@ mod tests {
             problem_index: problem.to_owned(),
             submitted_at: at(seconds),
         }
+    }
+
+    fn login_as(seq: u64, seconds: i64, handle: &str) -> StoredEvent {
+        stored(
+            seq,
+            seconds,
+            EventKind::Login,
+            json!({"platform": "codeforces", "username": handle}),
+        )
+    }
+
+    #[test]
+    fn what_an_account_submits_after_another_signed_in_is_earlier_not_suspect() {
+        let stored = vec![login_as(1, 0, "ana"), login_as(2, 1000, "bob")];
+        let ask = |_: u64, handle: &str| {
+            Ok(if handle == "ana" {
+                vec![judged(1, "A", 500), judged(2, "B", 2000)]
+            } else {
+                Vec::new()
+            })
+        };
+        let mut stored = stored;
+        stored.push(submit(3, 100, "A", true));
+        let seen = view(&stored, Some(&ask), at(10_000));
+        let row = |id| {
+            seen.judge
+                .iter()
+                .find(|r| r.submission_id == Some(id))
+                .expect("row")
+        };
+        assert!(row(2).earlier && !row(2).suspect, "after bob signed in");
+        assert!(!row(1).earlier && row(1).suspect, "while ana was signed in");
+        assert_eq!(seen.suspect, 1);
+    }
+
+    #[test]
+    fn another_sticks_report_clears_the_suspect_and_names_the_stick() {
+        let stored = vec![login(0), submit(2, 100, "A", true)];
+        let ask = |_: u64, _: &str| Ok(vec![judged(30, "C", 400), judged(31, "D", 500)]);
+        let mut seen = view(&stored, Some(&ask), at(10_000));
+        assert_eq!(seen.suspect, 2);
+        let other = SubmitEvent {
+            key: ("aaaa1111".to_owned(), "boot".to_owned(), 1),
+            judge: JudgeKind::Codeforces,
+            handle: "ana".to_owned(),
+            contest_id: 2285,
+            problem_index: "C".to_owned(),
+            at: at(400),
+            submission_id: Some(30),
+            accepted: true,
+            online_keyed: false,
+            cloned: false,
+        };
+        credit_other_sticks(&mut seen, &[other]);
+        let row = |id| {
+            seen.judge
+                .iter()
+                .find(|r| r.submission_id == Some(id))
+                .expect("row")
+        };
+        assert_eq!(
+            row(30).detail.as_deref(),
+            Some("Submitted from stick aaaa1111")
+        );
+        assert!(
+            !row(30).suspect && row(31).suspect,
+            "only the one a stick reported"
+        );
+        assert_eq!(seen.suspect, 1);
     }
 
     #[test]
