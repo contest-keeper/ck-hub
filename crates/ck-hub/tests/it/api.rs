@@ -2362,9 +2362,8 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     let (_, script) = call(&setup.app, request).await;
     assert!(script.contains("const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;"));
     assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
-    // Both lists read the filtered entries, and the definition is the third mention.
+    // The overview reads the filtered entries; the bell lists only what needs a person, never the log.
     assert!(script.contains("const entries = worthTelling();"));
-    assert!(script.contains("const logged = worthTelling().filter("));
     let routes = include_str!("../../src/routes/profiles.rs");
     assert!(
         routes.contains("\"saved the profile {}\"") && routes.contains("\"edited the profile {}\"")
@@ -2443,12 +2442,12 @@ async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
         .body(Body::empty())
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
-    assert_eq!(script.matches("const items = attention();").count(), 2);
+    assert_eq!(script.matches("const rows = attentionRows();").count(), 2);
     for kind in ["blocked", "verify", "warning", "message", "offline"] {
         assert!(script.contains(&format!("add(\"{kind}\", ")), "{kind}");
     }
     // The read marks are removed at logout with the rest of what this browser kept.
-    assert!(script.contains("key.startsWith(\"ck-attn:\")"));
+    assert!(script.contains("/^ck-(news|attn|dismiss):/.test(key)"));
     // Marks that storage refused are forgotten at logout too, and no warning is listed twice.
     assert!(script.contains("readFallback.clear();"));
     assert!(!script.contains("stick.warnings, stick.network_flag"));
@@ -3246,8 +3245,6 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
     );
     assert!(script.contains("filter === \"attn\" && (!needsLook(stick) || contestOver(stick))"));
     assert!(script.contains("filter === \"offline\" && (!isOffline(stick) || contestOver(stick))"));
-    assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
-    assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
 }
 
 /// Outside the contest window (more than 30 min before start or after end), an offline stick's
