@@ -65,11 +65,34 @@ pub(super) async fn evidence_of(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    match tokio::task::spawn_blocking(move || {
-        hub.evidence_of(&access.organization.id, &access.account, &id)
-    })
-    .await
-    {
+    stick_view(
+        tokio::task::spawn_blocking(move || {
+            hub.evidence_of(&access.organization.id, &access.account, &id)
+        })
+        .await,
+    )
+}
+
+pub(super) async fn evidence_timeline(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let access = match require_in(&hub, &headers, slug, Role::Admin).await {
+        Ok(access) => access,
+        Err(reason) => return denied(reason),
+    };
+    stick_view(
+        tokio::task::spawn_blocking(move || hub.evidence_timeline_of(&access.organization.id, &id))
+            .await,
+    )
+}
+
+/// Answers a per-stick read: the body, 404 for an unknown stick, 503 for a store or task failure.
+fn stick_view<T: serde::Serialize, E: std::fmt::Display>(
+    joined: Result<Result<Option<T>, E>, tokio::task::JoinError>,
+) -> Response {
+    match joined {
         Ok(Ok(Some(list))) => {
             ([("cache-control", "private, no-store")], Json(list)).into_response()
         }

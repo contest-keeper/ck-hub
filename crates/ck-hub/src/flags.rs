@@ -30,8 +30,8 @@ pub struct BootStart {
     pub first_seen: OffsetDateTime,
     /// When the boot began, as far as the Hub can tell: a Boot event delivered late by the offline
     /// queue says it was sent earlier than the Hub first heard of the boot.
-    began: OffsetDateTime,
-    report: Option<BootReport>,
+    pub(crate) began: OffsetDateTime,
+    pub(crate) report: Option<BootReport>,
 }
 
 /// A first start is normal. Once a stick has booted, only a reported clean shutdown explains a reboot.

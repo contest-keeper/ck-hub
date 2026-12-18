@@ -211,28 +211,51 @@ fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_tabl
 fn the_devices_tab_shows_text_inventory_receipts_and_history() {
     let script = format!(
         r"
+        const openMore = new Set();
+        const render = () => {{}};
         const text = n => (n.text ?? '') + (n.children || []).map(text).join('|');
         const el = (tag, cls, t) => ({{ tag, text: t, children: [],
+          addEventListener() {{}},
           appendChild(c) {{ this.children.push(c); return c; }} }});
         const proofTable = (head, rows) => el('table', '', head.join('|') + '|' + JSON.stringify(rows));
         const plainProofTable = proofTable;
         const moreRows = table => table;
-        const active = {{}};
+        const active = {{ stick_id: 'stick-a' }};
         const evil = '<img src=x onerror=alert(1)>';
         const device = {{ name: evil, bus: 'usb', class: 'hid', serial_sha256: 'a'.repeat(64), allowed: false, blocked: true }};
-        const data = {{ latest: {{ devices: [device], trigger: 'change', received_at: '2026-11-12T10:00:15Z',
-          policy_in_force: true }}, history: [{{ received_at: '2026-11-12T10:00:19Z', trigger: 'change',
-          changes: [{{ before: device, after: null }}] }}] }};
+        const hub = {{ name: 'Root Hub', bus: 'usb', class: 'hub', vendor_product: '1d6b:0002', allowed: true, blocked: false }};
+        const disk = {{ name: 'NVMe SSD', bus: 'nvme', class: 'disk', allowed: true, blocked: false }};
+        const data = {{
+          latest: {{ devices: [device, hub, disk], trigger: 'change', received_at: '2026-11-12T10:00:15Z', policy_in_force: true }},
+          history: [{{ received_at: '2026-11-12T10:00:19Z', trigger: 'change', changes: [{{ before: device, after: null }}] }}],
+          grouped: {{
+            attention: [{{ label: evil, group: 'attention', note: 'Disallowed by policy.', mismatch: false, allowed: false, blocked: true, entries: [device] }}],
+            plugged_in: [],
+            built_in: [{{ label: 'Internal disk: NVMe SSD', group: 'built_in', mismatch: false, allowed: true, blocked: false, entries: [disk] }}],
+            technical: [{{ label: 'USB hub: Root Hub', group: 'technical', mismatch: false, allowed: true, blocked: false, entries: [hub] }}],
+          }},
+          grouped_history: [
+            {{ received_at: '2026-11-12T10:00:19Z', trigger: 'change', action: 'removed', label: evil, group: 'plugged_in', mismatch: false, baseline: false, before: device }},
+            {{ received_at: '2026-11-12T10:00:00Z', trigger: 'boot', action: 'added', label: 'USB hub: Root Hub', group: 'technical', mismatch: false, baseline: true, after: hub }},
+          ],
+        }};
         const status = {{ state: 'current', flags: [] }};
         {}
         {}
         {}
+        {}
+        {}
+        const collapsed = text(showDevices(active, status, data));
+        openMore.add('devices-all:stick-a');
+        const expanded = text(showDevices(active, status, data));
         console.log(JSON.stringify([
-          text(showDevices(active, status, data)), text(showDevices(active, {{ state: 'unavailable', flags: [] }}, null))
+          collapsed, expanded, text(showDevices(active, {{ state: 'unavailable', flags: [] }}, null))
         ]));
         ",
         function_source("deviceState"),
         function_source("deviceName"),
+        function_source("deviceItem"),
+        function_source("deviceChangeRow"),
         function_source("showDevices")
     );
     let Some(output) = run_devices_script(&script) else {
@@ -248,6 +271,10 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
     for expected in [
         "<img src=x onerror=alert(1)>",
         &hash,
+        "Added or removed during the contest",
+        "Needs attention",
+        "1 built-in device",
+        "Show everything",
         "Removed",
         "Blocked",
         "received",
@@ -259,7 +286,17 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
             shown[0]
         );
     }
-    assert!(shown[1].contains("unavailable"));
+    assert!(
+        !shown[0].contains("Root Hub"),
+        "technical device must stay hidden until Show everything is enabled: {}",
+        shown[0]
+    );
+    assert!(
+        shown[1].contains("Root Hub") && shown[1].contains("Technical (1)"),
+        "technical device must appear when Show everything is enabled: {}",
+        shown[1]
+    );
+    assert!(shown[2].contains("unavailable"));
 }
 
 #[test]
