@@ -2790,7 +2790,13 @@ function uiFind(key) {
 // A field counts as edited only when the person did it: a value the page set is replaced by the next draw.
 for (const type of ["input", "change"]) document.addEventListener(type, (e) => { if (e.isTrusted && e.target.dataset) e.target.dataset.edited = "1"; }, true);
 document.addEventListener("keydown", () => { ui.typedAt = Date.now(); }, true);
-document.addEventListener("toggle", (e) => { if (e.target.matches && e.target.matches("details")) e.target.dataset.opened = e.target.open ? "1" : "0"; }, true);
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (!d.matches || !d.matches("details")) return;
+  d.dataset.opened = d.open ? "1" : "0";
+  // A fold with a data-key stays open after it was drawn away (another tab) and back.
+  if (d.dataset.key) { if (d.open) ui.flags.add("open:" + d.dataset.key); else ui.flags.delete("open:" + d.dataset.key); }
+}, true);
 
 function uiSnapshot() {
   const shut = (n) => n.closest("dialog:not([open])");
@@ -2807,18 +2813,22 @@ function uiSnapshot() {
   return { x: scrollX, y: scrollY, boxes, fields, opened, focus };
 }
 
-function uiRestore(snap, goto, typed) {
-  // Only a refresh puts back what was typed: a click (Send, Save, Clear selection) has set what its draw shows.
-  for (const f of typed ? snap.fields : []) {
+function uiRestore(snap, goto) {
+  for (const f of snap.fields) {
     const n = uiFind(f.key);
     if (!n || n.tagName !== f.tag || n.type !== f.type) continue;
-    if (n.type === "checkbox" || n.type === "radio") n.checked = f.checked; else n.value = f.value;
+    const box = n.type === "checkbox" || n.type === "radio";
+    // A draw that shows what was typed keeps it in its own state: from then on the draw decides, so a
+    // Send, Save or Clear selection that empties that state is not undone here.
+    if (box ? n.checked === f.checked : n.value === f.value) continue;
+    if (box) n.checked = f.checked; else n.value = f.value;
     n.dataset.edited = "1";
   }
   for (const [key, open] of snap.opened) {
     const n = uiFind(key);
     if (n && n.matches("details")) { n.open = open; n.dataset.opened = open ? "1" : "0"; }
   }
+  for (const n of document.querySelectorAll("details[data-key]")) if (ui.flags.has("open:" + n.dataset.key)) n.open = true;
   scrollTo(snap.x, snap.y);
   for (const [key, was] of snap.boxes) {
     const n = uiFind(key);
@@ -2842,10 +2852,10 @@ function uiRestore(snap, goto, typed) {
   }
 }
 
-function keepUi(draw, goto, refreshed) {
+function keepUi(draw, goto) {
   const snap = uiSnapshot();
   draw();
-  uiRestore(snap, goto, refreshed);
+  uiRestore(snap, goto);
 }
 
 // Draw again only when what the draw reads has changed. `holder` remembers the last signature.
@@ -3954,12 +3964,11 @@ function drawActions() {
 // The refresh draws only when the data it brought, the page or the minute (for "3 min ago") is different.
 const drawn = {};
 function renderIfChanged() {
-  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) keepUi(drawAll, undefined, true);
+  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) render();
 }
 
-const drawAll = () => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); };
 function render(goto) {
-  keepUi(drawAll, goto);
+  keepUi(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -5159,7 +5168,7 @@ async function loadHealth(requested, generation, session) {
     if (!response.ok) throw new Error("Health unavailable");
     healthStatus = status.ok ? status.data : healthStatus;
     request.health = response.data;
-    drawHealth(response.data, requested, session, true);
+    drawHealth(response.data, requested, session);
   } catch (error) {
     if (healthRequest === request && generation === navGen && session === sessionEnds && requested === org) {
       healthData.replaceChildren(el("p", "bad", "The health data could not be loaded. This page will retry."));
@@ -5183,7 +5192,7 @@ function statusTile(tone, icon, label, value, note) {
   return tile;
 }
 
-function drawHealth(health, requested, session, refreshed) {
+function drawHealth(health, requested, session) {
   // Only the operator's admins receive the Hub-wide block, and only they may edit public incidents.
   const operator = health.version !== undefined;
   const status = healthStatus && healthStatus.components;
@@ -5241,7 +5250,7 @@ function drawHealth(health, requested, session, refreshed) {
   }
   sections.push(incidentsCard(requested, session, operator));
   if (!operator) sections.push(el("p", "ck-muted", "Queue depth, dead letters and hourly counts are shown to the operator's admins only."));
-  keepUi(() => healthData.replaceChildren(...sections), undefined, refreshed);
+  keepUi(() => healthData.replaceChildren(...sections));
 }
 
 // The open incidents of the public status page. An operator admin publishes one in the right-hand panel and marks it resolved.

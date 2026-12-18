@@ -52,9 +52,10 @@ const doc = { body: new Node("body"), activeElement: null };
 doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel);
 doc.querySelector = (sel) => doc.body.querySelector(sel);
 const win = { x: 0, y: 0 };
-const { keepUi } = new Function("document", "CSS", "win",
+const ui = { flags: new Set() };
+const { keepUi } = new Function("document", "CSS", "win", "ui",
   "let scrollX = 0, scrollY = 0; const scrollTo = (x, y) => { win.x = x; win.y = y; };"
-  + ["uiKey", "uiFind", "uiSnapshot", "uiRestore", "keepUi"].map(pick).join("") + "return { keepUi };")(doc, { escape: (s) => s }, win);
+  + ["uiKey", "uiFind", "uiSnapshot", "uiRestore", "keepUi"].map(pick).join("") + "return { keepUi };")(doc, { escape: (s) => s }, win, ui);
 
 // The page as a draw builds it from the data: a scrolled main, a row with a field, a note, a fold and a log.
 function draw(server) {
@@ -79,7 +80,7 @@ test("a redraw keeps the scroll, the focus and caret, what was typed, the ticks 
   fold.open = true; fold.dataset.opened = "1";
   log.scrollTop = 900; // read to the end
   note.focus(); note.selectionStart = 2; note.selectionEnd = 5;
-  keepUi(() => draw("newer from the hub"), undefined, true);
+  keepUi(() => draw("newer from the hub"));
   const [main2] = doc.body.children;
   const [row2, note2, fold2, log2] = main2.children;
   assert.notEqual(main2, main, "the draw built new nodes");
@@ -93,10 +94,19 @@ test("a redraw keeps the scroll, the focus and caret, what was typed, the ticks 
   assert.deepEqual([note2.selectionStart, note2.selectionEnd], [2, 5]);
 });
 
-test("a draw after a click shows what the click set, not the text that was typed before it (Send, Clear selection)", () => {
-  draw("draft");
-  const field = doc.body.children[0].children[0].children[0];
-  field.value = "sent text"; field.dataset.edited = "1";
-  keepUi(() => draw(""));
-  assert.equal(doc.body.children[0].children[0].children[0].value, "");
+test("a draft the page keeps in its own state is emptied by Send, not put back", () => {
+  draw("");
+  const field = () => doc.body.children[0].children[0].children[0];
+  field().value = "half a message"; field().dataset.edited = "1";
+  keepUi(() => draw("half a message")); // the draw while sending shows the state's draft
+  keepUi(() => draw("")); // sent: the state is empty
+  assert.equal(field().value, "");
+});
+
+test("a fold with a data-key opens again when it is drawn away and back", () => {
+  const fold = new Node("details", { "data-key": "earlier:cf" });
+  ui.flags.add("open:earlier:cf");
+  keepUi(() => doc.body.replaceChildren(new Node("main")));
+  keepUi(() => doc.body.replaceChildren(fold));
+  assert.equal(fold.open, true);
 });
