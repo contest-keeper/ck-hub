@@ -866,6 +866,64 @@ mod tests {
     }
 
     #[test]
+    fn the_csv_grades_matched_submissions_by_their_weak_reasons() {
+        let row = |matched_by, weak_reasons| ContestRow {
+            submission_id: Some(1),
+            stick_submission_id: None,
+            problem: "A".into(),
+            handles: Vec::new(),
+            submitted_at: OffsetDateTime::UNIX_EPOCH,
+            stick_id: None,
+            matched_by,
+            weak_reasons,
+            time_gap_s: None,
+            time_off: false,
+            suspect: false,
+            reason: None,
+            detail: None,
+            roster_flag: None,
+        };
+        let round = Round {
+            judge: crate::judge::JudgeKind::Codeforces,
+            round_id: 1,
+        };
+        let rows = [
+            (Some(MatchedBy::Id), vec![], "strong"),
+            (
+                Some(MatchedBy::Id),
+                vec![WeakReason::UnexplainedReboot],
+                "note",
+            ),
+            (Some(MatchedBy::Time), vec![WeakReason::Cloned], "weak"),
+            (None, vec![], ""),
+        ];
+        let mut report = ContestReport::assemble(
+            "Spring".into(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        report.contestants = vec![Contestant {
+            submissions: rows
+                .iter()
+                .map(|(by, reasons, _)| ReportSubmission {
+                    round,
+                    row: row(*by, reasons.clone()),
+                })
+                .collect(),
+            ..Contestant::default()
+        }];
+        let csv = csv(&report);
+        for (line, (_, _, weight)) in csv.lines().skip(1).zip(rows) {
+            assert!(
+                line.ends_with(&format!(",\"{weight}\",\"\",\"\"")),
+                "{weight}: {line}"
+            );
+        }
+    }
+
+    #[test]
     fn overlapping_silences_are_counted_once_and_clipped() {
         let from = datetime!(2026-11-12 10:00 UTC);
         let at = |seconds| from + time::Duration::seconds(seconds);
