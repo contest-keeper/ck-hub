@@ -591,14 +591,14 @@ async fn only_an_admin_of_the_organization_reads_the_wifi_password_and_it_is_not
     let Some(s) = setup_with(Some(&STANDARD.encode([9u8; 32]))).await else {
         return;
     };
-    // Global, because the store work runs on other threads; nothing else in this binary sets one.
+    // This thread only, where the handlers run: a global one would log every other test's traffic.
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || writer.clone())
         .finish();
-    let installed = tracing::subscriber::set_global_default(subscriber).is_ok();
+    let _logging = tracing::subscriber::set_default(subscriber);
     put(
         &s,
         &s.ana,
@@ -633,12 +633,8 @@ async fn only_an_admin_of_the_organization_reads_the_wifi_password_and_it_is_not
     }
     // The profile read keeps leaving it out.
     assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
-    if installed {
-        let logged = String::from_utf8_lossy(&log.0.lock().expect("log")).into_owned();
-        assert!(!logged.contains("hunter2"), "{logged}");
-    } else {
-        eprintln!("skipped the log check: another test set the global subscriber");
-    }
+    let logged = String::from_utf8_lossy(&log.0.lock().expect("log")).into_owned();
+    assert!(!logged.contains("hunter2"), "{logged}");
 }
 
 #[tokio::test]
