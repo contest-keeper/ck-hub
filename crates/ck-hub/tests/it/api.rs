@@ -3859,6 +3859,48 @@ async fn contest_times_are_saved_validated_preserved_and_follow_precedence() {
     assert!(!mode.up);
 }
 
+/// The contest-size job starts with an empty cache. When the judge runs the contest past the typed
+/// end, it must still ask the judge and keep the Hub big until the judge's end.
+#[tokio::test]
+async fn contest_mode_follows_a_judge_that_ends_after_the_typed_times() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    // The judge's round 2285 runs 2026-11-12 10:00-12:00 UTC; the typed times end at 10:30.
+    let body = r#"{"default_profile_id":null,"rounds":[{"judge":"codeforces","round_id":2285}],"starts_at":"2026-11-12T08:00:00Z","ends_at":"2026-11-12T10:30:00Z"}"#;
+    let request = Request::put("/api/v1/orgs/default/contests/Extended")
+        .header("host", "hub.example.org")
+        .header("origin", "https://hub.example.org")
+        .header("cookie", owner)
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .expect("request");
+    let (status, text) = call(&setup.app, request).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+
+    // A fresh Hub over the same store, as the job is: nothing cached about the round.
+    let now = Arc::clone(&setup.now);
+    let job = Hub::new(
+        Registry::open(setup.dir.path().join("registry.json")).expect("registry"),
+        setup.store.clone(),
+        None,
+        Box::new(move || *now.lock().expect("clock")),
+    )
+    .with_judge(Arc::new(RoundJudge));
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-12 11:30 UTC);
+    job.warm_unfinished_rounds(Duration::minutes(15))
+        .expect("warm");
+    let mode = job
+        .contest_mode(Duration::minutes(30), Duration::minutes(15))
+        .expect("mode");
+    assert!(mode.up, "the judge's round still runs at 11:30");
+    assert_eq!(
+        mode.until,
+        Some(time::macros::datetime!(2026-11-12 12:15 UTC))
+    );
+}
+
 /// The page files are kept for a year and sent gzipped on request; the page and the API are never
 /// compressed or kept.
 #[tokio::test]
