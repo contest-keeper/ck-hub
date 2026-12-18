@@ -1257,3 +1257,5 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .subrow.unconfirmed { background: var(--warn-bg); }
 .subrow a { color: inherit; text-decoration: underline; }
 .subdetail { padding: 2px 10px 8px 28px; color: var(--muted); overflow-wrap: anywhere; font-size: 12.5px; }
+.net .tools select.input { flex: 0 1 auto; }
+.subrow .sublist { margin: 0 10px 8px 26px; }
