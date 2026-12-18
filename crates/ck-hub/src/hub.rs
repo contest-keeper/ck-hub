@@ -4519,6 +4519,41 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_report_survives_a_flood_of_change_reports() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, _hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let stick = StickId::parse("stick-a").expect("id");
+        append_test_event(
+            &store,
+            &org,
+            &stick,
+            1,
+            EventKind::Devices,
+            json!({"trigger": "boot"}),
+            t0,
+        );
+        for seq in 2..=u64::from(crate::device_inventory::MAX_DEVICE_REPORTS) + 5 {
+            append_test_event(
+                &store,
+                &org,
+                &stick,
+                seq,
+                EventKind::Devices,
+                json!({"trigger": "change"}),
+                t0,
+            );
+        }
+        let kept = store.device_events(&org, &stick).expect("events");
+        assert_eq!(kept.first().map(|item| item.event.seq), Some(1));
+        assert!(
+            kept.windows(2)
+                .all(|pair| pair[0].event.seq < pair[1].event.seq)
+        );
+    }
+
+    #[test]
     fn stick_summary_skips_cache_when_judge_store_read_fails() {
         use std::sync::atomic::Ordering;
 

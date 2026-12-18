@@ -235,8 +235,8 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
             technical: [{{ label: 'USB hub: Root Hub', group: 'technical', mismatch: false, allowed: true, blocked: false, entries: [hub] }}],
           }},
           grouped_history: [
-            {{ received_at: '2026-11-12T10:00:19Z', trigger: 'change', action: 'removed', label: evil, group: 'plugged_in', mismatch: false, baseline: false, before: device }},
-            {{ received_at: '2026-11-12T10:00:00Z', trigger: 'boot', action: 'added', label: 'USB hub: Root Hub', group: 'technical', mismatch: false, baseline: true, after: hub }},
+            {{ received_at: '2026-11-12T10:00:19Z', trigger: 'change', action: 'removed', label: evil, group: 'plugged_in', mismatch: false, before: device }},
+            {{ received_at: '2026-11-12T10:00:00Z', trigger: 'boot', action: 'added', label: 'USB hub: Root Hub', group: 'technical', mismatch: false, after: hub }},
           ],
         }};
         const status = {{ state: 'current', flags: [] }};
@@ -271,7 +271,7 @@ fn the_devices_tab_shows_text_inventory_receipts_and_history() {
     for expected in [
         "<img src=x onerror=alert(1)>",
         &hash,
-        "Added or removed during the contest",
+        "Devices from boot to now",
         "Needs attention",
         "1 built-in device",
         "Show everything",

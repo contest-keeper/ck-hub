@@ -14,6 +14,8 @@ use crate::store::{BootSpan, SeenHeartbeat, StoreError, StoredEvent};
 const REPORT_GRACE: Duration = Duration::seconds(120);
 /// How many of a stick's newest device reports the Hub reads: each may be 160 KiB.
 pub(crate) const MAX_DEVICE_REPORTS: u32 = 200;
+/// Boot reports kept on top of the newest ones, one per boot.
+pub(crate) const MAX_BOOT_REPORTS: u32 = 50;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeviceReading {
@@ -223,6 +225,8 @@ fn changes(previous: &[Device], current: &[Device]) -> Vec<DeviceChange> {
 
 #[derive(Serialize)]
 pub(crate) struct HistoryEntry {
+    #[serde(skip)]
+    boot: String,
     #[serde(with = "time::serde::rfc3339")]
     pub(crate) received_at: OffsetDateTime,
     pub(crate) trigger: DeviceTrigger,
@@ -254,15 +258,36 @@ fn history(
             item.event.seq,
         )
     });
+    // The store appends older boot reports to the newest window, so the report after one of them
+    // follows a gap. What changed inside the gap has no time, so it is not shown as a change.
+    let gap_starts: Vec<_> = stored
+        .iter()
+        .take(stored.len().saturating_sub(MAX_DEVICE_REPORTS as usize))
+        .map(|item| (item.event.boot_id.as_str(), item.event.seq))
+        .collect();
+    let mut after_gap = false;
     let mut previous = Vec::new();
     let mut history = Vec::new();
     for item in items {
         let Some(snapshot) = DeviceSnapshot::of(item) else {
             continue;
         };
+        let across_gap = std::mem::replace(
+            &mut after_gap,
+            gap_starts.contains(&(item.event.boot_id.as_str(), item.event.seq)),
+        ) && snapshot.report.trigger != DeviceTrigger::Boot;
+        if across_gap {
+            previous = snapshot.report.devices;
+            continue;
+        }
+        // A boot report lists everything present at boot, so it is diffed against nothing.
+        if snapshot.report.trigger == DeviceTrigger::Boot {
+            previous.clear();
+        }
         let changed = changes(&previous, &snapshot.report.devices);
         if !changed.is_empty() {
             history.push(HistoryEntry {
+                boot: item.event.boot_id.clone(),
                 received_at: snapshot.received_at,
                 trigger: snapshot.report.trigger,
                 changes: changed,
@@ -302,6 +327,8 @@ const TECHNICAL_ACPI_INPUTS: &[(&str, &str)] = &[
     ("0000:0006", "Video Bus"),
     ("001f:0001", "PC Speaker"),
 ];
+
+const BOOT_STICK_NOTE: &str = "The stick this computer booted from.";
 
 const SECOND_KEYBOARD_NOTE: &str =
     "Second keyboard detected — devices that type by themselves appear as a keyboard.";
@@ -344,7 +371,6 @@ struct DeviceChangeSummary {
     label: String,
     group: DeviceGroup,
     mismatch: bool,
-    baseline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<Device>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +474,54 @@ fn is_internal_display(name: &str) -> bool {
     // DRM connector names come from `/sys/class/drm` (`card0-eDP-1`, `card0-LVDS-1`, `card0-DSI-1`).
     name.split('-')
         .any(|part| matches!(part, "eDP" | "LVDS" | "DSI"))
+}
+
+/// The stick reports no marker for itself, so the boot stick is the only USB storage in the boot
+/// report. With two or more the Hub cannot tell which is ours and shows them all.
+fn boot_stick(stored: &[StoredEvent], boot: &str) -> Option<Device> {
+    let first = stored
+        .iter()
+        .filter(|s| s.event.kind == EventKind::Devices && s.event.boot_id == boot)
+        .min_by_key(|s| s.event.seq)
+        .and_then(DeviceSnapshot::of)
+        .filter(|snapshot| snapshot.report.trigger == DeviceTrigger::Boot)?;
+    let mut usb_storage = first
+        .report
+        .devices
+        .iter()
+        .filter(|d| d.bus == "usb" && d.class == "storage");
+    match (usb_storage.next(), usb_storage.next()) {
+        (Some(only), None) if only.serial_sha256.is_some() => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// Serial and vendor/product must both match, so a lookalike drive stays visible.
+fn same_stick(own: &Device, device: &Device) -> bool {
+    (
+        &own.bus,
+        &own.class,
+        &own.vendor_product,
+        &own.serial_sha256,
+    ) == (
+        &device.bus,
+        &device.class,
+        &device.vendor_product,
+        &device.serial_sha256,
+    )
+}
+
+/// The boot stick is standard, so it goes under "Show everything", unless its state is wrong.
+fn classify_for(
+    device: &Device,
+    boot_stick: Option<&Device>,
+) -> (DeviceGroup, Option<&'static str>) {
+    let ours = boot_stick.is_some_and(|own| same_stick(own, device));
+    if ours && device.allowed != device.blocked {
+        (DeviceGroup::Technical, Some(BOOT_STICK_NOTE))
+    } else {
+        classify(device)
+    }
 }
 
 fn classify(device: &Device) -> (DeviceGroup, Option<&'static str>) {
@@ -692,14 +766,17 @@ fn merge_physical(devices: &[Device]) -> Vec<Vec<Device>> {
     groups.into_iter().map(|g| g.entries).collect()
 }
 
-fn group_devices(devices: &[Device]) -> GroupedDevices {
+fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevices {
+    // Two current devices that look like the boot stick cannot be told apart, so none is hidden.
+    let boot_stick =
+        boot_stick.filter(|own| devices.iter().filter(|d| same_stick(own, d)).count() == 1);
     let mut items: Vec<GroupedDevice> = merge_physical(devices)
         .into_iter()
         .map(|entries| {
             let mut group = DeviceGroup::Technical;
             let mut note: Option<String> = None;
             for entry in &entries {
-                let (entry_group, entry_note) = classify(entry);
+                let (entry_group, entry_note) = classify_for(entry, boot_stick);
                 if entry_group < group {
                     group = entry_group;
                     note = entry_note.map(str::to_owned);
@@ -757,12 +834,16 @@ fn group_devices(devices: &[Device]) -> GroupedDevices {
     out
 }
 
-fn summarize_history(entries: &[HistoryEntry]) -> Vec<DeviceChangeSummary> {
+fn summarize_history(
+    entries: &[HistoryEntry],
+    boot_sticks: &BTreeMap<&str, Device>,
+) -> Vec<DeviceChangeSummary> {
     let mut out = Vec::new();
-    for (idx, entry) in entries.iter().enumerate() {
-        let baseline = idx + 1 == entries.len()
-            && entry.trigger == DeviceTrigger::Boot
-            && entry.changes.iter().all(|c| c.before.is_none());
+    for entry in entries {
+        // Only a boot report is known to hold the stick once: a later add of the same drive stays visible.
+        let boot_stick = boot_sticks
+            .get(entry.boot.as_str())
+            .filter(|_| entry.trigger == DeviceTrigger::Boot);
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut changed = Vec::new();
@@ -778,7 +859,7 @@ fn summarize_history(entries: &[HistoryEntry]) -> Vec<DeviceChangeSummary> {
             for merged in merge_physical(&list) {
                 let group = merged
                     .iter()
-                    .map(|d| classify(d).0)
+                    .map(|d| classify_for(d, boot_stick).0)
                     .min()
                     .unwrap_or(DeviceGroup::PluggedIn);
                 let mismatch = merged.iter().any(|d| d.allowed == d.blocked);
@@ -795,7 +876,6 @@ fn summarize_history(entries: &[HistoryEntry]) -> Vec<DeviceChangeSummary> {
                     label,
                     group,
                     mismatch,
-                    baseline,
                     before: (action == "removed")
                         .then(|| representative.clone())
                         .flatten(),
@@ -804,7 +884,9 @@ fn summarize_history(entries: &[HistoryEntry]) -> Vec<DeviceChangeSummary> {
             }
         }
         for (before, after) in changed {
-            let group = classify(&before).0.min(classify(&after).0);
+            let group = classify_for(&before, boot_stick)
+                .0
+                .min(classify_for(&after, boot_stick).0);
             let mismatch = before.allowed == before.blocked || after.allowed == after.blocked;
             out.push(DeviceChangeSummary {
                 received_at: entry.received_at,
@@ -813,7 +895,6 @@ fn summarize_history(entries: &[HistoryEntry]) -> Vec<DeviceChangeSummary> {
                 label: device_label(std::slice::from_ref(&after)),
                 group,
                 mismatch,
-                baseline,
                 before: Some(before),
                 after: Some(after),
             });
@@ -865,10 +946,18 @@ impl Hub {
             (self.clock)(),
         );
         let history = history(&stored, &boots, boot);
-        let grouped = latest
-            .as_ref()
-            .map(|snapshot| group_devices(&snapshot.report.devices));
-        let grouped_history = summarize_history(&history);
+        // Each boot is judged on its own boot report: another boot may have had other drives.
+        let boot_sticks: BTreeMap<&str, Device> = history
+            .iter()
+            .map(|entry| entry.boot.as_str())
+            .chain(boot)
+            .filter_map(|id| Some((id, boot_stick(&stored, id)?)))
+            .collect();
+        let grouped = latest.as_ref().map(|snapshot| {
+            let own = boot.and_then(|id| boot_sticks.get(id));
+            group_devices(&snapshot.report.devices, own)
+        });
+        let grouped_history = summarize_history(&history, &boot_sticks);
         Ok(Some(DeviceView {
             status,
             latest,
@@ -1542,7 +1631,7 @@ mod tests {
                 false,
             ),
         ];
-        let grouped = group_devices(&devices);
+        let grouped = group_devices(&devices, None);
         assert_eq!(grouped.attention.len(), 2);
         let mouse = grouped
             .plugged_in
@@ -1586,7 +1675,7 @@ mod tests {
                 false,
             ),
         ];
-        let grouped = group_devices(&devices);
+        let grouped = group_devices(&devices, None);
         assert_eq!(grouped.attention, Vec::new());
         assert_eq!(grouped.built_in.len(), 1);
         assert_eq!(grouped.plugged_in.len(), 1);
@@ -1612,7 +1701,7 @@ mod tests {
             true,
             false,
         ));
-        let grouped = group_devices(&with_second);
+        let grouped = group_devices(&with_second, None);
         assert_eq!(grouped.built_in.len(), 1);
         assert_eq!(grouped.attention.len(), 1);
         assert_eq!(grouped.attention[0].label, "Keyboard: Dell KB216 Keyboard");
@@ -1623,7 +1712,7 @@ mod tests {
     }
 
     #[test]
-    fn history_summary_marks_baseline_deduplicates_and_tags_technical() {
+    fn history_summary_deduplicates_and_tags_technical() {
         let mouse_hid = dev(
             "usb",
             "hid",
@@ -1664,6 +1753,7 @@ mod tests {
         // `history` is newest-first.
         let entries = vec![
             HistoryEntry {
+                boot: String::new(),
                 received_at: START + Duration::minutes(5),
                 trigger: DeviceTrigger::Change,
                 changes: vec![
@@ -1682,6 +1772,7 @@ mod tests {
                 ],
             },
             HistoryEntry {
+                boot: String::new(),
                 received_at: START,
                 trigger: DeviceTrigger::Boot,
                 changes: vec![DeviceChange {
@@ -1690,22 +1781,254 @@ mod tests {
                 }],
             },
         ];
-        let summary = summarize_history(&entries);
-        // Mouse HID + input merge into 1 added entry, drive is 1 added entry, hub is 1 baseline entry.
+        let summary = summarize_history(&entries, &BTreeMap::new());
+        // Mouse HID + input merge into 1 added entry, drive is 1 added entry, hub is 1 boot entry.
         assert_eq!(summary.len(), 3);
-        assert_eq!(summary.iter().filter(|s| !s.baseline).count(), 2);
         assert!(
             summary
                 .iter()
-                .any(|s| s.label == "Mouse: G203 Mouse" && s.action == "added" && !s.baseline)
+                .any(|s| s.label == "Mouse: G203 Mouse" && s.action == "added")
         );
-        assert!(summary.iter().any(|s| s.label == "USB storage: SanDisk"
-            && s.group == DeviceGroup::Attention
-            && !s.baseline));
         assert!(
             summary
                 .iter()
-                .any(|s| s.group == DeviceGroup::Technical && s.baseline)
+                .any(|s| s.label == "USB storage: SanDisk" && s.group == DeviceGroup::Attention)
+        );
+        assert!(
+            summary
+                .iter()
+                .any(|s| s.group == DeviceGroup::Technical && s.trigger == DeviceTrigger::Boot)
+        );
+    }
+
+    fn report_at(
+        boot: &str,
+        seq: u64,
+        trigger: &str,
+        devices: &[Device],
+        at: OffsetDateTime,
+    ) -> StoredEvent {
+        let mut stored = device_event(at, true);
+        stored.event.boot_id = boot.to_owned();
+        stored.event.seq = seq;
+        stored.event.payload =
+            json!({"trigger": trigger, "policy_in_force": true, "devices": devices});
+        stored
+    }
+
+    fn usb_drive(serial: &str) -> Device {
+        dev(
+            "usb",
+            "storage",
+            Some("0781:5583"),
+            Some("Drive"),
+            Some(serial),
+            true,
+            false,
+        )
+    }
+
+    #[test]
+    fn the_only_usb_storage_at_boot_is_the_boot_stick_and_is_not_a_warning() {
+        let ours = usb_drive("aa");
+        let theirs = usb_drive("bb");
+        let boot = report_at("b", 1, "boot", std::slice::from_ref(&ours), START);
+        let later = report_at("b", 2, "change", &[ours.clone(), theirs.clone()], START);
+        let stored = [later, boot];
+        let own = boot_stick(&stored, "b");
+        assert_eq!(own.as_ref(), Some(&ours));
+        let mut lookalike = ours.clone();
+        lookalike.vendor_product = Some("0781:9999".to_owned());
+        assert_eq!(group_devices(&[lookalike], own.as_ref()).attention.len(), 1);
+        let grouped = group_devices(&[ours, theirs], own.as_ref());
+        assert_eq!(grouped.technical.len(), 1);
+        assert_eq!(grouped.technical[0].note.as_deref(), Some(BOOT_STICK_NOTE));
+        assert_eq!(grouped.attention.len(), 1);
+    }
+
+    #[test]
+    fn two_usb_drives_at_boot_or_no_serial_leave_everything_visible() {
+        let two = report_at("b", 1, "boot", &[usb_drive("aa"), usb_drive("bb")], START);
+        assert_eq!(boot_stick(&[two], "b"), None);
+        let mut bare = usb_drive("aa");
+        bare.serial_sha256 = None;
+        let none = report_at("b", 1, "boot", &[bare], START);
+        assert_eq!(boot_stick(&[none], "b"), None);
+        let late = report_at("b", 1, "change", &[usb_drive("aa")], START);
+        assert_eq!(boot_stick(&[late], "b"), None);
+    }
+
+    #[test]
+    fn a_boot_stick_with_a_wrong_state_still_needs_attention() {
+        let mut ours = usb_drive("aa");
+        ours.allowed = false;
+        let grouped = group_devices(&[ours.clone()], Some(&ours));
+        assert_eq!(grouped.attention.len(), 1);
+    }
+
+    #[test]
+    fn history_lists_everything_present_at_each_boot_then_the_changes() {
+        let mouse = dev(
+            "usb",
+            "hid",
+            Some("046d:c084"),
+            Some("Mouse"),
+            None,
+            true,
+            false,
+        );
+        let hub = dev(
+            "usb",
+            "hub",
+            Some("1d6b:0002"),
+            Some("Hub"),
+            None,
+            true,
+            false,
+        );
+        let stored = [
+            report_at("one", 1, "boot", &[mouse.clone(), hub.clone()], START),
+            report_at(
+                "one",
+                2,
+                "change",
+                std::slice::from_ref(&hub),
+                START + Duration::minutes(5),
+            ),
+            report_at(
+                "two",
+                1,
+                "boot",
+                &[mouse.clone(), hub],
+                START + Duration::minutes(60),
+            ),
+        ];
+        let boots = [];
+        let entries = history(&stored, &boots, Some("two"));
+        let summary = summarize_history(&entries, &BTreeMap::new());
+        let seen: Vec<_> = summary
+            .iter()
+            .map(|c| (c.label.as_str(), c.action, c.trigger))
+            .collect();
+        // Newest first: the second boot lists both devices again, even though the mouse was
+        // already known, and it does not repeat the removal from the first boot.
+        assert_eq!(
+            seen.iter().filter(|c| c.2 == DeviceTrigger::Boot).count(),
+            4
+        );
+        assert_eq!(seen.iter().filter(|c| c.1 == "removed").count(), 1);
+        assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn the_boot_stick_is_judged_per_boot_in_the_history() {
+        let (a, b) = (usb_drive("aa"), usb_drive("bb"));
+        let stored = [
+            report_at("one", 1, "boot", &[a.clone(), b], START),
+            report_at(
+                "two",
+                1,
+                "boot",
+                std::slice::from_ref(&a),
+                START + Duration::minutes(60),
+            ),
+        ];
+        let entries = history(&stored, &[], Some("two"));
+        let sticks: BTreeMap<&str, Device> = ["one", "two"]
+            .into_iter()
+            .filter_map(|id| Some((id, boot_stick(&stored, id)?)))
+            .collect();
+        let groups: Vec<_> = summarize_history(&entries, &sticks)
+            .iter()
+            .map(|c| c.group)
+            .collect();
+        // Boot two hides its stick; boot one could not tell its two drives apart, so both stay.
+        assert_eq!(
+            groups
+                .iter()
+                .filter(|g| **g == DeviceGroup::Attention)
+                .count(),
+            2
+        );
+        assert_eq!(groups.len(), 3);
+    }
+
+    #[test]
+    fn two_devices_that_look_like_the_boot_stick_are_both_shown() {
+        let ours = usb_drive("aa");
+        let grouped = group_devices(&[ours.clone(), ours.clone()], Some(&ours));
+        assert_eq!(grouped.technical.len(), 0);
+    }
+
+    #[test]
+    fn a_consistent_copy_is_not_hidden_next_to_a_mismatched_twin() {
+        let ours = usb_drive("aa");
+        let mut twin = ours.clone();
+        twin.allowed = false;
+        let grouped = group_devices(&[ours.clone(), twin], Some(&ours));
+        assert_eq!(grouped.technical.len(), 0);
+    }
+
+    #[test]
+    fn a_later_add_of_the_boot_stick_drive_stays_visible_in_the_history() {
+        let ours = usb_drive("aa");
+        let stored = [
+            report_at("b", 1, "boot", std::slice::from_ref(&ours), START),
+            report_at("b", 2, "change", &[], START + Duration::minutes(1)),
+            report_at(
+                "b",
+                3,
+                "change",
+                std::slice::from_ref(&ours),
+                START + Duration::minutes(2),
+            ),
+        ];
+        let sticks = BTreeMap::from([("b", ours.clone())]);
+        let summary = summarize_history(&history(&stored, &[], Some("b")), &sticks);
+        let groups: Vec<_> = summary.iter().map(|c| (c.trigger, c.group)).collect();
+        assert!(groups.contains(&(DeviceTrigger::Boot, DeviceGroup::Technical)));
+        assert_eq!(
+            groups
+                .iter()
+                .filter(|g| g.1 == DeviceGroup::Attention)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn changes_inside_a_trimmed_gap_are_not_shown_as_changes() {
+        let mouse = dev(
+            "usb",
+            "hid",
+            Some("046d:c084"),
+            Some("Mouse"),
+            None,
+            true,
+            false,
+        );
+        let mut stored = vec![report_at(
+            "b",
+            1,
+            "boot",
+            std::slice::from_ref(&mouse),
+            START,
+        )];
+        // The mouse left inside the trimmed interval; the window starts at seq 6 without it.
+        for seq in 6..6 + u64::from(MAX_DEVICE_REPORTS) {
+            stored.push(report_at(
+                "b",
+                seq,
+                "change",
+                &[],
+                START + Duration::minutes(10),
+            ));
+        }
+        let entries = history(&stored, &[], Some("b"));
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.changes.iter().all(|c| c.before.is_none()))
         );
     }
 }
