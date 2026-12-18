@@ -32,3 +32,10 @@ test("a contest without times is left out", () => {
   const r = overviewPicks([c("none", null, null), c("half", -1, null)], NOW, GRACE);
   assert.deepEqual(names(r), { live: [], last: null, next: null });
 });
+
+test("the attention list shows as many rows as the window leaves room for, between 3 and 10", () => {
+  const src = app.match(/const overviewRows = [^\n]*;/);
+  assert.ok(src, "overviewRows is in app.js");
+  const rows = (innerHeight) => new Function("innerHeight", src[0] + "return overviewRows();")(innerHeight);
+  assert.deepEqual([400, 768, 1080, 3000].map(rows), [3, 4, 10, 10]);
+});
