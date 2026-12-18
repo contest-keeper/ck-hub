@@ -5959,8 +5959,75 @@ function contestOverview(contest, members, data) {
   const box = el("div", "ck-stack");
   const needs = contestNeeds(members, data);
   if (needs.length) box.appendChild(contestAlert(needs, data));
+  if (isAdmin()) {
+    const bar = el("div", "row");
+    bar.append(el("span", "grow"), act("Make announcement", "announce", () => openAnnouncement(contest, members)));
+    box.appendChild(bar);
+  }
   box.append(contestTiles(members, data), contestSticks(contest, members));
   return box;
+}
+
+// The Hub's own check of a message (ck-protocol is_valid_message_text), so the dialog says what is wrong before sending.
+const ANNOUNCE_MAX = 500;
+function announcementProblem(text) {
+  const length = [...text.trim()].length;
+  if (!length) return "Write the announcement.";
+  if (length > ANNOUNCE_MAX) return "Shorten the announcement to " + ANNOUNCE_MAX + " characters (now " + length + ").";
+  if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text)) return "Remove tabs and other invisible characters.";
+  return "";
+}
+
+// One message to every stick of the contest. Sending asks once more with the number, so a stray click sends nothing.
+function openAnnouncement(contest, members) {
+  const offline = members.filter((s) => !s.online).length;
+  const text = el("textarea", "input");
+  text.rows = 6;
+  // Room past the limit: a pasted text that is too long is said so, not cut silently.
+  text.maxLength = ANNOUNCE_MAX * 2;
+  text.setAttribute("aria-label", "Announcement");
+  text.placeholder = "Write the announcement…";
+  const left = el("span", "ck-hint");
+  left.setAttribute("aria-live", "polite");
+  const note = el("p", "ck-muted", "Every contestant of " + contest.name + " gets it in the Messages window of their stick." +
+    (offline ? " " + sticksOf(offline) + " offline now get it if they come back within an hour." : ""));
+  const status = el("p", "", "");
+  status.setAttribute("role", "status");
+  const cancel = kitButton("Cancel", "btn", () => ui.close());
+  const send = kitButton("Send", "btn pri", null, "submit");
+  let asked = false;
+  let busy = false;
+  const update = () => {
+    const problem = announcementProblem(text.value);
+    const count = [...text.value.trim()].length;
+    left.textContent = problem && count ? problem : (ANNOUNCE_MAX - count) + " characters left";
+    left.classList.toggle("bad", !!problem && count > 0);
+    send.disabled = busy || !!problem;
+    send.textContent = asked ? "Yes, send to " + sticksOf(members.length) : "Send";
+  };
+  text.addEventListener("input", () => { asked = false; status.textContent = ""; update(); });
+  const submit = async () => {
+    if (busy || announcementProblem(text.value)) return;
+    if (!asked) { asked = true; status.className = "bad"; status.textContent = "Send to " + sticksOf(members.length) + "? Press again to confirm."; update(); return; }
+    busy = true; asked = false; update();
+    const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: text.value.trim(), contest: contest.name });
+    busy = false;
+    if (result.ok) {
+      const skipped = result.data.skipped.length;
+      text.value = "";
+      cancel.textContent = "Close";
+      status.className = skipped ? "bad" : "";
+      status.textContent = "Queued for " + sticksOf(result.data.sent) + (offline ? " (" + offline + " offline now)" : "") + ". Each stick shows it with its next report." +
+        (skipped ? " Not sent to " + skipped + ": " + [...new Set(result.data.skipped.map((s) => s.error))].slice(0, 3).join(" ") : "");
+      for (const stick of members) threads.delete(stick.stick_id);
+    } else {
+      status.className = "bad";
+      status.textContent = (result.data && result.data.error) || "The announcement could not be sent (HTTP " + result.status + ").";
+    }
+    update();
+  };
+  const ui = openKit({ title: "Make announcement", sub: contest.name, sticky: true, body: [note, text, left, status], foot: [cancel, send], onSubmit: () => void submit(), focus: text });
+  update();
 }
 
 function contestSubmissions(contest) {
