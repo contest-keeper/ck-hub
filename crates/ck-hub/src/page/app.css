@@ -836,7 +836,8 @@ textarea.ck-input { resize: none; }
 @media (min-width: 600px) { .ck-frame[data-rail="collapsed"] .ck-sidebar-footer .hub-legal { display: none; } }
 
 /* Tables scroll sideways cleanly on narrow screens instead of crushing columns. */
-.ck-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+/* position: an sr-only heading in a scrolled table would otherwise reach out and widen the page */
+.ck-table-wrap { position: relative; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .ck-table { min-width: 560px; }
 /* Rows are rebuilt at every refresh: a hover or selection colour on a new row must not fade in each time. */
 .ck-table td { transition: none; }
