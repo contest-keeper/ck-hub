@@ -779,8 +779,32 @@ function networkPanel(stick) {
     .filter((x) => x.hit)
     .sort((a, b) => b.site.alerts.length - a.site.alerts.length || b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
 
+  // Requests a page made (a redirect, an advert, a file it loads) are not what the user opened: they go under
+  // Advanced. Alerts and requests from no known origin stay in the main list, so nothing is dropped.
+  const byPage = (e) => e.origin === "page" || e.origin === "probably page" || e.origin === "background";
+  const pageOnly = (x) => x.site.alerts.length === 0 && x.site.entries.length > 0 && x.site.entries.every(byPage);
   const list = el("div", "sites");
-  for (const { site, entries } of shown) {
+  const loaded = el("div", "sites");
+  const entryTable = (rows, name) => table(["Time", "Address", "Answer", "Data"],
+    rows.map((e) => [[
+      new Date(e.t * 1000).toLocaleTimeString(),
+      e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
+      (e.blocked ? "Refused" : "Allowed (" + e.status + ")") +
+        ({ user: ", opened by the user", page: ", opened by a page", "probably page": ", probably loaded by a page" }[e.origin] || ""),
+      bytesText(e.bytes),
+    ], e.blocked ? "refused" : ""]), name);
+  const advanced = (summary, key, body) => {
+    const adv = el("details", "dev-group");
+    adv.open = view.open.has(key) || q !== "";
+    adv.addEventListener("toggle", () => { if (adv.open) view.open.add(key); else view.open.delete(key); });
+    adv.appendChild(el("summary", "dev-group-summary", summary));
+    adv.appendChild(body);
+    return adv;
+  };
+  for (const x of shown) {
+    const { site } = x;
+    const entries = pageOnly(x) ? [] : x.entries.filter((e) => !byPage(e));
+    const pageEntries = pageOnly(x) ? x.entries : x.entries.filter(byPage);
     const open = view.open.has(site.name) || (q !== "" && entries.length > 0);
     const group = el("details", "site" + (site.blocked || site.alerts.length ? " refused" : ""));
     group.open = open;
@@ -817,21 +841,23 @@ function networkPanel(stick) {
       group.appendChild(shots);
     }
     if (entries.length) {
-      group.appendChild(table(["Time", "Address", "Answer", "Data"],
-        entries.map((e) => [[
-          new Date(e.t * 1000).toLocaleTimeString(),
-          e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
-          (e.blocked ? "Refused" : "Allowed (" + e.status + ")") +
-            ({ user: ", opened by the user", page: ", opened by a page", "probably page": ", probably loaded by a page" }[e.origin] || ""),
-          bytesText(e.bytes),
-        ], e.blocked ? "refused" : ""]), site.name));
-    } else {
+      group.appendChild(entryTable(entries, site.name));
+    } else if (!pageEntries.length) {
       group.appendChild(el("p", "hint", refusedOnly ? "No requests were refused among the most recent ones." : "No recent requests are listed for this site."));
     }
-    list.appendChild(group);
+    if (pageEntries.length && entries.length) {
+      group.appendChild(advanced("Advanced: loaded by pages (" + pageEntries.reduce((n, e) => n + e.count, 0) + ")", "adv:" + site.name, entryTable(pageEntries, site.name)));
+    } else if (pageEntries.length) {
+      group.appendChild(entryTable(pageEntries, site.name));
+    }
+    (pageOnly(x) ? loaded : list).appendChild(group);
   }
   if (!shown.length) list.appendChild(el("p", "muted", "No matching sites were found."));
   box.appendChild(list);
+  if (loaded.childElementCount) {
+    const n = loaded.childElementCount;
+    box.appendChild(advanced("Advanced: loaded by pages (" + plural(n, "site", "sites") + ")", "adv:*", loaded));
+  }
 
   const notes = [];
   if (data.hidden) notes.push(plural(data.hidden, "background request", "background requests") + " (files a page loads, tunnels, browser traffic) are not listed.");
@@ -1010,9 +1036,18 @@ function networkSection(stick) {
   for (const n of c.networks || []) {
     box.appendChild(factList([
       ["Kind", n.kind], ["Name", n.name], ["Signal", n.signal_percent === undefined ? "" : n.signal_percent + "%"],
-      ["Frequency", n.frequency_mhz === undefined ? "" : n.frequency_mhz + " MHz"], ["Security", n.security],
-      ["Interface", n.interface], ["BSSID", n.bssid], ["Addresses", n.addresses], ["Gateway", n.gateway], ["DNS", n.dns],
+      ["Security", n.security],
     ]));
+    const more = factList([
+      ["Interface", n.interface], ["BSSID", n.bssid], ["Frequency", n.frequency_mhz === undefined ? "" : n.frequency_mhz + " MHz"],
+      ["Addresses", n.addresses], ["Gateway", n.gateway], ["DNS", n.dns],
+    ]);
+    if (more.childElementCount) {
+      const adv = el("details", "dev-group");
+      adv.appendChild(el("summary", "dev-group-summary", "Advanced"));
+      adv.appendChild(more);
+      box.appendChild(adv);
+    }
   }
   if (c.bluetooth_blocked !== undefined) box.appendChild(el("p", "", "Bluetooth is " + (c.bluetooth_blocked ? "switched off" : "on")));
   for (const name of c.local_overrides || []) box.appendChild(el("p", "hint", "Changed on the stick by the admin: " + name));
@@ -1862,7 +1897,8 @@ function facts(stick) {
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   add("Protection (as the stick reports)", protectionText(stick.protection));
-  add("Self-test", selfTestText(stick.self_test));
+  // Not important: shown only when it is not green, and the failing check names are in the text.
+  if (stick.self_test && stick.self_test.status !== "green") add("Self-test", selfTestText(stick.self_test));
   if (stick.fallback && stick.fallback.length) add("Network fallback", stick.fallback.map(fallbackText).join("; "));
   const disk = stick.hardware;
   if (disk) {
@@ -5425,7 +5461,6 @@ function roomTile(stick) {
   badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick), ...batteryPill(stick));
   tile.append(badges,
     el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
-    el("span", "", "Self-test · " + selfTestText(stick.self_test)),
     el("span", "", alert ? "1 open alert" : "0 open alerts"));
   const deviceFlags = stick.device_status?.flags;
   if (deviceFlags?.length) tile.append(el("span", "", plural(deviceFlags.length, "device flag", "device flags")), el("span", "ck-muted", deviceFlags[0].text));
@@ -6205,7 +6240,6 @@ function drawSticks() {
       note.title = "The stick's own word; a changed system could say anything.";
       name.appendChild(note);
     }
-    if (stick.self_test && stick.self_test.status !== "green") name.appendChild(el("span", stick.self_test.status === "red" ? "bad" : "ck-muted", " self-test " + stick.self_test.status + (stick.self_test.this_boot ? "" : " (earlier start-up)")));
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
