@@ -187,6 +187,10 @@ pub(super) async fn thread_of(
 #[derive(Deserialize)]
 pub(super) struct NewMessageBody {
     text: String,
+    /// An announcement: every stick of this contest, online or not. Not with `stick_ids`.
+    #[serde(default)]
+    contest: Option<String>,
+    #[serde(default)]
     stick_ids: Vec<String>,
 }
 
@@ -211,12 +215,34 @@ pub(super) async fn send_messages_in(
             );
         }
     };
+    let contest = match (body.contest, body.stick_ids.is_empty()) {
+        (Some(name), true) if !name.trim().is_empty() => Some(name),
+        (None, _) => None,
+        _ => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "Choose a contest or some sticks, not both.".to_owned(),
+            );
+        }
+    };
     let result = tokio::task::spawn_blocking(move || {
+        let stick_ids = match &contest {
+            // Resolved here, from this organization's own sticks, so a stale page cannot pick others.
+            Some(name) => {
+                hub.target_ids(&access.organization.id, &Targets::Contest(name.clone()))?
+            }
+            None => body.stick_ids,
+        };
+        if contest.is_some() && stick_ids.is_empty() {
+            return Err(CommandError::BadRequest(
+                "There is no stick to send to.".to_owned(),
+            ));
+        }
         let sent = hub.send_message(
             &access.organization.id,
             &access.account,
-            &body.stick_ids,
-            &body.text,
+            &stick_ids,
+            body.text.trim(),
         )?;
         // How many, never the text: a message does not belong in the log.
         let batch = sent.batch.as_ref().map(|id| BatchRef {
@@ -227,9 +253,17 @@ pub(super) async fn send_messages_in(
             &access.organization.id,
             &access.account.email,
             format!(
-                "sent a message to {} {}",
+                "{} {} {}{}",
+                if contest.is_some() {
+                    "made an announcement to"
+                } else {
+                    "sent a message to"
+                },
                 sent.sent,
-                if sent.sent == 1 { "stick" } else { "sticks" }
+                if sent.sent == 1 { "stick" } else { "sticks" },
+                contest
+                    .map(|c| format!(" of the contest {c}"))
+                    .unwrap_or_default()
             ),
             None,
             Mark {

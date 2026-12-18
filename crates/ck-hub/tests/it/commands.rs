@@ -1097,6 +1097,67 @@ async fn only_admins_send_messages_and_the_text_and_list_are_checked() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
+#[tokio::test]
+async fn an_announcement_reaches_every_stick_of_its_contest_only() {
+    let Some(s) = setup() else { return };
+    let admin = cookie(&s.app, "admin@example.org").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let org = s
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("org")
+        .id;
+    let autumn: ck_hub::Stick = serde_json::from_value(json!({
+        "stick_id": "stick-c", "token": "token-of-stick-c", "contest": "Autumn", "team": "Team C",
+    }))
+    .expect("stick");
+    s.store.add_stick(&org, autumn).expect("stick");
+    let announce = |text: &str, contest: &str| json!({ "text": text, "contest": contest });
+
+    assert_eq!(
+        post_messages(&s.app, &viewer, &announce("Lunch at 12", "Spring"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for bad in [
+        announce("   \n ", "Spring"),
+        announce(&"x".repeat(501), "Spring"),
+        announce("a\tb", "Spring"),
+        announce("hi", "Nowhere"),
+        announce("hi", " "),
+        json!({ "text": "hi", "contest": "Spring", "stick_ids": ["stick-a"] }),
+    ] {
+        let (status, answer) = post_messages(&s.app, &admin, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} {answer}");
+    }
+
+    // Neither stick has reported: an announcement waits for them, unlike a batch.
+    let text = format!("  Lunch at 12.\n{}  ", "x".repeat(480));
+    let (status, sent) = post_messages(&s.app, &admin, &announce(&text, "Spring")).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["sent"], 2);
+    assert_eq!(sent["skipped"], json!([]));
+    for stick in ["stick-a", "stick-b"] {
+        let list = thread(&s.app, &viewer, stick).await.1;
+        assert_eq!(list[0]["text"], text.trim(), "{stick}");
+        assert_eq!(list[0]["state"], "queued");
+    }
+    assert_eq!(thread(&s.app, &viewer, "stick-c").await.1, json!([]));
+
+    // One Global line for the whole announcement, findable by its contest, never with the text.
+    let log = activity(&s.app, &admin, "GET").await.1;
+    let line = log
+        .as_array()
+        .expect("log")
+        .iter()
+        .find(|e| e["what"] == "made an announcement to 2 sticks of the contest Spring")
+        .unwrap_or_else(|| panic!("no announcement line in {log}"));
+    assert_eq!(line["batch"], sent["batch"]);
+    assert!(!log.to_string().contains("Lunch"));
+}
+
 async fn post_batch(app: &Router, cookie: &str, body: &Value) -> (StatusCode, Value) {
     let request = Request::post("/api/v1/orgs/default/batches")
         .header("cookie", cookie)

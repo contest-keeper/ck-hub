@@ -492,10 +492,20 @@ function matchesFilter(stick) {
 }
 
 function matchesQuery(stick) {
-  if (!query) return true;
-  const text = [stick.team, stick.reported_team, stick.reported_person, stick.stick_id, stick.site, stick.contest, stick.machine_number, stick.current_user,
-    stick.last ? stick.last.hostname : ""].join(" ").toLowerCase();
-  return text.includes(query);
+  return !query || textHas(stickText(stick), query);
+}
+
+// Case and accents do not count, and every word must appear somewhere: "iasi echipa a" finds Echipa Ă in Iași.
+const fold = (text) => String(text ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+function textHas(haystack, words) {
+  const text = fold(haystack);
+  return fold(words).split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}
+
+// Everything a stick may be looked up by, in the Sticks list and in the search box.
+function stickText(s) {
+  return [s.team, s.reported_team, s.reported_person, s.stick_id, s.site, s.contest, s.machine_number, s.current_user,
+    s.last?.hostname, s.readiness?.network, s.venue_network, ...(s.accounts || []).flatMap((a) => [a.judge, a.handle])].join(" ");
 }
 
 function bytesText(n) {
@@ -2167,25 +2177,25 @@ function accountLinks(accounts) {
   return out;
 }
 
-// "+N more": the first `keep` items show, the rest open on a click. The open ones are kept in `openMore`, so
-// the redraw every few seconds keeps them open; only the click animates (the height, in app.css).
-const openMore = new Set();
-function moreButton(target, count, noun, key) {
+// What the person has opened ("+N more", the device lists, ...) is kept in `ui.flags`, so a redraw keeps it open; see keepUi().
+// The click animates (the height, in app.css).
+const ui = { flags: new Set(), typedAt: 0, late: false };
+function moreButton(target, count, noun, key, showAll) {
   const button = el("button", "btn sm more-btn");
   button.type = "button";
   button.dataset.key = "more:" + key;
   const sync = () => {
-    const open = openMore.has(key);
-    button.textContent = open ? "Show fewer" : "+" + count + " more " + noun;
+    const open = ui.flags.has(key);
+    button.textContent = open ? "Show fewer" : showAll ? "Show all " + (count + showAll) : "+" + count + " more " + noun;
     button.setAttribute("aria-expanded", String(open));
     target.classList.toggle("open", open);
   };
-  button.addEventListener("click", () => { if (!openMore.delete(key)) openMore.add(key); sync(); });
+  button.addEventListener("click", () => { if (!ui.flags.delete(key)) ui.flags.add(key); sync(); });
   sync();
   return button;
 }
 
-function moreList(items, keep, noun, key, tag, className) {
+function moreList(items, keep, noun, key, tag, className, showAll) {
   const box = el("div");
   const part = (nodes) => { const node = el(tag, className); node.append(...nodes); return node; };
   box.appendChild(part(items.slice(0, keep)));
@@ -2194,7 +2204,7 @@ function moreList(items, keep, noun, key, tag, className) {
   const inner = el("div", "more-inner");
   inner.appendChild(part(items.slice(keep)));
   wrap.appendChild(inner);
-  box.append(wrap, moreButton(wrap, items.length - keep, noun, key));
+  box.append(wrap, moreButton(wrap, items.length - keep, noun, key, showAll ? keep : 0));
   return box;
 }
 
@@ -2289,7 +2299,7 @@ detailDialog.addEventListener("close", () => {
   deviceDetailsCache = null;
   detailFull = false;
   detailMore = false;
-  openMore.clear();
+  ui.flags.clear();
   detailDialog.classList.remove("is-entering", "is-leaving");
   detailDialog.dataset.mode = "panel";
   render();
@@ -2422,7 +2432,7 @@ function showDevices(stick, status, data) {
   const stickKey = stick.stick_id || "";
   const allKey = "devices-all:" + stickKey;
   const builtInKey = "devices-builtin:" + stickKey;
-  const showAll = openMore.has(allKey);
+  const showAll = ui.flags.has(allKey);
   // By default the history shows only what someone plugged in, like the list below it.
   const defaultChanges = Array.isArray(summary) ? summary.filter((c) => c.group !== "technical" && c.group !== "built_in") : [];
   const hiddenChanges = Array.isArray(summary) ? summary.length - defaultChanges.length : 0;
@@ -2434,8 +2444,8 @@ function showDevices(stick, status, data) {
     check.type = "checkbox";
     check.checked = showAll;
     check.addEventListener("change", () => {
-      if (check.checked) openMore.add(allKey);
-      else openMore.delete(allKey);
+      if (check.checked) ui.flags.add(allKey);
+      else ui.flags.delete(allKey);
       render();
     });
     toggle.appendChild(check);
@@ -2487,11 +2497,11 @@ function showDevices(stick, status, data) {
       if (grouped.built_in.length) {
         const count = grouped.built_in.length;
         const group = el("details", "dev-group");
-        group.open = openMore.has(builtInKey);
+        group.open = ui.flags.has(builtInKey);
         group.appendChild(el("summary", "dev-group-summary", "Built in (" + count + ")"));
         group.addEventListener("toggle", () => {
-          if (group.open) openMore.add(builtInKey);
-          else openMore.delete(builtInKey);
+          if (group.open) ui.flags.add(builtInKey);
+          else ui.flags.delete(builtInKey);
         });
         const list = el("div", "dev-list");
         for (const item of grouped.built_in) list.appendChild(deviceItem(item, false));
@@ -2759,32 +2769,111 @@ function detailPanel(stick) {
   }
 }
 
-// The list is drawn again at every refresh: give the focus back to what had it, and keep the cursor
-// in a message being typed.
-function keepFocus(draw, goto) {
+// One mechanism keeps the page as the person left it when a list is drawn again (a refresh every few seconds):
+// the window and inner scrolls, the focus and caret, what was typed in a field, the folded and open <details>.
+// What the person chose (tab, filter, search, selection, sort, "show more") is in variables the draws read, or in `ui.flags`.
+// A node is found again by its id, data-key or data-scroll, or by its place under the nearest one that has one.
+function uiKey(node) {
+  const path = [];
+  for (let n = node; n && n !== document.body && n.parentElement; n = n.parentElement) {
+    const d = n.dataset || {};
+    const anchor = n.id ? "#" + CSS.escape(n.id) : d.key ? "[data-key=" + JSON.stringify(d.key) + "]" : d.scroll ? "[data-scroll=" + JSON.stringify(d.scroll) + "]" : null;
+    if (anchor) return JSON.stringify([anchor, path]);
+    path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  }
+  return JSON.stringify(["body", path]);
+}
+
+function uiFind(key) {
+  const [anchor, path] = JSON.parse(key);
+  let n = anchor === "body" ? document.body : document.querySelector(anchor);
+  for (const at of path) n = n && n.children[at];
+  return n || null;
+}
+
+// A field counts as edited only when the person did it: a value the page set is replaced by the next draw.
+for (const type of ["input", "change"]) document.addEventListener(type, (e) => { if (e.isTrusted && e.target.dataset) e.target.dataset.edited = "1"; }, true);
+document.addEventListener("keydown", () => { ui.typedAt = Date.now(); }, true);
+document.addEventListener("toggle", (e) => { if (e.target.matches && e.target.matches("details")) e.target.dataset.opened = e.target.open ? "1" : "0"; }, true);
+
+function uiSnapshot() {
+  const shut = (n) => n.closest("dialog:not([open])");
+  const boxes = new Map();
+  for (const n of document.querySelectorAll("body *")) {
+    if ((n.scrollTop || n.scrollLeft || n.dataset.scroll) && !shut(n)) boxes.set(uiKey(n), { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 });
+  }
+  const fields = Array.from(document.querySelectorAll("[data-edited]"), (n) => ({ n, key: uiKey(n) })).filter((f) => !shut(f.n))
+    .map(({ n, key }) => ({ key, tag: n.tagName, type: n.type, value: n.value, checked: n.checked }));
+  const opened = Array.from(document.querySelectorAll("details[data-opened]"), (n) => [uiKey(n), n.dataset.opened === "1"]);
   const active = document.activeElement;
-  const key = active && active.dataset ? active.dataset.key : null;
-  const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
-  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
-    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
-  draw();
-  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
-  for (const n of document.querySelectorAll("[data-scroll]")) {
-    const was = scrolled.get(n.dataset.scroll);
-    const follow = n.getAttribute("role") === "log" && (!was || was.end);
-    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  const focus = active && active !== document.body && !shut(active)
+    ? { key: uiKey(active), at: active.selectionStart ?? null, to: active.selectionEnd ?? null } : null;
+  return { x: scrollX, y: scrollY, boxes, fields, opened, focus };
+}
+
+function uiRestore(snap, goto) {
+  for (const f of snap.fields) {
+    const n = uiFind(f.key);
+    if (!n || n.tagName !== f.tag || n.type !== f.type) continue;
+    if (n.type === "checkbox" || n.type === "radio") n.checked = f.checked; else n.value = f.value;
+    n.dataset.edited = "1";
+  }
+  for (const [key, open] of snap.opened) {
+    const n = uiFind(key);
+    if (n && n.matches("details")) { n.open = open; n.dataset.opened = open ? "1" : "0"; }
+  }
+  scrollTo(snap.x, snap.y);
+  for (const [key, was] of snap.boxes) {
+    const n = uiFind(key);
+    if (n && n.getAttribute("role") !== "log") n.scrollTo(was.left, was.top);
+  }
+  // A conversation read to the end follows new messages; one scrolled up stays; a new one starts at the end.
+  for (const n of document.querySelectorAll('[role="log"][data-scroll]')) {
+    const was = snap.boxes.get(uiKey(n));
+    n.scrollTo(was ? was.left : 0, !was || was.end ? n.scrollHeight : was.top);
   }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
-  const want = goto || key;
-  if (!want) return;
-  const again = Array.from(document.querySelectorAll("[data-key]")).find((n) => n.dataset.key === want);
+  const again = goto ? document.querySelector("[data-key=" + JSON.stringify(goto) + "]") : snap.focus && uiFind(snap.focus.key);
+  if (!goto && !again) return;
   // If the opener went disabled (the stick dropped offline), use an enabled control in the same panel.
   const target = again && !again.disabled ? again : goto || again ? document.querySelector("#detail button:not([disabled])") : null;
   if (!target) return;
   // Giving the focus back after a redraw must not move what the person scrolled to.
   target.focus({ preventScroll: !goto });
-  if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
+  if (!goto && snap.focus && snap.focus.at !== null && target.setSelectionRange) {
+    try { target.setSelectionRange(snap.focus.at, snap.focus.to); } catch { /* a type with no caret */ }
+  }
 }
+
+function keepUi(draw, goto) {
+  const snap = uiSnapshot();
+  draw();
+  uiRestore(snap, goto);
+}
+
+// Draw again only when what the draw reads has changed. `holder` remembers the last signature.
+function changed(holder, signature) {
+  if (holder.signature === signature) return false;
+  holder.signature = signature;
+  return true;
+}
+
+// The refresh waits while the person is in the middle of something; it runs once when they are done.
+function uiPaused(f) {
+  return f.hidden || f.dialog || f.dropdown || f.selecting || f.editing || Date.now() - f.typedAt < 10000;
+}
+const uiFacts = () => {
+  const a = document.activeElement;
+  const selection = getSelection();
+  return {
+    hidden: document.hidden,
+    dialog: !!document.querySelector("dialog[open]"),
+    dropdown: !!document.querySelector('[aria-haspopup][aria-expanded="true"], #gsearch[aria-expanded="true"]'),
+    selecting: !!selection && !selection.isCollapsed && selection.toString() !== "",
+    editing: !!a && a.tagName === "SELECT",
+    typedAt: ui.typedAt,
+  };
+};
 
 // Messages: one thread per stick. The page learns of a new message with the list of sticks, a
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
@@ -2895,7 +2984,7 @@ function threadLog(stick, surface) {
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
-  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  // A new element has no height until it is on the page: the key lets keepUi place it then.
   log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
@@ -3571,6 +3660,22 @@ function batchBar(shown) {
   return bar;
 }
 
+// What a click on a row of `order` picks, as [ids, on]. Shift+click sets the rows from the last clicked one to this
+// one to this row's new state; any other click (Ctrl/Cmd+click too) toggles this row alone.
+function rangePick(order, anchor, id, picked, shift) {
+  const on = !picked.has(id);
+  const from = shift ? order.indexOf(anchor) : -1;
+  const to = order.indexOf(id);
+  if (from < 0 || to < 0) return [[id], on];
+  return [order.slice(Math.min(from, to), Math.max(from, to) + 1), on];
+}
+
+// A click on a control inside a row does what that control does, and a click that ends a text drag picks nothing.
+function rowClickPicks(target, box, dragged) {
+  const control = target.closest("a,button,input,select,textarea,summary,[data-no-select]");
+  return (!control || control === box) && !dragged;
+}
+
 function batchTable(shown) {
   const wrap = el("div", "ck-table-wrap");
   const table = el("table", "ck-table");
@@ -3604,8 +3709,31 @@ function batchTable(shown) {
       box.checked = batch.picked.has(s.stick_id);
       box.dataset.key = "batch-check:" + s.stick_id;
       box.setAttribute("aria-label", "Select " + teamName(s));
-      box.addEventListener("change", () => pickSticks([s.stick_id], box.checked));
+      box.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); box.click(); } });
       check.appendChild(box);
+      // The whole row is the checkbox's target; its clicks (the box's own too) arrive here.
+      row.dataset.clickable = "true";
+      if (box.checked) row.dataset.selected = row.dataset.active = "true";
+      // Shift would otherwise stretch a text selection to the clicked row.
+      row.addEventListener("mousedown", (event) => { if (event.shiftKey && rowClickPicks(event.target, box, false)) event.preventDefault(); });
+      // Space or Enter on the focused row picks it, like the box does.
+      row.tabIndex = 0;
+      row.dataset.key = "batch-row:" + s.stick_id;
+      row.setAttribute("aria-selected", String(box.checked));
+      row.addEventListener("keydown", (event) => {
+        if (event.target !== row || (event.key !== " " && event.key !== "Enter")) return;
+        event.preventDefault();
+        batch.anchor = s.stick_id;
+        pickSticks([s.stick_id], !batch.picked.has(s.stick_id));
+      });
+      row.addEventListener("click", (event) => {
+        if (!rowClickPicks(event.target, box, String(document.getSelection() || "") !== "")) return;
+        // The redraw sets the box; the browser must not flip it a second time.
+        event.preventDefault();
+        const [ids, on] = rangePick(shown.map((t) => t.stick_id), batch.anchor, s.stick_id, batch.picked, event.shiftKey);
+        batch.anchor = s.stick_id;
+        pickSticks(ids, on);
+      });
     }
     const team = cell(row, "");
     team.append(el("b", "", teamName(s)), el("span", "act-sub", [s.site, machineOf(s)].filter(Boolean).join(" · ")));
@@ -3826,8 +3954,14 @@ function drawActions() {
   box.append(batchTiles(active), layout);
 }
 
+// The refresh draws only when the data it brought, the page or the minute (for "3 min ago") is different.
+const drawn = {};
+function renderIfChanged() {
+  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) render();
+}
+
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
+  keepUi(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -4604,9 +4738,28 @@ function drawProfiles() {
     edit.type = "button";
     edit.addEventListener("click", () => void editProfile(profile.id));
     head.appendChild(edit);
+    const remove = el("button", "btn sm danger", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", () => void deleteProfile(profile));
+    head.appendChild(remove);
     wrap.appendChild(head);
     return wrap;
   }));
+}
+
+// A contest's default profile is deleted only after a second yes: the Hub answers 409 and names the contests.
+async function deleteProfile(profile) {
+  const msg = document.getElementById("profile-msg");
+  if (!await askConfirm({ title: "Delete profile?", text: "\"" + profile.name + "\" is removed from the Hub with its wallpaper and Wi-Fi password. Sticks already written keep working.", ok: "Delete profile", danger: true })) return;
+  let sent = await call("DELETE", profileUrl(profile.id));
+  if (sent.status === 409) {
+    const text = (sent.data && sent.data.error) || "Contests start from this profile.";
+    if (!await askConfirm({ title: "Delete it anyway?", text, ok: "Delete profile", danger: true })) return;
+    sent = await call("DELETE", profileUrl(profile.id) + "?force=true");
+  }
+  msg.textContent = sent.ok || sent.status === 404 ? "" : (sent.data && sent.data.error) || "The profile could not be deleted (HTTP " + sent.status + ").";
+  await Promise.all([loadProfiles(), loadContests()]);
+  render();
 }
 
 // Set up: a first-run guide for a profile, a contest and sticks, without Keeper Forge. The organization exists
@@ -5959,8 +6112,75 @@ function contestOverview(contest, members, data) {
   const box = el("div", "ck-stack");
   const needs = contestNeeds(members, data);
   if (needs.length) box.appendChild(contestAlert(needs, data));
+  if (isAdmin()) {
+    const bar = el("div", "row");
+    bar.append(el("span", "grow"), act("Make announcement", "announce", () => openAnnouncement(contest, members)));
+    box.appendChild(bar);
+  }
   box.append(contestTiles(members, data), contestSticks(contest, members));
   return box;
+}
+
+// The Hub's own check of a message (ck-protocol is_valid_message_text), so the dialog says what is wrong before sending.
+const ANNOUNCE_MAX = 500;
+function announcementProblem(text) {
+  const length = [...text.trim()].length;
+  if (!length) return "Write the announcement.";
+  if (length > ANNOUNCE_MAX) return "Shorten the announcement to " + ANNOUNCE_MAX + " characters (now " + length + ").";
+  if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text)) return "Remove tabs and other invisible characters.";
+  return "";
+}
+
+// One message to every stick of the contest. Sending asks once more with the number, so a stray click sends nothing.
+function openAnnouncement(contest, members) {
+  const offline = members.filter((s) => !s.online).length;
+  const text = el("textarea", "input");
+  text.rows = 6;
+  // Room past the limit: a pasted text that is too long is said so, not cut silently.
+  text.maxLength = ANNOUNCE_MAX * 2;
+  text.setAttribute("aria-label", "Announcement");
+  text.placeholder = "Write the announcement…";
+  const left = el("span", "ck-hint");
+  left.setAttribute("aria-live", "polite");
+  const note = el("p", "ck-muted", "Every contestant of " + contest.name + " gets it in the Messages window of their stick." +
+    (offline ? " " + sticksOf(offline) + " offline now get it if they come back within an hour." : ""));
+  const status = el("p", "", "");
+  status.setAttribute("role", "status");
+  const cancel = kitButton("Cancel", "btn", () => ui.close());
+  const send = kitButton("Send", "btn pri", null, "submit");
+  let asked = false;
+  let busy = false;
+  const update = () => {
+    const problem = announcementProblem(text.value);
+    const count = [...text.value.trim()].length;
+    left.textContent = problem && count ? problem : (ANNOUNCE_MAX - count) + " characters left";
+    left.classList.toggle("bad", !!problem && count > 0);
+    send.disabled = busy || !!problem;
+    send.textContent = asked ? "Yes, send to " + sticksOf(members.length) : "Send";
+  };
+  text.addEventListener("input", () => { asked = false; status.textContent = ""; update(); });
+  const submit = async () => {
+    if (busy || announcementProblem(text.value)) return;
+    if (!asked) { asked = true; status.className = "bad"; status.textContent = "Send to " + sticksOf(members.length) + "? Press again to confirm."; update(); return; }
+    busy = true; asked = false; update();
+    const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: text.value.trim(), contest: contest.name });
+    busy = false;
+    if (result.ok) {
+      const skipped = result.data.skipped.length;
+      text.value = "";
+      cancel.textContent = "Close";
+      status.className = skipped ? "bad" : "";
+      status.textContent = "Queued for " + sticksOf(result.data.sent) + (offline ? " (" + offline + " offline now)" : "") + ". Each stick shows it with its next report." +
+        (skipped ? " Not sent to " + skipped + ": " + [...new Set(result.data.skipped.map((s) => s.error))].slice(0, 3).join(" ") : "");
+      for (const stick of members) threads.delete(stick.stick_id);
+    } else {
+      status.className = "bad";
+      status.textContent = (result.data && result.data.error) || "The announcement could not be sent (HTTP " + result.status + ").";
+    }
+    update();
+  };
+  const ui = openKit({ title: "Make announcement", sub: contest.name, sticky: true, body: [note, text, left, status], foot: [cancel, send], onSubmit: () => void submit(), focus: text });
+  update();
 }
 
 function contestSubmissions(contest) {
@@ -6234,64 +6454,112 @@ function contestPage(contest) {
   return page;
 }
 
-// The overview: one card for each page, each with its numbers, each a link to the page.
+// The contests the Overview shows: the ones running now (until the same 30 min after the end as contestOver), else the
+// last to end, and the next to start. One without a known start and end is left to the Contests page.
+function overviewPicks(list, now, graceMs) {
+  const known = list.filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end));
+  const live = known.filter((c) => c.start <= now && now <= c.end + graceMs);
+  const ended = known.filter((c) => now > c.end + graceMs).sort((a, b) => b.end - a.end);
+  const next = known.filter((c) => c.start > now).sort((a, b) => a.start - b.start)[0] || null;
+  return { live, last: live.length ? null : ended[0] || null, next };
+}
+
+// "3 h 20 min" or, past a day and a half, "8 days".
+const fromNow = (a, b) => (b - a >= 1.5 * 864e5 ? Math.round((b - a) / 864e5) + " days" : lasting(new Date(a).toISOString(), new Date(b).toISOString()));
+
+// A link that opens a contest of the Contests page on one of its tabs.
+function contestLink(contest, tab, className, text) {
+  const a = el("a", className, text);
+  a.href = "/contests";
+  a.addEventListener("click", () => { contestPick = contest.name; contestTab = tab; });
+  return a;
+}
+
+// The overview, one screen: the contest now (or the last one) with its numbers, what needs a person, the latest
+// activity and the next contest. The other contests are on the Contests page.
 function drawOverview() {
-  const live = sticks.filter((s) => !isInactive(s));
-  const tile = (href, title, big, note) => {
-    const a = el("a", "card well stack");
-    a.href = href;
-    a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
-    return a;
-  };
-  const attnCount = live.filter((s) => needsLook(s) && !contestOver(s)).length;
-  const offlineAlerts = live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length;
-  const roundCount = contests.reduce((n, c) => n + c.rounds.length, 0);
-  const tiles = [
-    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online",
-      attnCount + (attnCount === 1 ? " needs a look, " : " need a look, ") + live.filter(isOffline).length + " offline, " + offlineAlerts + (offlineAlerts === 1 ? " offline alert" : " offline alerts")),
-    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : ""),
-  ];
-  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : ""));
-  document.getElementById("overview-tiles").replaceChildren(...tiles);
-  drawOverviewContests(live);
+  const now = Date.now();
+  const picks = overviewPicks(contests.map((contest) => {
+    const window = contestWindow(contest, roundData(contest));
+    return { contest, start: window ? Date.parse(window.start) : NaN, end: window ? Date.parse(window.end) : NaN };
+  }), now, QUIET_AFTER_MS);
+  const focus = picks.live.length ? picks.live : picks.last ? [picks.last] : [];
+  const heads = focus.map(({ contest, start, end }) => {
+    const head = el("div", "ov-head");
+    const [state, tone] = roundState({ start: new Date(start).toISOString(), end: new Date(end).toISOString() }, now);
+    head.append(el("span", "ov-eyebrow", now <= end ? "Now" : picks.live.length ? "Just ended" : "Last contest"),
+      contestLink(contest, "overview", "ov-name", contest.name), el("span", "pill " + tone, state));
+    const time = el("span", "muted ov-when", new Date(start).toLocaleString([], DAY_FORMAT) + " to " + new Date(end).toLocaleString([], DAY_FORMAT));
+    time.appendChild(el("b", "", now < end ? " · ends in " + fromNow(now, end) : " · ended " + fromNow(end, now) + " ago"));
+    head.appendChild(time);
+    return head;
+  });
+  document.getElementById("overview-focus").replaceChildren(...heads);
+
+  const tiles = document.getElementById("overview-tiles");
+  if (!sticksLoaded) { if (!tiles.querySelector(".skel")) tiles.replaceChildren(skeleton(1)); }
+  else {
+    const live = sticks.filter((s) => !isInactive(s));
+    const sticksLink = (value) => { const a = el("a"); a.href = "/sticks"; a.addEventListener("click", () => setFilter(value)); return a; };
+    const tile = (a, title, big, note, tone) => {
+      a.className = ck("ov-tile" + (tone ? " " + tone : ""));
+      a.replaceChildren(el("span", "ov-label", title), el("b", "", big), el("span", "muted", note));
+      return a;
+    };
+    const offline = live.filter(isOffline).length;
+    const look = live.filter((s) => needsLook(s) && !contestOver(s)).length;
+    const list = [
+      tile(sticksLink(offline ? "offline" : "all"), "Online", live.filter((s) => s.online).length + " / " + live.length, offline ? offline + " offline" : "All reporting", offline && "warn"),
+      tile(sticksLink("attn"), "Need a look", String(look), look ? "Sticks with a warning" : "No warnings", look && "warn"),
+    ];
+    for (const { contest } of focus) {
+      const data = roundData(contest);
+      const go = contestLink(contest, "submissions", "", "");
+      const label = "Submissions" + (focus.length > 1 ? " · " + contest.name : "");
+      const matched = data && (data.submissions || []).filter((x) => submissionState(x) === "matched").length;
+      list.push(data ? tile(go, label, String((data.submissions || []).length), matched + " matched · " + (data.suspect || 0) + " suspect", data.suspect && "bad")
+        : tile(go, label, "–", contest.rounds.length ? "" : "No judge round"));
+    }
+    tiles.replaceChildren(...list);
+  }
+  document.getElementById("overview-now").hidden = sticksLoaded && !focus.length && !sticks.length;
+  drawOverviewContests(picks.next, now);
   drawOverviewActivity();
 }
 
-// One line for each contest: when its round runs, and how many of its sticks are online.
-function drawOverviewContests(live) {
+// The next contest in one line, and the way to all of them.
+function drawOverviewContests(next, now) {
   const box = document.getElementById("overview-contests");
   if (!contests.length) { box.replaceChildren(); return; }
-  const rows = contests.map((contest) => {
-    const members = live.filter((s) => s.contest === contest.name);
-    const round = contest.rounds[0];
-    const cached = round && contestViews.get(contestKey(round.round_id, round.judge, contest.name));
-    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge, contest.name);
-    const window = contestWindow(contest, cached && cached.data);
-    const row = el("a", "card well row");
-    row.href = "/contests";
-    row.appendChild(el("b", "", contest.name));
-    if (window) {
-      const [text, tone] = roundState(window, Date.now());
-      row.appendChild(el("span", "pill " + tone, text));
-      row.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT)));
-    }
-    row.appendChild(el("span", "grow"));
-    row.appendChild(el("span", "muted", members.filter((s) => s.online).length + " of " + members.length + " online"));
-    return row;
-  });
-  box.replaceChildren(el("h2", "ck-h2", "Contests"), ...rows);
+  const row = el("div", "ck-panel ov-next");
+  if (next) {
+    row.append(el("span", "ov-eyebrow", "Next"), contestLink(next.contest, "overview", "ov-name", next.contest.name),
+      el("span", "muted", new Date(next.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(next.end).toLocaleString([], DAY_FORMAT) + " · in " + fromNow(now, next.start)));
+  } else row.appendChild(el("span", "muted", "No contest planned"));
+  const all = el("a", "ck-link ov-all", "All contests (" + contests.length + ")");
+  all.href = "/contests";
+  row.appendChild(all);
+  box.replaceChildren(row);
 }
 
 // The latest things done in the organization, for admins, who are the ones the Hub tells.
 function drawOverviewActivity() {
   const box = document.getElementById("overview-activity");
   const entries = worthTelling();
-  if (!isAdmin() || !entries.length) { box.replaceChildren(); return; }
-  const list = el("ul", "ck-list");
+  box.hidden = !isAdmin() || !entries.length;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const list = el("ul", "ov-list");
   for (const entry of entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
-    list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
+    const li = el("li");
+    const seconds = Math.max(0, Math.round((Date.now() - Date.parse(entry.at)) / 1000));
+    li.append(el("span", "ov-text", (entry.actor ? entry.actor + ": " : "") + entry.what), el("span", "muted", seconds < 86400 ? ago(seconds) : when(entry.at)));
+    list.appendChild(li);
   }
-  box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
+  const more = el("a", "ck-link", "History");
+  more.href = "/history";
+  const head = el("div", "ov-panel-head");
+  head.append(el("h2", "ck-h2", "Recent activity"), more);
+  box.replaceChildren(head, list);
 }
 
 function drawContests() {
@@ -6453,15 +6721,6 @@ function drawSticks() {
     if (needsLook(stick) && !contestOver(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
-  document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
-  document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
-  document.getElementById("hero-note").textContent = !sticksLoaded ? "" : counts.all === 0
-    ? "No sticks yet. Create them in Keeper Forge."
-    : [
-      counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
-      counts.offline ? counts.offline + " offline" : "",
-      counts.new ? counts.new + " not activated" : "",
-    ].filter(Boolean).join(" · ");
   const navCount = document.getElementById("nav-count");
   navCount.hidden = counts.attn === 0;
   navCount.textContent = counts.attn;
@@ -7136,7 +7395,7 @@ function drawPeople(goto) {
   if (!peopleData) return;
   const { base, members, invitations, roles } = peopleData;
   if (confirmingMember && !members.some((m) => m.user_id === confirmingMember)) confirmingMember = null;
-  keepFocus(() => {
+  keepUi(() => {
     const choices = document.getElementById("invite-roles");
     if (choices.dataset.roles !== roles.join()) {
       choices.dataset.roles = roles.join();
@@ -7547,11 +7806,11 @@ async function refresh() {
     sticksLoaded = true;
     announceOffline(sticks);
     listedAt = new Date();
-    recordNews();
+    toastNewAlerts();
     drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
-    if (page === "sticks" || page === "overview") render();
+    if (page === "sticks" || page === "overview") renderIfChanged();
     // Whatever changed the organization, its contests are loaded again.
     if (contestsOrg !== org) contestsLoaded = false;
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
@@ -7569,7 +7828,7 @@ async function refresh() {
     await loadSites();
     if (myGen !== navGen) return;
     refreshFailed = false;
-    render();
+    renderIfChanged();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
     problem.hidden = true;
   } catch (error) {
@@ -7841,11 +8100,18 @@ document.getElementById("status-filter").addEventListener("change", (event) => s
 
 void openedFromMail().then(refresh);
 window.addEventListener("hashchange", () => openedFromMail());
-setInterval(() => {
-  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) void refresh();
-}, REFRESH_MS);
+function tick() {
+  if (!(DATA_PAGES.has(view) || view === "people" || refreshFailed)) return;
+  // Asked again as soon as the person is done, instead of redrawing under their hands.
+  ui.late = uiPaused(uiFacts());
+  if (!ui.late) void refresh();
+}
+setInterval(tick, REFRESH_MS);
+document.addEventListener("visibilitychange", () => { if (ui.late && !document.hidden) tick(); });
+document.addEventListener("close", () => { if (ui.late) setTimeout(tick, 0); }, true);
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
+const bell = {};
 function drawTools() {
   // All sticks & Online always match the table; Needs attention & Offline exclude ended contests just like matchesFilter().
   const active = sticks.filter((s) => !isInactive(s));
@@ -7856,57 +8122,26 @@ function drawTools() {
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
-  const events = newsRows();
-  const items = attention();
+  const rows = attentionRows();
   const read = readItems();
-  const unread = events.filter((item) => item.unread).length + items.filter((item) => !read.has(item.key)).length;
+  const unread = rows.filter((row) => row.items.some((item) => !read.has(item.key))).length;
   const count = document.getElementById("notif-count");
   count.hidden = unread === 0;
   count.textContent = unread;
-  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
+  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " need attention" : "Notifications");
   const menu = document.getElementById("notif-menu");
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label])]);
-  if (menu.dataset.signature === signature) return;
-  menu.dataset.signature = signature;
+  const signature = JSON.stringify(rows.map((row) => [row.key, row.what, row.items.map((item) => [item.key, read.has(item.key)])]));
+  if (!changed(bell, signature)) return;
   const hadFocus = menu.contains(document.activeElement);
-  // What needs a person comes first, in colour; the record of what happened follows.
-  menu.replaceChildren(el("h2", "menu-head", "Needs attention"));
-  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
-  for (const item of items.slice(0, BELL_LIMIT)) {
-    const [, words, tone] = attentionKind(item.kind);
-    const row = el("button", "menu-item attn-item attn-" + item.kind);
-    row.type = "button";
-    row.setAttribute("role", "menuitem");
-    const sub = el("span", "attn-sub");
-    const parts = [when(item.at), item.label].filter(Boolean);
-    for (const part of parts) sub.appendChild(el("span", "", part));
-    row.append(el("span", "pill " + tone, words), el("b", "", item.title), sub);
-    row.addEventListener("click", () => { closeMenus(); markRead(item.key); item.run(); });
-    menu.append(row);
-  }
-  if (items.length > BELL_LIMIT) {
-    const all = el("button", "menu-item", "See all " + items.length + " on the overview");
-    all.type = "button";
-    all.setAttribute("role", "menuitem");
-    all.addEventListener("click", () => { closeMenus(); navigate("/"); });
-    menu.append(all);
-  }
-  if (events.length) menu.append(el("h2", "menu-head", "Recent activity"));
-  const add = (id, text, item) => {
-    const row = el("button", "menu-item", text);
-    row.type = "button";
-    row.setAttribute("role", "menuitem");
-    if (item.unread) row.prepend(el("span", "msg-unread"));
-    row.addEventListener("click", () => {
-      closeMenus();
-      markNewsItemRead(item);
-      navigate("/sticks");
-      // A deleted stick has no details to open.
-      if (sticks.some((s) => s.stick_id === id)) selectStick(id);
-    });
-    menu.append(row);
-  };
-  for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text, item);
+  // Only what needs a person; the record of what happened is on the stick's Activity tab and on History.
+  keepUi(() => {
+    const head = el("div", "menu-head-row");
+    head.appendChild(el("h2", "menu-head", "Needs attention"));
+    if (rows.length) head.appendChild(act("Clear all", "attn-clear-all-bell", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+    menu.replaceChildren(head);
+    if (!rows.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
+    else menu.append(moreList(rows.map((row) => attentionRow(row, read)), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
+  });
   if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
@@ -7917,7 +8152,6 @@ let activityOrg = null;
 const wantsFullActivity = () => currentPage() === "history" || (detailTab === "activity" && detailDialog.open);
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity" + (wantsFullActivity() ? "?limit=1000" : "");
 let activityLoaded = false;
-const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
 let logShown = 0;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
@@ -7935,9 +8169,6 @@ async function loadActivity() {
     activity = entries;
     activityLoaded = true;
   } catch (error) { return; /* the list from before stays; the next refresh asks again */ }
-  // A first visit does not announce the whole log.
-  const kept = readNews();
-  if (kept.activityRead === undefined) writeNews({ ...kept, activityRead: newestActivity() });
 }
 
 // Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
@@ -8377,41 +8608,20 @@ function beforeContest(stick) {
 const outsideContest = (stick) => contestOver(stick) || beforeContest(stick);
 const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
 
-// The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
-function newsRows() {
-  const kept = readNews();
-  const events = kept.events.filter((item) => !stickOver(item.id));
-  if (!isAdmin()) return events;
-  const logged = worthTelling().filter((entry) => !stickOver(entry.stick_id)).map((entry) => {
-    const at = Date.parse(entry.at);
-    return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what, logId: entry.id,
-      unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail && !(kept.readLogs || []).includes(entry.id) };
-  });
-  // What the log already says is not said a second time. A stick can also change in ways the log
-  // does not see (the registry file), so a notice is dropped only when the log says that same
-  // thing about that stick.
-  // An entry from before the compared list is about an earlier time. The slack covers a browser
-  // clock that differs from the Hub's; past it, a notice shows twice rather than not at all.
-  const inLog = (item) => !!item.logged
-    && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
-      && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
-  return events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
-}
-
 // What needs a person now, worked out from the sticks as they are: the bell and the overview show the
 // same list, worst first.
 const ATTENTION = [
-  // [kind, pill, tone, filter]
-  ["blocked", "Blocked site", "off", "Blocked sites"],
-  ["bluetooth", "Bluetooth", "off", "Bluetooth"],
-  ["verify", "Verify contestant", "warn", "Verify"],
-  ["warning", "Warning", "warn", "Warnings"],
-  ["message", "Message", "info", "Messages"],
-  ["offline", "Offline", "new", "Offline"],
+  // [kind, pill, tone, severity]. "serious" alone raises a toast.
+  ["blocked", "Blocked site", "off", "serious"],
+  ["bluetooth", "Bluetooth", "off", "serious"],
+  ["verify", "Verify contestant", "warn", "warning"],
+  ["warning", "Warning", "warn", "warning"],
+  ["message", "Message", "info", "notice"],
+  ["offline", "Offline", "new", "warning"],
 ];
 const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
-let attentionShow = "all";
-const BELL_LIMIT = 30;
+const BELL_ROWS = 8;
+const OVERVIEW_ROWS = 6;
 const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
 
 function openStick(id) {
@@ -8428,41 +8638,42 @@ function attentionOf(stick) {
   const name = teamName(stick);
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
   // `mark` says which occurrence this is, so a new one counts as unread again.
-  const add = (kind, mark, at, title, detail, label = "Open stick", run = () => openStick(stick.stick_id)) =>
-    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, title, detail, label, run });
+  // `group` joins the same trouble on several sticks into one line ("5 sticks offline").
+  const add = (kind, mark, at, what, detail, label = "Open stick", run = () => openStick(stick.stick_id), group) =>
+    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, who: name, what, title: name + " " + what, detail, label, run, group });
   const [alert, ...earlier] = stick.network_alerts || [];
   if (alert) {
     const picture = alert.recording_id ? ["Screenshot taken", pictureDelay(alert)].filter(Boolean).join(", ") : alert.screenshot ? "Screenshot on its way" : "No screenshot";
     const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
-    add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
+    add("blocked", alert.at, alert.at, "the firewall flagged " + alert.what, detail, see && "See screenshot", see);
   }
   const [radio, ...earlierRadio] = stick.bluetooth_alerts || [];
   if (radio) {
     const detail = [earlierRadio.length ? earlierRadio.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = radio.recording_id ? () => showMedia({ kind: "snapshot", file: radio.screenshot }, recordingUrl(radio.recording_id)) : undefined;
-    add("bluetooth", radio.at, radio.at, name + ": " + radio.what, detail, see && "See screenshot", see);
+    add("bluetooth", radio.at, radio.at, radio.what, detail, see && "See screenshot", see);
   }
   if (stick.account_switched) {
     for (const judge of new Set(stick.accounts.map((a) => a.judge))) {
       const used = stick.accounts.filter((a) => a.judge === judge);
       if (used.length < 2) continue;
       add("verify", judge + ":" + used.map((a) => a.handle).join(","), used.map((a) => a.first_seen).sort().pop(),
-        name + ": a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
+        "a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
     }
   }
   // The Hub's warning about two accounts says what the "verify" item above already says.
   const said = (warning) => stick.account_switched && /^More than one .* account was used/.test(warning);
   // The network flag is one of the warnings already.
   for (const warning of stick.warnings.filter((w) => !said(w))) {
-    add("warning", warning, null, name + ": " + warning, fixFor(warning));
+    add("warning", warning, null, warning, fixFor(warning), undefined, undefined, "warning:" + warning);
   }
   if (unreadMessages(stick)) {
-    add("message", stick.last_message_at, stick.last_message_at, name + " wrote to you", place,
+    add("message", stick.last_message_at, stick.last_message_at, "wrote to you", place,
       "Reply", () => navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)));
   }
   if (isOffline(stick)) {
-    add("offline", stick.last.received_at, stick.last.received_at, name + " stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "));
+    add("offline", stick.last.received_at, stick.last.received_at, "stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "), undefined, undefined, "offline");
   }
   return list;
 }
@@ -8472,6 +8683,109 @@ function attention() {
   return sticks.flatMap(attentionOf).sort((a, b) => rank(a) - rank(b) || b.at - a.at);
 }
 
+// One line for each thing, or for each trouble shared by several sticks. `items` are already ranked; a group sits
+// where its first item is, and `at` is its newest item.
+function groupAttention(items) {
+  const rows = [];
+  const byGroup = new Map();
+  for (const item of items) {
+    const row = item.group && byGroup.get(item.group);
+    if (row) { row.items.push(item); row.at = Math.max(row.at, item.at); continue; }
+    const made = { kind: item.kind, key: item.group || item.key, items: [item], at: item.at };
+    if (item.group) byGroup.set(item.group, made);
+    rows.push(made);
+  }
+  return rows.map((row) => {
+    const first = row.items[0];
+    if (row.items.length < 2) return { ...row, who: first.who, what: first.what, detail: first.detail, label: first.label, run: first.run, title: first.title };
+    return { ...row, who: row.items.length + " sticks", what: first.what, detail: first.kind === "warning" ? first.detail : "", label: "Show sticks", title: row.items.length + " sticks " + first.what,
+      run: () => { navigate("/sticks"); setFilter(first.kind === "offline" ? "offline" : "attn"); } };
+  });
+}
+
+// What the person cleared with the cross or "Clear all". Kept as item keys in this browser, per account and
+// organization, and dropped once the cause is gone, so the same trouble coming back shows again.
+const dismissKey = () => "ck-dismiss:" + myEmail + ":" + org;
+const dismissFallback = new Map();
+function dismissedItems() {
+  if (dismissFallback.has(dismissKey())) return dismissFallback.get(dismissKey());
+  try {
+    const kept = JSON.parse(localStorage.getItem(dismissKey()));
+    if (Array.isArray(kept)) return new Set(kept);
+  } catch (error) { /* storage blocked or damaged: nothing is cleared */ }
+  return new Set();
+}
+function saveDismissed(keys) {
+  try {
+    localStorage.setItem(dismissKey(), JSON.stringify([...keys]));
+    dismissFallback.delete(dismissKey());
+  } catch (error) { dismissFallback.set(dismissKey(), new Set(keys)); }
+}
+function dismissItems(keys) {
+  saveDismissed(new Set([...dismissedItems(), ...keys]));
+  render();
+}
+// The rows on screen: ranked, not cleared, grouped. Also forgets cleared items whose cause went away.
+function attentionRows() {
+  const all = attention();
+  const kept = dismissedItems();
+  if (sticksLoaded && [...kept].some((k) => !all.some((item) => item.key === k))) {
+    for (const k of [...kept]) if (!all.some((item) => item.key === k)) kept.delete(k);
+    saveDismissed(kept);
+  }
+  return groupAttention(all.filter((item) => !kept.has(item.key)));
+}
+
+// The same line in the bell and on the Overview: severity, who, what, when, one action and a cross; the advice
+// and the sticks of a group are behind "Details".
+const openAttn = new Set();
+function attentionRow(row, read) {
+  const [, words, tone] = attentionKind(row.kind);
+  const fresh = row.items.some((item) => !read.has(item.key));
+  const li = el("li", "attn-row attn-" + row.kind + (fresh ? " unread" : ""));
+  const text = el("span", "attn-text");
+  text.append(el("b", "", row.who), " " + row.what);
+  if (fresh) text.appendChild(el("span", "sr", " (unread)"));
+  const keys = row.items.map((item) => item.key);
+  const open = act(row.label, "attn-open:" + row.key, () => { markRead(...keys); closeMenus(); row.run(); }, "btn sm");
+  open.setAttribute("aria-label", row.label + ": " + row.title);
+  const clear = act("×", "attn-clear:" + row.key, () => dismissItems(keys), "btn sm");
+  clear.setAttribute("aria-label", "Dismiss: " + row.title);
+  const ageOf = (at) => (at ? ago(Math.max(0, Math.round((Date.now() - at) / 1000))) : "");
+  li.append(el("span", "pill " + tone, words), text, el("span", "ck-muted attn-when", ageOf(row.at)), open, clear);
+  if (row.detail || row.items.length > 1) {
+    const more = el("details", "attn-extra");
+    more.dataset.key = "attn-extra:" + row.key;
+    more.open = openAttn.has(row.key);
+    more.addEventListener("toggle", () => { if (more.open) openAttn.add(row.key); else openAttn.delete(row.key); });
+    more.appendChild(el("summary", "", "Details"));
+    if (row.detail) more.appendChild(el("p", "attn-sub", row.detail));
+    if (row.items.length > 1) {
+      const list = el("ul", "attn-members");
+      for (const item of row.items) {
+        const member = el("li");
+        const go = el("button", "ck-link", item.who);
+        go.type = "button";
+        go.addEventListener("click", () => { markRead(item.key); closeMenus(); item.run(); });
+        member.append(go, el("span", "ck-muted", " " + ageOf(item.at)));
+        list.appendChild(member);
+      }
+      more.appendChild(list);
+    }
+    li.appendChild(more);
+  }
+  return li;
+}
+
+// Serious new alerts raise one toast; the ones open at load are not news.
+let toasted = null;
+function toastNewAlerts() {
+  const cleared = dismissedItems();
+  const serious = attention().filter((item) => attentionKind(item.kind)[3] === "serious" && !cleared.has(item.key));
+  const fresh = toasted && toasted.org === org ? serious.filter((item) => !toasted.keys.has(item.key)) : [];
+  toasted = { org, keys: new Set(serious.map((item) => item.key)) };
+  if (fresh.length) notice(fresh.length === 1 ? fresh[0].title : fresh.length + " new serious alerts. See the bell.", false);
+}
 // Which items were read is kept in this browser, as their keys; they hold no names of people.
 const readKey = () => "ck-attn:" + myEmail + ":" + org;
 const readFallback = new Map();
@@ -8487,10 +8801,10 @@ function readItems() {
 
 // An entry is read when it is opened, never in bulk: a click that hides every warning is how a real problem is missed.
 // Keys of entries that are handled (gone from the list) are dropped here, so the list kept in the browser stays short.
-function markRead(key) {
+function markRead(...opened) {
   const now = new Set(attention().map((item) => item.key));
   const keys = [...readItems()].filter((k) => now.has(k));
-  if (!keys.includes(key)) keys.push(key);
+  for (const key of opened) if (!keys.includes(key)) keys.push(key);
   try {
     localStorage.setItem(readKey(), JSON.stringify(keys));
     readFallback.delete(readKey());
@@ -8498,122 +8812,26 @@ function markRead(key) {
   drawTools();
 }
 
-// The list on the overview, with a filter for each kind.
+// The list on the Overview: the worst rows first, the rest behind "Show all N".
 function drawAttention() {
   const box = document.getElementById("attn-list");
-  box.hidden = !sticksLoaded;
-  box.replaceChildren();
-  const items = attention();
+  box.hidden = !sticksLoaded || !sticks.length;
+  const rows = attentionRows();
   const read = readItems();
-  if (!items.some((item) => item.kind === attentionShow)) attentionShow = "all";
-  const head = el("div", "attn-head");
-  head.appendChild(el("h2", "ck-h2 grow", "Needs attention"));
-  box.appendChild(head);
-  if (!items.length) { box.appendChild(el("p", "muted", "Nothing needs attention.")); return; }
-  const bar = el("div", "cmd-bar");
-  for (const [kind, , , filterName] of [["all", "", "", "All"], ...ATTENTION]) {
-    const found = kind === "all" ? items.length : items.filter((item) => item.kind === kind).length;
-    if (!found) continue;
-    const button = act(filterName + " · " + found, "attn-show:" + kind, () => { attentionShow = kind; render(); }, attentionShow === kind ? "btn sm pri" : "btn sm");
-    button.setAttribute("aria-pressed", String(attentionShow === kind));
-    bar.appendChild(button);
-  }
-  box.appendChild(bar);
-  const list = el("ul", "attn-rows");
-  for (const item of items.filter((i) => attentionShow === "all" || i.kind === attentionShow)) {
-    const [, words, tone] = attentionKind(item.kind);
-    const fresh = !read.has(item.key);
-    const row = list.appendChild(el("li", "card attn-row attn-" + item.kind + (fresh ? " unread" : "")));
-    const text = el("div", "attn-text");
-    text.append(el("b", "", item.title), el("span", "attn-sub", item.detail));
-    if (fresh) text.appendChild(el("span", "sr", "Unread"));
-    const open = act(item.label, "attn-open:" + item.key, () => { markRead(item.key); item.run(); });
-    open.setAttribute("aria-label", item.label + ": " + item.title);
-    row.append(el("span", "pill " + tone, words), text, el("span", "attn-sub", when(item.at)), open);
-  }
-  box.appendChild(list);
-}
-
-// What changed since the list this browser saw last. With nothing seen before there is nothing to
-// compare with, so a first visit does not announce every stick.
-function changes(seen, list) {
-  const now = {};
-  const events = [];
-  for (const stick of list) {
-    const id = stick.stick_id;
-    const state = { name: teamName(stick), booted: !!(stick.activated && stick.last), online: stick.online,
-      retired: isRetired(stick), archived: isArchived(stick), warnings: stick.warnings };
-    now[id] = state;
-    if (!seen) continue;
-    const was = seen[id];
-    const say = (what, logged) => events.push({ id, text: state.name + ": " + what, logged });
-    if (!was) { if (!isInactive(stick)) say("new stick added", "^(prepared|a new stick enrolled|wrote the USB)"); }
-    else {
-      if (state.retired && !was.retired) say("key retired, the stick was written again", "^retired the key");
-      if (state.archived && !was.archived) say("archived", "^archived ");
-      else if (was.archived && !state.archived) say("restored from the archive", "^restored ");
-    }
-    if (isInactive(stick)) continue;
-    if (was) {
-      if (state.booted && !was.booted) say("reported for the first time", "booted for the first time$");
-      else if (!state.online && was.online) say("went offline");
-    }
-    for (const warning of state.warnings) if (!was || !was.warnings.includes(warning)) say(warning);
-  }
-  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted", logged: "^deleted " });
-  return { seen: now, events };
-}
-
-// shortcut: going offline, warnings and, for viewers, everything here is found by comparing lists in
-// this browser, so a change that comes and goes between two loads is missed; have the Hub log those
-// too when organisers need them shared or emailed.
-const NEWS_LIMIT = 50;
-// What storage refused to keep: newer than what it still holds.
-const newsUnsaved = {};
-const newsKey = () => "ck-news:" + myEmail + ":" + org;
-
-function readNews() {
-  const empty = { seen: null, events: [] };
-  if (!org) return empty;
-  if (newsUnsaved[newsKey()]) return newsUnsaved[newsKey()];
-  try {
-    const kept = JSON.parse(localStorage.getItem(newsKey()));
-    if (kept && Array.isArray(kept.events)) return kept;
-  } catch (error) { /* storage blocked or damaged: start again */ }
-  return empty;
-}
-
-function writeNews(news) {
-  try {
-    localStorage.setItem(newsKey(), JSON.stringify(news));
-    delete newsUnsaved[newsKey()];
-  } catch (error) { newsUnsaved[newsKey()] = news; }
+  const head = el("div", "ov-panel-head");
+  head.appendChild(el("h2", "ck-h2", "Needs attention"));
+  if (rows.length) head.append(el("span", "pill warn", String(rows.length)), el("span", "grow"), act("Clear all", "attn-clear-all", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+  if (!rows.length) { box.replaceChildren(head, el("p", "muted", "Nothing needs attention.")); return; }
+  box.replaceChildren(head, moreList(rows.map((row) => attentionRow(row, read)), OVERVIEW_ROWS, "items", "attn-more", "ul", "attn-rows", true));
 }
 
 // Team names and user names must not stay behind on a shared computer.
 function forgetNews() {
-  for (const key in newsUnsaved) delete newsUnsaved[key];
   readFallback.clear();
+  dismissFallback.clear();
   try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:") || key.startsWith("ck-attn:")) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^ck-(news|attn|dismiss):/.test(key)) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
-}
-
-function recordNews() {
-  const kept = readNews();
-  const found = changes(kept.seen, sticks);
-  const at = Date.now();
-  // `since` is the list compared with: the change happened after it.
-  const fresh = found.events.map((item) => ({ ...item, at, since: kept.seenAt || 0, unread: true }));
-  writeNews({ ...kept, seen: found.seen, seenAt: at, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
-}
-
-// One entry of Recent activity, read when it is opened: a noticed change by its time and text, a logged one by its id.
-function markNewsItemRead(item) {
-  const kept = readNews();
-  if (item.logId) { writeNews({ ...kept, readLogs: [...new Set([...(kept.readLogs || []), item.logId])].slice(-200) }); drawTools(); return; }
-  writeNews({ ...kept, events: kept.events.map((e) => (e.at === item.at && e.id === item.id && e.text === item.text ? { ...e, unread: false } : e)) });
-  drawTools();
 }
 
 for (const tile of document.querySelectorAll("#stick-tiles .ck-tile")) {
@@ -8634,6 +8852,8 @@ function closeMenus() {
   notifMenu.hidden = true;
   notifBtn.setAttribute("aria-expanded", "false");
   document.getElementById("gresults").hidden = true;
+  document.getElementById("gsearch").setAttribute("aria-expanded", "false");
+  document.getElementById("gsearch").removeAttribute("aria-activedescendant");
 }
 notifBtn.addEventListener("click", () => {
   const open = notifMenu.hidden;
@@ -8646,35 +8866,132 @@ document.addEventListener("keydown", (event) => { if (event.key === "Escape") cl
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
 const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
-function searchAll(text) {
-  const q = text.trim().toLowerCase();
-  if (!q) return [];
-  const has = (value) => String(value || "").toLowerCase().includes(q);
-  const found = [];
-  for (const s of sticks) if (has(teamName(s)) || has(s.reported_person) || has(s.team) || has(s.site) || has(s.stick_id) || has(s.current_user) || has(s.machine_number)) found.push({ group: "Sticks", text: withPerson(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
-  if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
-  for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
-  for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
-  return found.slice(0, 8);
+// Per group, so a word every stick shares does not push the contests and people out of the list.
+const FIND_GROUP_MAX = 5;
+function searchIndex(data, text) {
+  if (!fold(text).trim()) return [];
+  const out = [];
+  const take = (group, list, hay, label, sub) => {
+    let n = 0;
+    for (const item of list || []) {
+      if (n === FIND_GROUP_MAX) break;
+      if (textHas(hay(item), text)) out.push({ group, item, key: group + ":" + n++, text: label(item), sub: sub(item) });
+    }
+  };
+  const rounds = (c) => (c.rounds || []).map((r) => r.judge + " " + r.round_id).join(", ");
+  take("Sticks", data.sticks, stickText, withPerson, (s) => [machineOf(s), s.last?.hostname, s.contest].filter(Boolean).join(" · "));
+  take("Contests", data.contests, (c) => c.name + " " + rounds(c), (c) => c.name, rounds);
+  take("Profiles", data.profiles, (p) => p.name, (p) => p.name, () => "");
+  take("People", data.people?.members, (m) => m.email, (m) => m.email, (m) => m.role || "");
+  take("People", data.people?.invitations, (i) => i.email, (i) => i.email, () => "Invited");
+  take("Pages", data.pages, (p) => p[0], (p) => p[0], () => "");
+  return out;
 }
+
+// The pages that do not list sticks (People, Health, Downloads, Forge) never load them, and the people
+// are only loaded on People, so the box keeps its own copy for the organization, asked for when it is used.
+// Kept per account too, so the next one to sign in never sees the last one's people.
+const findCache = { who: null, at: 0 };
+const findWho = () => org + "|" + myEmail;
+let findAsking = false;
+function findData() {
+  const own = findCache.who === findWho() ? findCache : {};
+  return {
+    sticks: sticksLoaded ? sticks : own.sticks,
+    contests: contestsLoaded ? contests : own.contests,
+    profiles: contestsLoaded ? profiles : own.profiles,
+    people: peopleData || own.people,
+    pages: PAGES,
+  };
+}
+async function loadFindData() {
+  if (!org || findAsking || (findCache.who === findWho() && Date.now() - findCache.at < 30000)) return;
+  findAsking = true;
+  const asked = org;
+  const who = findWho();
+  const get = (path) => fetch("/api/v1/orgs/" + encodeURIComponent(asked) + path, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const admin = isAdmin();
+  const [s, c, p, m, i] = await Promise.all([get("/sticks"), get("/contests"), admin ? get("/profiles") : null,
+    admin ? get("/members") : null, admin ? get("/invitations") : null]);
+  findAsking = false;
+  // An answer for the organization or account left behind is dropped.
+  if (who !== findWho()) return;
+  Object.assign(findCache, { who, at: Date.now(), sticks: s || [], contests: c || [], profiles: p || [],
+    people: m && i ? { members: m, invitations: i } : null });
+  if (!gresults.hidden) showFound();
+}
+
 const gsearch = document.getElementById("gsearch");
 const gresults = document.getElementById("gresults");
-gsearch.addEventListener("input", () => {
-  const found = searchAll(gsearch.value);
+gresults.setAttribute("role", "listbox");
+gresults.setAttribute("aria-label", "Search results");
+let found = [];
+let foundAt = -1;
+function openFound(item) {
+  closeMenus();
+  gsearch.value = "";
+  if (item.group === "Sticks") { navigate("/sticks"); selectStick(item.item.stick_id); }
+  else if (item.group === "Contests") { contestPick = item.item.name; contestTab = "overview"; navigate("/contests"); }
+  else if (item.group === "Profiles") { navigate("/profiles"); void editProfile(item.item.id); }
+  else if (item.group === "People") navigate("/people");
+  else navigate(item.item[1]);
+}
+function markFound(at) {
+  foundAt = at;
+  gresults.querySelectorAll("[role=option]").forEach((li, n) => li.setAttribute("aria-selected", String(n === at)));
+  const active = at >= 0 && document.getElementById("gfind-" + at);
+  if (active) { gsearch.setAttribute("aria-activedescendant", active.id); active.scrollIntoView({ block: "nearest" }); }
+  else gsearch.removeAttribute("aria-activedescendant");
+}
+function showFound() {
+  // The highlighted result stays highlighted when the list is drawn again with new data.
+  const keep = found[foundAt]?.key;
+  found = searchIndex(findData(), gsearch.value);
+  const open = !!gsearch.value.trim();
   gresults.replaceChildren();
-  gresults.hidden = !gsearch.value.trim();
-  if (!found.length) gresults.append(el("li", "muted menu-empty", "No matches"));
-  for (const item of found) {
-    const li = el("li");
-    const button = el("button", "menu-item", item.group + " · " + item.text);
-    button.type = "button";
-    button.addEventListener("click", () => { closeMenus(); gsearch.value = ""; item.go(); });
-    li.append(button);
+  gresults.hidden = !open;
+  gsearch.setAttribute("aria-expanded", String(open));
+  if (open && !found.length) gresults.append(el("li", "muted menu-empty", findAsking ? "Searching…" : "No matches"));
+  found.forEach((item, n) => {
+    if (item.group !== found[n - 1]?.group) {
+      const head = el("li", "ck-find-group", item.group);
+      head.setAttribute("role", "presentation");
+      gresults.append(head);
+    }
+    const li = el("li", "menu-item ck-find-item");
+    li.id = "gfind-" + n;
+    li.setAttribute("role", "option");
+    li.append(el("span", "ck-find-name", item.text));
+    if (item.sub) li.append(el("span", "ck-find-sub", item.sub));
+    // Not on click: the input would lose focus first and close the list under the pointer.
+    li.addEventListener("mousedown", (event) => { event.preventDefault(); openFound(item); });
     gresults.append(li);
-  }
-  document.getElementById("gstatus").textContent = found.length === 1 ? "1 result" : found.length + " results";
+  });
+  markFound(found.findIndex((item) => item.key === keep));
+  document.getElementById("gstatus").textContent = open ? (found.length === 1 ? "1 result" : found.length + " results") : "";
+}
+let findTimer = 0;
+gsearch.addEventListener("focus", () => void loadFindData());
+gsearch.addEventListener("input", () => {
+  void loadFindData();
+  clearTimeout(findTimer);
+  findTimer = setTimeout(showFound, 120);
 });
-gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.hidden ? null : gresults.querySelector("button"); if (first) first.click(); } });
+gsearch.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (gresults.hidden) { showFound(); return; }
+    if (!found.length) return;
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    markFound((foundAt + step + found.length + (foundAt < 0 && step < 0 ? 1 : 0)) % found.length);
+  } else if (event.key === "Enter") {
+    clearTimeout(findTimer);
+    showFound();
+    const item = found[Math.max(foundAt, 0)];
+    if (item) openFound(item);
+  }
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.getElementById("side").hidden) { event.preventDefault(); gsearch.focus(); }
 });

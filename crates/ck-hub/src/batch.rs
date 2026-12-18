@@ -224,7 +224,7 @@ impl Hub {
     }
 
     /// The sticks of a contest that can be sent to, or the chosen ones without repeats.
-    fn target_ids(
+    pub(crate) fn target_ids(
         &self,
         organization: &str,
         targets: &Targets,
