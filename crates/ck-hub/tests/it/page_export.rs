@@ -671,3 +671,34 @@ fn the_search_box_finds_every_kind_of_thing_from_any_page() {
         ])
     );
 }
+
+// A whole Actions row picks its stick, but a click on a control inside it, or the end of a text drag, does not;
+// Shift+click picks the run of shown rows from the last clicked one, to the clicked row's new state.
+#[test]
+fn a_row_click_picks_its_stick_and_shift_click_picks_a_range() {
+    let script = format!(
+        "{}\n{}\n\
+         const node = (control) => ({{ closest: () => control }});\n\
+         const box = {{}};\n\
+         const order = ['a', 'b', 'c', 'd'];\n\
+         console.log(JSON.stringify([\
+           rowClickPicks(node(null), box, false), rowClickPicks(node(box), box, false),\
+           rowClickPicks(node({{}}), box, false), rowClickPicks(node(null), box, true),\
+           rangePick(order, 'd', 'b', new Set(), true), rangePick(order, 'a', 'c', new Set(['a', 'b', 'c']), true),\
+           rangePick(order, 'a', 'c', new Set(), false), rangePick(order, 'x', 'c', new Set(), true)]));",
+        function_source("rowClickPicks"),
+        function_source("rangePick")
+    );
+    let Some(output) = run_devices_script(&script) else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        r#"[true,true,false,false,[["b","c","d"],true],[["a","b","c"],false],[["c"],true],[["c"],true]]"#
+    );
+}

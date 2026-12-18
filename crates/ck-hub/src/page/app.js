@@ -3581,6 +3581,22 @@ function batchBar(shown) {
   return bar;
 }
 
+// What a click on a row of `order` picks, as [ids, on]. Shift+click sets the rows from the last clicked one to this
+// one to this row's new state; any other click (Ctrl/Cmd+click too) toggles this row alone.
+function rangePick(order, anchor, id, picked, shift) {
+  const on = !picked.has(id);
+  const from = shift ? order.indexOf(anchor) : -1;
+  const to = order.indexOf(id);
+  if (from < 0 || to < 0) return [[id], on];
+  return [order.slice(Math.min(from, to), Math.max(from, to) + 1), on];
+}
+
+// A click on a control inside a row does what that control does, and a click that ends a text drag picks nothing.
+function rowClickPicks(target, box, dragged) {
+  const control = target.closest("a,button,input,select,textarea,summary,[data-no-select]");
+  return (!control || control === box) && !dragged;
+}
+
 function batchTable(shown) {
   const wrap = el("div", "ck-table-wrap");
   const table = el("table", "ck-table");
@@ -3614,8 +3630,31 @@ function batchTable(shown) {
       box.checked = batch.picked.has(s.stick_id);
       box.dataset.key = "batch-check:" + s.stick_id;
       box.setAttribute("aria-label", "Select " + teamName(s));
-      box.addEventListener("change", () => pickSticks([s.stick_id], box.checked));
+      box.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); box.click(); } });
       check.appendChild(box);
+      // The whole row is the checkbox's target; its clicks (the box's own too) arrive here.
+      row.dataset.clickable = "true";
+      if (box.checked) row.dataset.selected = row.dataset.active = "true";
+      // Shift would otherwise stretch a text selection to the clicked row.
+      row.addEventListener("mousedown", (event) => { if (event.shiftKey && rowClickPicks(event.target, box, false)) event.preventDefault(); });
+      // Space or Enter on the focused row picks it, like the box does.
+      row.tabIndex = 0;
+      row.dataset.key = "batch-row:" + s.stick_id;
+      row.setAttribute("aria-selected", String(box.checked));
+      row.addEventListener("keydown", (event) => {
+        if (event.target !== row || (event.key !== " " && event.key !== "Enter")) return;
+        event.preventDefault();
+        batch.anchor = s.stick_id;
+        pickSticks([s.stick_id], !batch.picked.has(s.stick_id));
+      });
+      row.addEventListener("click", (event) => {
+        if (!rowClickPicks(event.target, box, String(document.getSelection() || "") !== "")) return;
+        // The redraw sets the box; the browser must not flip it a second time.
+        event.preventDefault();
+        const [ids, on] = rangePick(shown.map((t) => t.stick_id), batch.anchor, s.stick_id, batch.picked, event.shiftKey);
+        batch.anchor = s.stick_id;
+        pickSticks(ids, on);
+      });
     }
     const team = cell(row, "");
     team.append(el("b", "", teamName(s)), el("span", "act-sub", [s.site, machineOf(s)].filter(Boolean).join(" · ")));
