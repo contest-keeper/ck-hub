@@ -5755,13 +5755,14 @@ function placeTabs() {
   indNow = to;
 }
 
-function contestHead(contest, data) {
+function contestHead(contest, data, members) {
   const panel = el("section", "ck-panel ck-stack");
   const top = el("div", "row contest-top");
   top.appendChild(el("h2", "ck-h2", contest.name));
   const state = contestState(contest, data);
   if (state) top.appendChild(el("span", "pill " + state[1], state[0]));
   top.appendChild(el("span", "grow"));
+  if (isAdmin() && contestTab === "overview") top.appendChild(act("Make announcement", "announce", () => openAnnouncement(contest, members), "ck-btn ck-btn--sm"));
   top.appendChild(juryReportLinks(contest.name));
   panel.appendChild(top);
   // A contest has one round. One stored with more keeps them until an admin chooses which stays.
@@ -6112,11 +6113,6 @@ function contestOverview(contest, members, data) {
   const box = el("div", "ck-stack");
   const needs = contestNeeds(members, data);
   if (needs.length) box.appendChild(contestAlert(needs, data));
-  if (isAdmin()) {
-    const bar = el("div", "row");
-    bar.append(el("span", "grow"), act("Make announcement", "announce", () => openAnnouncement(contest, members)));
-    box.appendChild(bar);
-  }
   box.append(contestTiles(members, data), contestSticks(contest, members));
   return box;
 }
@@ -6438,7 +6434,7 @@ function contestPage(contest) {
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const data = roundData(contest);
   const page = el("div", "ck-stack");
-  page.appendChild(contestHead(contest, data));
+  page.appendChild(contestHead(contest, data, members));
   roomCount = roomList(members).length;
   const panel = contestTab === "submissions" ? contestSubmissions(contest) : contestTab === "setup" ? contestSetup(contest, members) : contestTab === "rooms" ? contestRooms(contest, members) : contestOverview(contest, members, data);
   panel.id = "contest-panel";
