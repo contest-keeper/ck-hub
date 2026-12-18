@@ -555,6 +555,73 @@ const ACTIVITY_WHAT = {
 // The judges whose "Earlier accounts" group is open; the page redraws every few seconds.
 const earlierOpen = new Set();
 
+// The rows the admin opened, kept because the page is drawn again every few seconds.
+const subOpen = new Set();
+
+// One submission or visit as a single line; with a detail it is a keyboard-focusable expander.
+function subRow(key, cells, detail, className) {
+  const fill = (host) => { for (const c of cells) host.appendChild(typeof c === "string" ? el("span", "", c) : c); };
+  if (!detail) {
+    const row = el("div", "subrow flat " + (className || ""));
+    fill(row);
+    return row;
+  }
+  const row = el("details", "subrow " + (className || ""));
+  row.open = subOpen.has(key);
+  row.addEventListener("toggle", () => { if (row.open) subOpen.add(key); else subOpen.delete(key); });
+  const head = el("summary");
+  fill(head);
+  row.append(head, detail);
+  return row;
+}
+
+function subList(key, rows) {
+  return paged(key + ":" + selected, rows, (part) => {
+    const list = el("div", "sublist");
+    for (const r of part) list.appendChild(subRow(r.key, r.cells, r.detail, r.className));
+    return list;
+  });
+}
+
+function statePill(text, kind) {
+  return el("span", "pill " + kind, text);
+}
+
+function stickRow(s, kind, name, site) {
+  const state = !s.accepted ? ["refused by the site", "new"] : s.on_judge ? ["found", "on"] : s.not_on_judge ? ["not on " + name, "off"] : ["not found yet", "warn"];
+  const detail = el("div", "subdetail");
+  const facts = [
+    s.source_sha256 ? "sha256 " + s.source_sha256 : "",
+    s.source_bytes ? s.source_bytes + " B" + (s.source_cut ? " (cut)" : "") : "",
+  ].filter(Boolean);
+  detail.appendChild(el("span", "", facts.length ? facts.join(" · ") : "No source recorded."));
+  return {
+    key: "stick:" + name + ":" + (s.submission_id || s.judge_id || s.received_at) + ":" + s.handle,
+    cells: [
+      el("span", "when", new Date(s.received_at).toLocaleTimeString()),
+      handleLink(s.handle, kind, site),
+      (s.contest_id ? s.contest_id + " " : "") + (s.problem || "—"),
+      stickSubmissionId(s, kind, site),
+      languageName(s.language, kind) || "—",
+      statePill(state[0], state[1]),
+    ],
+    detail,
+    className: !s.accepted ? "" : s.on_judge ? "" : s.not_on_judge ? "refused" : "unconfirmed",
+  };
+}
+
+function activityRow(a, i) {
+  const what = (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : "");
+  // Said only when it matters: a visit to the contest, or to another one. "No contest named" is not news.
+  const pill = a.contest_related === true ? statePill("this contest", "on") : a.contest_related === false ? statePill("other contest", "warn") : "";
+  return {
+    key: "act:" + a.at + ":" + i,
+    cells: [el("span", "when", new Date(a.at).toLocaleTimeString()), judgeName(a.judge) + " · " + (a.handle || "—"), what, pill || ""],
+    detail: a.path ? el("div", "subdetail", a.path) : null,
+    className: "",
+  };
+}
+
 function proofSection(box, data) {
   const kind = data.kind;
   const name = judgeName(kind);
@@ -571,19 +638,8 @@ function proofSection(box, data) {
   if (data.judge_note) box.appendChild(el("p", "hint", data.judge_note));
 
   if (data.submissions.length) {
-    box.appendChild(el("h4", "", "Reported by the stick"));
-    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Language", "Source", "On " + name],
-      data.submissions.map((s) => [[
-        new Date(s.received_at).toLocaleTimeString(),
-        handleLink(s.handle, kind, data.site),
-        contestLink(s.contest_id, data.site),
-        s.problem || "—",
-        // The id the stick read, shown also while the judge has not been seen to have it.
-        stickSubmissionId(s, kind, data.site),
-        languageName(s.language, kind) || "—",
-        s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
-        !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
-      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"]), "reported:" + name));
+    box.appendChild(el("h4", "", "Reported by the stick (" + data.submissions.length + ")"));
+    box.appendChild(subList("reported:" + name, data.submissions.map((s) => stickRow(s, kind, name, data.site))));
   }
   const judgeTable = (rows, tag) => proofTable(["Time", "User", "Contest", "Problem", "Submission", "From this stick"],
     rows.map((j) => [[
@@ -599,12 +655,16 @@ function proofSection(box, data) {
             : "Matched" + (j.detail ? " · Note: " + j.detail : "")
           : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
     ], j.suspect ? "refused" : "ok"]), tag + ":" + name);
-  const current = data.judge.filter((j) => !j.earlier);
+  // A match is already one "found" row above; only what the stick did not report, or has a note, is listed here.
+  const isMatch = (j) => j.from_stick && !j.suspect && !j.detail && !j.from_other_stick;
+  const current = data.judge.filter((j) => !j.earlier && !isMatch(j));
+  const matched = data.judge.filter((j) => !j.earlier && isMatch(j)).length;
   const earlier = data.judge.filter((j) => j.earlier);
   if (current.length) {
     box.appendChild(el("h4", "", "Seen on " + name));
     box.appendChild(judgeTable(current, "seen"));
   }
+  if (matched) box.appendChild(el("p", "muted", matched + " more on " + name + " match the stick's list above."));
   // An account stops belonging to the stick when another signs in; its later submissions are not
   // suspect here (the contest page still checks them against every stick).
   if (earlier.length) {
@@ -633,16 +693,12 @@ function proofSection(box, data) {
   }
   // One list for both judges (the API sends it on the first view only), so each row names its judge.
   if (data.activity && data.activity.length) {
-    box.appendChild(el("h4", "", "Other activity on the judges"));
-    box.appendChild(proofTable(["Time", "Judge", "Account", "What", "Contest", "Page"],
-      data.activity.map((a) => [[
-        new Date(a.at).toLocaleTimeString(),
-        judgeName(a.judge),
-        a.handle || "—",
-        (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : ""),
-        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : a.contest_id ? "contest " + a.contest_id + " (stick has no contest to compare)" : "no contest named",
-        a.path || "—",
-      ], a.contest_related === false ? "refused" : ""]), "activity"));
+    const group = el("details", "hub-earlier");
+    group.open = earlierOpen.has("activity");
+    group.addEventListener("toggle", () => { if (group.open) earlierOpen.add("activity"); else earlierOpen.delete("activity"); });
+    group.appendChild(el("summary", "", "Pages visited on the judges (" + data.activity.length + ")"));
+    group.appendChild(subList("activity", data.activity.map(activityRow)));
+    box.appendChild(group);
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
 }

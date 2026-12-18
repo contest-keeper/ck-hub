@@ -2324,6 +2324,24 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("\"bt:\" + id") && script.contains("\"device:\" + d.address"));
 }
 
+/// The stick's submissions are one line each with an expander, and a match is not listed twice.
+#[tokio::test]
+async fn stick_submissions_are_compact_and_not_listed_twice() {
+    let Some(setup) = setup() else { return };
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(
+        script.contains("subList(\"reported:\" + name") && script.contains("subList(\"activity\"")
+    );
+    assert!(script.contains("const isMatch = (j) => j.from_stick && !j.suspect"));
+    assert!(script.contains("Pages visited on the judges"));
+}
+
 /// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
 /// The filter matches the Hub's own wording, so a reworded entry must fail here.
 #[tokio::test]
