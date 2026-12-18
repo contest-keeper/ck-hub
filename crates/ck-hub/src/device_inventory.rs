@@ -14,6 +14,8 @@ use crate::store::{BootSpan, SeenHeartbeat, StoreError, StoredEvent};
 const REPORT_GRACE: Duration = Duration::seconds(120);
 /// How many of a stick's newest device reports the Hub reads: each may be 160 KiB.
 pub(crate) const MAX_DEVICE_REPORTS: u32 = 200;
+/// Boot reports kept on top of the newest ones, one per boot.
+pub(crate) const MAX_BOOT_REPORTS: u32 = 50;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeviceReading {
@@ -223,6 +225,8 @@ fn changes(previous: &[Device], current: &[Device]) -> Vec<DeviceChange> {
 
 #[derive(Serialize)]
 pub(crate) struct HistoryEntry {
+    #[serde(skip)]
+    boot: String,
     #[serde(with = "time::serde::rfc3339")]
     pub(crate) received_at: OffsetDateTime,
     pub(crate) trigger: DeviceTrigger,
@@ -267,6 +271,7 @@ fn history(
         let changed = changes(&previous, &snapshot.report.devices);
         if !changed.is_empty() {
             history.push(HistoryEntry {
+                boot: item.event.boot_id.clone(),
                 received_at: snapshot.received_at,
                 trigger: snapshot.report.trigger,
                 changes: changed,
@@ -457,10 +462,10 @@ fn is_internal_display(name: &str) -> bool {
 
 /// The stick reports no marker for itself, so the boot stick is the only USB storage in the boot
 /// report. With two or more the Hub cannot tell which is ours and shows them all.
-fn boot_stick(stored: &[StoredEvent], boot: Option<&str>) -> Option<Device> {
+fn boot_stick(stored: &[StoredEvent], boot: &str) -> Option<Device> {
     let first = stored
         .iter()
-        .filter(|s| s.event.kind == EventKind::Devices && Some(s.event.boot_id.as_str()) == boot)
+        .filter(|s| s.event.kind == EventKind::Devices && s.event.boot_id == boot)
         .min_by_key(|s| s.event.seq)
         .and_then(DeviceSnapshot::of)
         .filter(|snapshot| snapshot.report.trigger == DeviceTrigger::Boot)?;
@@ -810,10 +815,11 @@ fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevi
 
 fn summarize_history(
     entries: &[HistoryEntry],
-    boot_stick: Option<&Device>,
+    boot_sticks: &BTreeMap<&str, Device>,
 ) -> Vec<DeviceChangeSummary> {
     let mut out = Vec::new();
     for entry in entries {
+        let boot_stick = boot_sticks.get(entry.boot.as_str());
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut changed = Vec::new();
@@ -916,11 +922,18 @@ impl Hub {
             (self.clock)(),
         );
         let history = history(&stored, &boots, boot);
-        let boot_stick = boot_stick(&stored, boot);
-        let grouped = latest
-            .as_ref()
-            .map(|snapshot| group_devices(&snapshot.report.devices, boot_stick.as_ref()));
-        let grouped_history = summarize_history(&history, boot_stick.as_ref());
+        // Each boot is judged on its own boot report: another boot may have had other drives.
+        let boot_sticks: BTreeMap<&str, Device> = history
+            .iter()
+            .map(|entry| entry.boot.as_str())
+            .chain(boot)
+            .filter_map(|id| Some((id, boot_stick(&stored, id)?)))
+            .collect();
+        let grouped = latest.as_ref().map(|snapshot| {
+            let own = boot.and_then(|id| boot_sticks.get(id));
+            group_devices(&snapshot.report.devices, own)
+        });
+        let grouped_history = summarize_history(&history, &boot_sticks);
         Ok(Some(DeviceView {
             status,
             latest,
@@ -1716,6 +1729,7 @@ mod tests {
         // `history` is newest-first.
         let entries = vec![
             HistoryEntry {
+                boot: String::new(),
                 received_at: START + Duration::minutes(5),
                 trigger: DeviceTrigger::Change,
                 changes: vec![
@@ -1734,6 +1748,7 @@ mod tests {
                 ],
             },
             HistoryEntry {
+                boot: String::new(),
                 received_at: START,
                 trigger: DeviceTrigger::Boot,
                 changes: vec![DeviceChange {
@@ -1742,7 +1757,7 @@ mod tests {
                 }],
             },
         ];
-        let summary = summarize_history(&entries, None);
+        let summary = summarize_history(&entries, &BTreeMap::new());
         // Mouse HID + input merge into 1 added entry, drive is 1 added entry, hub is 1 boot entry.
         assert_eq!(summary.len(), 3);
         assert!(
@@ -1796,7 +1811,7 @@ mod tests {
         let boot = report_at("b", 1, "boot", std::slice::from_ref(&ours), START);
         let later = report_at("b", 2, "change", &[ours.clone(), theirs.clone()], START);
         let stored = [later, boot];
-        let own = boot_stick(&stored, Some("b"));
+        let own = boot_stick(&stored, "b");
         assert_eq!(own.as_ref(), Some(&ours));
         let mut lookalike = ours.clone();
         lookalike.vendor_product = Some("0781:9999".to_owned());
@@ -1810,13 +1825,13 @@ mod tests {
     #[test]
     fn two_usb_drives_at_boot_or_no_serial_leave_everything_visible() {
         let two = report_at("b", 1, "boot", &[usb_drive("aa"), usb_drive("bb")], START);
-        assert_eq!(boot_stick(&[two], Some("b")), None);
+        assert_eq!(boot_stick(&[two], "b"), None);
         let mut bare = usb_drive("aa");
         bare.serial_sha256 = None;
         let none = report_at("b", 1, "boot", &[bare], START);
-        assert_eq!(boot_stick(&[none], Some("b")), None);
+        assert_eq!(boot_stick(&[none], "b"), None);
         let late = report_at("b", 1, "change", &[usb_drive("aa")], START);
-        assert_eq!(boot_stick(&[late], Some("b")), None);
+        assert_eq!(boot_stick(&[late], "b"), None);
     }
 
     #[test]
@@ -1866,7 +1881,7 @@ mod tests {
         ];
         let boots = [];
         let entries = history(&stored, &boots, Some("two"));
-        let summary = summarize_history(&entries, None);
+        let summary = summarize_history(&entries, &BTreeMap::new());
         let seen: Vec<_> = summary
             .iter()
             .map(|c| (c.label.as_str(), c.action, c.trigger))
@@ -1879,5 +1894,38 @@ mod tests {
         );
         assert_eq!(seen.iter().filter(|c| c.1 == "removed").count(), 1);
         assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn the_boot_stick_is_judged_per_boot_in_the_history() {
+        let (a, b) = (usb_drive("aa"), usb_drive("bb"));
+        let stored = [
+            report_at("one", 1, "boot", &[a.clone(), b], START),
+            report_at(
+                "two",
+                1,
+                "boot",
+                std::slice::from_ref(&a),
+                START + Duration::minutes(60),
+            ),
+        ];
+        let entries = history(&stored, &[], Some("two"));
+        let sticks: BTreeMap<&str, Device> = ["one", "two"]
+            .into_iter()
+            .filter_map(|id| Some((id, boot_stick(&stored, id)?)))
+            .collect();
+        let groups: Vec<_> = summarize_history(&entries, &sticks)
+            .iter()
+            .map(|c| c.group)
+            .collect();
+        // Boot two hides its stick; boot one could not tell its two drives apart, so both stay.
+        assert_eq!(
+            groups
+                .iter()
+                .filter(|g| **g == DeviceGroup::Attention)
+                .count(),
+            2
+        );
+        assert_eq!(groups.len(), 3);
     }
 }
