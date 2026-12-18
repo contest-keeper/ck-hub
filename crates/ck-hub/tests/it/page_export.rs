@@ -211,7 +211,7 @@ fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_tabl
 fn the_devices_tab_shows_text_inventory_receipts_and_history() {
     let script = format!(
         r"
-        const ui = { flags: new Set() };
+        const ui = {{ flags: new Set() }};
         const render = () => {{}};
         const text = n => (n.text ?? '') + (n.children || []).map(text).join('|');
         const el = (tag, cls, t) => ({{ tag, text: t, children: [],
