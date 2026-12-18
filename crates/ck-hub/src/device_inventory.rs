@@ -476,8 +476,9 @@ fn is_internal_display(name: &str) -> bool {
         .any(|part| matches!(part, "eDP" | "LVDS" | "DSI"))
 }
 
-/// The stick reports no marker for itself, so the boot stick is the only USB storage in the boot
-/// report. With two or more the Hub cannot tell which is ours and shows them all.
+/// A stick built before the `boot` and `internal` fields reports no marker for itself, so its boot
+/// stick is the only USB storage in the boot report, with or without a serial. With two or more the
+/// Hub cannot tell which is ours and shows them all. A newer stick marks itself, so this stays out.
 fn boot_stick(stored: &[StoredEvent], boot: &str) -> Option<Device> {
     let first = stored
         .iter()
@@ -485,15 +486,31 @@ fn boot_stick(stored: &[StoredEvent], boot: &str) -> Option<Device> {
         .min_by_key(|s| s.event.seq)
         .and_then(DeviceSnapshot::of)
         .filter(|snapshot| snapshot.report.trigger == DeviceTrigger::Boot)?;
+    if first
+        .report
+        .devices
+        .iter()
+        .any(|d| d.boot.is_some() || d.internal.is_some())
+    {
+        return None;
+    }
     let mut usb_storage = first
         .report
         .devices
         .iter()
         .filter(|d| d.bus == "usb" && d.class == "storage");
     match (usb_storage.next(), usb_storage.next()) {
-        (Some(only), None) if only.serial_sha256.is_some() => Some(only.clone()),
+        (Some(only), None) => Some(only.clone()),
         _ => None,
     }
+}
+
+/// An old stick also lists its own disk a second time, as a SCSI disk with the same name.
+fn same_disk(own: &Device, device: &Device) -> bool {
+    device.bus == "scsi"
+        && device.class == "disk"
+        && device.name.is_some()
+        && device.name == own.name
 }
 
 /// Serial and vendor/product must both match, so a lookalike drive stays visible.
@@ -516,7 +533,8 @@ fn classify_for(
     device: &Device,
     boot_stick: Option<&Device>,
 ) -> (DeviceGroup, Option<&'static str>) {
-    let ours = boot_stick.is_some_and(|own| same_stick(own, device));
+    let ours = device.boot == Some(true)
+        || boot_stick.is_some_and(|own| same_stick(own, device) || same_disk(own, device));
     if ours && device.allowed != device.blocked {
         (DeviceGroup::Technical, Some(BOOT_STICK_NOTE))
     } else {
@@ -562,6 +580,13 @@ fn classify(device: &Device) -> (DeviceGroup, Option<&'static str>) {
         || is_technical_host_input(device)
     {
         return (DeviceGroup::Technical, None);
+    }
+
+    // A newer stick reads it from the kernel (the USB port's `removable`, the bus a device sits on).
+    match device.internal {
+        Some(true) => return (DeviceGroup::BuiltIn, None),
+        Some(false) => return (DeviceGroup::PluggedIn, None),
+        None => {}
     }
 
     // Built-in devices are identified by bus/class (note: USB webcams lack a removable flag in the
@@ -766,11 +791,19 @@ fn merge_physical(devices: &[Device]) -> Vec<Vec<Device>> {
     groups.into_iter().map(|g| g.entries).collect()
 }
 
+fn boot_label(note: Option<&str>, entries: &[Device]) -> String {
+    if note == Some(BOOT_STICK_NOTE) {
+        "This stick".to_owned()
+    } else {
+        device_label(entries)
+    }
+}
+
 fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevices {
     // Two current devices that look like the boot stick cannot be told apart, so none is hidden.
     let boot_stick =
         boot_stick.filter(|own| devices.iter().filter(|d| same_stick(own, d)).count() == 1);
-    let mut items: Vec<GroupedDevice> = merge_physical(devices)
+    let items: Vec<GroupedDevice> = merge_physical(devices)
         .into_iter()
         .map(|entries| {
             let mut group = DeviceGroup::Technical;
@@ -785,7 +818,7 @@ fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevi
                 }
             }
             GroupedDevice {
-                label: device_label(&entries),
+                label: boot_label(note.as_deref(), &entries),
                 group,
                 note,
                 mismatch: entries.iter().any(|d| d.allowed == d.blocked),
@@ -795,6 +828,17 @@ fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevi
             }
         })
         .collect();
+    // An old stick lists itself twice (USB storage and SCSI disk): show one "This stick".
+    let (own, mut items): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|item| item.note.as_deref() == Some(BOOT_STICK_NOTE));
+    let mut own = own.into_iter();
+    if let Some(mut stick) = own.next() {
+        for twin in own {
+            stick.entries.extend(twin.entries);
+        }
+        items.push(stick);
+    }
 
     // Promote every keyboard after the first (preferring a built-in keyboard as primary) to
     // `Attention` because keystroke-injection hardware enumerates as an extra keyboard.
@@ -863,7 +907,10 @@ fn summarize_history(
                     .min()
                     .unwrap_or(DeviceGroup::PluggedIn);
                 let mismatch = merged.iter().any(|d| d.allowed == d.blocked);
-                let label = device_label(&merged);
+                let ours = merged
+                    .iter()
+                    .all(|d| classify_for(d, boot_stick).1 == Some(BOOT_STICK_NOTE));
+                let label = boot_label(ours.then_some(BOOT_STICK_NOTE), &merged);
                 let representative = merged
                     .iter()
                     .find(|d| d.class != "input")
@@ -892,7 +939,10 @@ fn summarize_history(
                 received_at: entry.received_at,
                 trigger: entry.trigger,
                 action: "changed",
-                label: device_label(std::slice::from_ref(&after)),
+                label: boot_label(
+                    classify_for(&after, boot_stick).1,
+                    std::slice::from_ref(&after),
+                ),
                 group,
                 mismatch,
                 before: Some(before),
@@ -1189,6 +1239,8 @@ mod tests {
             serial_sha256: serial.map(str::to_owned),
             allowed,
             blocked,
+            boot: None,
+            internal: None,
         }
     }
 
@@ -1847,15 +1899,143 @@ mod tests {
     }
 
     #[test]
-    fn two_usb_drives_at_boot_or_no_serial_leave_everything_visible() {
+    fn two_usb_drives_at_boot_or_a_later_report_leave_everything_visible() {
         let two = report_at("b", 1, "boot", &[usb_drive("aa"), usb_drive("bb")], START);
         assert_eq!(boot_stick(&[two], "b"), None);
-        let mut bare = usb_drive("aa");
-        bare.serial_sha256 = None;
-        let none = report_at("b", 1, "boot", &[bare], START);
-        assert_eq!(boot_stick(&[none], "b"), None);
         let late = report_at("b", 1, "change", &[usb_drive("aa")], START);
         assert_eq!(boot_stick(&[late], "b"), None);
+        // A newer stick marks itself, so the guess stays out even when it marks nothing.
+        let mut marked = usb_drive("aa");
+        marked.internal = Some(false);
+        let new = report_at("b", 1, "boot", &[marked], START);
+        assert_eq!(boot_stick(&[new], "b"), None);
+    }
+
+    /// The owner's laptop booted from a `SanDisk` stick, as an old stick reports it: the stick twice
+    /// (USB storage and a SCSI disk of the same name) and every part of the laptop.
+    fn owner_laptop(serial: Option<&str>) -> Vec<Device> {
+        let entry = |bus, class, vp, name| dev(bus, class, vp, Some(name), None, true, false);
+        vec![
+            entry("bluetooth", "adapter", None, "hci0"),
+            entry(
+                "usb",
+                "video",
+                Some("0408:5348"),
+                "HP Wide Vision HD Camera",
+            ),
+            entry("usb", "class-ff", Some("04f3:0c7d"), "ELAN:ARM-M4"),
+            entry("usb", "hid", Some("0b05:19f6"), "ASUS MOUSE MD200"),
+            entry("usb", "network", Some("8087:0033"), "Bluetooth Radio"),
+            dev(
+                "usb",
+                "storage",
+                Some("0781:5596"),
+                Some("SanDisk 3.2Gen1"),
+                serial,
+                true,
+                false,
+            ),
+            entry("drm", "display", None, "card0-eDP-1"),
+            entry("nvme", "disk", None, "SAMSUNG MZVLQ256HBJD-00BH1"),
+            entry("pci", "wifi", None, "wlo1"),
+            entry("scsi", "disk", None, "SanDisk 3.2Gen1"),
+            entry(
+                "i2c",
+                "input",
+                Some("04f3:315d"),
+                "ELAN0754:00 04F3:315D Mouse",
+            ),
+            entry("other", "input", Some("0000:0000"), "HP WMI hotkeys"),
+            entry(
+                "ps2",
+                "input",
+                Some("0001:0001"),
+                "AT Translated Set 2 keyboard",
+            ),
+        ]
+    }
+
+    fn labels(items: &[GroupedDevice]) -> Vec<&str> {
+        items.iter().map(|item| item.label.as_str()).collect()
+    }
+
+    #[test]
+    fn an_old_stick_is_found_with_or_without_a_serial_and_shown_once() {
+        for serial in [Some("aa"), None] {
+            let devices = owner_laptop(serial);
+            let stored = [report_at("b", 1, "boot", &devices, START)];
+            let own = boot_stick(&stored, "b");
+            let grouped = group_devices(&devices, own.as_ref());
+            assert_eq!(grouped.attention, Vec::new(), "{serial:?}");
+            let stick: Vec<_> = grouped
+                .technical
+                .iter()
+                .filter(|item| item.label == "This stick")
+                .collect();
+            assert_eq!(stick.len(), 1);
+            assert_eq!(stick[0].entries.len(), 2);
+            // Without the new field the laptop's own USB parts cannot be told from plugged ones.
+            assert_eq!(
+                labels(&grouped.plugged_in),
+                [
+                    "Camera: HP Wide Vision HD Camera",
+                    "ELAN:ARM-M4",
+                    "Mouse: ASUS MOUSE MD200",
+                    "USB network: Bluetooth Radio",
+                    "HP WMI hotkeys"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_stick_shows_only_what_was_plugged_in() {
+        let mut devices = owner_laptop(Some("aa"));
+        // A newer stick does not list itself as a SCSI disk and marks every device.
+        devices.retain(|d| d.bus != "scsi");
+        for device in &mut devices {
+            device.internal = Some(device.name.as_deref() != Some("ASUS MOUSE MD200"));
+            if device.class == "storage" {
+                device.boot = Some(true);
+                device.internal = Some(false);
+            }
+        }
+        let grouped = group_devices(&devices, None);
+        assert_eq!(grouped.attention, Vec::new());
+        assert_eq!(labels(&grouped.plugged_in), ["Mouse: ASUS MOUSE MD200"]);
+        assert_eq!(labels(&grouped.technical), ["This stick"]);
+        assert_eq!(grouped.built_in.len(), 10);
+        // The history hides the same built-in parts and labels the stick.
+        let stored = [report_at("b", 1, "boot", &devices, START)];
+        let summary = summarize_history(&history(&stored, &[], Some("b")), &BTreeMap::new());
+        let shown: Vec<_> = summary
+            .iter()
+            .filter(|c| !matches!(c.group, DeviceGroup::BuiltIn | DeviceGroup::Technical))
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(shown, ["Mouse: ASUS MOUSE MD200"]);
+        assert!(summary.iter().any(|c| c.label == "This stick"));
+    }
+
+    #[test]
+    fn unknown_and_plugged_in_storage_stay_visible() {
+        let mut other = usb_drive("bb");
+        other.internal = Some(false);
+        let mut unknown = dev(
+            "usb",
+            "hid",
+            Some("1234:5678"),
+            Some("Gadget"),
+            None,
+            true,
+            false,
+        );
+        unknown.internal = None;
+        let mut stick = usb_drive("aa");
+        stick.boot = Some(true);
+        let grouped = group_devices(&[stick, other, unknown], None);
+        assert_eq!(labels(&grouped.attention), ["USB storage: Drive"]);
+        assert_eq!(labels(&grouped.plugged_in), ["Gadget"]);
     }
 
     #[test]
