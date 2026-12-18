@@ -749,6 +749,14 @@ fn merge_physical(devices: &[Device]) -> Vec<Vec<Device>> {
 }
 
 fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevices {
+    // Two current devices that look like the boot stick cannot be told apart, so none is hidden.
+    let boot_stick = boot_stick.filter(|own| {
+        devices
+            .iter()
+            .filter(|d| classify_for(d, Some(own)).1 == Some(BOOT_STICK_NOTE))
+            .count()
+            == 1
+    });
     let mut items: Vec<GroupedDevice> = merge_physical(devices)
         .into_iter()
         .map(|entries| {
@@ -1927,5 +1935,12 @@ mod tests {
             2
         );
         assert_eq!(groups.len(), 3);
+    }
+
+    #[test]
+    fn two_devices_that_look_like_the_boot_stick_are_both_shown() {
+        let ours = usb_drive("aa");
+        let grouped = group_devices(&[ours.clone(), ours.clone()], Some(&ours));
+        assert_eq!(grouped.technical.len(), 0);
     }
 }
