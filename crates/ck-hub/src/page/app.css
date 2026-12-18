@@ -29,7 +29,7 @@
 }
 :root[data-look="classic"] {
   --font: "CK Pixel", "Courier New", monospace; --mono: "Courier New", monospace;
-  --r: 0; --rl: 0; --fs: 12px; --hfs: 12px; --hw: 700; --deskpad: 0px; --head: var(--font); --ui: var(--font);
+  --r: 0; --rl: 0; --fs: var(--k-fs); --hfs: var(--k-fs-h2); --hw: 700; --deskpad: 0px; --head: var(--font); --ui: var(--font);
   --acc: #0a6f6c; --acc-t: #fff; --live: #6fd6d2; --top-bg: linear-gradient(90deg, #0b2545, #1b8a8f); --top-text: #fff;
 }
 :root[data-look="classic"][data-mode="light"] {
@@ -203,7 +203,7 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 :root[data-look="classic"] .pill.new{background:var(--soft);color:var(--text);box-shadow:inset 1px 1px #808080,inset -1px -1px #fff}
 :root[data-look="classic"] .pill.warn{background:#ffd84a;color:#000}
 .tag{display:inline-block;padding:3px 10px;border-radius:8px;background:var(--warn-bg);color:var(--warn);font-weight:600;font-size:13px;margin:1px 4px 1px 0}
-:root[data-look="classic"] .tag{border-radius:0;font-size:12px}
+:root[data-look="classic"] .tag{border-radius:0;font-size:var(--k-t-xs)}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px 18px;margin:0}
 .facts > div{min-width:0}
 .facts dt{font-size:12px;color:var(--muted)}
@@ -254,7 +254,7 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 :root[data-look="classic"][data-mode="dark"] .seg button[aria-pressed="true"],:root[data-look="classic"][data-mode="dark"] .chip[aria-pressed="true"]{background:#3c3c3c;color:var(--text)}
 :root[data-look="classic"] .btn{font:12px/1 var(--ui);min-height:30px;padding:0 12px}
 :root[data-look="classic"] .btn.pri{font-weight:700}
-:root[data-look="classic"] .btn.sm{min-height:26px;padding:0 10px;font-size:12px}
+:root[data-look="classic"] .btn.sm{min-height:var(--k-ctl-h-sm);padding:0 10px;font-size:var(--k-t-xs)}
 :root[data-look="classic"] .field label,:root[data-look="classic"] .ctl-label{font:700 12px/1.2 var(--ui)}
 :root[data-look="classic"] .ctl-label{font-weight:400}
 :root[data-look="classic"] .input{min-height:30px;padding:6px 8px}
@@ -546,9 +546,13 @@ a.card b { font-size: 24px; }
 
 /* Classic keeps its Windows 95 look on the design's layout: the same markup, other tokens and bevels. */
 :root[data-look="classic"] {
-  --k-font: "CK Pixel", "Courier New", monospace; --k-mono: "Courier New", monospace; --k-fs: 12px;
+  /* The one knob for Classic's text size: every size below is its old size plus this, and none ends under 12px. */
+  --k-classic-bump: 2px;
+  --k-font: "CK Pixel", "Courier New", monospace; --k-mono: "Courier New", monospace; --k-fs: calc(12px + var(--k-classic-bump));
+  --k-t-xs: calc(10px + var(--k-classic-bump)); --k-t-sm: calc(11px + var(--k-classic-bump));
   --k-radius: 0; --k-radius-lg: 0; --k-radius-pill: 0; --k-radius-check: 0;
-  --k-fs-h1: 14px; --k-fs-h2: 12px; --k-fs-display: 20px; --k-ctl-h: 26px; --k-ctl-h-sm: 22px; --k-row-h: 28px;
+  --k-fs-h1: calc(14px + var(--k-classic-bump)); --k-fs-h2: calc(12px + var(--k-classic-bump)); --k-fs-display: calc(20px + var(--k-classic-bump));
+  --k-loz-fs: calc(11px + var(--k-classic-bump)); --k-ctl-h: calc(26px + var(--k-classic-bump)); --k-ctl-h-sm: calc(22px + var(--k-classic-bump)); --k-row-h: calc(28px + var(--k-classic-bump));
   --k-gap: 10px; --k-pad: 12px; --k-btn-weight: 400; --k-primary-weight: 400; --k-track-head: 0;
 }
 :root[data-look="classic"][data-mode="light"] {
@@ -1055,7 +1059,7 @@ td.hist-time { padding-top: revert; white-space: nowrap; }
 .kit-title { min-width: 0; display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .kit-title .ck-h2 { font-size: 18px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 :root[data-look="classic"] .kit-head { padding: 6px 8px; background: var(--k-sel-bg); color: var(--k-sel-text); align-items: center; }
-:root[data-look="classic"] .kit-title .ck-h2 { font-size: 12px; font-weight: 400; color: var(--k-sel-text); }
+:root[data-look="classic"] .kit-title .ck-h2 { font-size: var(--k-fs-h2); font-weight: 400; color: var(--k-sel-text); }
 .kit-shell > .ck-dialog-body { padding: 0 24px 20px; gap: 14px; font-size: 14px; line-height: 1.5; flex: 1 1 auto; min-height: 0; }
 .kit-shell > .ck-dialog-foot, #sp > .ck-dialog-foot { background: transparent; padding: 12px 24px 16px; }
 #sp > .ck-dialog-foot { padding: 12px 16px; margin-top: auto; }
@@ -1187,7 +1191,7 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .set-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 16px 6px 24px; }
 .set-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
 :root[data-look="classic"] .set-head { padding: 6px 8px; background: var(--k-sel-bg); color: var(--k-sel-text); }
-:root[data-look="classic"] .set-head h2 { font-size: 12px; font-weight: 400; color: var(--k-sel-text); }
+:root[data-look="classic"] .set-head h2 { font-size: var(--k-fs-h2); font-weight: 400; color: var(--k-sel-text); }
 .set-x { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--k-radius); background: transparent; color: var(--k-muted); cursor: pointer; }
 .set-x:hover { background: var(--k-row-hover); color: var(--k-text); }
 :root[data-look="classic"] .set-x { box-shadow: var(--raised); background: var(--k-face); color: var(--k-text); width: 20px; height: 18px; }
@@ -1367,3 +1371,33 @@ details[open] > .sx-head > .ck-ico, details[open] > .sx-line > .ck-ico { transfo
   .sx-facts dd + dt { margin-top: var(--k-s-2); }
 }
 @media (prefers-reduced-motion: reduce) { .sx-head > .ck-ico, .sx-line > .ck-ico { transition: none; } }
+
+/* ---- Alignment layer: one spacing scale (--k-s-*), and one height, radius and border for controls that sit side by side. ---- */
+.ck-toolbar, .cmd-bar, .ck-bulkbar, .row, .ck-input-wrap { align-items: center; gap: var(--k-s-2); }
+.row { column-gap: var(--k-s-3); }
+/* A field and its button share one baseline row: the button is as tall as the field. */
+.ck-input-wrap { align-items: stretch; }
+.ck-input-wrap > .ck-btn, .ck-input-wrap > button { min-height: var(--k-ctl-h); }
+:is(.ck-toolbar, .cmd-bar, .ck-bulkbar, .row, .ck-input-wrap, .ck-field) select {
+  box-sizing: border-box; min-height: var(--k-ctl-h); padding: 0 var(--k-s-2); background: var(--k-field-bg); color: var(--k-text);
+  border: 1px solid var(--k-line-strong); border-radius: var(--k-radius); font: inherit;
+}
+:is(.ck-toolbar, .cmd-bar, .ck-bulkbar, .row) :is(.ck-btn, .ck-input, .ck-seg):not(.ck-btn--sm) { min-height: var(--k-ctl-h); box-sizing: border-box; }
+.ck-seg { align-items: stretch; }
+/* Labels sit above their field, never pulled over it by a negative margin. */
+.ctl-label { margin: 0 0 var(--k-s-1); }
+.ck-field > .ck-label, .field > label { display: block; }
+.ck-field, .field { gap: var(--k-s-1); }
+/* Dialog footers: Cancel, then the main action, at the right. */
+.ck-dialog-foot { justify-content: flex-end; align-items: center; gap: var(--k-s-2); }
+/* Numbers line up on the right under their heading. */
+.ck-table :is(th, td).ck-td-num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Nothing is wider than the phone: grids may shrink, long words may break. */
+.ck-frame-main, .ck-frame-main > *, .ck-panel, .ck-stack { min-width: 0; }
+.ck-panel, .ck-stack, .ck-dialog { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .ck-toolbar-search { flex-basis: 100%; max-width: none; }
+  .ck-dialog-foot > * { flex: 1 1 auto; }
+}
+/* Classic: the kit's smallest labels (10 to 11px) follow the same knob, so nothing there is under 12px. */
+:root[data-look="classic"] :is(.ck-overline, .ck-step-num, .ck-step-group, .ck-chrome-badge, .ck-avatar, .ck-rail-group, .ck-find-key, .ck-find-group) { font-size: var(--k-t-xs); }
