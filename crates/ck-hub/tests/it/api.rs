@@ -3241,6 +3241,7 @@ async fn the_script_mutes_offline_advice_outside_the_contest_window() {
         )
     );
     assert!(script.contains("list.push(outsideContest(stick)\n      ? { text, muted: true }"));
+    assert!(script.contains("if (alert && contestOver(stick) && !alert.hub_outage)"));
     assert!(script.contains("muted: \"ck-muted\""));
     assert!(script.contains("issue.muted ? \" muted\" : \"\""));
     assert!(script.contains("if (issue.fix) why.appendChild(el(\"span\", \"\", issue.fix));"));
