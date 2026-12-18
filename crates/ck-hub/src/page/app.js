@@ -2177,20 +2177,20 @@ function accountLinks(accounts) {
   return out;
 }
 
-// "+N more": the first `keep` items show, the rest open on a click. The open ones are kept in `openMore`, so
-// the redraw every few seconds keeps them open; only the click animates (the height, in app.css).
-const openMore = new Set();
+// What the person has opened ("+N more", the device lists, ...) is kept in `ui.flags`, so a redraw keeps it open; see keepUi().
+// The click animates (the height, in app.css).
+const ui = { flags: new Set(), typedAt: 0, late: false };
 function moreButton(target, count, noun, key, showAll) {
   const button = el("button", "btn sm more-btn");
   button.type = "button";
   button.dataset.key = "more:" + key;
   const sync = () => {
-    const open = openMore.has(key);
+    const open = ui.flags.has(key);
     button.textContent = open ? "Show fewer" : showAll ? "Show all " + (count + showAll) : "+" + count + " more " + noun;
     button.setAttribute("aria-expanded", String(open));
     target.classList.toggle("open", open);
   };
-  button.addEventListener("click", () => { if (!openMore.delete(key)) openMore.add(key); sync(); });
+  button.addEventListener("click", () => { if (!ui.flags.delete(key)) ui.flags.add(key); sync(); });
   sync();
   return button;
 }
@@ -2299,7 +2299,7 @@ detailDialog.addEventListener("close", () => {
   deviceDetailsCache = null;
   detailFull = false;
   detailMore = false;
-  openMore.clear();
+  ui.flags.clear();
   detailDialog.classList.remove("is-entering", "is-leaving");
   detailDialog.dataset.mode = "panel";
   render();
@@ -2432,7 +2432,7 @@ function showDevices(stick, status, data) {
   const stickKey = stick.stick_id || "";
   const allKey = "devices-all:" + stickKey;
   const builtInKey = "devices-builtin:" + stickKey;
-  const showAll = openMore.has(allKey);
+  const showAll = ui.flags.has(allKey);
   // By default the history shows only what someone plugged in, like the list below it.
   const defaultChanges = Array.isArray(summary) ? summary.filter((c) => c.group !== "technical" && c.group !== "built_in") : [];
   const hiddenChanges = Array.isArray(summary) ? summary.length - defaultChanges.length : 0;
@@ -2444,8 +2444,8 @@ function showDevices(stick, status, data) {
     check.type = "checkbox";
     check.checked = showAll;
     check.addEventListener("change", () => {
-      if (check.checked) openMore.add(allKey);
-      else openMore.delete(allKey);
+      if (check.checked) ui.flags.add(allKey);
+      else ui.flags.delete(allKey);
       render();
     });
     toggle.appendChild(check);
@@ -2497,11 +2497,11 @@ function showDevices(stick, status, data) {
       if (grouped.built_in.length) {
         const count = grouped.built_in.length;
         const group = el("details", "dev-group");
-        group.open = openMore.has(builtInKey);
+        group.open = ui.flags.has(builtInKey);
         group.appendChild(el("summary", "dev-group-summary", "Built in (" + count + ")"));
         group.addEventListener("toggle", () => {
-          if (group.open) openMore.add(builtInKey);
-          else openMore.delete(builtInKey);
+          if (group.open) ui.flags.add(builtInKey);
+          else ui.flags.delete(builtInKey);
         });
         const list = el("div", "dev-list");
         for (const item of grouped.built_in) list.appendChild(deviceItem(item, false));
@@ -2769,32 +2769,111 @@ function detailPanel(stick) {
   }
 }
 
-// The list is drawn again at every refresh: give the focus back to what had it, and keep the cursor
-// in a message being typed.
-function keepFocus(draw, goto) {
+// One mechanism keeps the page as the person left it when a list is drawn again (a refresh every few seconds):
+// the window and inner scrolls, the focus and caret, what was typed in a field, the folded and open <details>.
+// What the person chose (tab, filter, search, selection, sort, "show more") is in variables the draws read, or in `ui.flags`.
+// A node is found again by its id, data-key or data-scroll, or by its place under the nearest one that has one.
+function uiKey(node) {
+  const path = [];
+  for (let n = node; n && n !== document.body && n.parentElement; n = n.parentElement) {
+    const d = n.dataset || {};
+    const anchor = n.id ? "#" + CSS.escape(n.id) : d.key ? "[data-key=" + JSON.stringify(d.key) + "]" : d.scroll ? "[data-scroll=" + JSON.stringify(d.scroll) + "]" : null;
+    if (anchor) return JSON.stringify([anchor, path]);
+    path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  }
+  return JSON.stringify(["body", path]);
+}
+
+function uiFind(key) {
+  const [anchor, path] = JSON.parse(key);
+  let n = anchor === "body" ? document.body : document.querySelector(anchor);
+  for (const at of path) n = n && n.children[at];
+  return n || null;
+}
+
+// A field counts as edited only when the person did it: a value the page set is replaced by the next draw.
+for (const type of ["input", "change"]) document.addEventListener(type, (e) => { if (e.isTrusted && e.target.dataset) e.target.dataset.edited = "1"; }, true);
+document.addEventListener("keydown", () => { ui.typedAt = Date.now(); }, true);
+document.addEventListener("toggle", (e) => { if (e.target.matches && e.target.matches("details")) e.target.dataset.opened = e.target.open ? "1" : "0"; }, true);
+
+function uiSnapshot() {
+  const shut = (n) => n.closest("dialog:not([open])");
+  const boxes = new Map();
+  for (const n of document.querySelectorAll("body *")) {
+    if ((n.scrollTop || n.scrollLeft || n.dataset.scroll) && !shut(n)) boxes.set(uiKey(n), { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 });
+  }
+  const fields = Array.from(document.querySelectorAll("[data-edited]"), (n) => ({ n, key: uiKey(n) })).filter((f) => !shut(f.n))
+    .map(({ n, key }) => ({ key, tag: n.tagName, type: n.type, value: n.value, checked: n.checked }));
+  const opened = Array.from(document.querySelectorAll("details[data-opened]"), (n) => [uiKey(n), n.dataset.opened === "1"]);
   const active = document.activeElement;
-  const key = active && active.dataset ? active.dataset.key : null;
-  const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
-  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
-    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
-  draw();
-  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
-  for (const n of document.querySelectorAll("[data-scroll]")) {
-    const was = scrolled.get(n.dataset.scroll);
-    const follow = n.getAttribute("role") === "log" && (!was || was.end);
-    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  const focus = active && active !== document.body && !shut(active)
+    ? { key: uiKey(active), at: active.selectionStart ?? null, to: active.selectionEnd ?? null } : null;
+  return { x: scrollX, y: scrollY, boxes, fields, opened, focus };
+}
+
+function uiRestore(snap, goto) {
+  for (const f of snap.fields) {
+    const n = uiFind(f.key);
+    if (!n || n.tagName !== f.tag || n.type !== f.type) continue;
+    if (n.type === "checkbox" || n.type === "radio") n.checked = f.checked; else n.value = f.value;
+    n.dataset.edited = "1";
+  }
+  for (const [key, open] of snap.opened) {
+    const n = uiFind(key);
+    if (n && n.matches("details")) { n.open = open; n.dataset.opened = open ? "1" : "0"; }
+  }
+  scrollTo(snap.x, snap.y);
+  for (const [key, was] of snap.boxes) {
+    const n = uiFind(key);
+    if (n && n.getAttribute("role") !== "log") n.scrollTo(was.left, was.top);
+  }
+  // A conversation read to the end follows new messages; one scrolled up stays; a new one starts at the end.
+  for (const n of document.querySelectorAll('[role="log"][data-scroll]')) {
+    const was = snap.boxes.get(uiKey(n));
+    n.scrollTo(was ? was.left : 0, !was || was.end ? n.scrollHeight : was.top);
   }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
-  const want = goto || key;
-  if (!want) return;
-  const again = Array.from(document.querySelectorAll("[data-key]")).find((n) => n.dataset.key === want);
+  const again = goto ? document.querySelector("[data-key=" + JSON.stringify(goto) + "]") : snap.focus && uiFind(snap.focus.key);
+  if (!goto && !again) return;
   // If the opener went disabled (the stick dropped offline), use an enabled control in the same panel.
   const target = again && !again.disabled ? again : goto || again ? document.querySelector("#detail button:not([disabled])") : null;
   if (!target) return;
   // Giving the focus back after a redraw must not move what the person scrolled to.
   target.focus({ preventScroll: !goto });
-  if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
+  if (!goto && snap.focus && snap.focus.at !== null && target.setSelectionRange) {
+    try { target.setSelectionRange(snap.focus.at, snap.focus.to); } catch { /* a type with no caret */ }
+  }
 }
+
+function keepUi(draw, goto) {
+  const snap = uiSnapshot();
+  draw();
+  uiRestore(snap, goto);
+}
+
+// Draw again only when what the draw reads has changed. `holder` remembers the last signature.
+function changed(holder, signature) {
+  if (holder.signature === signature) return false;
+  holder.signature = signature;
+  return true;
+}
+
+// The refresh waits while the person is in the middle of something; it runs once when they are done.
+function uiPaused(f) {
+  return f.hidden || f.dialog || f.dropdown || f.selecting || f.editing || Date.now() - f.typedAt < 10000;
+}
+const uiFacts = () => {
+  const a = document.activeElement;
+  const selection = getSelection();
+  return {
+    hidden: document.hidden,
+    dialog: !!document.querySelector("dialog[open]"),
+    dropdown: !!document.querySelector('[aria-haspopup][aria-expanded="true"], #gsearch[aria-expanded="true"]'),
+    selecting: !!selection && !selection.isCollapsed && selection.toString() !== "",
+    editing: !!a && a.tagName === "SELECT",
+    typedAt: ui.typedAt,
+  };
+};
 
 // Messages: one thread per stick. The page learns of a new message with the list of sticks, a
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
@@ -2905,7 +2984,7 @@ function threadLog(stick, surface) {
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
-  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  // A new element has no height until it is on the page: the key lets keepUi place it then.
   log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
@@ -3875,8 +3954,14 @@ function drawActions() {
   box.append(batchTiles(active), layout);
 }
 
+// The refresh draws only when the data it brought, the page or the minute (for "3 min ago") is different.
+const drawn = {};
+function renderIfChanged() {
+  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) render();
+}
+
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
+  keepUi(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -6431,7 +6516,8 @@ function drawOverview() {
       const data = roundData(contest);
       const go = contestLink(contest, "submissions", "", "");
       const label = "Submissions" + (focus.length > 1 ? " · " + contest.name : "");
-      list.push(data ? tile(go, label, String(data.submissions.length), data.suspect ? data.suspect + " suspect" : "None suspect", data.suspect && "bad")
+      const matched = data && (data.submissions || []).filter((x) => submissionState(x) === "matched").length;
+      list.push(data ? tile(go, label, String((data.submissions || []).length), matched + " matched · " + (data.suspect || 0) + " suspect", data.suspect && "bad")
         : tile(go, label, "–", contest.rounds.length ? "" : "No judge round"));
     }
     tiles.replaceChildren(...list);
@@ -7309,7 +7395,7 @@ function drawPeople(goto) {
   if (!peopleData) return;
   const { base, members, invitations, roles } = peopleData;
   if (confirmingMember && !members.some((m) => m.user_id === confirmingMember)) confirmingMember = null;
-  keepFocus(() => {
+  keepUi(() => {
     const choices = document.getElementById("invite-roles");
     if (choices.dataset.roles !== roles.join()) {
       choices.dataset.roles = roles.join();
@@ -7724,7 +7810,7 @@ async function refresh() {
     drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
-    if (page === "sticks" || page === "overview") render();
+    if (page === "sticks" || page === "overview") renderIfChanged();
     // Whatever changed the organization, its contests are loaded again.
     if (contestsOrg !== org) contestsLoaded = false;
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
@@ -7742,7 +7828,7 @@ async function refresh() {
     await loadSites();
     if (myGen !== navGen) return;
     refreshFailed = false;
-    render();
+    renderIfChanged();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
     problem.hidden = true;
   } catch (error) {
@@ -8014,11 +8100,18 @@ document.getElementById("status-filter").addEventListener("change", (event) => s
 
 void openedFromMail().then(refresh);
 window.addEventListener("hashchange", () => openedFromMail());
-setInterval(() => {
-  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) void refresh();
-}, REFRESH_MS);
+function tick() {
+  if (!(DATA_PAGES.has(view) || view === "people" || refreshFailed)) return;
+  // Asked again as soon as the person is done, instead of redrawing under their hands.
+  ui.late = uiPaused(uiFacts());
+  if (!ui.late) void refresh();
+}
+setInterval(tick, REFRESH_MS);
+document.addEventListener("visibilitychange", () => { if (ui.late && !document.hidden) tick(); });
+document.addEventListener("close", () => { if (ui.late) setTimeout(tick, 0); }, true);
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
+const bell = {};
 function drawTools() {
   // All sticks & Online always match the table; Needs attention & Offline exclude ended contests just like matchesFilter().
   const active = sticks.filter((s) => !isInactive(s));
@@ -8038,16 +8131,17 @@ function drawTools() {
   document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " need attention" : "Notifications");
   const menu = document.getElementById("notif-menu");
   const signature = JSON.stringify(rows.map((row) => [row.key, row.what, row.items.map((item) => [item.key, read.has(item.key)])]));
-  if (menu.dataset.signature === signature) return;
-  menu.dataset.signature = signature;
+  if (!changed(bell, signature)) return;
   const hadFocus = menu.contains(document.activeElement);
   // Only what needs a person; the record of what happened is on the stick's Activity tab and on History.
-  const head = el("div", "menu-head-row");
-  head.appendChild(el("h2", "menu-head", "Needs attention"));
-  if (rows.length) head.appendChild(act("Clear all", "attn-clear-all-bell", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
-  menu.replaceChildren(head);
-  if (!rows.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
-  else menu.append(moreList(rows.map((row) => attentionRow(row, read)), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
+  keepUi(() => {
+    const head = el("div", "menu-head-row");
+    head.appendChild(el("h2", "menu-head", "Needs attention"));
+    if (rows.length) head.appendChild(act("Clear all", "attn-clear-all-bell", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+    menu.replaceChildren(head);
+    if (!rows.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
+    else menu.append(moreList(rows.map((row) => attentionRow(row, read)), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
+  });
   if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
