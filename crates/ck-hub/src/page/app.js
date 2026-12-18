@@ -4065,7 +4065,7 @@ function profileListBox(contest) {
   const cached = profileViews.get(key);
   if (!cached || Date.now() - cached.at > 30000) {
     profileViews.set(key, { at: Date.now(), profile: cached ? cached.profile : undefined });
-    profileSites(contest).then((profile) => profileViews.set(key, { at: Date.now(), profile }), () => {}).then(() => render());
+    void profileSites(contest).then((profile) => profileViews.set(key, { at: Date.now(), profile }), () => {}).then(() => render());
   }
   const box = el("div", "stack");
   const profile = cached && cached.profile;
