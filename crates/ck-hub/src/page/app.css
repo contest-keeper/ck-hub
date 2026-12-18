@@ -529,6 +529,9 @@ a.card b { font-size: 24px; }
 .ck-sidebar[hidden], .ck-menu[hidden], .ck-scrim[hidden], .ck-note[hidden], .ck-dialog:not([open]) { display: none; }
 .ck-menu-wrap { position: relative; }
 .ck-find-results { position: absolute; left: 0; right: 0; top: 100%; z-index: 50; }
+.ck-find-results .ck-find-item { flex-direction: column; gap: 0; min-height: 0; }
+.ck-find-name, .ck-find-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-find-sub { font-size: 12px; color: var(--k-muted); }
 .ck-chrome-badge:not([hidden]) { display: inline-flex; }
 /* The stick details are a panel on the right, as in the design, below the top bar. */
 #detail-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(100vw, 420px); max-width: none; height: 100dvh; max-height: none; border-radius: 0; overflow: hidden; }

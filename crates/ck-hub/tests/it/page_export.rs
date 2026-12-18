@@ -618,3 +618,56 @@ fn start_recording_is_offered_unless_the_stick_records() {
         serde_json::json!(["stop_recording", null, "start_recording", "start_recording"])
     );
 }
+
+/// The search box finds sticks by hostname, judge handle and network, contests by round id, profiles and
+/// people; it ignores case and accents, needs every word, and a group with many hits does not hide the others.
+#[test]
+fn the_search_box_finds_every_kind_of_thing_from_any_page() {
+    let script = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n\
+         const sticks = Array.from({{ length: 10 }}, (_, n) => ({{ stick_id: 's' + n, team: 'Echipa Ă ' + n, contest: 'Iași' }}));\n\
+         sticks.push({{ stick_id: 'x1', team: 'Solo', contest: 'Iași', last: {{ hostname: 'pc-lab3' }}, accounts: [{{ judge: 'codeforces', handle: 'tourist' }}], readiness: {{ network: 'Sala-5G' }} }});\n\
+         const data = {{ sticks, contests: [{{ name: 'Echipa Cup', rounds: [{{ judge: 'vjudge', round_id: '778899' }}] }}],\n\
+           profiles: [{{ id: 'p1', name: 'Finala' }}], people: {{ members: [{{ email: 'ana@x.ro' }}], invitations: [{{ email: 'bob@x.ro' }}] }} }};\n\
+         const find = (q) => searchIndex(data, q).map((r) => r.group + ':' + r.text);\n\
+         console.log(JSON.stringify([find('PC-LAB3'), find('tourist'), find('sala-5g'), find('778899'), find('iasi lab3'), find('finala'), find('bob'), find('  '),\n\
+           find('echipa a').filter((r) => r.startsWith('Sticks')).length, find('echipa a').includes('Contests:Echipa Cup')]));",
+        line_source("const fold"),
+        line_source("const teamName"),
+        line_source("const withPerson"),
+        line_source("const machineOf"),
+        line_source("const FIND_GROUP_MAX"),
+        function_source("textHas"),
+        function_source("stickText"),
+        function_source("searchIndex"),
+    );
+    let output = match Command::new("node").args(["-e", &script]).output() {
+        Ok(output) => output,
+        Err(error) => {
+            assert!(
+                std::env::var_os("CK_NODE_REQUIRED").is_none(),
+                "node is required: {error}"
+            );
+            eprintln!("skipped: node is not installed ({error}); set CK_NODE_REQUIRED to fail");
+            return;
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let found: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("the script prints a JSON list");
+    assert_eq!(
+        found,
+        serde_json::json!([
+            ["Sticks:Solo"],
+            ["Sticks:Solo"],
+            ["Sticks:Solo"],
+            ["Contests:Echipa Cup"],
+            ["Sticks:Solo"],
+            ["Profiles:Finala"],
+            ["People:bob@x.ro"],
+            [],
+            5,
+            true,
+        ])
+    );
+}

@@ -492,10 +492,20 @@ function matchesFilter(stick) {
 }
 
 function matchesQuery(stick) {
-  if (!query) return true;
-  const text = [stick.team, stick.reported_team, stick.reported_person, stick.stick_id, stick.site, stick.contest, stick.machine_number, stick.current_user,
-    stick.last ? stick.last.hostname : ""].join(" ").toLowerCase();
-  return text.includes(query);
+  return !query || textHas(stickText(stick), query);
+}
+
+// Case and accents do not count, and every word must appear somewhere: "iasi echipa a" finds Echipa Ă in Iași.
+const fold = (text) => String(text ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+function textHas(haystack, words) {
+  const text = fold(haystack);
+  return fold(words).split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}
+
+// Everything a stick may be looked up by, in the Sticks list and in the search box.
+function stickText(s) {
+  return [s.team, s.reported_team, s.reported_person, s.stick_id, s.site, s.contest, s.machine_number, s.current_user,
+    s.last?.hostname, s.readiness?.network, s.venue_network, ...(s.accounts || []).flatMap((a) => [a.judge, a.handle])].join(" ");
 }
 
 function bytesText(n) {
@@ -8745,6 +8755,8 @@ function closeMenus() {
   notifMenu.hidden = true;
   notifBtn.setAttribute("aria-expanded", "false");
   document.getElementById("gresults").hidden = true;
+  document.getElementById("gsearch").setAttribute("aria-expanded", "false");
+  document.getElementById("gsearch").removeAttribute("aria-activedescendant");
 }
 notifBtn.addEventListener("click", () => {
   const open = notifMenu.hidden;
@@ -8757,35 +8769,132 @@ document.addEventListener("keydown", (event) => { if (event.key === "Escape") cl
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
 const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
-function searchAll(text) {
-  const q = text.trim().toLowerCase();
-  if (!q) return [];
-  const has = (value) => String(value || "").toLowerCase().includes(q);
-  const found = [];
-  for (const s of sticks) if (has(teamName(s)) || has(s.reported_person) || has(s.team) || has(s.site) || has(s.stick_id) || has(s.current_user) || has(s.machine_number)) found.push({ group: "Sticks", text: withPerson(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
-  if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
-  for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
-  for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
-  return found.slice(0, 8);
+// Per group, so a word every stick shares does not push the contests and people out of the list.
+const FIND_GROUP_MAX = 5;
+function searchIndex(data, text) {
+  if (!fold(text).trim()) return [];
+  const out = [];
+  const take = (group, list, hay, label, sub) => {
+    let n = 0;
+    for (const item of list || []) {
+      if (n === FIND_GROUP_MAX) break;
+      if (textHas(hay(item), text)) out.push({ group, item, key: group + ":" + n++, text: label(item), sub: sub(item) });
+    }
+  };
+  const rounds = (c) => (c.rounds || []).map((r) => r.judge + " " + r.round_id).join(", ");
+  take("Sticks", data.sticks, stickText, withPerson, (s) => [machineOf(s), s.last?.hostname, s.contest].filter(Boolean).join(" · "));
+  take("Contests", data.contests, (c) => c.name + " " + rounds(c), (c) => c.name, rounds);
+  take("Profiles", data.profiles, (p) => p.name, (p) => p.name, () => "");
+  take("People", data.people?.members, (m) => m.email, (m) => m.email, (m) => m.role || "");
+  take("People", data.people?.invitations, (i) => i.email, (i) => i.email, () => "Invited");
+  take("Pages", data.pages, (p) => p[0], (p) => p[0], () => "");
+  return out;
 }
+
+// The pages that do not list sticks (People, Health, Downloads, Forge) never load them, and the people
+// are only loaded on People, so the box keeps its own copy for the organization, asked for when it is used.
+// Kept per account too, so the next one to sign in never sees the last one's people.
+const findCache = { who: null, at: 0 };
+const findWho = () => org + "|" + myEmail;
+let findAsking = false;
+function findData() {
+  const own = findCache.who === findWho() ? findCache : {};
+  return {
+    sticks: sticksLoaded ? sticks : own.sticks,
+    contests: contestsLoaded ? contests : own.contests,
+    profiles: contestsLoaded ? profiles : own.profiles,
+    people: peopleData || own.people,
+    pages: PAGES,
+  };
+}
+async function loadFindData() {
+  if (!org || findAsking || (findCache.who === findWho() && Date.now() - findCache.at < 30000)) return;
+  findAsking = true;
+  const asked = org;
+  const who = findWho();
+  const get = (path) => fetch("/api/v1/orgs/" + encodeURIComponent(asked) + path, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const admin = isAdmin();
+  const [s, c, p, m, i] = await Promise.all([get("/sticks"), get("/contests"), admin ? get("/profiles") : null,
+    admin ? get("/members") : null, admin ? get("/invitations") : null]);
+  findAsking = false;
+  // An answer for the organization or account left behind is dropped.
+  if (who !== findWho()) return;
+  Object.assign(findCache, { who, at: Date.now(), sticks: s || [], contests: c || [], profiles: p || [],
+    people: m && i ? { members: m, invitations: i } : null });
+  if (!gresults.hidden) showFound();
+}
+
 const gsearch = document.getElementById("gsearch");
 const gresults = document.getElementById("gresults");
-gsearch.addEventListener("input", () => {
-  const found = searchAll(gsearch.value);
+gresults.setAttribute("role", "listbox");
+gresults.setAttribute("aria-label", "Search results");
+let found = [];
+let foundAt = -1;
+function openFound(item) {
+  closeMenus();
+  gsearch.value = "";
+  if (item.group === "Sticks") { navigate("/sticks"); selectStick(item.item.stick_id); }
+  else if (item.group === "Contests") { contestPick = item.item.name; contestTab = "overview"; navigate("/contests"); }
+  else if (item.group === "Profiles") { navigate("/profiles"); void editProfile(item.item.id); }
+  else if (item.group === "People") navigate("/people");
+  else navigate(item.item[1]);
+}
+function markFound(at) {
+  foundAt = at;
+  gresults.querySelectorAll("[role=option]").forEach((li, n) => li.setAttribute("aria-selected", String(n === at)));
+  const active = at >= 0 && document.getElementById("gfind-" + at);
+  if (active) { gsearch.setAttribute("aria-activedescendant", active.id); active.scrollIntoView({ block: "nearest" }); }
+  else gsearch.removeAttribute("aria-activedescendant");
+}
+function showFound() {
+  // The highlighted result stays highlighted when the list is drawn again with new data.
+  const keep = found[foundAt]?.key;
+  found = searchIndex(findData(), gsearch.value);
+  const open = !!gsearch.value.trim();
   gresults.replaceChildren();
-  gresults.hidden = !gsearch.value.trim();
-  if (!found.length) gresults.append(el("li", "muted menu-empty", "No matches"));
-  for (const item of found) {
-    const li = el("li");
-    const button = el("button", "menu-item", item.group + " · " + item.text);
-    button.type = "button";
-    button.addEventListener("click", () => { closeMenus(); gsearch.value = ""; item.go(); });
-    li.append(button);
+  gresults.hidden = !open;
+  gsearch.setAttribute("aria-expanded", String(open));
+  if (open && !found.length) gresults.append(el("li", "muted menu-empty", findAsking ? "Searching…" : "No matches"));
+  found.forEach((item, n) => {
+    if (item.group !== found[n - 1]?.group) {
+      const head = el("li", "ck-find-group", item.group);
+      head.setAttribute("role", "presentation");
+      gresults.append(head);
+    }
+    const li = el("li", "menu-item ck-find-item");
+    li.id = "gfind-" + n;
+    li.setAttribute("role", "option");
+    li.append(el("span", "ck-find-name", item.text));
+    if (item.sub) li.append(el("span", "ck-find-sub", item.sub));
+    // Not on click: the input would lose focus first and close the list under the pointer.
+    li.addEventListener("mousedown", (event) => { event.preventDefault(); openFound(item); });
     gresults.append(li);
-  }
-  document.getElementById("gstatus").textContent = found.length === 1 ? "1 result" : found.length + " results";
+  });
+  markFound(found.findIndex((item) => item.key === keep));
+  document.getElementById("gstatus").textContent = open ? (found.length === 1 ? "1 result" : found.length + " results") : "";
+}
+let findTimer = 0;
+gsearch.addEventListener("focus", () => void loadFindData());
+gsearch.addEventListener("input", () => {
+  void loadFindData();
+  clearTimeout(findTimer);
+  findTimer = setTimeout(showFound, 120);
 });
-gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.hidden ? null : gresults.querySelector("button"); if (first) first.click(); } });
+gsearch.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (gresults.hidden) { showFound(); return; }
+    if (!found.length) return;
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    markFound((foundAt + step + found.length + (foundAt < 0 && step < 0 ? 1 : 0)) % found.length);
+  } else if (event.key === "Enter") {
+    clearTimeout(findTimer);
+    showFound();
+    const item = found[Math.max(foundAt, 0)];
+    if (item) openFound(item);
+  }
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.getElementById("side").hidden) { event.preventDefault(); gsearch.focus(); }
 });
