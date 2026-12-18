@@ -629,6 +629,15 @@ async fn only_an_admin_of_the_organization_reads_the_wifi_password_and_it_is_not
         let answer = send(&s.app, "GET", &path, Some(&s.ana), None).await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
     }
+    let none = send(
+        &s.app,
+        "GET",
+        "/api/v1/orgs/one/profiles/open/wifi-password",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(none.cache_control.as_deref(), Some("private, no-store"));
     // The profile read keeps leaving it out.
     assert_eq!(read_wifi(&s, &s.ana).await, json!({ "ssid": "venue" }));
     if installed {

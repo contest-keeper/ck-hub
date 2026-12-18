@@ -175,6 +175,7 @@ pub(super) async fn wifi_password_in(
             .into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
+            [(CACHE_CONTROL, "private, no-store")],
             Json(json!({ "error": "The profile has no saved Wi-Fi password." })),
         )
             .into_response(),
