@@ -1711,6 +1711,16 @@ impl Hub {
             &live_calls,
             &evidence,
         );
+        // Before calling a submission the stick did not report a suspect, ask the other sticks.
+        let others: Vec<_> = self
+            .store
+            .submission_events(organization)?
+            .into_iter()
+            .filter(|event| event.accepted && event.key.0 != id.as_str())
+            .collect();
+        submissions::credit_other_sticks(&mut view, &others);
+        let mut vjudge = vjudge;
+        submissions::credit_other_sticks(&mut vjudge, &others);
         let seen = account_watch::accounts(stored);
         // An account only an `account` event names still needs its history checked, or marked unreadable:
         // leaving it out would read as "this account submitted nothing".
