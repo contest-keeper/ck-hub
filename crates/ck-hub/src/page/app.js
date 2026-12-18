@@ -8621,7 +8621,8 @@ const ATTENTION = [
 ];
 const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
 const BELL_ROWS = 8;
-const OVERVIEW_ROWS = 6;
+// As many rows as the window leaves room for (about 53px each, 520px for the rest of the page); the others are behind "Show all".
+const overviewRows = () => Math.max(3, Math.min(10, Math.floor((innerHeight - 520) / 53)));
 const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
 
 function openStick(id) {
@@ -8822,7 +8823,7 @@ function drawAttention() {
   head.appendChild(el("h2", "ck-h2", "Needs attention"));
   if (rows.length) head.append(el("span", "pill warn", String(rows.length)), el("span", "grow"), act("Clear all", "attn-clear-all", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
   if (!rows.length) { box.replaceChildren(head, el("p", "muted", "Nothing needs attention.")); return; }
-  box.replaceChildren(head, moreList(rows.map((row) => attentionRow(row, read)), OVERVIEW_ROWS, "items", "attn-more", "ul", "attn-rows", true));
+  box.replaceChildren(head, moreList(rows.map((row) => attentionRow(row, read)), overviewRows(), "items", "attn-more", "ul", "attn-rows", true));
 }
 
 // Team names and user names must not stay behind on a shared computer.
