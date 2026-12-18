@@ -2351,7 +2351,8 @@ function showDevices(stick, status, data) {
   const allKey = "devices-all:" + stickKey;
   const builtInKey = "devices-builtin:" + stickKey;
   const showAll = openMore.has(allKey);
-  const defaultChanges = Array.isArray(summary) ? summary.filter((c) => c.group !== "technical") : [];
+  // By default the history shows only what someone plugged in, like the list below it.
+  const defaultChanges = Array.isArray(summary) ? summary.filter((c) => c.group !== "technical" && c.group !== "built_in") : [];
   const hiddenChanges = Array.isArray(summary) ? summary.length - defaultChanges.length : 0;
   const hiddenTech = grouped ? grouped.technical.length : 0;
 
@@ -2415,7 +2416,7 @@ function showDevices(stick, status, data) {
         const count = grouped.built_in.length;
         const group = el("details", "dev-group");
         group.open = openMore.has(builtInKey);
-        group.appendChild(el("summary", "dev-group-summary", count === 1 ? "1 built-in device" : count + " built-in devices"));
+        group.appendChild(el("summary", "dev-group-summary", "Built in (" + count + ")"));
         group.addEventListener("toggle", () => {
           if (group.open) openMore.add(builtInKey);
           else openMore.delete(builtInKey);
