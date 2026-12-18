@@ -384,7 +384,7 @@ fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well
         const ok = {{ online: true, last: {{}}, warnings: [] }};
         const members = [
           ok,
-          {{ online: false, last: {{}}, warnings: [], readiness: {{ status: "failing" }} }},
+          {{ online: false, last: {{}}, warnings: [] }},
           {{ online: true, last: {{}}, warnings: ["Disk 91% full"] }},
           {{ online: true, last: {{}}, warnings: [], firewall: {{ state: "pending" }} }},
           {{ online: false, last: {{}}, warnings: [], archived_at: "2026-12-08" }},
@@ -406,7 +406,6 @@ fn the_contest_warning_bar_names_what_needs_a_look_and_is_empty_when_all_is_well
         serde_json::json!([
             [
                 "1 stick offline",
-                "1 failing readiness",
                 "1 stick with a warning",
                 "1 stick waiting for its firewall",
                 "3 suspect submissions"

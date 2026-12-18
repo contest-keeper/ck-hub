@@ -149,8 +149,6 @@ pub struct StickView {
     /// `applied`, `pending` or `unsupported`, once the stick has sent a heartbeat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites_state: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<crate::readiness::Readiness>,
     pub venue_network: Option<IpAddr>,
     pub bound_handle: Option<String>,
     /// The whole allowlist: what was saved, what the stick reports and how the two compare.
@@ -2413,7 +2411,6 @@ impl Hub {
                 tracing::warn!("the holes of the sticks could not be read: {error}");
                 HashMap::new()
             });
-        let mut readiness_windows = HashMap::new();
         for entry in &entries {
             let seen = heartbeats.get(&entry.stick_id).cloned();
             let boot = seen.as_ref().map(|s| s.heartbeat.boot_id.clone());
@@ -2495,31 +2492,6 @@ impl Hub {
                 });
             }
             let venue_network = seen.as_ref().and_then(|seen| seen.network);
-            let assigned = crate::roster::contest_of(entry, &contests);
-            let window_matches = if let Some(contest) = assigned {
-                let window = if let Some(window) = readiness_windows.get(&contest.name) {
-                    *window
-                } else {
-                    let window = self
-                        .effective_contest_window(organization, contest)?
-                        .map(|(window, _)| window);
-                    readiness_windows.insert(contest.name.clone(), window);
-                    window
-                };
-                window
-                    .zip(
-                        seen.as_ref()
-                            .and_then(|s| s.heartbeat.contest_window_sha256.as_deref()),
-                    )
-                    .map(|(window, hash)| {
-                        hash.eq_ignore_ascii_case(&ck_protocol::contest_window_sha256(
-                            window.start.into(),
-                            window.end.into(),
-                        ))
-                    })
-            } else {
-                None
-            };
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -2574,7 +2546,6 @@ impl Hub {
                 last,
                 allowed_sites,
                 sites_state,
-                readiness: None,
                 venue_network,
                 bound_handle: crate::roster::current_handle(&roster, &entry.stick_id, now),
                 firewall,
@@ -2628,14 +2599,14 @@ impl Hub {
                     found
                 },
             };
-            view.readiness = assigned.map(|contest| {
-                crate::readiness::Readiness::assess(
-                    &contest.name,
-                    venue_network,
-                    &view,
-                    window_matches,
-                )
-            });
+            if let Some(test) = view.self_test.as_ref().filter(|t| t.status == "red") {
+                let names: Vec<&str> = test.failing.iter().map(|c| c.name.as_str()).collect();
+                view.warnings
+                    .push(format!("Self-test failed: {}", names.join(", ")));
+            }
+            if let Some(p) = view.protection.as_ref().filter(|p| p.level != "full") {
+                view.warnings.push(format!("Protection {}", p.level));
+            }
             views.push(view);
         }
         self.took_in(organization, news.as_ref());

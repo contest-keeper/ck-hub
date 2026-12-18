@@ -3531,60 +3531,16 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
     );
 }
 
-fn assign_readiness_contest(
-    setup: &Setup,
-    now: OffsetDateTime,
-    window: ck_protocol::ContestWindow,
-) {
-    let org = setup
-        .store
-        .organization_by_slug("default")
-        .expect("store")
-        .expect("org");
-    setup
-        .store
-        .put_profile(
-            &org.id,
-            ck_hub::NewProfile {
-                id: "spring".into(),
-                name: "Spring".into(),
-                settings: serde_json::json!({"contest_window": window}),
-                wallpaper: None,
-            },
-            now,
-        )
-        .expect("profile");
-    setup
-        .store
-        .put_contest(
-            &org.id,
-            &ck_hub::Contest {
-                name: "Spring".into(),
-                default_profile_id: Some("spring".into()),
-                rounds: Vec::new(),
-                notice_language: None,
-                starts_at: None,
-                ends_at: None,
-            },
-        )
-        .expect("contest");
-}
-
+/// A red self-test and a protection short of full are stick warnings.
 #[tokio::test]
-async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address() {
+async fn a_failed_self_test_and_partial_protection_are_warnings() {
     let Some(setup) = setup() else { return };
-    let now = time::macros::datetime!(2026-11-12 10:05 UTC);
-    *setup.now.lock().expect("clock") = now;
-    let start = "2026-11-12T10:10:00Z".parse().expect("start");
-    let end = "2026-11-12T12:00:00Z".parse().expect("end");
-    assign_readiness_contest(&setup, now, ck_protocol::ContestWindow { start, end });
-
     let boot = serde_json::json!({
         "image_version": "test", "fingerprint_sha256": "a".repeat(64), "clean_shutdown": true,
-        "protection": {"secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi"}
+        "protection": {"secure_boot": false, "verity": true, "signed_uki": true, "boot_mode": "uefi"}
     });
     let self_test = serde_json::json!({
-        "trigger": "schedule", "checks": [{"name": "lang.cpp", "ok": true, "duration_ms": 5}]
+        "trigger": "schedule", "checks": [{"name": "lang.cpp", "ok": false, "duration_ms": 5}]
     });
     for (seq, kind, payload) in [
         (1, EventKind::Boot, boot),
@@ -3596,77 +3552,26 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
         );
     }
     let cookie = organizer_cookie(&setup.app).await;
-    let peer = "203.0.113.91:12345"
-        .parse::<std::net::SocketAddr>()
-        .expect("address");
-    let window_digest = ck_protocol::contest_window_sha256(start, end);
-    let no_issue: &[&str] = &[];
-    for (seq, hash, policy_in_force, status, expected) in [
-        (1, window_digest.clone(), None, "ready", no_issue),
-        (
-            2,
-            "c".repeat(64),
-            None,
-            "failing",
-            &["Contest window differs from the Hub"],
-        ),
-        (3, window_digest.clone(), Some(true), "ready", no_issue),
-        (
-            4,
-            window_digest,
-            Some(false),
-            "warning",
-            &["The stick reported that its configured device controls were not applied."],
-        ),
-    ] {
-        let mut heartbeat: Heartbeat =
-            serde_json::from_slice(&heartbeat_body("stick-a", "boot-1234567890", seq))
-                .expect("heartbeat");
-        heartbeat.sent_at = now.into();
-        heartbeat.contest_window_sha256 = Some(hash);
-        heartbeat.allowed_sites_sha256 = Some(ck_protocol::allowed_sites_sha256(&[]));
-        heartbeat.clock_offset_ms = Some(0);
-        heartbeat.queue = Some(ck_protocol::QueueState {
-            disk_free_mb: 1024,
-            ..Default::default()
-        });
-        if let Some(policy_in_force) = policy_in_force {
-            let payload = serde_json::json!({
-                "trigger": "selftest", "policy_in_force": policy_in_force, "devices": []
-            });
-            assert_eq!(
-                send_kind(&setup.app, seq, EventKind::Devices, payload).await,
-                StatusCode::OK
-            );
-            heartbeat
-                .capabilities
-                .push(ck_protocol::capability::DEVICES.to_owned());
-            heartbeat.devices_sha256 = Some(ck_protocol::devices_sha256(&[]));
-        }
-        let body = serde_json::to_vec(&heartbeat).expect("body");
-        let request = Request::post("/api/v1/heartbeat")
-            .extension(axum::extract::ConnectInfo(peer))
-            .header(STICK_HEADER, "stick-a")
-            .header(SIGNATURE_HEADER, sign(TOKEN_A, &body))
-            .body(Body::from(body))
-            .expect("request");
-        assert_eq!(call(&setup.app, request).await.0, StatusCode::OK);
-        let request = Request::get("/api/v1/orgs/default/sticks")
-            .header("cookie", &cookie)
-            .body(Body::empty())
-            .expect("request");
-        let (code, text) = call(&setup.app, request).await;
-        assert_eq!(code, StatusCode::OK, "{text}");
-        let sticks: Vec<serde_json::Value> = serde_json::from_str(&text).expect("JSON");
-        let stick = sticks
-            .iter()
-            .find(|stick| stick["stick_id"] == "stick-a")
-            .expect("assigned stick");
-        let readiness = &stick["readiness"];
-        assert_eq!(readiness["contest"], "Spring");
-        assert_eq!(readiness["network"], "203.0.113.0");
-        assert_eq!(readiness["status"], status, "{readiness}");
-        assert_eq!(readiness["issues"], serde_json::json!(expected));
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (code, text) = call(&setup.app, request).await;
+    assert_eq!(code, StatusCode::OK, "{text}");
+    let sticks: Vec<serde_json::Value> = serde_json::from_str(&text).expect("JSON");
+    let warnings = &sticks
+        .iter()
+        .find(|stick| stick["stick_id"] == "stick-a")
+        .expect("stick")["warnings"];
+    for expected in ["Self-test failed: lang.cpp", "Protection partial"] {
+        assert!(
+            warnings
+                .as_array()
+                .expect("list")
+                .iter()
+                .any(|w| w == expected),
+            "{warnings}"
+        );
     }
 }
 
