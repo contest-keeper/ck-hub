@@ -144,7 +144,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    /// The reason of a row, and a sentence saying it.
+    /// The reason of a row, and a sentence saying it (or notes attached to a matched row).
     #[must_use]
     pub fn of(
         from_stick: bool,
@@ -152,6 +152,7 @@ impl Reason {
         gap_s: Option<i64>,
         weak: &[WeakReason],
     ) -> (Option<Self>, Option<String>) {
+        let has_suspect = WeakReason::any_suspect(weak);
         let (reason, mut detail) = match (from_stick, time_off) {
             (false, _) => (
                 Some(Self::NotReported),
@@ -167,7 +168,7 @@ impl Reason {
                     gap_s.unwrap_or(0).abs()
                 )),
             ),
-            (true, false) if !weak.is_empty() => (Some(Self::WeakMatch), None),
+            (true, false) if has_suspect => (Some(Self::WeakMatch), None),
             (true, false) => (None, None),
         };
         for why in weak {

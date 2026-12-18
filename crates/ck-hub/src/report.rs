@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::account_watch::{self, AlertView};
 use crate::boot_report;
 use crate::contest::{ContestRow, ContestView, MatchedBy};
+use crate::evidence::WeakReason;
 use crate::fallback::{self, FallbackWindow};
 use crate::flags::{self, Flag};
 mod pdf;
@@ -310,8 +311,9 @@ pub(crate) fn csv(report: &ContestReport) -> String {
                 sub.row.detail.as_deref().unwrap_or(""),
                 match sub.row.matched_by {
                     None => "",
-                    Some(_) if sub.row.weak_reasons.is_empty() => "strong",
-                    Some(_) => "weak",
+                    Some(_) if WeakReason::any_suspect(&sub.row.weak_reasons) => "weak",
+                    Some(_) if !sub.row.weak_reasons.is_empty() => "note",
+                    Some(_) => "strong",
                 },
                 name,
                 team,
@@ -434,7 +436,7 @@ pub(crate) fn html(report: &ContestReport, slug: &str) -> String {
             for sub in &person.submissions {
                 let row = &sub.row;
                 let result = match row.matched_by {
-                    Some(_) if !row.weak_reasons.is_empty() => "Matched (weak)",
+                    Some(_) if row.suspect => "Suspect",
                     Some(MatchedBy::Id) => "Matched by ID",
                     Some(MatchedBy::Time) => "Matched by time",
                     None if row.suspect => "No matching stick report (flagged)",
@@ -861,6 +863,64 @@ mod tests {
         assert!(lines[1].starts_with("\"flag\",\"Spring\",\"\",\"\",\"'=cmd|x\",\"stick-a\""));
         assert!(lines[1].ends_with("\"The \"\"queue\"\" is full.\",\"\",\"\",\"\""));
         assert!(lines[2].contains("\"offline\"") && lines[2].contains("still offline"));
+    }
+
+    #[test]
+    fn the_csv_grades_matched_submissions_by_their_weak_reasons() {
+        let row = |matched_by, weak_reasons| ContestRow {
+            submission_id: Some(1),
+            stick_submission_id: None,
+            problem: "A".into(),
+            handles: Vec::new(),
+            submitted_at: OffsetDateTime::UNIX_EPOCH,
+            stick_id: None,
+            matched_by,
+            weak_reasons,
+            time_gap_s: None,
+            time_off: false,
+            suspect: false,
+            reason: None,
+            detail: None,
+            roster_flag: None,
+        };
+        let round = Round {
+            judge: crate::judge::JudgeKind::Codeforces,
+            round_id: 1,
+        };
+        let rows = [
+            (Some(MatchedBy::Id), vec![], "strong"),
+            (
+                Some(MatchedBy::Id),
+                vec![WeakReason::UnexplainedReboot],
+                "note",
+            ),
+            (Some(MatchedBy::Time), vec![WeakReason::Cloned], "weak"),
+            (None, vec![], ""),
+        ];
+        let mut report = ContestReport::assemble(
+            "Spring".into(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        report.contestants = vec![Contestant {
+            submissions: rows
+                .iter()
+                .map(|(by, reasons, _)| ReportSubmission {
+                    round,
+                    row: row(*by, reasons.clone()),
+                })
+                .collect(),
+            ..Contestant::default()
+        }];
+        let csv = csv(&report);
+        for (line, (_, _, weight)) in csv.lines().skip(1).zip(rows) {
+            assert!(
+                line.ends_with(&format!(",\"{weight}\",\"\",\"\"")),
+                "{weight}: {line}"
+            );
+        }
     }
 
     #[test]
