@@ -2045,6 +2045,8 @@ function facts(stick) {
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
+  // Only here, in the details: the low-battery warning is the alert.
+  for (const pill of batteryPill(stick)) add("Battery", pill);
   // Set from Keeper Forge; absent until the stick and the Hub report it.
   add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
@@ -2513,7 +2515,7 @@ function detailHead(stick) {
   const who = el("div", "detail-who");
   const line = el("div", "row");
   line.appendChild(el("h2", "", teamName(stick)));
-  line.append(statusPill(stick), recorderPill(stick), ...batteryPill(stick));
+  line.append(statusPill(stick), recorderPill(stick));
   who.appendChild(line);
   const place = [machineOf(stick), stick.last ? stick.last.hostname : "", stick.contest].filter(Boolean).join(" · ");
   if (place) who.appendChild(el("span", "muted", place));
@@ -2901,12 +2903,6 @@ function batteryPill(stick) {
   pill.append(gauge, el("span", "", percent + "%"));
   if (charging) pill.appendChild(el("span", "batt-bolt"));
   return [pill];
-}
-
-function connectionCell(stick) {
-  const line = el("span", "row");
-  line.append(statusPill(stick), ...batteryPill(stick));
-  return line;
 }
 
 // What the stick is recording, from its latest report; an offline stick's last word may be old.
@@ -3548,7 +3544,7 @@ function batchTable(shown) {
     const seen = el("span", "act-sub", s.last ? ago(s.last.seconds_ago) : "Never");
     const who = el("span");
     who.append(person, seen);
-    for (const [label, value] of [["Connection", connectionCell(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
+    for (const [label, value] of [["Connection", statusPill(s)], ["Recording", recorderPill(s)], ["Firewall", batchSitesCell(s)], ["Signed in", who]]) {
       cell(row, value).dataset.label = label;
     }
   }
@@ -5687,7 +5683,7 @@ function roomTile(stick) {
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
   if (place) tile.appendChild(el("span", "ck-muted", place));
   const badges = el("div", "row");
-  badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick), ...batteryPill(stick));
+  badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick));
   tile.append(badges,
     el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
     el("span", "", alert ? "1 open alert" : "0 open alerts"));
