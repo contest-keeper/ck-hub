@@ -2180,13 +2180,13 @@ function accountLinks(accounts) {
 // "+N more": the first `keep` items show, the rest open on a click. The open ones are kept in `openMore`, so
 // the redraw every few seconds keeps them open; only the click animates (the height, in app.css).
 const openMore = new Set();
-function moreButton(target, count, noun, key) {
+function moreButton(target, count, noun, key, showAll) {
   const button = el("button", "btn sm more-btn");
   button.type = "button";
   button.dataset.key = "more:" + key;
   const sync = () => {
     const open = openMore.has(key);
-    button.textContent = open ? "Show fewer" : "+" + count + " more " + noun;
+    button.textContent = open ? "Show fewer" : showAll ? "Show all " + (count + showAll) : "+" + count + " more " + noun;
     button.setAttribute("aria-expanded", String(open));
     target.classList.toggle("open", open);
   };
@@ -2195,7 +2195,7 @@ function moreButton(target, count, noun, key) {
   return button;
 }
 
-function moreList(items, keep, noun, key, tag, className) {
+function moreList(items, keep, noun, key, tag, className, showAll) {
   const box = el("div");
   const part = (nodes) => { const node = el(tag, className); node.append(...nodes); return node; };
   box.appendChild(part(items.slice(0, keep)));
@@ -2204,7 +2204,7 @@ function moreList(items, keep, noun, key, tag, className) {
   const inner = el("div", "more-inner");
   inner.appendChild(part(items.slice(keep)));
   wrap.appendChild(inner);
-  box.append(wrap, moreButton(wrap, items.length - keep, noun, key));
+  box.append(wrap, moreButton(wrap, items.length - keep, noun, key, showAll ? keep : 0));
   return box;
 }
 
@@ -7720,7 +7720,7 @@ async function refresh() {
     sticksLoaded = true;
     announceOffline(sticks);
     listedAt = new Date();
-    recordNews();
+    toastNewAlerts();
     drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
@@ -8029,57 +8029,25 @@ function drawTools() {
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
-  const events = newsRows();
-  const items = attention();
+  const rows = attentionRows();
   const read = readItems();
-  const unread = events.filter((item) => item.unread).length + items.filter((item) => !read.has(item.key)).length;
+  const unread = rows.filter((row) => row.items.some((item) => !read.has(item.key))).length;
   const count = document.getElementById("notif-count");
   count.hidden = unread === 0;
   count.textContent = unread;
-  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
+  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " need attention" : "Notifications");
   const menu = document.getElementById("notif-menu");
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label])]);
+  const signature = JSON.stringify(rows.map((row) => [row.key, row.what, row.items.map((item) => [item.key, read.has(item.key)])]));
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const hadFocus = menu.contains(document.activeElement);
-  // What needs a person comes first, in colour; the record of what happened follows.
-  menu.replaceChildren(el("h2", "menu-head", "Needs attention"));
-  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
-  for (const item of items.slice(0, BELL_LIMIT)) {
-    const [, words, tone] = attentionKind(item.kind);
-    const row = el("button", "menu-item attn-item attn-" + item.kind);
-    row.type = "button";
-    row.setAttribute("role", "menuitem");
-    const sub = el("span", "attn-sub");
-    const parts = [when(item.at), item.label].filter(Boolean);
-    for (const part of parts) sub.appendChild(el("span", "", part));
-    row.append(el("span", "pill " + tone, words), el("b", "", item.title), sub);
-    row.addEventListener("click", () => { closeMenus(); markRead(item.key); item.run(); });
-    menu.append(row);
-  }
-  if (items.length > BELL_LIMIT) {
-    const all = el("button", "menu-item", "See all " + items.length + " on the overview");
-    all.type = "button";
-    all.setAttribute("role", "menuitem");
-    all.addEventListener("click", () => { closeMenus(); navigate("/"); });
-    menu.append(all);
-  }
-  if (events.length) menu.append(el("h2", "menu-head", "Recent activity"));
-  const add = (id, text, item) => {
-    const row = el("button", "menu-item", text);
-    row.type = "button";
-    row.setAttribute("role", "menuitem");
-    if (item.unread) row.prepend(el("span", "msg-unread"));
-    row.addEventListener("click", () => {
-      closeMenus();
-      markNewsItemRead(item);
-      navigate("/sticks");
-      // A deleted stick has no details to open.
-      if (sticks.some((s) => s.stick_id === id)) selectStick(id);
-    });
-    menu.append(row);
-  };
-  for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text, item);
+  // Only what needs a person; the record of what happened is on the stick's Activity tab and on History.
+  const head = el("div", "menu-head-row");
+  head.appendChild(el("h2", "menu-head", "Needs attention"));
+  if (rows.length) head.appendChild(act("Clear all", "attn-clear-all-bell", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+  menu.replaceChildren(head);
+  if (!rows.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
+  else menu.append(moreList(rows.map((row) => attentionRow(row, read)), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
   if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
@@ -8090,7 +8058,6 @@ let activityOrg = null;
 const wantsFullActivity = () => currentPage() === "history" || (detailTab === "activity" && detailDialog.open);
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity" + (wantsFullActivity() ? "?limit=1000" : "");
 let activityLoaded = false;
-const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
 let logShown = 0;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
@@ -8108,9 +8075,6 @@ async function loadActivity() {
     activity = entries;
     activityLoaded = true;
   } catch (error) { return; /* the list from before stays; the next refresh asks again */ }
-  // A first visit does not announce the whole log.
-  const kept = readNews();
-  if (kept.activityRead === undefined) writeNews({ ...kept, activityRead: newestActivity() });
 }
 
 // Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
@@ -8550,40 +8514,20 @@ function beforeContest(stick) {
 const outsideContest = (stick) => contestOver(stick) || beforeContest(stick);
 const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
 
-// The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
-function newsRows() {
-  const kept = readNews();
-  const events = kept.events.filter((item) => !stickOver(item.id));
-  if (!isAdmin()) return events;
-  const logged = worthTelling().filter((entry) => !stickOver(entry.stick_id)).map((entry) => {
-    const at = Date.parse(entry.at);
-    return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what, logId: entry.id,
-      unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail && !(kept.readLogs || []).includes(entry.id) };
-  });
-  // What the log already says is not said a second time. A stick can also change in ways the log
-  // does not see (the registry file), so a notice is dropped only when the log says that same
-  // thing about that stick.
-  // An entry from before the compared list is about an earlier time. The slack covers a browser
-  // clock that differs from the Hub's; past it, a notice shows twice rather than not at all.
-  const inLog = (item) => !!item.logged
-    && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
-      && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
-  return events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
-}
-
 // What needs a person now, worked out from the sticks as they are: the bell and the overview show the
 // same list, worst first.
 const ATTENTION = [
-  // [kind, pill, tone]
-  ["blocked", "Blocked site", "off"],
-  ["bluetooth", "Bluetooth", "off"],
-  ["verify", "Verify contestant", "warn"],
-  ["warning", "Warning", "warn"],
-  ["message", "Message", "info"],
-  ["offline", "Offline", "new"],
+  // [kind, pill, tone, severity]. "serious" alone raises a toast.
+  ["blocked", "Blocked site", "off", "serious"],
+  ["bluetooth", "Bluetooth", "off", "serious"],
+  ["verify", "Verify contestant", "warn", "warning"],
+  ["warning", "Warning", "warn", "warning"],
+  ["message", "Message", "info", "notice"],
+  ["offline", "Offline", "new", "warning"],
 ];
 const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
-const BELL_LIMIT = 30;
+const BELL_ROWS = 8;
+const OVERVIEW_ROWS = 6;
 const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
 
 function openStick(id) {
@@ -8600,41 +8544,42 @@ function attentionOf(stick) {
   const name = teamName(stick);
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
   // `mark` says which occurrence this is, so a new one counts as unread again.
-  const add = (kind, mark, at, title, detail, label = "Open stick", run = () => openStick(stick.stick_id)) =>
-    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, title, detail, label, run });
+  // `group` joins the same trouble on several sticks into one line ("5 sticks offline").
+  const add = (kind, mark, at, what, detail, label = "Open stick", run = () => openStick(stick.stick_id), group) =>
+    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, who: name, what, title: name + " " + what, detail, label, run, group });
   const [alert, ...earlier] = stick.network_alerts || [];
   if (alert) {
     const picture = alert.recording_id ? ["Screenshot taken", pictureDelay(alert)].filter(Boolean).join(", ") : alert.screenshot ? "Screenshot on its way" : "No screenshot";
     const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
-    add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
+    add("blocked", alert.at, alert.at, "the firewall flagged " + alert.what, detail, see && "See screenshot", see);
   }
   const [radio, ...earlierRadio] = stick.bluetooth_alerts || [];
   if (radio) {
     const detail = [earlierRadio.length ? earlierRadio.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = radio.recording_id ? () => showMedia({ kind: "snapshot", file: radio.screenshot }, recordingUrl(radio.recording_id)) : undefined;
-    add("bluetooth", radio.at, radio.at, name + ": " + radio.what, detail, see && "See screenshot", see);
+    add("bluetooth", radio.at, radio.at, radio.what, detail, see && "See screenshot", see);
   }
   if (stick.account_switched) {
     for (const judge of new Set(stick.accounts.map((a) => a.judge))) {
       const used = stick.accounts.filter((a) => a.judge === judge);
       if (used.length < 2) continue;
       add("verify", judge + ":" + used.map((a) => a.handle).join(","), used.map((a) => a.first_seen).sort().pop(),
-        name + ": a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
+        "a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
     }
   }
   // The Hub's warning about two accounts says what the "verify" item above already says.
   const said = (warning) => stick.account_switched && /^More than one .* account was used/.test(warning);
   // The network flag is one of the warnings already.
   for (const warning of stick.warnings.filter((w) => !said(w))) {
-    add("warning", warning, null, name + ": " + warning, fixFor(warning));
+    add("warning", warning, null, warning, fixFor(warning), undefined, undefined, "warning:" + warning);
   }
   if (unreadMessages(stick)) {
-    add("message", stick.last_message_at, stick.last_message_at, name + " wrote to you", place,
+    add("message", stick.last_message_at, stick.last_message_at, "wrote to you", place,
       "Reply", () => navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)));
   }
   if (isOffline(stick)) {
-    add("offline", stick.last.received_at, stick.last.received_at, name + " stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "));
+    add("offline", stick.last.received_at, stick.last.received_at, "stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "), undefined, undefined, "offline");
   }
   return list;
 }
@@ -8644,6 +8589,109 @@ function attention() {
   return sticks.flatMap(attentionOf).sort((a, b) => rank(a) - rank(b) || b.at - a.at);
 }
 
+// One line for each thing, or for each trouble shared by several sticks. `items` are already ranked; a group sits
+// where its first item is, and `at` is its newest item.
+function groupAttention(items) {
+  const rows = [];
+  const byGroup = new Map();
+  for (const item of items) {
+    const row = item.group && byGroup.get(item.group);
+    if (row) { row.items.push(item); row.at = Math.max(row.at, item.at); continue; }
+    const made = { kind: item.kind, key: item.group || item.key, items: [item], at: item.at };
+    if (item.group) byGroup.set(item.group, made);
+    rows.push(made);
+  }
+  return rows.map((row) => {
+    const first = row.items[0];
+    if (row.items.length < 2) return { ...row, who: first.who, what: first.what, detail: first.detail, label: first.label, run: first.run, title: first.title };
+    return { ...row, who: row.items.length + " sticks", what: first.what, detail: first.kind === "warning" ? first.detail : "", label: "Show sticks", title: row.items.length + " sticks " + first.what,
+      run: () => { navigate("/sticks"); setFilter(first.kind === "offline" ? "offline" : "attn"); } };
+  });
+}
+
+// What the person cleared with the cross or "Clear all". Kept as item keys in this browser, per account and
+// organization, and dropped once the cause is gone, so the same trouble coming back shows again.
+const dismissKey = () => "ck-dismiss:" + myEmail + ":" + org;
+const dismissFallback = new Map();
+function dismissedItems() {
+  if (dismissFallback.has(dismissKey())) return dismissFallback.get(dismissKey());
+  try {
+    const kept = JSON.parse(localStorage.getItem(dismissKey()));
+    if (Array.isArray(kept)) return new Set(kept);
+  } catch (error) { /* storage blocked or damaged: nothing is cleared */ }
+  return new Set();
+}
+function saveDismissed(keys) {
+  try {
+    localStorage.setItem(dismissKey(), JSON.stringify([...keys]));
+    dismissFallback.delete(dismissKey());
+  } catch (error) { dismissFallback.set(dismissKey(), new Set(keys)); }
+}
+function dismissItems(keys) {
+  saveDismissed(new Set([...dismissedItems(), ...keys]));
+  render();
+}
+// The rows on screen: ranked, not cleared, grouped. Also forgets cleared items whose cause went away.
+function attentionRows() {
+  const all = attention();
+  const kept = dismissedItems();
+  if (sticksLoaded && [...kept].some((k) => !all.some((item) => item.key === k))) {
+    for (const k of [...kept]) if (!all.some((item) => item.key === k)) kept.delete(k);
+    saveDismissed(kept);
+  }
+  return groupAttention(all.filter((item) => !kept.has(item.key)));
+}
+
+// The same line in the bell and on the Overview: severity, who, what, when, one action and a cross; the advice
+// and the sticks of a group are behind "Details".
+const openAttn = new Set();
+function attentionRow(row, read) {
+  const [, words, tone] = attentionKind(row.kind);
+  const fresh = row.items.some((item) => !read.has(item.key));
+  const li = el("li", "attn-row attn-" + row.kind + (fresh ? " unread" : ""));
+  const text = el("span", "attn-text");
+  text.append(el("b", "", row.who), " " + row.what);
+  if (fresh) text.appendChild(el("span", "sr", " (unread)"));
+  const keys = row.items.map((item) => item.key);
+  const open = act(row.label, "attn-open:" + row.key, () => { markRead(...keys); closeMenus(); row.run(); }, "btn sm");
+  open.setAttribute("aria-label", row.label + ": " + row.title);
+  const clear = act("×", "attn-clear:" + row.key, () => dismissItems(keys), "btn sm");
+  clear.setAttribute("aria-label", "Dismiss: " + row.title);
+  const ageOf = (at) => (at ? ago(Math.max(0, Math.round((Date.now() - at) / 1000))) : "");
+  li.append(el("span", "pill " + tone, words), text, el("span", "ck-muted attn-when", ageOf(row.at)), open, clear);
+  if (row.detail || row.items.length > 1) {
+    const more = el("details", "attn-extra");
+    more.dataset.key = "attn-extra:" + row.key;
+    more.open = openAttn.has(row.key);
+    more.addEventListener("toggle", () => { if (more.open) openAttn.add(row.key); else openAttn.delete(row.key); });
+    more.appendChild(el("summary", "", "Details"));
+    if (row.detail) more.appendChild(el("p", "attn-sub", row.detail));
+    if (row.items.length > 1) {
+      const list = el("ul", "attn-members");
+      for (const item of row.items) {
+        const member = el("li");
+        const go = el("button", "ck-link", item.who);
+        go.type = "button";
+        go.addEventListener("click", () => { markRead(item.key); closeMenus(); item.run(); });
+        member.append(go, el("span", "ck-muted", " " + ageOf(item.at)));
+        list.appendChild(member);
+      }
+      more.appendChild(list);
+    }
+    li.appendChild(more);
+  }
+  return li;
+}
+
+// Serious new alerts raise one toast; the ones open at load are not news.
+let toasted = null;
+function toastNewAlerts() {
+  const cleared = dismissedItems();
+  const serious = attention().filter((item) => attentionKind(item.kind)[3] === "serious" && !cleared.has(item.key));
+  const fresh = toasted && toasted.org === org ? serious.filter((item) => !toasted.keys.has(item.key)) : [];
+  toasted = { org, keys: new Set(serious.map((item) => item.key)) };
+  if (fresh.length) notice(fresh.length === 1 ? fresh[0].title : fresh.length + " new serious alerts. See the bell.", false);
+}
 // Which items were read is kept in this browser, as their keys; they hold no names of people.
 const readKey = () => "ck-attn:" + myEmail + ":" + org;
 const readFallback = new Map();
@@ -8659,10 +8707,10 @@ function readItems() {
 
 // An entry is read when it is opened, never in bulk: a click that hides every warning is how a real problem is missed.
 // Keys of entries that are handled (gone from the list) are dropped here, so the list kept in the browser stays short.
-function markRead(key) {
+function markRead(...opened) {
   const now = new Set(attention().map((item) => item.key));
   const keys = [...readItems()].filter((k) => now.has(k));
-  if (!keys.includes(key)) keys.push(key);
+  for (const key of opened) if (!keys.includes(key)) keys.push(key);
   try {
     localStorage.setItem(readKey(), JSON.stringify(keys));
     readFallback.delete(readKey());
@@ -8670,110 +8718,26 @@ function markRead(key) {
   drawTools();
 }
 
-// The list on the overview: one line for each item, worst first, the rest behind "+N more".
+// The list on the Overview: the worst rows first, the rest behind "Show all N".
 function drawAttention() {
   const box = document.getElementById("attn-list");
   box.hidden = !sticksLoaded || !sticks.length;
-  const items = attention();
+  const rows = attentionRows();
   const read = readItems();
   const head = el("div", "ov-panel-head");
   head.appendChild(el("h2", "ck-h2", "Needs attention"));
-  if (items.length) head.appendChild(el("span", "pill warn", String(items.length)));
-  if (!items.length) { box.replaceChildren(head, el("p", "muted", "Nothing needs attention.")); return; }
-  const rows = items.map((item) => {
-    const [, words, tone] = attentionKind(item.kind);
-    const fresh = !read.has(item.key);
-    const row = el("li", "attn-row attn-" + item.kind + (fresh ? " unread" : ""));
-    const text = el("span", "attn-text", item.title);
-    if (fresh) text.appendChild(el("span", "sr", " (unread)"));
-    const open = act(item.label, "attn-open:" + item.key, () => { markRead(item.key); item.run(); }, "btn sm");
-    open.setAttribute("aria-label", item.label + ": " + item.title);
-    row.append(el("span", "pill " + tone, words), text, open);
-    return row;
-  });
-  box.replaceChildren(head, moreList(rows, LIST_KEEP, "items", "attn-more", "ul", "attn-rows"));
-}
-
-// What changed since the list this browser saw last. With nothing seen before there is nothing to
-// compare with, so a first visit does not announce every stick.
-function changes(seen, list) {
-  const now = {};
-  const events = [];
-  for (const stick of list) {
-    const id = stick.stick_id;
-    const state = { name: teamName(stick), booted: !!(stick.activated && stick.last), online: stick.online,
-      retired: isRetired(stick), archived: isArchived(stick), warnings: stick.warnings };
-    now[id] = state;
-    if (!seen) continue;
-    const was = seen[id];
-    const say = (what, logged) => events.push({ id, text: state.name + ": " + what, logged });
-    if (!was) { if (!isInactive(stick)) say("new stick added", "^(prepared|a new stick enrolled|wrote the USB)"); }
-    else {
-      if (state.retired && !was.retired) say("key retired, the stick was written again", "^retired the key");
-      if (state.archived && !was.archived) say("archived", "^archived ");
-      else if (was.archived && !state.archived) say("restored from the archive", "^restored ");
-    }
-    if (isInactive(stick)) continue;
-    if (was) {
-      if (state.booted && !was.booted) say("reported for the first time", "booted for the first time$");
-      else if (!state.online && was.online) say("went offline");
-    }
-    for (const warning of state.warnings) if (!was || !was.warnings.includes(warning)) say(warning);
-  }
-  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted", logged: "^deleted " });
-  return { seen: now, events };
-}
-
-// shortcut: going offline, warnings and, for viewers, everything here is found by comparing lists in
-// this browser, so a change that comes and goes between two loads is missed; have the Hub log those
-// too when organisers need them shared or emailed.
-const NEWS_LIMIT = 50;
-// What storage refused to keep: newer than what it still holds.
-const newsUnsaved = {};
-const newsKey = () => "ck-news:" + myEmail + ":" + org;
-
-function readNews() {
-  const empty = { seen: null, events: [] };
-  if (!org) return empty;
-  if (newsUnsaved[newsKey()]) return newsUnsaved[newsKey()];
-  try {
-    const kept = JSON.parse(localStorage.getItem(newsKey()));
-    if (kept && Array.isArray(kept.events)) return kept;
-  } catch (error) { /* storage blocked or damaged: start again */ }
-  return empty;
-}
-
-function writeNews(news) {
-  try {
-    localStorage.setItem(newsKey(), JSON.stringify(news));
-    delete newsUnsaved[newsKey()];
-  } catch (error) { newsUnsaved[newsKey()] = news; }
+  if (rows.length) head.append(el("span", "pill warn", String(rows.length)), el("span", "grow"), act("Clear all", "attn-clear-all", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+  if (!rows.length) { box.replaceChildren(head, el("p", "muted", "Nothing needs attention.")); return; }
+  box.replaceChildren(head, moreList(rows.map((row) => attentionRow(row, read)), OVERVIEW_ROWS, "items", "attn-more", "ul", "attn-rows", true));
 }
 
 // Team names and user names must not stay behind on a shared computer.
 function forgetNews() {
-  for (const key in newsUnsaved) delete newsUnsaved[key];
   readFallback.clear();
+  dismissFallback.clear();
   try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:") || key.startsWith("ck-attn:")) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^ck-(news|attn|dismiss):/.test(key)) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
-}
-
-function recordNews() {
-  const kept = readNews();
-  const found = changes(kept.seen, sticks);
-  const at = Date.now();
-  // `since` is the list compared with: the change happened after it.
-  const fresh = found.events.map((item) => ({ ...item, at, since: kept.seenAt || 0, unread: true }));
-  writeNews({ ...kept, seen: found.seen, seenAt: at, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
-}
-
-// One entry of Recent activity, read when it is opened: a noticed change by its time and text, a logged one by its id.
-function markNewsItemRead(item) {
-  const kept = readNews();
-  if (item.logId) { writeNews({ ...kept, readLogs: [...new Set([...(kept.readLogs || []), item.logId])].slice(-200) }); drawTools(); return; }
-  writeNews({ ...kept, events: kept.events.map((e) => (e.at === item.at && e.id === item.id && e.text === item.text ? { ...e, unread: false } : e)) });
-  drawTools();
 }
 
 for (const tile of document.querySelectorAll("#stick-tiles .ck-tile")) {
