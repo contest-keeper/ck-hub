@@ -1,9 +1,9 @@
 name: Develop
 
 # Every merge to develop builds the image and deploys it to the develop environment in Azure. It also runs
-# release-please: the release PR goes into develop and the tag is made there, like in ck-protocol. When a
-# merge makes a release, the image built here is tagged with the version instead of being built again;
-# production.yml deploys it when develop is promoted into main.
+# release-please: the release PR goes into develop and the tag is made there, like in ck-protocol. A release
+# is not built again: production.yml tags the sha image of the release commit with the version and deploys it
+# when develop is promoted into main.
 
 on:
   push:
@@ -30,33 +30,6 @@ jobs:
       id-token: write
       attestations: write
     uses: contest-keeper/.github/.github/workflows/release-container.yml@73225b127886b0f57faca6ba412a9a63f5f9de5b # develop
-
-  # Publishes ghcr.io/contest-keeper/ck-hub:<version>, :<major>.<minor> and :latest. The release tag points
-  # at this commit, so the sha image is the release; a copy by tag keeps its digest, SBOM and provenance.
-  promote:
-    needs: [release-please, image]
-    if: needs.release-please.outputs.release_created == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - env:
-          TAG: ${{ needs.release-please.outputs.tag_name }}
-          SOURCE: ghcr.io/${{ github.repository }}:${{ needs.image.outputs.image_tag }}
-          IMAGE: ghcr.io/${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # A release created on a later push would otherwise label that newer commit's image with the version.
-          [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA" ] || { echo "::error::$TAG is not this commit; build its image from the tag" >&2; exit 1; }
-          version="${TAG#v}"
-          docker buildx imagetools create -t "$IMAGE:$version" -t "$IMAGE:${version%.*}" -t "$IMAGE:latest" "$SOURCE"
 
   deploy:
     needs: image
