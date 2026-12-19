@@ -1,7 +1,7 @@
 name: Production
 
 # Every promotion of develop into main deploys the release it holds to production, like ck-website. The
-# image was published when the release was made (release.yml). The deploy waits for the approval set on
+# image was published when the release was made (develop.yml). The deploy waits for the approval set on
 # the "production" environment of this repository, which must allow the main branch.
 on:
   push:

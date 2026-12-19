@@ -55,7 +55,13 @@ jobs:
           done
           docker logs ck-cosmos-emu
           exit 1
-      - run: cargo test --locked --features cosmos-emulator
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: cargo-nextest
+      # nextest runs the lib, it and loadsim binaries in one pool instead of one after another. Each test
+      # is its own process, so the in-process emulator gate does not apply: --test-threads caps the load.
+      # Doc tests do not touch Cosmos and run in rust / check.
+      - run: cargo nextest run --locked --features cosmos-emulator --test-threads 8
 
   # THIRD-PARTY-LICENSES ships in the Hub image, so it must match Cargo.lock.
   licences:
