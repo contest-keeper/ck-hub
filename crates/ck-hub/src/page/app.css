@@ -113,10 +113,10 @@ button { cursor: pointer; }
 :root[data-look="classic"] .seg button{border-radius:0;background:var(--panel);box-shadow:var(--raised);font-weight:400}
 :root[data-look="classic"] .seg button[aria-pressed="true"]{box-shadow:var(--pressed)}
 .ctl-label{font-size:12px;color:var(--muted);margin-bottom:-6px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border:0;border-radius:var(--r);background:var(--soft);color:var(--text);font:600 14px/1 var(--ui);text-decoration:none;cursor:pointer;box-shadow:inset 0 0 0 1px var(--line)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:var(--k-ctl-h);padding:0 18px;border:0;border-radius:var(--r);background:var(--soft);color:var(--text);font:600 14px/1 var(--ui);text-decoration:none;cursor:pointer;box-shadow:inset 0 0 0 1px var(--line)}
 .btn.pri{background:var(--acc);color:var(--acc-t);box-shadow:none}
 .btn.danger{color:var(--bad)}
-.btn.sm{min-height:36px;padding:0 12px;font-size:13px}
+.btn.sm{min-height:var(--k-ctl-h-sm);padding:0 12px;font-size:13px}
 .btn[disabled]{opacity:.55;cursor:not-allowed}
 :root[data-look="classic"] .btn{background:var(--panel);box-shadow:var(--raised);color:var(--text)}
 :root[data-look="classic"] .btn.pri{outline:2px solid var(--text);outline-offset:-2px;background:var(--panel);color:var(--text)}
@@ -127,7 +127,7 @@ button { cursor: pointer; }
 .field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .field label{font-weight:600;font-size:13.5px}
 .field .help{font-size:13px;color:var(--muted)}
-.input,select.input,textarea.input{width:100%;min-height:46px;padding:0 14px;border:0;border-radius:var(--r);background:var(--field);box-shadow:inset 0 0 0 1px var(--ctl);color:var(--text)}
+.input,select.input,textarea.input{width:100%;box-sizing:border-box;min-height:var(--k-ctl-h);padding:0 var(--k-s-2);font:inherit;border:0;border-radius:var(--r);background:var(--field);box-shadow:inset 0 0 0 1px var(--ctl);color:var(--text)}
 textarea.input{padding:10px 14px;min-height:88px}
 .input:focus{box-shadow:inset 0 0 0 2px var(--acc)}
 :root[data-look="classic"] .input{box-shadow:var(--sunken)}
@@ -252,12 +252,13 @@ td .sub{display:block;font-size:12.5px;color:var(--muted)}
 :root[data-look="classic"] .seg button,:root[data-look="classic"] .chip{font:12px/1 var(--ui)}
 :root[data-look="classic"] .seg button[aria-pressed="true"],:root[data-look="classic"] .chip[aria-pressed="true"]{text-decoration:none;font-weight:700;background:#d4d0c8;color:#000}
 :root[data-look="classic"][data-mode="dark"] .seg button[aria-pressed="true"],:root[data-look="classic"][data-mode="dark"] .chip[aria-pressed="true"]{background:#3c3c3c;color:var(--text)}
-:root[data-look="classic"] .btn{font:12px/1 var(--ui);min-height:30px;padding:0 12px}
+:root[data-look="classic"] .btn{font:12px/1 var(--ui);min-height:var(--k-ctl-h);padding:0 12px}
 :root[data-look="classic"] .btn.pri{font-weight:700}
 :root[data-look="classic"] .btn.sm{min-height:var(--k-ctl-h-sm);padding:0 10px;font-size:var(--k-t-xs)}
 :root[data-look="classic"] .field label,:root[data-look="classic"] .ctl-label{font:700 12px/1.2 var(--ui)}
 :root[data-look="classic"] .ctl-label{font-weight:400}
-:root[data-look="classic"] .input{min-height:30px;padding:6px 8px}
+:root[data-look="classic"] .input{min-height:var(--k-ctl-h);padding:0 var(--k-s-2)}
+:root[data-look="classic"] textarea.input{padding:6px 8px}
 :root[data-look="classic"] th{font:700 12px/1 var(--ui);padding:8px 10px}
 :root[data-look="classic"] td{padding:8px 10px}
 :root[data-look="classic"] tr.sel td{background:#0b2545;color:#fff}
@@ -448,8 +449,8 @@ td .sub { display: block; }
 /* The chosen row and page need a cue that is not a faint tint. */
 :root[data-look="modern"] tr.sel td:first-child,:root[data-look="modern"] .nav a[aria-current="page"]{box-shadow:inset 4px 0 0 var(--acc)}
 @media (max-width: 640px) {
-  /* Touch targets of 44px; important because Classic sizes its buttons with more specific rules. */
-  .btn, .btn.sm, .chip, .input, select.input, .rowbtn, #to-forgot, #to-register { min-height: 44px !important; }
+  /* Touch targets of 44px: the shared control height grows, so buttons and fields of both families stay level. */
+  .chip, .rowbtn, #to-forgot, #to-register { min-height: 44px !important; }
   .btn.sm, .xbtn, .pwbtn { min-width: 44px; }
   #to-forgot, #to-register { display: inline-flex; align-items: center; }
 }
@@ -682,6 +683,30 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .ov-next { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: var(--k-s-1) var(--k-s-3); padding: var(--k-s-3) var(--k-s-5); }
 .ov-next > .ck-muted { font-size: var(--k-t-sm); font-variant-numeric: tabular-nums; }
 .ov-all { margin-left: auto; }
+/* One page: above 900px wide the Overview is exactly as tall as the window. The summary and the next contest keep their height; the two lists share the rest and scroll inside themselves only when their rows do not fit. */
+@media (min-width: 901px) {
+  .ck-frame-main:has(#view-overview:not([hidden])) { overflow: hidden; }
+  .ck-frame-main:has(#view-overview:not([hidden])) > #content { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  #view-overview:not([hidden]) { flex: 1 1 0; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: var(--k-gap); }
+  #view-overview > .ck-panel, #view-overview > .ck-stack:empty { min-height: 0; }
+  #overview-setup { grid-row: 1; } #overview-now { grid-row: 2; } .ov-grid { grid-row: 3; } #overview-contests { grid-row: 4; }
+  #view-overview > .ck-stack:empty { display: none; }
+  .ov-grid { min-height: 0; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
+  .ov-grid > .ck-panel { min-height: 0; overflow: hidden; }
+  /* relative: the visually hidden "(unread)" labels are absolutely placed and would otherwise stretch the window. */
+  .ov-grid > .ck-panel > :not(.ov-panel-head) { position: relative; min-height: 0; overflow-y: auto; }
+  .ov-grid .attn-row > .attn-extra:not([open]) { grid-row: 1; grid-column: 3; }
+  .ov-grid .attn-row { grid-template-columns: 9.5rem minmax(0, 1fr) auto auto auto auto; }
+  .ov-grid .more-wrap { position: relative; overflow: hidden; }
+  .ov-grid .attn-row > .attn-extra[open] { grid-row: 2; grid-column: 2 / -1; }
+  /* The first-run card is one row, not a column of steps. */
+  #overview-setup .hub-card-btn { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--k-s-1) var(--k-s-5); padding: var(--k-s-3) var(--k-s-5); }
+  #overview-setup .hub-card-btn > .stack { flex-direction: row; gap: var(--k-s-4); }
+  #overview-setup .hub-card-btn > b { margin-left: auto; }
+  #overview-now { padding-block: var(--k-s-3); }
+  .ov-tile { padding: var(--k-s-2) var(--k-s-4); }
+  .ov-tile b { font-size: var(--k-fs-h1); }
+}
 @media (max-width: 900px) {
   #overview-now { grid-template-columns: minmax(0, 1fr); }
   #overview-tiles { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
@@ -776,7 +801,7 @@ textarea.sitesbox { height: auto; font-family: var(--k-mono); line-height: 1.8; 
 .rec-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-self: stretch; }
 .rec-sub { font-size: .86em; opacity: .85; }
 .rec-body .ck-pill { white-space: normal; }
-.act-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; }
+.act-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: var(--k-s-3) var(--k-pad); }
 .act-tools > .input { flex: 1 1 240px; width: auto; }
 .act-tools > select.input { flex: 0 1 220px; }
 .act-sub { display: block; font-size: .86em; opacity: .85; }
@@ -1001,7 +1026,7 @@ button.contest-pick[aria-current="true"] { background: var(--k-sel-bg); }
 .act-side:empty { display: none; }
 @media (max-width: 1200px) { .act-layout.has-side { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1380px) { #frame:not([data-rail="collapsed"]) .act-layout.has-side { grid-template-columns: minmax(0, 1fr); } }
-.act-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; background: var(--acc-soft, var(--k-sel-bg)); }
+.act-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: var(--k-s-2) var(--k-pad); background: var(--acc-soft, var(--k-sel-bg)); }
 .act-bar .grow, .act-ran .grow, .act-form .grow { flex: 1 1 auto; }
 .act-tools > .ck-seg { flex: 0 0 auto; }
 .act-panel { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 14px; }
@@ -1041,7 +1066,7 @@ td.hist-time { padding-top: revert; white-space: nowrap; }
 .hist-tools > select.ck-input { flex: 0 0 auto; }
 .hist-tools > .ck-seg { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; }
 .act-tools > input[type="search"] { flex: 1 1 250px; min-width: min(220px, 100%); }
-.ck-panel--flush > .cmd-bar { padding: 10px 12px; }
+.ck-panel--flush > .cmd-bar { padding: var(--k-s-3) var(--k-pad); }
 #history .ck-table th, #history .ck-table td:nth-child(2), #history .ck-table td:nth-child(4) { white-space: nowrap; }
 #history .ck-table th:nth-child(3), #history .ck-table td:nth-child(3) { width: 42%; min-width: 220px; }
 .hist-tools > .ck-input { min-width: 0; }
@@ -1270,7 +1295,7 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .pf-sec > .ck-field:last-child { padding-bottom: 12px; }
 .pf-label { display: flex; align-items: center; gap: 2px; padding-top: 8px; }
 .pf-info { width: 22px; height: 22px; color: var(--muted); }
-.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec textarea.ck-input { width: 100%; min-height: 34px; box-sizing: border-box; }
+.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec textarea.ck-input { width: 100%; min-height: var(--k-ctl-h); box-sizing: border-box; }
 .pf-sec textarea.ck-input { padding: 6px 10px; }
 .pf-sec .sitesbox { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; font-size: 12px; }
 .pf-sec .check { min-height: 34px; margin: 0; }
@@ -1385,6 +1410,8 @@ details[open] > .sx-head > .ck-ico, details[open] > .sx-line > .ck-ico { transfo
 }
 :is(.ck-toolbar, .cmd-bar, .ck-bulkbar, .row) :is(.ck-btn, .ck-input, .ck-seg):not(.ck-btn--sm) { min-height: var(--k-ctl-h); box-sizing: border-box; }
 .ck-seg { align-items: stretch; }
+/* A small button beside a field is as tall and as large as the field. */
+:is(.ck-toolbar, .cmd-bar, .ck-bulkbar, .row, .hist-tools, .hist-filterbar, .act-tools, .sx-bar, .ck-foot, .ck-actions):has(> :is(input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color]), select, .ck-input, .ck-seg, .ck-btn:not(.ck-btn--sm))) > :is(.btn.sm, .ck-btn--sm) { min-height: var(--k-ctl-h); font-size: inherit; }
 /* Labels sit above their field, never pulled over it by a negative margin. */
 .ctl-label { margin: 0 0 var(--k-s-1); }
 .ck-field > .ck-label, .field > label { display: block; }
@@ -1393,6 +1420,13 @@ details[open] > .sx-head > .ck-ico, details[open] > .sx-line > .ck-ico { transfo
 .ck-dialog-foot { justify-content: flex-end; align-items: center; gap: var(--k-s-2); }
 /* Numbers line up on the right under their heading. */
 .ck-table :is(th, td).ck-td-num { text-align: right; font-variant-numeric: tabular-nums; }
+/* App shell: the window never scrolls. The sidebar keeps its place at full height and only the main area scrolls. */
+html, body { height: 100dvh; overflow: hidden; }
+body { min-height: 0; }
+.ck-frame { height: 100dvh; min-height: 0; overflow: hidden; }
+.ck-frame-main { position: relative; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ck-sidebar { position: relative; }
+@media (max-width: 599px) { .ck-sidebar { position: fixed; } }
 /* Nothing is wider than the phone: grids may shrink, long words may break. */
 .ck-frame-main, .ck-frame-main > *, .ck-panel, .ck-stack { min-width: 0; }
 .ck-panel, .ck-stack, .ck-dialog { overflow-wrap: anywhere; }
@@ -1402,3 +1436,24 @@ details[open] > .sx-head > .ck-ico, details[open] > .sx-line > .ck-ico { transfo
 }
 /* Classic: the kit's smallest labels (10 to 11px) follow the same knob, so nothing there is under 12px. */
 :root[data-look="classic"] :is(.ck-overline, .ck-step-num, .ck-step-group, .ck-chrome-badge, .ck-avatar, .ck-rail-group, .ck-find-key, .ck-find-group) { font-size: var(--k-t-xs); }
+
+/* Alignment pass: one control height in a row, one inner edge in a flush panel. */
+/* A small button beside a field or a segmented control takes their height, so the row has one height and one centre line. */
+:is(.ck-toolbar, .act-tools, .hist-filterbar, .row, .ck-row-gap, .hub-inline, .hub-file-row, .ck-input-wrap):has(> :is(.ck-input, .ck-select, .ck-seg, .ck-toolbar-search, .hub-maker)) > .ck-btn--sm:not(.ck-btn--icon) { min-height: var(--k-ctl-h); }
+/* The history table's outer cells line up with the panel's title and toolbar, as every other flush table does. */
+#view-history .ck-table :is(td, th):first-child { padding-left: var(--k-pad); }
+#view-history .ck-table :is(td, th):last-child { padding-right: var(--k-pad); }
+/* A member's role select sits on the line of its Remove button, at the same height. */
+#members > .ck-row > select { min-height: var(--k-ctl-h-sm); }
+/* Classic: the attention sub-line and the history times were the last text under 12px. */
+:root[data-look="classic"] :is(.attn-sub, .hist-time) { font-size: var(--k-t-xs); }
+/* The contest filter spans the list like the search above it, so both share one left and one right edge. */
+#contest-filter { display: flex; }
+#contest-filter > button { flex: 1; }
+/* Profile dialog: its fields, password row and checkboxes take the one control height, and each label sits on its field's first line. */
+.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec .check, .pf-pass, .pf-mark:not(.own) { min-height: var(--k-ctl-h); }
+.pf-label { padding-top: 0; min-height: var(--k-ctl-h); }
+/* Touch targets: below 640px the shared control height is 44px (declared last so Classic does not override it). */
+@media (max-width: 640px) {
+  :root, :root[data-look] { --k-ctl-h: 44px; --k-ctl-h-sm: 44px; }
+}

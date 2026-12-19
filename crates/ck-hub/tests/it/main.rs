@@ -19,6 +19,7 @@ mod invitation_routes;
 mod invitations;
 mod letters;
 mod page_export;
+mod page_js;
 mod pause;
 mod privacy;
 mod profiles;
