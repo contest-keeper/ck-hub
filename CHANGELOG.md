@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.11.0](https://github.com/contest-keeper/ck-hub/compare/v0.10.2...v0.11.0) (2026-12-19)
+
+
+### Features
+
+* add contest-size mode that sets the Hub size from the database ([#437](https://github.com/contest-keeper/ck-hub/issues/437)) ([84ef50c](https://github.com/contest-keeper/ck-hub/commit/84ef50c05e851f4501d860af300b377b490f1dfe))
+* add evidence tab timeline and accept newer evidence log snapshots ([#435](https://github.com/contest-keeper/ck-hub/issues/435)) ([1432fdb](https://github.com/contest-keeper/ck-hub/commit/1432fdb4a1709e588feb60dcb605b5e8ebb70af2))
+* add optional start and end times on contests ([#431](https://github.com/contest-keeper/ck-hub/issues/431)) ([4b4d224](https://github.com/contest-keeper/ck-hub/commit/4b4d2243ae9dd4d700166cb02ec7f7aa51bde7a8))
+* filter and group devices in hub dashboard ([#432](https://github.com/contest-keeper/ck-hub/issues/432)) ([b7006ca](https://github.com/contest-keeper/ck-hub/commit/b7006caacca9a77c61393aeff72bf930d6ceb7a3))
+* hub ui batch, announcements, profile delete, one-page overview, search and selection ([#451](https://github.com/contest-keeper/ck-hub/issues/451)) ([0f84d2d](https://github.com/contest-keeper/ck-hub/commit/0f84d2d2774f074d18d32e8721564bc01e5a5b9d))
+* hub ui overhaul for network, self-test and submissions ([#443](https://github.com/contest-keeper/ck-hub/issues/443)) ([a048b47](https://github.com/contest-keeper/ck-hub/commit/a048b47f9ab6c260499f22408127f8b28087200c))
+* label how a request began from the sec-fetch headers ([#436](https://github.com/contest-keeper/ck-hub/issues/436)) ([8d60967](https://github.com/contest-keeper/ck-hub/commit/8d609676196d2fe91e59a773a7419d95f4e13b0c))
+* let an admin's forge read a profile's wifi password ([#444](https://github.com/contest-keeper/ck-hub/issues/444)) ([99a4128](https://github.com/contest-keeper/ck-hub/commit/99a412841e8a90cefb3ae04f926848aed4c94e35))
+* redesign the contest submissions view ([#450](https://github.com/contest-keeper/ck-hub/issues/450)) ([e7e9d65](https://github.com/contest-keeper/ck-hub/commit/e7e9d65b82c00421a1b0f1cb3c5241a134f108e0))
+* show a stick's submissions only while its account was signed in ([#439](https://github.com/contest-keeper/ck-hub/issues/439)) ([95a0ddb](https://github.com/contest-keeper/ck-hub/commit/95a0ddbdec7efb78d6cb5db4b10eda567d0ee9d4))
+* show how far an alert picture is from the alert ([#446](https://github.com/contest-keeper/ck-hub/issues/446)) ([0387cbe](https://github.com/contest-keeper/ck-hub/commit/0387cbe4e51ea8871c272c4f4ad5dd5af3aa2b34))
+* show the judge round and its date range in the contests list ([#449](https://github.com/contest-keeper/ck-hub/issues/449)) ([882b24b](https://github.com/contest-keeper/ck-hub/commit/882b24b6022439fe7a72e00bfe1602d5d37ead16))
+* show the laptop battery and warn below 20% when not charging ([#442](https://github.com/contest-keeper/ck-hub/issues/442)) ([091e4fc](https://github.com/contest-keeper/ck-hub/commit/091e4fcdcd2fd9ea3b4893beb11d73b4c6680e19))
+* show the laptop battery as a gauge next to the stick status ([#447](https://github.com/contest-keeper/ck-hub/issues/447)) ([034be27](https://github.com/contest-keeper/ck-hub/commit/034be278b413c0b443c536726cf2a34e3b79b611))
+
+
+### Bug Fixes
+
+* align hub controls, panel edges and profile fields ([#456](https://github.com/contest-keeper/ck-hub/issues/456)) ([9c96319](https://github.com/contest-keeper/ck-hub/commit/9c963198294d2b8bc4e0e966dc8131d2e048c583))
+* battery only in details, start recording after a stop, drop readiness ([#448](https://github.com/contest-keeper/ck-hub/issues/448)) ([55f7bff](https://github.com/contest-keeper/ck-hub/commit/55f7bffc77a4063fe06bd51858055268b14973e7))
+* fixed-height app shell and a one-page overview ([#454](https://github.com/contest-keeper/ck-hub/issues/454)) ([6a9bb73](https://github.com/contest-keeper/ck-hub/commit/6a9bb734ce050a6ef81be8f30cd6feba5131dac0))
+* keep the boot stick and built-in parts out of the default device list ([#445](https://github.com/contest-keeper/ck-hub/issues/445)) ([e5adf6a](https://github.com/contest-keeper/ck-hub/commit/e5adf6ab65618b8f4411f142b0f7a34bfe09ca42))
+* keep typed text, health and history state across the hub refresh ([#455](https://github.com/contest-keeper/ck-hub/issues/455)) ([e5009fa](https://github.com/contest-keeper/ck-hub/commit/e5009fa501ab5d8222628985c49f9db79f0bf855))
+* move make announcement into the contest header, align controls, remove typed contest times ([#452](https://github.com/contest-keeper/ck-hub/issues/452)) ([5b35181](https://github.com/contest-keeper/ck-hub/commit/5b35181712a125c9447aec07587a2ae7d42fa69e))
+* mute an offline alert still open after the contest is over ([#438](https://github.com/contest-keeper/ck-hub/issues/438)) ([cea7691](https://github.com/contest-keeper/ck-hub/commit/cea76915d0c036e67776725f423b90ce16e02468))
+* shorten the laptop changed warning ([#441](https://github.com/contest-keeper/ck-hub/issues/441)) ([83cd907](https://github.com/contest-keeper/ck-hub/commit/83cd907369e1d2cbad270adafb0de181d3d8d9fb))
+* show devices from boot and keep the boot stick out of needs attention ([#440](https://github.com/contest-keeper/ck-hub/issues/440)) ([55969e7](https://github.com/contest-keeper/ck-hub/commit/55969e7d4a8b0d4af13daf1d68e80aa8699b84ba))
+* show muted offline status outside contest window ([#430](https://github.com/contest-keeper/ck-hub/issues/430)) ([2412f0a](https://github.com/contest-keeper/ck-hub/commit/2412f0a011fa297a35655256f623c49c86f62f82))
+* treat normal submission matches as matched ([#434](https://github.com/contest-keeper/ck-hub/issues/434)) ([7198b38](https://github.com/contest-keeper/ck-hub/commit/7198b38a916b0e982054eb21ebb3660966e398d6))
+
 ## [0.10.2](https://github.com/contest-keeper/ck-hub/compare/v0.10.1...v0.10.2) (2026-12-15)
 
 
