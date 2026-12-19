@@ -1295,7 +1295,7 @@ tr.is-opening { animation: ck-fade var(--k-dur-expand) var(--k-panel-ease); }
 .pf-sec > .ck-field:last-child { padding-bottom: 12px; }
 .pf-label { display: flex; align-items: center; gap: 2px; padding-top: 8px; }
 .pf-info { width: 22px; height: 22px; color: var(--muted); }
-.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec textarea.ck-input { width: 100%; min-height: 34px; box-sizing: border-box; }
+.pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec textarea.ck-input { width: 100%; min-height: var(--k-ctl-h); box-sizing: border-box; }
 .pf-sec textarea.ck-input { padding: 6px 10px; }
 .pf-sec .sitesbox { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; font-size: 12px; }
 .pf-sec .check { min-height: 34px; margin: 0; }
@@ -1452,7 +1452,7 @@ body { min-height: 0; }
 #contest-filter > button { flex: 1; }
 /* Profile dialog: its fields, password row and checkboxes take the one control height, and each label sits on its field's first line. */
 .pf-sec .ck-input, .pf-sec select.ck-input, .pf-sec .check, .pf-pass, .pf-mark:not(.own) { min-height: var(--k-ctl-h); }
-.pf-label { padding-top: max(0px, calc((var(--k-ctl-h) - 1lh) / 2)); }
+.pf-label { padding-top: 0; min-height: var(--k-ctl-h); }
 /* Touch targets: below 640px the shared control height is 44px (declared last so Classic does not override it). */
 @media (max-width: 640px) {
   :root, :root[data-look] { --k-ctl-h: 44px; --k-ctl-h-sm: 44px; }
