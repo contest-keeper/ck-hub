@@ -59,9 +59,10 @@ jobs:
         with:
           tool: cargo-nextest
       # nextest runs the lib, it and loadsim binaries in one pool instead of one after another. Each test
-      # is its own process, so the in-process emulator gate does not apply: --test-threads caps the load.
+      # is its own process, so the in-process emulator gate does not apply: --test-threads caps the load (8 made
+      # the emulator refuse connections).
       # Doc tests do not touch Cosmos and run in rust / check.
-      - run: cargo nextest run --locked --features cosmos-emulator --test-threads 8
+      - run: cargo nextest run --locked --features cosmos-emulator --test-threads 4
 
   # THIRD-PARTY-LICENSES ships in the Hub image, so it must match Cargo.lock.
   licences:
