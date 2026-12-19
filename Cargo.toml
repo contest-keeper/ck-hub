@@ -38,3 +38,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# The hub crate alone took 7m15s of the 8m image build as one codegen unit (deps stay at one). 16 cut a
+# local -j4 build from 10m30s to 3m; the hub waits on the network and Cosmos, not on CPU.
+[profile.release.package.ck-hub]
+codegen-units = 16
+
