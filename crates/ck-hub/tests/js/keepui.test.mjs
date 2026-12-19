@@ -110,3 +110,18 @@ test("a fold with a data-key opens again when it is drawn away and back", () => 
   keepUi(() => doc.body.replaceChildren(fold));
   assert.equal(fold.open, true);
 });
+
+test("a box that stays in the page and is drawn from state is not ticked again after Clear selection", () => {
+  assert.ok(/all\.checked = [^\n]*\n\s*delete all\.dataset\.edited;/.test(app), "drawBulk gives up the tick it draws");
+  const all = new Node("input", { type: "checkbox", id: "pick-all" });
+  doc.body.replaceChildren(all);
+  all.checked = true; all.dataset.edited = "1"; // Select all
+  keepUi(() => { all.checked = false; delete all.dataset.edited; }); // Clear selection: drawBulk, same node
+  assert.equal(all.checked, false);
+});
+
+test("the refresh redraws when the first activity answer is empty, and the bell and Overview folds have their own keys", () => {
+  assert.match(app, /siteLists, activity, activityLoaded, Math\.floor/);
+  assert.match(app, /attentionRow\(row, read, "bell:"\)\), BELL_ROWS/);
+  assert.match(app, /"attn-extra:" \+ where \+ row\.key/);
+});

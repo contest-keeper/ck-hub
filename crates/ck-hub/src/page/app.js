@@ -2805,7 +2805,7 @@ function uiSnapshot() {
     if ((n.scrollTop || n.scrollLeft || n.dataset.scroll) && !shut(n)) boxes.set(uiKey(n), { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 });
   }
   const fields = Array.from(document.querySelectorAll("[data-edited]"), (n) => ({ n, key: uiKey(n) })).filter((f) => !shut(f.n))
-    .map(({ n, key }) => ({ key, tag: n.tagName, type: n.type, value: n.value, checked: n.checked }));
+    .map(({ n, key }) => ({ n, key, tag: n.tagName, type: n.type, value: n.value, checked: n.checked }));
   const opened = Array.from(document.querySelectorAll("details[data-opened]"), (n) => [uiKey(n), n.dataset.opened === "1"]);
   const active = document.activeElement;
   const focus = active && active !== document.body && !shut(active)
@@ -2817,6 +2817,8 @@ function uiRestore(snap, goto) {
   for (const f of snap.fields) {
     const n = uiFind(f.key);
     if (!n || n.tagName !== f.tag || n.type !== f.type) continue;
+    // A draw that kept the node and took its mark away has drawn it from state (drawBulk).
+    if (n === f.n && !n.dataset.edited) continue;
     const box = n.type === "checkbox" || n.type === "radio";
     // A draw that shows what was typed keeps it in its own state: from then on the draw decides, so a
     // Send, Save or Clear selection that empties that state is not undone here.
@@ -3964,7 +3966,7 @@ function drawActions() {
 // The refresh draws only when the data it brought, the page or the minute (for "3 min ago") is different.
 const drawn = {};
 function renderIfChanged() {
-  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, Math.floor(Date.now() / 60000)]))) render();
+  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, activityLoaded, Math.floor(Date.now() / 60000)]))) render();
 }
 
 function render(goto) {
@@ -8068,7 +8070,7 @@ function drawTools() {
     if (rows.length) head.appendChild(act("Clear all", "attn-clear-all-bell", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
     menu.replaceChildren(head);
     if (!rows.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
-    else menu.append(moreList(rows.map((row) => attentionRow(row, read)), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
+    else menu.append(moreList(rows.map((row) => attentionRow(row, read, "bell:")), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
   });
   if (hadFocus) document.getElementById("notif-btn").focus();
 }
@@ -8668,7 +8670,8 @@ function attentionRows() {
 // The same line in the bell and on the Overview: severity, who, what, when, one action and a cross; the advice
 // and the sticks of a group are behind "Details".
 const openAttn = new Set();
-function attentionRow(row, read) {
+// `where` keeps the keys of the bell and the Overview copies of a row apart, so each fold and focus is its own.
+function attentionRow(row, read, where = "") {
   const [, words, tone] = attentionKind(row.kind);
   const fresh = row.items.some((item) => !read.has(item.key));
   const li = el("li", "attn-row attn-" + row.kind + (fresh ? " unread" : ""));
@@ -8676,15 +8679,15 @@ function attentionRow(row, read) {
   text.append(el("b", "", row.who), " " + row.what);
   if (fresh) text.appendChild(el("span", "sr", " (unread)"));
   const keys = row.items.map((item) => item.key);
-  const open = act(row.label, "attn-open:" + row.key, () => { markRead(...keys); closeMenus(); row.run(); }, "btn sm");
+  const open = act(row.label, "attn-open:" + where + row.key, () => { markRead(...keys); closeMenus(); row.run(); }, "btn sm");
   open.setAttribute("aria-label", row.label + ": " + row.title);
-  const clear = act("×", "attn-clear:" + row.key, () => dismissItems(keys), "btn sm");
+  const clear = act("×", "attn-clear:" + where + row.key, () => dismissItems(keys), "btn sm");
   clear.setAttribute("aria-label", "Dismiss: " + row.title);
   const ageOf = (at) => (at ? ago(Math.max(0, Math.round((Date.now() - at) / 1000))) : "");
   li.append(el("span", "pill " + tone, words), text, el("span", "ck-muted attn-when", ageOf(row.at)), open, clear);
   if (row.detail || row.items.length > 1) {
     const more = el("details", "attn-extra");
-    more.dataset.key = "attn-extra:" + row.key;
+    more.dataset.key = "attn-extra:" + where + row.key;
     more.open = openAttn.has(row.key);
     more.addEventListener("toggle", () => { if (more.open) openAttn.add(row.key); else openAttn.delete(row.key); });
     more.appendChild(el("summary", "", "Details"));
@@ -8951,6 +8954,7 @@ function drawBulk(shown, visible) {
   const ids = visible.filter((s) => !isInactive(s)).map((s) => s.stick_id);
   all.hidden = !isAdmin() || ids.length === 0;
   all.checked = ids.length > 0 && ids.every((id) => bulk.has(id));
+  delete all.dataset.edited; // kept in `bulk`, and the box stays in the page: keepUi must not put an old tick back after Clear selection
   all.indeterminate = !all.checked && ids.some((id) => bulk.has(id));
   all.onchange = () => { for (const id of ids) { if (all.checked) bulk.add(id); else bulk.delete(id); } render(); };
   bulkBox.replaceChildren();
