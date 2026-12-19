@@ -4005,8 +4005,6 @@ function saveContest(name, change) {
     const next = change(contests.find((c) => c.name === name));
     if (!next) return false;
     const payload = { default_profile_id: next.default_profile_id, rounds: next.rounds, notice_language: next.notice_language || null };
-    if (Object.hasOwn(next, "set_starts_at")) payload.starts_at = next.set_starts_at;
-    if (Object.hasOwn(next, "set_ends_at")) payload.ends_at = next.set_ends_at;
     const response = await fetch(contestUrl(name), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -4020,10 +4018,7 @@ function saveContest(name, change) {
     message.textContent = "";
     // Kept at once, so a queued edit builds on this one even when the reload below fails.
     // Only while the organization it was saved in is still the one shown.
-    const kept = { ...next };
-    delete kept.set_starts_at;
-    delete kept.set_ends_at;
-    if (asked === org) contests = [...contests.filter((c) => c.name !== name), kept];
+    if (asked === org) contests = [...contests.filter((c) => c.name !== name), next];
     await loadContests();
     render();
     return true;
@@ -5650,26 +5645,11 @@ function roundData(contest) {
   return cached && cached.data;
 }
 
-const WINDOW_SOURCE_LABELS = { profile: "From default profile", judge: "From judge", contest: "Typed on this contest" };
+const WINDOW_SOURCE_LABELS = { profile: "From default profile", judge: "From judge", contest: "Set earlier on this contest" };
 
 function contestWindow(contest, data) {
   if (contest.starts_at && contest.ends_at) return { start: contest.starts_at, end: contest.ends_at };
   return data && data.round ? data.round : null;
-}
-
-function toLocalInput(iso) {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
-    + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
-}
-
-function fromLocalInput(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function contestState(contest, data) {
@@ -5755,13 +5735,14 @@ function placeTabs() {
   indNow = to;
 }
 
-function contestHead(contest, data) {
+function contestHead(contest, data, members) {
   const panel = el("section", "ck-panel ck-stack");
   const top = el("div", "row contest-top");
   top.appendChild(el("h2", "ck-h2", contest.name));
   const state = contestState(contest, data);
   if (state) top.appendChild(el("span", "pill " + state[1], state[0]));
   top.appendChild(el("span", "grow"));
+  if (isAdmin() && contestTab === "overview") top.appendChild(act("Make announcement", "announce", () => openAnnouncement(contest, members), "ck-btn ck-btn--sm"));
   top.appendChild(juryReportLinks(contest.name));
   panel.appendChild(top);
   // A contest has one round. One stored with more keeps them until an admin chooses which stays.
@@ -6112,11 +6093,6 @@ function contestOverview(contest, members, data) {
   const box = el("div", "ck-stack");
   const needs = contestNeeds(members, data);
   if (needs.length) box.appendChild(contestAlert(needs, data));
-  if (isAdmin()) {
-    const bar = el("div", "row");
-    bar.append(el("span", "grow"), act("Make announcement", "announce", () => openAnnouncement(contest, members)));
-    box.appendChild(bar);
-  }
   box.append(contestTiles(members, data), contestSticks(contest, members));
   return box;
 }
@@ -6286,49 +6262,8 @@ function contestSetup(contest, members) {
       + new Date(contest.ends_at).toLocaleString([], DAY_FORMAT)
       + " (" + lasting(contest.starts_at, contest.ends_at) + ")"
       + (source ? " · " + source : "")));
-  } else if (!admin) {
-    timeNodes.push(el("p", "muted", "No contest times set."));
-  }
-  if (admin) {
-    const form = el("form", "ck-stack");
-    const start = el("input", "input");
-    start.type = "datetime-local";
-    start.value = toLocalInput(contest.configured_starts_at);
-    start.setAttribute("aria-label", "Contest start time");
-    const end = el("input", "input");
-    end.type = "datetime-local";
-    end.value = toLocalInput(contest.configured_ends_at);
-    end.setAttribute("aria-label", "Contest end time");
-    const fields = el("div", "hub-fields");
-    fields.append(labelled("Start (local time)", start), labelled("End (local time)", end));
-    const actions = el("div", "row");
-    const save = el("button", "btn sm", "Save times");
-    save.type = "submit";
-    actions.appendChild(save);
-    if (contest.configured_starts_at || contest.configured_ends_at) {
-      const clear = el("button", "btn sm", "Clear times");
-      clear.type = "button";
-      clear.addEventListener("click", () => void saveContest(contest.name, (c) => c && ({ ...c, set_starts_at: null, set_ends_at: null })));
-      actions.appendChild(clear);
-    }
-    form.append(fields, actions);
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const message = document.getElementById("contest-msg");
-      if (Boolean(start.value) !== Boolean(end.value)) {
-        message.textContent = "Set both start and end times, or leave both empty.";
-        return;
-      }
-      const startsAt = fromLocalInput(start.value);
-      const endsAt = fromLocalInput(end.value);
-      if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
-        message.textContent = "The contest must end after it starts.";
-        return;
-      }
-      message.textContent = "";
-      void saveContest(contest.name, (c) => c && ({ ...c, set_starts_at: startsAt, set_ends_at: endsAt }));
-    });
-    timeNodes.push(form, el("p", "hint", "Used when neither the default profile nor the judge gives contest times. Judge times take precedence when available."));
+  } else {
+    timeNodes.push(el("p", "muted", "Times not set. They come from the judge round" + (contest.rounds.length ? "." : ": set the round above.")));
   }
   section("Contest times", ...timeNodes);
   section("Defaults for new sticks", ...defaults);
@@ -6438,7 +6373,7 @@ function contestPage(contest) {
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const data = roundData(contest);
   const page = el("div", "ck-stack");
-  page.appendChild(contestHead(contest, data));
+  page.appendChild(contestHead(contest, data, members));
   roomCount = roomList(members).length;
   const panel = contestTab === "submissions" ? contestSubmissions(contest) : contestTab === "setup" ? contestSetup(contest, members) : contestTab === "rooms" ? contestRooms(contest, members) : contestOverview(contest, members, data);
   panel.id = "contest-panel";
@@ -6617,21 +6552,12 @@ function newContestDialog() {
   for (const p of profiles) pick.appendChild(new Option(p.name, p.id));
   const fields = el("div", "hub-fields");
   fields.append(labelled("Judge", judge), labelled("Round number", round));
-  const start = el("input", "input");
-  start.type = "datetime-local";
-  start.setAttribute("aria-label", "Contest start time");
-  const end = el("input", "input");
-  end.type = "datetime-local";
-  end.setAttribute("aria-label", "Contest end time");
-  const timeFields = el("div", "hub-fields");
-  timeFields.append(labelled("Start (local time)", start), labelled("End (local time)", end));
   const status = el("p", "ck-hint");
   status.setAttribute("role", "status");
   const body = [
     el("p", "ck-muted", "A stick joins a contest when it is written with the contest name."),
     labelled("Contest name", name),
     el("b", "", "Judge round (optional, can be set later)"), fields,
-    el("b", "", "Contest times (optional, fallback when judge gives none)"), timeFields,
     labelled("Default profile", pick), el("p", "ck-hint", "Written to the sticks of this contest."), status];
   const cancel = el("button", "ck-btn", "Cancel");
   cancel.type = "button";
@@ -6643,13 +6569,8 @@ function newContestDialog() {
     const text = name.value;
     // The same PUT replaces a contest, so a name already used must not send an empty one over it.
     if (contests.some((c) => c.name === text)) { status.textContent = "A contest with this name already exists."; return; }
-    if (Boolean(start.value) !== Boolean(end.value)) { status.textContent = "Set both start and end times, or leave both empty."; return; }
-    const startsAt = fromLocalInput(start.value);
-    const endsAt = fromLocalInput(end.value);
-    if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) { status.textContent = "The contest must end after it starts."; return; }
     const rounds = round.value ? [{ judge: judge.value, round_id: Number(round.value) }] : [];
     const created = { name: text, default_profile_id: pick.value || null, rounds };
-    if (startsAt && endsAt) { created.set_starts_at = startsAt; created.set_ends_at = endsAt; }
     add.disabled = true;
     const saved = await saveContest(text, (c) => c ? null : created);
     add.disabled = false;
