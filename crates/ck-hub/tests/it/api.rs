@@ -3828,18 +3828,31 @@ async fn contest_mode_follows_a_judge_that_ends_after_the_typed_times() {
     let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
         return;
     };
-    let owner = user_cookie(&setup.app, "owner@example.org").await;
-    // The judge's round 2285 runs 2026-11-12 10:00-12:00 UTC; the typed times end at 10:30.
-    let body = r#"{"default_profile_id":null,"rounds":[{"judge":"codeforces","round_id":2285}],"starts_at":"2026-11-12T08:00:00Z","ends_at":"2026-11-12T10:30:00Z"}"#;
-    let request = Request::put("/api/v1/orgs/default/contests/Extended")
-        .header("host", "hub.example.org")
-        .header("origin", "https://hub.example.org")
-        .header("cookie", owner)
-        .header("content-type", "application/json")
-        .body(Body::from(body))
-        .expect("request");
-    let (status, text) = call(&setup.app, request).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization")
+        .id;
+    // Saved before typed times were dropped from the API, so stored directly. The judge's round
+    // 2285 runs 2026-11-12 10:00-12:00 UTC; the typed times end at 10:30.
+    setup
+        .store
+        .put_contest(
+            &organization,
+            &ck_hub::Contest {
+                name: "Extended".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+                notice_language: None,
+                starts_at: Some(time::macros::datetime!(2026-11-12 08:00 UTC)),
+                ends_at: Some(time::macros::datetime!(2026-11-12 10:30 UTC)),
+            },
+        )
+        .expect("contest");
 
     // A fresh Hub over the same store, as the job is: nothing cached about the round.
     let now = Arc::clone(&setup.now);
