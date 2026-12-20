@@ -2222,8 +2222,8 @@ async function changeStick(stick, method, suffix, body, done) {
   const result = await call(method, path, body);
   confirmingDelete.delete(stick.stick_id);
   if (result.ok) {
-    if (method === "DELETE" && chosen === stick.stick_id) {
-      chosen = null;
+    if (method === "DELETE" && selected === stick.stick_id) {
+      selected = null;
       closeDetail();
     }
     notice(done, true);
@@ -8108,7 +8108,7 @@ async function loadActivity() {
 }
 
 // Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
-const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;
+const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded (all )?recordings?)/;
 const worthTelling = () => activity.filter((entry) => !ROUTINE.test(entry.what));
 
 // ---- Activity views: a stick's Activity tab and the History page. Both read `activity`, the log the Hub keeps. ----

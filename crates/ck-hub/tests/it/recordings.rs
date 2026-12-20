@@ -24,6 +24,7 @@ struct Setup {
     dir: TempDir,
     app: Router,
     hub: Arc<Hub>,
+    store: Arc<TestCosmos>,
     blobs: Arc<MemoryBlobs>,
     now: Arc<Mutex<OffsetDateTime>>,
 }
@@ -85,6 +86,7 @@ fn setup_configured(
         dir,
         app: router(Arc::clone(&hub)),
         hub,
+        store,
         blobs,
         now,
     })
@@ -2154,5 +2156,60 @@ mod evidence_view {
         assert!(js.contains("new sticks start from it; a stick may differ"));
         assert!(css.contains(".ev-cell"));
         assert!(css.contains(".ev-pic"));
+    }
+}
+
+/// The DPA promises every access to recordings is on record, so a download writes its entry first
+/// and, when the entry cannot be kept, hands out nothing.
+#[tokio::test]
+async fn every_download_of_recordings_is_logged_first_and_refused_without_its_entry() {
+    use std::sync::atomic::Ordering;
+    let Some(s) = setup(true) else { return };
+    let (id, _) = upload_whole(&s, "audited.mkv").await;
+    let viewer = cookie(&s.app, "viewer@example.org").await;
+    let owner = cookie(&s.app, "owner@example.org").await;
+    let paths = [
+        "/api/v1/orgs/default/sticks/stick-a/recordings/archive".to_owned(),
+        format!("/api/v1/orgs/default/recordings/{id}/view?download=1"),
+    ];
+    let get = |path: &str| {
+        Request::get(path)
+            .header("cookie", &viewer)
+            .body(Body::empty())
+            .expect("request")
+    };
+
+    s.store.hooks.fail_activity.store(true, Ordering::SeqCst);
+    for path in &paths {
+        let (status, _, body) = fetch(&s.app, get(path)).await;
+        assert!(status.is_server_error(), "{path}: {status}");
+        assert!(body.is_empty() || body.len() < 200, "{path} sent content");
+    }
+    s.store.hooks.fail_activity.store(false, Ordering::SeqCst);
+
+    for path in &paths {
+        // Twice: a download is never folded into the earlier one like a view.
+        for _ in 0..2 {
+            assert_eq!(fetch(&s.app, get(path)).await.0, StatusCode::OK, "{path}");
+        }
+    }
+    let request = Request::get("/api/v1/orgs/default/activity")
+        .header("cookie", &owner)
+        .body(Body::empty())
+        .expect("request");
+    let log = call(&s.app, request).await.1;
+    for what in [
+        "downloaded all recordings of a stick".to_owned(),
+        format!("downloaded recording {id}"),
+    ] {
+        let entries: Vec<_> = log
+            .as_array()
+            .expect("list")
+            .iter()
+            .filter(|entry| entry["what"] == what)
+            .collect();
+        assert_eq!(entries.len(), 2, "{what}: {log}");
+        assert_eq!(entries[0]["actor"], "viewer@example.org");
+        assert_eq!(entries[0]["stick_id"], "stick-a");
     }
 }

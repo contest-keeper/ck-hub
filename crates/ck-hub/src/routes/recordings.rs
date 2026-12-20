@@ -13,6 +13,7 @@ use axum::http::header::{
 use serde::Deserialize;
 
 use crate::recordings::UploadAuth;
+use crate::store::StoreError;
 use tokio_stream::Stream;
 
 use super::{
@@ -337,23 +338,27 @@ pub(super) async fn view_recording(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
+    let download = query.download.is_some();
     let opened = tokio::task::spawn_blocking(move || {
-        let opened = hub.open_recording(&access.organization.id, &recording_id);
+        let opened = hub.open_recording(&access.organization.id, &recording_id)?;
         // Who watched a contestant's recording is part of the audit log.
-        if matches!(opened, Ok(Some(_))) {
-            let what = format!("opened recording {recording_id}");
-            hub.note_access(&access.organization.id, &access.account.email, what, None);
+        if let Some((recording, _)) = &opened {
+            let (org, who) = (&access.organization.id, &access.account.email);
+            if download {
+                // Saving a copy is never rate-limited, and with no entry there is no file.
+                let what = format!("downloaded recording {recording_id}");
+                hub.try_note(org, who, what, Some(&recording.stick_id), (hub.clock)())?;
+            } else {
+                let what = format!("opened recording {recording_id}");
+                hub.note_access(org, who, what, Some(&recording.stick_id));
+            }
         }
-        opened
+        Ok::<_, StoreError>(opened)
     })
     .await;
     match opened {
         Ok(Ok(Some((recording, mut reader)))) => {
-            let disposition = if query.download.is_some() {
-                "attachment"
-            } else {
-                "inline"
-            };
+            let disposition = if download { "attachment" } else { "inline" };
             let body = streamed(move |out| std::io::copy(&mut reader, out).map(|_| ()));
             (
                 [
@@ -440,17 +445,18 @@ pub(super) async fn download_recordings(
         Err(reason) => return denied(reason),
     };
     let archive = tokio::task::spawn_blocking(move || {
-        let archive = hub.recordings_archive(&access.organization.id, &stick);
-        if matches!(&archive, Ok(Some(a)) if !a.is_empty()) {
-            let what = "downloaded all recordings of a stick".to_owned();
-            hub.note(
+        let archive = hub.recordings_archive(&access.organization.id, &stick)?;
+        // The DPA promises every access is on record: no entry, no download.
+        if matches!(&archive, Some(a) if !a.is_empty()) {
+            hub.try_note(
                 &access.organization.id,
                 &access.account.email,
-                what,
+                "downloaded all recordings of a stick".to_owned(),
                 Some(&stick),
-            );
+                (hub.clock)(),
+            )?;
         }
-        archive
+        Ok::<_, StoreError>(archive)
     })
     .await;
     match archive {
