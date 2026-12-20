@@ -2222,8 +2222,8 @@ async function changeStick(stick, method, suffix, body, done) {
   const result = await call(method, path, body);
   confirmingDelete.delete(stick.stick_id);
   if (result.ok) {
-    if (method === "DELETE" && chosen === stick.stick_id) {
-      chosen = null;
+    if (method === "DELETE" && selected === stick.stick_id) {
+      selected = null;
       closeDetail();
     }
     notice(done, true);
