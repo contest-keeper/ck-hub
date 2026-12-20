@@ -64,7 +64,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@c35ca93e6ab5f57293b09328f901dc2b6b910458 # main
+    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@a3ebcc17c5b88dfa0464045be0327c540f7654de # main
     secrets:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
