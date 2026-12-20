@@ -2139,11 +2139,11 @@ async fn the_page_has_the_command_buttons_with_a_confirm_step() {
         "commandPanel",
         "/commands",
         "Message",
-        "Lock",
-        "unlock_screen: \"Unlock\"",
-        "Unlock the screen of ",
+        "\"commands.lock\"",
+        "unlock_screen: \"commands.unlock\"",
+        "unlock_screen: \"commands.confirm_unlock\"",
         "stick.last?.screen_unlock === true",
-        "Shutdown",
+        "\"commands.shutdown\"",
         "Confirm",
         "Cancel",
     ] {
@@ -2485,8 +2485,8 @@ async fn the_stick_panel_animates_from_click_flags_only() {
     let get = |path: &'static str| Request::get(path).body(Body::empty()).expect("request");
     let (_, script) = call(&setup.app, get("/assets/app.js")).await;
     for needle in [
-        "\"Expand to full screen\"",
-        "\"Back to side panel\"",
+        "t(\"stick.expand_full\")",
+        "t(\"stick.back_to_panel\")",
         "classList.add(\"is-leaving\")",
         "classList.remove(\"is-entering\")",
         "classList.remove(\"swap-in\")",
