@@ -2364,7 +2364,7 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
         .body(Body::empty())
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
-    assert!(script.contains("const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;"));
+    assert!(script.contains("const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded (all )?recordings?)/;"));
     assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
     // The overview reads the filtered entries; the bell lists only what needs a person, never the log.
     assert!(script.contains("const entries = worthTelling();"));
