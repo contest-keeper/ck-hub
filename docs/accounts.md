@@ -1,5 +1,10 @@
 # Accounts, organizations and sticks
 
+**In short:** people sign in to the Hub with an email and a password, and belong to one or more
+organizations as `owner`, `admin` or `viewer`. A new Hub has no accounts: make the first one from the
+command line, then invite everyone else from the **People** page. Sticks never use accounts; each one signs
+what it sends with its own secret.
+
 ## Accounts and organizations
 
 People belong to organizations. The page and the stick list show one organization at a time.
@@ -32,7 +37,7 @@ ck-hub revoke-staff ana@example.org --cosmos-endpoint https://NAME.documents.azu
 A staff account sees a Platform panel on the page where it makes an organization and invites its
 first owner by mail.
 
-Owners and admins invite people from the People panel under the stick list (or the routes above).
+Owners and admins invite people from the **People** page (or the [invitation routes](api.md)).
 The invited person opens the link, logs in or signs up with the address the invitation was sent to,
 and joins with the invited role. The link carries its token after the `#`, works once, ends after 7
 days and is kept only as a hash. Invitation mail counts against the same mail limits as other mail.
@@ -44,10 +49,6 @@ link does not use it up. A link works once. At most 3 mails go to one address in
 in a minute from the whole Hub; over that, nothing is sent and the answer stays the same. Accounts
 nobody confirmed are removed after 48 hours. Accounts made from the command line, and every account
 that existed before sign-up, count as confirmed.
-
-A database from before organizations is moved into an organization with the slug `default`: former
-admins become its owners, former viewers stay viewers, and they log in with the name they had. The
-sticks of a `--registry` file belong to `default` too.
 
 The cookie is `Secure`, so run the Hub behind HTTPS (the browser also accepts it on `localhost`).
 Sticks do not use accounts: their heartbeats and events are signed with their own secret.
@@ -67,5 +68,5 @@ ck-hub import-registry ck-registry.json --org rcpc --cosmos-endpoint https://NAM
 or to send the file to the same endpoint as an admin. Both are safe to repeat.
 
 The database holds each stick's secret, because the Hub checks the signatures with it. Treat the
-database like the registry file: private, backed up, and not shared. A later step replaces the
-secrets with public keys, so the Hub no longer holds anything that can sign for a stick.
+database like the registry file: private, backed up, and not shared. Replacing the
+secrets with public keys, so the Hub holds nothing that can sign for a stick, is planned but not built.
