@@ -2452,7 +2452,7 @@ mod tests {
     #[test]
     fn the_hub_address_must_be_https_or_exactly_loopback() {
         for good in [
-            "https://hub.dev.contestkeeper.com",
+            "https://hub-dev.contestkeeper.com",
             "https://hub.example.org:8443/x",
             "http://localhost",
             "http://localhost:8088",
