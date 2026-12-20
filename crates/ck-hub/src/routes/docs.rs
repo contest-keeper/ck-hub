@@ -204,41 +204,67 @@ pub(super) async fn complete(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    // Hashing or inspecting two large uploads at once is enough for the Hub.
-    let Ok(slot) = FINALIZERS.acquire().await else {
-        return unavailable();
-    };
-    work(move || {
-        let _slot = slot;
-        let org = &access.organization.id;
-        let upload = current(&hub, org, &id)?;
-        if upload.ready() {
-            return Ok(cache_free(upload.file));
-        }
-        if upload.expired((hub.clock)()) {
-            return Err(DocError::Incomplete);
-        }
-        let blobs = blobs(&hub)?;
-        let result = upload.check(blobs, org);
-        if matches!(result, Err(DocError::Type)) {
-            // Refused content has no published metadata. Release its allowance once the blob is gone.
-            blobs.delete(&upload.blob(org))?;
-            hub.store.forget_doc(org, &upload)?;
-        }
-        let saved = hub
-            .store
-            .publish_doc(org, &upload, &result?)?
-            .ok_or(DocError::NotFound)?;
-        // The upload only reserved the file; the file exists for the organization from here.
-        hub.note(
-            org,
-            &access.account.email,
-            format!("added the document {}", saved.file.filename),
-            None,
-        );
-        Ok(cache_free(saved.file))
-    })
-    .await
+    // The wait for a slot is inside the task, so it counts against the answer's deadline too.
+    let task = tokio::spawn(async move {
+        // Hashing or inspecting two large uploads at once is enough for the Hub.
+        let Ok(slot) = FINALIZERS.acquire().await else {
+            return unavailable();
+        };
+        work(move || {
+            let _slot = slot;
+            finish(&hub, &access, &id)
+        })
+        .await
+    });
+    within(COMPLETE_WAIT, task).await
+}
+
+/// Cloudflare drops a request that has no answer after 100 seconds. A check still running by then
+/// answers 202 and goes on; the page watches the library until the file is in it.
+const COMPLETE_WAIT: Duration = Duration::from_secs(75);
+
+async fn within(wait: Duration, task: tokio::task::JoinHandle<Response>) -> Response {
+    match tokio::time::timeout(wait, task).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => unavailable(),
+        Err(_) => (StatusCode::ACCEPTED, Json(json!({ "pending": true }))).into_response(),
+    }
+}
+
+fn finish(hub: &Hub, access: &crate::accounts::Access, id: &str) -> Result<Response, DocError> {
+    let org = &access.organization.id;
+    let upload = current(hub, org, id)?;
+    if upload.ready() {
+        return Ok(cache_free(upload.file));
+    }
+    if upload.expired((hub.clock)()) {
+        return Err(DocError::Incomplete);
+    }
+    let blobs = blobs(hub)?;
+    let started = std::time::Instant::now();
+    let result = upload.check(blobs, org);
+    tracing::info!(
+        ms = started.elapsed().as_millis(),
+        bytes = upload.file.size,
+        "document checked"
+    );
+    if matches!(result, Err(DocError::Type)) {
+        // Refused content has no published metadata. Release its allowance once the blob is gone.
+        blobs.delete(&upload.blob(org))?;
+        hub.store.forget_doc(org, &upload)?;
+    }
+    let saved = hub
+        .store
+        .publish_doc(org, &upload, &result?)?
+        .ok_or(DocError::NotFound)?;
+    // The upload only reserved the file; the file exists for the organization from here.
+    hub.note(
+        org,
+        &access.account.email,
+        format!("added the document {}", saved.file.filename),
+        None,
+    );
+    Ok(cache_free(saved.file))
 }
 
 #[derive(Deserialize)]
@@ -858,5 +884,25 @@ mod tests {
         assert!(location.contains("&rsct=application%2Foctet-stream"));
         assert!(location.contains("&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27handout.html"));
         assert!(location.contains("&rscc=private%2C%20no-store"));
+    }
+
+    #[tokio::test]
+    async fn a_slow_completion_answers_accepted_and_still_finishes() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let slow = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            StatusCode::OK.into_response()
+        });
+        let early = within(Duration::from_millis(10), slow).await;
+        assert_eq!(early.status(), StatusCode::ACCEPTED);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+        let fast = tokio::spawn(async { StatusCode::OK.into_response() });
+        assert_eq!(
+            within(Duration::from_secs(5), fast).await.status(),
+            StatusCode::OK
+        );
     }
 }

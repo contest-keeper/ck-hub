@@ -522,6 +522,11 @@ async fn security_headers(mut response: Response) -> Response {
     headers.insert("x-robots-tag", "noindex, nofollow".parse().expect("valid"));
     headers.insert("x-content-type-options", "nosniff".parse().expect("valid"));
     headers.insert("x-frame-options", "DENY".parse().expect("valid"));
+    // Not `no-referrer`: browsers then send `Origin: null` on some POSTs, which the CSRF check refuses.
+    headers.insert(
+        "referrer-policy",
+        "strict-origin-when-cross-origin".parse().expect("valid"),
+    );
     // A browser that has seen the Hub once never asks it over plain HTTP again, where the first
     // request could be answered by someone else. Browsers ignore this on plain HTTP itself.
     headers.insert(

@@ -5394,6 +5394,13 @@ async function uploadContestDoc(base, file, limit, chunkSize, progress) {
   progress("Checking the document…");
   const done = await call("POST", url + "/complete");
   if (!done.ok) throw new Error(done.data?.error || "Could not finish the upload. Select the same file to retry.");
+  // 202: the Hub is still checking a large file and adds it to the library when it is done.
+  for (let tries = 0; done.status === 202 && tries < 120; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const library = await call("GET", base);
+    if (library.ok && library.data.packages.some((file) => file.id === start.data.id)) return;
+  }
+  if (done.status === 202) throw new Error("The Hub is still checking the document. Reopen this list in a few minutes.");
 }
 
 async function editContestDocs(contest) {
