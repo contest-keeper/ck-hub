@@ -165,7 +165,7 @@ struct ServeArgs {
     #[arg(long, env = "CK_CONTEST_MODE_TOKEN", hide_env_values = true)]
     contest_mode_token: Option<String>,
     /// The address people reach this Hub at, for the links in mail, such as
-    /// <https://hub.dev.contestkeeper.com>
+    /// <https://hub-dev.contestkeeper.com>
     #[arg(long, env = "CK_PUBLIC_URL")]
     public_url: Option<String>,
     /// The address the privacy notice and the terms are published under, such as

@@ -6,7 +6,7 @@ the develop ones; see `docs/azure.md` in ck-infra.
 
 ## 1. Recordings round trip
 
-Needs an organizer login on `https://hub.dev.contestkeeper.com` and one enrolled develop stick (or a test tool
+Needs an organizer login on `https://hub-dev.contestkeeper.com` and one enrolled develop stick (or a test tool
 that signs like a stick).
 
 1. Log in, open a stick, and start a recording on it. The stick calls `POST /api/v1/recordings`, then
@@ -55,7 +55,7 @@ database and container CPU time, and a bigger container costs more, so the owner
    its table only when a level ends. Run each level for 30 minutes and keep the printed table:
 
    ```bash
-   cargo run --release --example loadsim -- run --hub https://hub.dev.contestkeeper.com --registry registry.json --minutes 30
+   cargo run --release --example loadsim -- run --hub https://hub-dev.contestkeeper.com --registry registry.json --minutes 30
    ```
 
    Use a registry of 100, 300 and 500 sticks in turn. Watch the Container App CPU in the Azure portal (Metrics:
