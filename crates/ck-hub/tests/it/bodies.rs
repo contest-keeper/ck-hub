@@ -43,6 +43,7 @@ pub fn heartbeat_body_with(
         protection: None,
         clock_offset_ms: None,
         devices_sha256: None,
+        battery: None,
     };
     change(&mut heartbeat);
     serde_json::to_vec(&heartbeat).expect("json")

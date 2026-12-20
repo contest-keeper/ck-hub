@@ -57,6 +57,10 @@ struct ContestDoc {
     rounds: Vec<Round>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starts_us: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ends_us: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     docs: Vec<DocFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -296,6 +300,8 @@ impl CosmosStore {
                 default_profile_id: contest.default_profile_id.clone(),
                 rounds: contest.rounds.clone(),
                 notice_language: contest.notice_language.clone(),
+                starts_us: contest.starts_at.map(micros),
+                ends_us: contest.ends_at.map(micros),
                 // A profile or round edit must preserve document choices made concurrently.
                 docs: existing
                     .as_ref()
@@ -409,7 +415,7 @@ impl CosmosStore {
             )?
             .into_iter()
             .map(contest_from_doc)
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         all.sort_by_key(|c| (c.name.to_lowercase(), c.name.clone()));
         Ok(all)
     }
@@ -419,9 +425,9 @@ impl CosmosStore {
         organization: &str,
         name: &str,
     ) -> Result<Option<Contest>, StoreError> {
-        Ok(self
-            .read::<ContestDoc>(organization, &contest_doc_id(name))?
-            .map(|(doc, _)| contest_from_doc(doc)))
+        self.read::<ContestDoc>(organization, &contest_doc_id(name))?
+            .map(|(doc, _)| contest_from_doc(doc))
+            .transpose()
     }
 
     pub(super) fn x_delete_contest(
@@ -554,13 +560,15 @@ impl CosmosStore {
     }
 }
 
-fn contest_from_doc(doc: ContestDoc) -> Contest {
-    Contest {
+fn contest_from_doc(doc: ContestDoc) -> Result<Contest, StoreError> {
+    Ok(Contest {
         name: doc.name,
         default_profile_id: doc.default_profile_id,
         rounds: doc.rounds,
         notice_language: doc.notice_language,
-    }
+        starts_at: doc.starts_us.map(from_micros).transpose()?,
+        ends_at: doc.ends_us.map(from_micros).transpose()?,
+    })
 }
 
 fn store_judge_submissions(
@@ -615,6 +623,15 @@ fn store_judge_submissions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contest_doc_without_times_deserializes_with_none() {
+        let raw = r#"{"id":"contest:61","pk":"org","kind":"contest","name":"a","default_profile_id":null,"rounds":[]}"#;
+        let doc: ContestDoc = serde_json::from_str(raw).expect("legacy ContestDoc");
+        let contest = contest_from_doc(doc).expect("convert");
+        assert_eq!(contest.starts_at, None);
+        assert_eq!(contest.ends_at, None);
+    }
 
     #[test]
     fn a_contest_name_over_123_bytes_is_a_hash_and_a_shorter_one_does_not_move() {

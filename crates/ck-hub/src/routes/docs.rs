@@ -1,7 +1,8 @@
 //! Admin and Forge access to organization documents and a contest's explicit choices.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -11,7 +12,8 @@ use axum::http::header::{
 use base64::Engine as _;
 use ck_protocol::{MAX_DOC_PACKAGES, MAX_DOCS_ARCHIVE_BYTES, is_valid_doc_name, is_valid_sha256};
 use serde::Deserialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::time::Instant;
 
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
@@ -204,41 +206,127 @@ pub(super) async fn complete(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    // Hashing or inspecting two large uploads at once is enough for the Hub.
-    let Ok(slot) = FINALIZERS.acquire().await else {
-        return unavailable();
-    };
-    work(move || {
-        let _slot = slot;
-        let org = &access.organization.id;
-        let upload = current(&hub, org, &id)?;
-        if upload.ready() {
-            return Ok(cache_free(upload.file));
-        }
-        if upload.expired((hub.clock)()) {
-            return Err(DocError::Incomplete);
-        }
-        let blobs = blobs(&hub)?;
-        let result = upload.check(blobs, org);
-        if matches!(result, Err(DocError::Type)) {
-            // Refused content has no published metadata. Release its allowance once the blob is gone.
-            blobs.delete(&upload.blob(org))?;
-            hub.store.forget_doc(org, &upload)?;
-        }
-        let saved = hub
-            .store
-            .publish_doc(org, &upload, &result?)?
-            .ok_or(DocError::NotFound)?;
-        // The upload only reserved the file; the file exists for the organization from here.
-        hub.note(
-            org,
-            &access.account.email,
-            format!("added the document {}", saved.file.filename),
-            None,
-        );
-        Ok(cache_free(saved.file))
+    let key = (access.organization.id.clone(), id.clone());
+    checked(key, COMPLETE_WAIT, async move {
+        // Hashing or inspecting two large uploads at once is enough for the Hub.
+        let Ok(slot) = FINALIZERS.acquire().await else {
+            return Err(DocError::Unavailable);
+        };
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            finish(&hub, &access, &id)
+        })
+        .await
+        .unwrap_or(Err(DocError::Unavailable))
     })
     .await
+}
+
+/// Cloudflare drops a request that has no answer after 100 seconds. A check still running by then
+/// answers 202 and goes on; the page asks again until it gets the outcome.
+const COMPLETE_WAIT: Duration = Duration::from_secs(75);
+
+/// Checks that are running (`None`) or ended in a refusal no request has read yet, by organization
+/// and document. It is lost with the process, so the next request after a restart checks again.
+static CHECKS: Mutex<BTreeMap<(String, String), Option<DocError>>> = Mutex::new(BTreeMap::new());
+/// Checks go on after their request has ended, so the number running is bounded here.
+/// shortcut: a refusal nobody asks for again stays until the restart; expire them if that ever adds up.
+const MAX_CHECKS: usize = 8;
+
+async fn checked(
+    key: (String, String),
+    wait: Duration,
+    check: impl Future<Output = Result<Response, DocError>> + Send + 'static,
+) -> Response {
+    let pending = || (StatusCode::ACCEPTED, Json(json!({ "pending": true }))).into_response();
+    let deadline = Instant::now() + wait;
+    loop {
+        {
+            let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+            match checks.get(&key).copied() {
+                // A second check of the same file would read the whole blob again: wait for this one.
+                Some(None) => {}
+                Some(Some(refusal)) => {
+                    checks.remove(&key);
+                    return answer(Err(refusal));
+                }
+                // Nothing runs, or it ended: this check is the first, or finds the file ready.
+                None => {
+                    if checks.values().filter(|refusal| refusal.is_none()).count() >= MAX_CHECKS {
+                        return unavailable();
+                    }
+                    checks.insert(key.clone(), None);
+                    break;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return pending();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (send, receive) = oneshot::channel();
+    let running = key.clone();
+    tokio::spawn(async move {
+        let result = check.await;
+        {
+            let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+            match result.as_ref().err() {
+                // Kept until a request answers with it: sending it does not prove anyone read it.
+                Some(refusal) => checks.insert(running, Some(*refusal)),
+                None => checks.remove(&running),
+            };
+        }
+        // Nobody may be waiting any more.
+        let _ = send.send(result);
+    });
+    match tokio::time::timeout_at(deadline, receive).await {
+        Ok(Ok(result)) => {
+            if result.is_err() {
+                let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+                checks.remove(&key);
+            }
+            answer(result)
+        }
+        Ok(Err(_)) => unavailable(),
+        Err(_) => pending(),
+    }
+}
+
+fn finish(hub: &Hub, access: &crate::accounts::Access, id: &str) -> Result<Response, DocError> {
+    let org = &access.organization.id;
+    let upload = current(hub, org, id)?;
+    if upload.ready() {
+        return Ok(cache_free(upload.file));
+    }
+    if upload.expired((hub.clock)()) {
+        return Err(DocError::Incomplete);
+    }
+    let blobs = blobs(hub)?;
+    let started = std::time::Instant::now();
+    let result = upload.check(blobs, org);
+    tracing::info!(
+        ms = started.elapsed().as_millis(),
+        bytes = upload.file.size,
+        "document checked"
+    );
+    if matches!(result, Err(DocError::Type)) {
+        // Refused content has no published metadata. Release its allowance once the blob is gone.
+        blobs.delete(&upload.blob(org))?;
+        hub.store.forget_doc(org, &upload)?;
+    }
+    let saved = hub
+        .store
+        .publish_doc(org, &upload, &result?)?
+        .ok_or(DocError::NotFound)?;
+    // The upload only reserved the file; the file exists for the organization from here.
+    hub.note(
+        org,
+        &access.account.email,
+        format!("added the document {}", saved.file.filename),
+        None,
+    );
+    Ok(cache_free(saved.file))
 }
 
 #[derive(Deserialize)]
@@ -858,5 +946,35 @@ mod tests {
         assert!(location.contains("&rsct=application%2Foctet-stream"));
         assert!(location.contains("&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27handout.html"));
         assert!(location.contains("&rscc=private%2C%20no-store"));
+    }
+
+    #[tokio::test]
+    async fn a_slow_check_runs_once_and_keeps_its_refusal_for_the_next_request() {
+        let key = || ("org".to_owned(), "file".to_owned());
+        let slow = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Err(DocError::Type)
+        };
+        let short = Duration::from_millis(10);
+        assert_eq!(
+            checked(key(), short, slow).await.status(),
+            StatusCode::ACCEPTED
+        );
+        let again = async { panic!("a running check must not start twice") };
+        assert_eq!(
+            checked(key(), short, again).await.status(),
+            StatusCode::ACCEPTED
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let unused = async { panic!("the kept refusal answers without a check") };
+        assert_eq!(
+            checked(key(), short, unused).await.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let fresh = async { Ok(StatusCode::OK.into_response()) };
+        assert_eq!(
+            checked(key(), Duration::from_secs(5), fresh).await.status(),
+            StatusCode::OK
+        );
     }
 }

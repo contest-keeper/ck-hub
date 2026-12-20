@@ -30,16 +30,8 @@ pub struct BootStart {
     pub first_seen: OffsetDateTime,
     /// When the boot began, as far as the Hub can tell: a Boot event delivered late by the offline
     /// queue says it was sent earlier than the Hub first heard of the boot.
-    began: OffsetDateTime,
-    report: Option<BootReport>,
-}
-
-impl BootStart {
-    pub(crate) fn is_protected(&self) -> bool {
-        self.report
-            .as_ref()
-            .is_some_and(|report| crate::boot_report::protection_level(report.protection) == "full")
-    }
+    pub(crate) began: OffsetDateTime,
+    pub(crate) report: Option<BootReport>,
 }
 
 /// A first start is normal. Once a stick has booted, only a reported clean shutdown explains a reboot.
@@ -173,10 +165,7 @@ pub fn window_flags(input: &Input<'_>) -> Vec<Flag> {
     if let Some(at) = window.and_then(|window| fingerprint_change(input.boots, window)) {
         found.push(Flag {
             kind: "fingerprint_change",
-            text: format!(
-                "The stick's fingerprint changed at {}: it may have moved to another laptop.",
-                hhmm(at)
-            ),
+            text: format!("The laptop changed at {}.", hhmm(at)),
         });
     }
 
@@ -521,7 +510,7 @@ mod tests {
             .filter(|flag| flag.kind == "fingerprint_change")
             .collect();
         assert_eq!(moves.len(), 1);
-        assert!(moves[0].text.contains("moved to another laptop"));
+        assert!(moves[0].text.contains("The laptop changed at"));
         let mut after_move = input(&starts);
         after_move.window = Some((at(301), at(400)));
         assert!(!kinds(&window_flags(&after_move)).contains(&"fingerprint_change"));

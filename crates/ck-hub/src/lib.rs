@@ -12,6 +12,7 @@ mod boot_report;
 mod codeforces;
 mod commands;
 mod contest;
+mod contest_size;
 mod contestant_deletion;
 mod contestant_preview;
 mod contests;
@@ -61,7 +62,6 @@ mod org_data;
 mod pause;
 mod privacy;
 mod profiles;
-mod readiness;
 mod recordings;
 mod refusals;
 mod register;
@@ -107,7 +107,8 @@ pub use commands::{
     MAX_OPEN_PER_STICK, MAX_PER_MINUTE, MIN_LIFETIME_SECONDS, StoredCommand,
 };
 pub use contest::{ContestRow, ContestView, MatchedBy};
-pub use contests::ContestError;
+pub use contest_size::{Settings as ContestSizeSettings, Size, run_contest_size};
+pub use contests::{ContestError, WindowSource, resolve_contest_window, validate_contest_times};
 pub use cosmos_store::{CosmosAuth, CosmosStore};
 pub use credentials::CredentialScope;
 pub use delegation::Delegation;
@@ -140,7 +141,8 @@ pub use org_data::OrganizationDataKey;
 pub use pause::{ContestPause, PauseError, PauseOutcome};
 pub use privacy::PrivacyError;
 pub use profiles::{
-    MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileError, ProfileInput, WallpaperInput,
+    MAX_SETTINGS_BYTES, MAX_WALLPAPER_BYTES, ProfileDeletion, ProfileError, ProfileInput,
+    WallpaperInput,
 };
 pub use recordings::{
     ABANDONED_DAYS, AzureBlobs, BlobError, Blobs, CHUNK_BYTES, DEFAULT_RETENTION_DAYS, Kind,

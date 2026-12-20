@@ -1,11 +1,14 @@
 // Every judge submission of one contest across all sticks, opened from a stick's submissions.
 const contestViews = new Map();
 const openContests = new Set();
-// Contests where the admin asked for every submission; otherwise only the suspect ones are listed, if any.
-const showEvery = new Set();
-// How many rows of a contest are drawn: a public round has thousands, which freezes the page.
-const contestRows = new Map();
-const ROW_STEP = 200;
+// What the admin filtered and opened in one contest's submissions, kept because the page is drawn again every few seconds.
+// Accounts are drawn ACCOUNT_STEP at a time: a public round has thousands of submissions, which freezes the page.
+const contestFilters = new Map();
+const ACCOUNT_STEP = 20;
+const SUBMISSION_STATES = [["", "All"], ["suspect", "Suspect"], ["matched", "Matched"], ["unreported", "Not reported"]];
+const STATE_PILL = { suspect: ["suspect", "off"], matched: ["matched", "on"], unreported: ["not reported", "new"] };
+const SUBMISSION_SINCE = [["0", "Any time"], ["15", "Last 15 min"], ["60", "Last hour"], ["180", "Last 3 hours"]];
+const submissionState = (s) => (s.suspect ? "suspect" : s.matched_by ? "matched" : "unreported");
 const contestRequests = new Map();
 
 // A contest of one organization: the maps above must not mix organizations.
@@ -66,19 +69,6 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
   if (data.roster_note) box.appendChild(el("p", "hint", data.roster_note));
   // Said before any list: a list from an unread judge must not look like "all clear".
   if (data.judge_stale) box.appendChild(el("p", "bad", "Judge not read" + (data.judge_read_at ? " since " + new Date(data.judge_read_at).toLocaleString() : " yet") + ". The list below may be missing submissions."));
-  const only = data.suspect > 0 && !showEvery.has(key);
-  const label = el("label", "check", " Only suspect");
-  const check = el("input");
-  check.type = "checkbox";
-  check.checked = only;
-  check.disabled = !data.suspect;
-  check.dataset.key = "contest-only:" + key;
-  check.addEventListener("change", () => {
-    if (check.checked) showEvery.delete(key); else showEvery.add(key);
-    render();
-  });
-  label.prepend(check);
-  box.appendChild(label);
   const stickName = (id) => {
     const stick = sticks.find((s) => s.stick_id === id);
     return stick ? teamName(stick) + (stick.machine_number ? " · Machine " + stick.machine_number : "") : id;
@@ -90,39 +80,171 @@ function contestPanel(contest, kind = "codeforces", organizerContest = null, emb
     }
     box.appendChild(list);
   }
-  const addRows = (listed, key) => {
-    if (!listed.length) {
-      box.appendChild(el("p", "ck-muted", only ? "No suspect submissions." : "No submissions yet."));
-      return;
-    }
-    const shown = listed.slice(0, contestRows.get(key) || ROW_STEP);
-    box.appendChild(proofTable(["Time", "User", "Problem", "Submission", "Stick", "Matched by"],
-      shown.map((s) => [[
-        new Date(s.submitted_at).toLocaleTimeString(),
-        handleWithName(s.handles[0], kind, data.site, data.names),
-        s.problem,
-        s.submission_id || s.stick_submission_id ? submissionLink(data.contest_id, s.submission_id || s.stick_submission_id, kind, data.site) : "—",
-        s.stick_id ? stickName(s.stick_id)
-          : s.roster_flag ? "Handle never seen on a stick"
-          : s.suspect ? "No matching stick report" + (s.detail ? ". " + s.detail : "")
-          : "No stick report",
-        s.weak_reasons?.length ? "Matched (weak). " + s.detail
-          : s.matched_by ? (s.matched_by === "id" ? "id" : "time (" + s.time_gap_s + " s apart)") : "—",
-      ], s.suspect ? "refused" : "ok"]), "contest:" + key));
-    if (listed.length > shown.length) {
-      box.appendChild(act("Show more (" + shown.length + " of " + listed.length + ")", "contest-more:" + key, () => {
-        contestRows.set(key, shown.length + ROW_STEP);
-        render();
-      }));
-    }
+  const everything = [...data.submissions, ...(data.submissions_not_from_a_stick ?? [])];
+  if (!everything.length) {
+    box.appendChild(el("p", "ck-muted", "No submissions yet."));
+    return box;
+  }
+  let view = contestFilters.get(key);
+  if (!view) {
+    view = { q: "", problem: "", status: "", since: "0", shown: ACCOUNT_STEP };
+    contestFilters.set(key, view);
+  }
+  const problems = [...new Set(everything.map((s) => s.problem).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
+  if (!problems.includes(view.problem)) view.problem = "";
+  const set = (field, value) => { view[field] = value; view.shown = ACCOUNT_STEP; render(); };
+  const select = (field, label, options) => {
+    const input = el("select", "input");
+    for (const [value, text] of options) input.appendChild(Object.assign(el("option", "", text), { value }));
+    input.value = view[field];
+    input.dataset.key = "contest-" + field + ":" + key;
+    input.setAttribute("aria-label", label);
+    input.dataset.live = "true"; // else a redraw skips while the control has focus
+    input.addEventListener("change", (event) => set(field, event.target.value));
+    return input;
   };
-  addRows(data.submissions.filter((s) => !only || s.suspect), key);
-  const unseen = (data.submissions_not_from_a_stick ?? []).filter((s) => !only || s.suspect);
-  if (unseen.length) {
-    box.appendChild(el("h3", "", "Submissions not from a stick"));
-    addRows(unseen, key + ":no-stick");
+  const q = view.q.trim().toLowerCase();
+  const since = view.since === "0" ? 0 : Date.now() - Number(view.since) * 60000;
+  const nameOf = (handle) => data.names?.find((n) => handle && n.handle.toLowerCase() === handle.toLowerCase());
+  // Every filter but the status: each status button then says how many it would show.
+  const pool = everything.filter((s) => {
+    const handle = s.handles[0] || "";
+    if (q && !(handle.toLowerCase().includes(q) || (nameOf(handle)?.name || "").toLowerCase().includes(q))) return false;
+    if (view.problem && s.problem !== view.problem) return false;
+    return !(since && new Date(s.submitted_at).getTime() < since);
+  });
+  const counts = { "": pool.length, suspect: 0, matched: 0, unreported: 0 };
+  for (const s of pool) counts[submissionState(s)]++;
+
+  const bar = el("div", "sx-bar");
+  const search = el("input", "input sx-search");
+  search.type = "search";
+  search.placeholder = "Search handle or name";
+  search.value = view.q;
+  search.dataset.key = "contest-q:" + key;
+  search.setAttribute("aria-label", "Search handle or name");
+  search.dataset.live = "true";
+  search.addEventListener("input", (event) => set("q", event.target.value));
+  const seg = el("div", "ck-seg sx-seg");
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-label", "Status");
+  for (const [value, text] of SUBMISSION_STATES) {
+    const b = el("button");
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(view.status === value));
+    b.dataset.key = "contest-status:" + key + ":" + value;
+    b.append(el("span", "", text), el("span", "sx-n", String(counts[value])));
+    b.addEventListener("click", () => set("status", value));
+    seg.appendChild(b);
+  }
+  bar.append(search, select("problem", "Problem", [["", "All problems"], ...problems.map((p) => [p, "Problem " + p])]), select("since", "Time", SUBMISSION_SINCE), seg);
+  box.appendChild(bar);
+
+  const groups = new Map();
+  for (const s of pool) {
+    if (view.status && submissionState(s) !== view.status) continue;
+    const handle = s.handles[0] || "";
+    if (!groups.has(handle)) groups.set(handle, []);
+    groups.get(handle).push(s);
+  }
+  const accounts = [...groups.entries()].map(([handle, list]) => ({ handle, list, suspect: list.filter((s) => s.suspect).length }));
+  // Suspect accounts first, then the busiest.
+  accounts.sort((a, b) => b.suspect - a.suspect || b.list.length - a.list.length || a.handle.localeCompare(b.handle));
+  const total = accounts.reduce((n, g) => n + g.list.length, 0);
+  const filtered = view.q || view.problem || view.status || view.since !== "0";
+  const clear = () => { Object.assign(view, { q: "", problem: "", status: "", since: "0", shown: ACCOUNT_STEP }); render(); };
+  const summary = el("div", "sx-summary");
+  summary.appendChild(el("span", "", plural(total, "submission", "submissions") + " · " + plural(accounts.length, "account", "accounts")));
+  if (filtered) summary.appendChild(act("Clear filters", "contest-clear:" + key, clear, "btn sm ghost"));
+  box.appendChild(summary);
+  if (!accounts.length) {
+    box.appendChild(el("p", "sx-empty", "Nothing matches these filters."));
+    return box;
+  }
+  const list = el("div", "sx-list");
+  for (const g of accounts.slice(0, view.shown)) list.appendChild(accountCard(g, key, kind, data, nameOf(g.handle), stickName));
+  box.appendChild(list);
+  if (accounts.length > view.shown) {
+    box.appendChild(act("Show more · " + view.shown + " of " + accounts.length + " accounts", "contest-more:" + key, () => { view.shown += ACCOUNT_STEP; render(); }, "btn sm sx-more"));
   }
   return box;
+}
+
+// A <details> whose open state outlives the page's redraw every few seconds.
+function keptOpen(tag, className, id) {
+  const node = el(tag, className);
+  node.open = subOpen.has(id);
+  node.addEventListener("toggle", () => { if (node.open) subOpen.add(id); else subOpen.delete(id); });
+  return node;
+}
+
+// One account: an initial, the handle and uploaded name, and its submissions counted per status.
+function accountCard(g, key, kind, data, known, stickName) {
+  const id = "account:" + key + ":" + g.handle;
+  const card = keptOpen("details", "sx-acct" + (g.suspect ? " is-suspect" : ""), id);
+  const head = el("summary", "sx-head");
+  head.dataset.key = "sub:" + id;
+  const avatar = el("span", "sx-avatar", (g.handle || "?").charAt(0).toUpperCase());
+  avatar.setAttribute("aria-hidden", "true");
+  const who = el("span", "sx-who");
+  const name = known ? known.name + (known.team ? " · " + known.team : "") : "";
+  who.append(el("b", "", g.handle || "No handle"), ...(name ? [el("span", "sx-name", name)] : []));
+  who.title = g.handle + (name ? " · " + name : "");
+  const tally = el("span", "sx-tally");
+  for (const state of ["suspect", "unreported", "matched"]) {
+    const n = g.list.filter((s) => submissionState(s) === state).length;
+    if (n) tally.appendChild(statusMark(n + " " + STATE_PILL[state][0], state));
+  }
+  head.append(avatar, who, tally, useIcon("chevron-down"));
+  const body = el("div", "sx-body");
+  const profile = handleLink(g.handle, kind, data.site);
+  if (profile.nodeName === "A") {
+    profile.textContent = judgeName(kind) + " profile";
+    profile.className = "sx-profile";
+    body.appendChild(profile);
+  }
+  body.appendChild(paged("acct:" + key + ":" + g.handle, g.list, (part) => {
+    const rows = el("div", "sx-rows");
+    for (const s of part) rows.appendChild(submissionRow(s, kind, data, stickName));
+    return rows;
+  }));
+  card.append(head, body);
+  return card;
+}
+
+// Matched is the usual case, so it is quiet text; only what needs a look is a pill.
+const statusMark = (text, state) => (state === "matched" ? el("span", "sx-quiet", text) : statePill(text, STATE_PILL[state][1]));
+
+// One submission: time, problem, judge id and status on one line; the rest in a key-value grid.
+function submissionRow(s, kind, data, stickName) {
+  const state = submissionState(s);
+  const judgeId = s.submission_id || s.stick_submission_id;
+  const id = "sub:" + data.contest_id + ":" + (judgeId || s.submitted_at) + ":" + (s.handles[0] || "");
+  const row = keptOpen("details", "sx-sub is-" + state, id);
+  const head = el("summary", "sx-line");
+  head.dataset.key = "sub:" + id;
+  const at = new Date(s.submitted_at);
+  head.append(
+    el("span", "sx-time", at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })),
+    el("span", "sx-prob", s.problem || "—"),
+    Object.assign(el("span", "sx-id", judgeId ? "#" + judgeId : "No id"), { title: judgeId ? "#" + judgeId : "" }),
+    statusMark(STATE_PILL[state][0], state),
+    useIcon("chevron-down"),
+  );
+  const facts = el("dl", "sx-facts");
+  const add = (label, value) => {
+    const dd = el("dd", "", typeof value === "string" ? value : undefined);
+    if (typeof value !== "string") dd.appendChild(value);
+    facts.append(el("dt", "", label), dd);
+  };
+  add("Date", at.toLocaleDateString());
+  if (judgeId) add("Judge", Object.assign(submissionLink(data.contest_id, judgeId, kind, data.site), { textContent: "Open on " + judgeName(kind) }));
+  add("Stick", s.stick_id ? stickName(s.stick_id) : s.roster_flag ? "Handle never seen on a stick" : "No stick reported it");
+  if (s.matched_by) add("Matched", s.matched_by === "id" ? "By submission id" : "By time, " + s.time_gap_s + " s apart");
+  if (s.detail) add(s.suspect ? "Why suspect" : "Note", s.detail);
+  row.append(head, facts);
+  return row;
 }
 
 // Written in two parts: the page must hold no outside address as text; this is only a name the browser needs.
@@ -225,6 +347,7 @@ function fixFor(warning) {
   if (/^Settings refused/.test(warning)) return "If the settings are incorrect, please create this stick again in Keeper Forge.";
   if (/^Settings changed/.test(warning)) return "The stick may have been edited. If no change was expected, please create it again in Keeper Forge.";
   if (/^Reports lost/.test(warning)) return "If Keeper Hub or the network was down, wait: reports still queued clear this warning when they arrive. If it stays, they are lost (a stick that cannot send drops new reports once its queue is full), so do not treat this stick's activity as complete. Check its recordings or ask the team.";
+  if (/^Battery \d+%$/.test(warning)) return "Connect the laptop to power.";
   return "Open the details for more information.";
 }
 
@@ -236,15 +359,20 @@ function issuesOf(stick) {
   if (isInactive(stick)) return [];
   const list = [];
   const alert = openOffline(stick);
-  if (alert) {
+  // An alert still open after the contest is over reads like any other offline stick: grey, no advice.
+  if (alert && contestOver(stick) && !alert.hub_outage) list.push({ text: "Offline for " + silentFor(alert), muted: true });
+  else if (alert) {
     list.push(alert.hub_outage
       ? { text: "Hub outage: no reports for " + silentFor(alert), bad: false,
         fix: "Keeper Hub could not be reached during this time, so it is not held against the team. It clears when the stick reports again." }
       : { text: "Offline " + silentFor(alert) + " during the contest", bad: true,
         fix: "Please check the power cable and the network at this machine now. The alert closes when the stick reports again." });
   } else if (isOffline(stick)) {
-    list.push({ text: "Offline for " + span(stick.last.seconds_ago), bad: true,
-      fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
+    const text = "Offline for " + span(stick.last.seconds_ago);
+    list.push(outsideContest(stick)
+      ? { text, muted: true }
+      : { text, bad: true,
+        fix: "Please check the power cable and the network at " + stick.last.hostname + ". The stick will reconnect automatically." });
   }
   for (const warning of stick.warnings) list.push({ text: warning, fix: fixFor(warning), bad: /do not agree with the judge/.test(warning) });
   return list;
@@ -364,10 +492,20 @@ function matchesFilter(stick) {
 }
 
 function matchesQuery(stick) {
-  if (!query) return true;
-  const text = [stick.team, stick.reported_team, stick.reported_person, stick.stick_id, stick.site, stick.contest, stick.machine_number, stick.current_user,
-    stick.last ? stick.last.hostname : ""].join(" ").toLowerCase();
-  return text.includes(query);
+  return !query || textHas(stickText(stick), query);
+}
+
+// Case and accents do not count, and every word must appear somewhere: "iasi echipa a" finds Echipa Ă in Iași.
+const fold = (text) => String(text ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+function textHas(haystack, words) {
+  const text = fold(haystack);
+  return fold(words).split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}
+
+// Everything a stick may be looked up by, in the Sticks list and in the search box.
+function stickText(s) {
+  return [s.team, s.reported_team, s.reported_person, s.stick_id, s.site, s.contest, s.machine_number, s.current_user,
+    s.last?.hostname, s.readiness?.network, s.venue_network, ...(s.accounts || []).flatMap((a) => [a.judge, a.handle])].join(" ");
 }
 
 function bytesText(n) {
@@ -478,15 +616,6 @@ function handleLink(handle, kind, site) {
   return link(handle, site + (kind === "vjudge" ? "/user/" : "/profile/") + handle);
 }
 
-// The handle, with the organiser's uploaded name after it when there is one (text only, never markup).
-function handleWithName(handle, kind, site, names) {
-  const span = el("span");
-  span.appendChild(handleLink(handle, kind, site));
-  const known = handle && names?.find((n) => n.handle.toLowerCase() === handle.toLowerCase());
-  if (known) span.appendChild(document.createTextNode(" (" + known.name + (known.team ? ", " + known.team : "") + ")"));
-  return span;
-}
-
 function contestLink(contest, site) {
   if (!contest) return document.createTextNode("—");
   return link(String(contest), site + "/contest/" + contest);
@@ -544,6 +673,75 @@ const ACTIVITY_WHAT = {
   contest_registration: "Registration for a contest",
 };
 
+
+// The rows the admin opened, kept because the page is drawn again every few seconds.
+const subOpen = new Set();
+
+// One submission or visit as a single line; with a detail it is a keyboard-focusable expander.
+function subRow(key, cells, detail, className) {
+  const fill = (host) => { for (const c of cells) host.appendChild(typeof c === "string" ? el("span", "", c) : c); };
+  if (!detail) {
+    const row = el("div", "subrow flat " + (className || ""));
+    fill(row);
+    return row;
+  }
+  const row = el("details", "subrow " + (className || ""));
+  row.open = subOpen.has(key);
+  row.addEventListener("toggle", () => { if (row.open) subOpen.add(key); else subOpen.delete(key); });
+  const head = el("summary");
+  head.dataset.key = "sub:" + key;
+  fill(head);
+  row.append(head, detail);
+  return row;
+}
+
+function subList(key, rows) {
+  return paged(key + ":" + selected, rows, (part) => {
+    const list = el("div", "sublist");
+    for (const r of part) list.appendChild(subRow(r.key, r.cells, r.detail, r.className));
+    return list;
+  });
+}
+
+function statePill(text, kind) {
+  return el("span", "pill " + kind, text);
+}
+
+function stickRow(s, kind, name, site) {
+  const state = !s.accepted ? ["refused by the site", "new"] : s.on_judge ? ["found", "on"] : s.not_on_judge ? ["not on " + name, "off"] : ["not found yet", "warn"];
+  const detail = el("div", "subdetail");
+  const facts = [
+    s.source_sha256 ? "sha256 " + s.source_sha256 : "",
+    s.source_bytes ? s.source_bytes + " B" + (s.source_cut ? " (cut)" : "") : "",
+  ].filter(Boolean);
+  detail.appendChild(el("span", "", facts.length ? facts.join(" · ") : "No source recorded."));
+  return {
+    key: "stick:" + name + ":" + (s.submission_id || s.judge_id || s.received_at) + ":" + s.handle,
+    cells: [
+      el("span", "when", new Date(s.received_at).toLocaleTimeString()),
+      handleLink(s.handle, kind, site),
+      (s.contest_id ? s.contest_id + " " : "") + (s.problem || "—"),
+      stickSubmissionId(s, kind, site),
+      languageName(s.language, kind) || "—",
+      statePill(state[0], state[1]),
+    ],
+    detail,
+    className: !s.accepted ? "" : s.on_judge ? "" : s.not_on_judge ? "refused" : "unconfirmed",
+  };
+}
+
+function activityRow(a, i) {
+  const what = (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : "");
+  // Said only when it matters: a visit to the contest, or to another one. "No contest named" is not news.
+  const pill = a.contest_related === true ? statePill("this contest", "on") : a.contest_related === false ? statePill("other contest", "warn") : "";
+  return {
+    key: "act:" + a.at + ":" + i,
+    cells: [el("span", "when", new Date(a.at).toLocaleTimeString()), judgeName(a.judge) + " · " + (a.handle || "—"), what, pill || ""],
+    detail: a.path ? el("div", "subdetail", a.path) : null,
+    className: "",
+  };
+}
+
 function proofSection(box, data) {
   const kind = data.kind;
   const name = judgeName(kind);
@@ -560,32 +758,42 @@ function proofSection(box, data) {
   if (data.judge_note) box.appendChild(el("p", "hint", data.judge_note));
 
   if (data.submissions.length) {
-    box.appendChild(el("h4", "", "Reported by the stick"));
-    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "Language", "Source", "On " + name],
-      data.submissions.map((s) => [[
-        new Date(s.received_at).toLocaleTimeString(),
-        handleLink(s.handle, kind, data.site),
-        contestLink(s.contest_id, data.site),
-        s.problem || "—",
-        // The id the stick read, shown also while the judge has not been seen to have it.
-        stickSubmissionId(s, kind, data.site),
-        languageName(s.language, kind) || "—",
-        s.source_sha256 ? s.source_sha256 + (s.source_bytes ? " (" + s.source_bytes + " B" + (s.source_cut ? ", cut" : "") + ")" : "") : "—",
-        !s.accepted ? "refused by the site" : s.on_judge ? "found" : s.not_on_judge ? "NOT on " + name : "not found yet",
-      ], !s.accepted ? "" : s.on_judge ? "ok" : s.not_on_judge ? "refused" : "unconfirmed"]), "reported:" + name));
+    box.appendChild(el("h4", "", "Reported by the stick (" + data.submissions.length + ")"));
+    box.appendChild(subList("reported:" + name, data.submissions.map((s) => stickRow(s, kind, name, data.site))));
   }
-  if (data.judge.length) {
+  const judgeTable = (rows, tag) => proofTable(["Time", "User", "Contest", "Problem", "Submission", "From this stick"],
+    rows.map((j) => [[
+      new Date(j.submitted_at).toLocaleTimeString(),
+      handleLink(j.handles[0], kind, data.site),
+      contestLink(j.contest_id, data.site),
+      j.problem,
+      j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
+      j.from_other_stick ? j.detail
+        : j.earlier ? "an earlier account on this stick"
+        : j.from_stick
+          ? j.suspect ? "SUSPECT: " + (j.detail || "time is " + Math.abs(j.time_gap_s) + " s off")
+            : "Matched" + (j.detail ? " · Note: " + j.detail : "")
+          : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
+    ], j.suspect ? "refused" : "ok"]), tag + ":" + name);
+  // A match is already one "found" row above; only what the stick did not report, or has a note, is listed here.
+  const reported = new Set(data.submissions.map((s) => s.submission_id).filter(Boolean));
+  const isMatch = (j) => j.from_stick && reported.has(j.stick_submission_id) && !j.suspect && !j.detail && !j.from_other_stick;
+  const current = data.judge.filter((j) => !j.earlier && !isMatch(j));
+  const matched = data.judge.filter((j) => !j.earlier && isMatch(j)).length;
+  const earlier = data.judge.filter((j) => j.earlier);
+  if (current.length) {
     box.appendChild(el("h4", "", "Seen on " + name));
-    box.appendChild(proofTable(["Time", "User", "Contest", "Problem", "Submission", "From this stick"],
-      data.judge.map((j) => [[
-        new Date(j.submitted_at).toLocaleTimeString(),
-        handleLink(j.handles[0], kind, data.site),
-        contestLink(j.contest_id, data.site),
-        j.problem,
-        j.submission_id || j.stick_submission_id ? submissionLink(j.contest_id, j.submission_id || j.stick_submission_id, kind, data.site) : "—",
-        j.weak_reasons?.length ? "Matched (weak). " + j.detail
-          : j.from_stick ? (j.time_off ? "yes, but its time is " + Math.abs(j.time_gap_s) + " s off" : "yes") : "SUSPECT: not reported by the stick" + (j.detail ? ". " + j.detail : ""),
-      ], j.suspect ? "refused" : "ok"]), "seen:" + name));
+    box.appendChild(judgeTable(current, "seen"));
+  }
+  if (matched) box.appendChild(el("p", "muted", matched + " more on " + name + " match the stick's list above."));
+  // An account stops belonging to the stick when another signs in; its later submissions are not
+  // suspect here (the contest page still checks them against every stick).
+  if (earlier.length) {
+    const group = el("details", "hub-earlier");
+    group.dataset.key = "earlier:" + name;
+    group.appendChild(el("summary", "", "Earlier accounts on this stick (" + earlier.length + ")"));
+    group.appendChild(judgeTable(earlier, "earlier"));
+    box.appendChild(group);
   }
   // Said even when the list is empty: an empty list alone reads as "submitted nothing".
   if (data.history_note) box.appendChild(el("p", "bad", data.history_note));
@@ -598,21 +806,20 @@ function proofSection(box, data) {
         h.contest_id ? contestLink(h.contest_id, data.site) : "outside any contest",
         h.problem || "—",
         h.submission_id ? (h.contest_id || kind === "vjudge" ? submissionLink(h.contest_id, h.submission_id, kind, data.site) : "#" + h.submission_id) : "—",
-        h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick") : h.in_contest ? "this contest" : "—",
+        h.suspect ? "SUSPECT (" + (h.reason || "other").replace(/_/g, " ") + "): " + (h.detail || "does not match the stick")
+          : h.detail ? (h.in_contest ? "this contest · Note: " + h.detail : "Note: " + h.detail)
+          : h.in_contest ? "this contest" : "—",
       ], h.suspect ? "refused" : ""]), "history:" + name));
   }
   // One list for both judges (the API sends it on the first view only), so each row names its judge.
   if (data.activity && data.activity.length) {
-    box.appendChild(el("h4", "", "Other activity on the judges"));
-    box.appendChild(proofTable(["Time", "Judge", "Account", "What", "Contest", "Page"],
-      data.activity.map((a) => [[
-        new Date(a.at).toLocaleTimeString(),
-        judgeName(a.judge),
-        a.handle || "—",
-        (ACTIVITY_WHAT[a.kind] || String(a.kind).replace(/_/g, " ")) + (a.target ? " of " + a.target : ""),
-        a.contest_related === true ? "this contest" : a.contest_related === false ? "NOT this contest" : a.contest_id ? "contest " + a.contest_id + " (stick has no contest to compare)" : "no contest named",
-        a.path || "—",
-      ], a.contest_related === false ? "refused" : ""]), "activity"));
+    const group = el("details", "hub-earlier");
+    group.dataset.key = "earlier:activity";
+    const sum = el("summary", "", "Pages visited on the judges (" + data.activity.length + ")");
+    sum.dataset.key = "activity-sum";
+    group.appendChild(sum);
+    group.appendChild(subList("activity", data.activity.map(activityRow)));
+    box.appendChild(group);
   }
   for (const contest of data.contests) box.appendChild(contestPanel(contest, kind));
 }
@@ -749,8 +956,34 @@ function networkPanel(stick) {
     .filter((x) => x.hit)
     .sort((a, b) => b.site.alerts.length - a.site.alerts.length || b.site.blocked - a.site.blocked || b.site.requests - a.site.requests);
 
+  // Requests a page made (a redirect, an advert, a file it loads) are not what the user opened: they go under
+  // Advanced. Alerts and requests from no known origin stay in the main list, so nothing is dropped.
+  const byPage = (e) => e.origin === "page" || e.origin === "probably page" || e.origin === "background";
+  const pageOnly = (x) => x.site.alerts.length === 0 && x.site.entries.length > 0 && x.site.entries.every(byPage);
   const list = el("div", "sites");
-  for (const { site, entries } of shown) {
+  const loaded = el("div", "sites");
+  const entryTable = (rows, name) => table(["Time", "Address", "Answer", "Data"],
+    rows.map((e) => [[
+      new Date(e.t * 1000).toLocaleTimeString(),
+      e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
+      (e.blocked ? "Refused" : "Allowed (" + e.status + ")") +
+        ({ user: ", opened by the user", page: ", opened by a page", "probably page": ", probably loaded by a page" }[e.origin] || ""),
+      bytesText(e.bytes),
+    ], e.blocked ? "refused" : ""]), name);
+  const advanced = (summary, key, body) => {
+    const adv = el("details", "dev-group");
+    adv.open = view.open.has(key) || q !== "";
+    adv.addEventListener("toggle", () => { if (adv.open) view.open.add(key); else view.open.delete(key); });
+    const sum = el("summary", "dev-group-summary", summary);
+    sum.dataset.key = "adv-sum:" + key;
+    adv.appendChild(sum);
+    adv.appendChild(body);
+    return adv;
+  };
+  for (const x of shown) {
+    const { site } = x;
+    const entries = pageOnly(x) ? [] : x.entries.filter((e) => !byPage(e));
+    const pageEntries = pageOnly(x) ? x.entries : x.entries.filter(byPage);
     const open = view.open.has(site.name) || (q !== "" && entries.length > 0);
     const group = el("details", "site" + (site.blocked || site.alerts.length ? " refused" : ""));
     group.open = open;
@@ -781,26 +1014,29 @@ function networkPanel(stick) {
         const shot = el("figure", "shot");
         const picture = alertPicture(a);
         shot.appendChild(typeof picture === "string" ? el("span", "muted", picture) : picture);
-        shot.appendChild(el("figcaption", "muted", new Date(a.at).toLocaleTimeString() + " · " + a.what));
+        shot.appendChild(el("figcaption", "muted", [new Date(a.at).toLocaleTimeString(), a.what, pictureDelay(a)].filter(Boolean).join(" · ")));
         shots.appendChild(shot);
       }
       group.appendChild(shots);
     }
     if (entries.length) {
-      group.appendChild(table(["Time", "Address", "Answer", "Data"],
-        entries.map((e) => [[
-          new Date(e.t * 1000).toLocaleTimeString(),
-          e.host + e.path + (e.count > 1 ? "  x" + e.count : ""),
-          e.blocked ? "Refused" : "Allowed (" + e.status + ")",
-          bytesText(e.bytes),
-        ], e.blocked ? "refused" : ""]), site.name));
-    } else {
+      group.appendChild(entryTable(entries, site.name));
+    } else if (!pageEntries.length) {
       group.appendChild(el("p", "hint", refusedOnly ? "No requests were refused among the most recent ones." : "No recent requests are listed for this site."));
     }
-    list.appendChild(group);
+    if (pageEntries.length && entries.length) {
+      group.appendChild(advanced("Advanced: loaded by pages (" + pageEntries.reduce((n, e) => n + e.count, 0) + ")", "adv:" + site.name, entryTable(pageEntries, site.name + " (pages)")));
+    } else if (pageEntries.length) {
+      group.appendChild(entryTable(pageEntries, site.name));
+    }
+    (pageOnly(x) ? loaded : list).appendChild(group);
   }
   if (!shown.length) list.appendChild(el("p", "muted", "No matching sites were found."));
   box.appendChild(list);
+  if (loaded.childElementCount) {
+    const n = loaded.childElementCount;
+    box.appendChild(advanced("Advanced: loaded by pages (" + plural(n, "site", "sites") + ")", "adv:*", loaded));
+  }
 
   const notes = [];
   if (data.hidden) notes.push(plural(data.hidden, "background request", "background requests") + " (files a page loads, tunnels, browser traffic) are not listed.");
@@ -909,8 +1145,9 @@ function act(label, key, onClick, className) {
 }
 
 // Actions on one stick. Commands need the stick online; the reason is said, not only shown by a grey button.
-// The recording action to leave out: Start while the recorder runs (or waits), Stop while it is off.
-const recordingToggleHidden = (stick) => (stick.last?.recorder === "off" ? "stop_recording" : "start_recording");
+// The recording action to leave out: Start while the recorder runs, Stop while its mode is off. "waiting" is
+// both a stopped recorder and one waiting for its start time, so both actions show then.
+const recordingToggleHidden = (stick) => ({ recording: "start_recording", "low disk": "start_recording", off: "stop_recording" })[stick.last?.recorder] || null;
 
 function alertPicture(a) {
   if (!a.recording_id) return a.screenshot ? "Picture is still uploading" : "No picture";
@@ -919,6 +1156,13 @@ function alertPicture(a) {
   img.alt = "Screen when " + a.what + " was flagged";
   img.loading = "lazy";
   return img;
+}
+
+// How far the picture is from the moment of the alert, from sticks that say when it was taken.
+function pictureDelay(a) {
+  const s = Math.round((Date.parse(a.screenshot_at) - Date.parse(a.at)) / 1000);
+  if (!a.recording_id || Number.isNaN(s)) return "";
+  return s === 0 ? "picture at that moment" : "picture " + Math.abs(s) + " s " + (s < 0 ? "before" : "after");
 }
 
 // Something odd the firewall caught, with the picture the stick took then. Stop recording sits beside it.
@@ -932,7 +1176,7 @@ function networkAlerts(stick) {
   } else {
     box.appendChild(el("h3", "", "Network alerts"));
     box.appendChild(proofTable(["Time", "Host", "Picture"],
-      alerts.map((a) => [[new Date(a.at).toLocaleString(), a.what, alertPicture(a)], "refused"])));
+      alerts.map((a) => [[[new Date(a.at).toLocaleString(), pictureDelay(a)].filter(Boolean).join(" · "), a.what, alertPicture(a)], "refused"])));
   }
   if (isAdmin() && stick.last?.recording_control === true && stick.last.recorder !== "off") {
     const draft = draftOf(stick);
@@ -979,9 +1223,20 @@ function networkSection(stick) {
   for (const n of c.networks || []) {
     box.appendChild(factList([
       ["Kind", n.kind], ["Name", n.name], ["Signal", n.signal_percent === undefined ? "" : n.signal_percent + "%"],
-      ["Frequency", n.frequency_mhz === undefined ? "" : n.frequency_mhz + " MHz"], ["Security", n.security],
-      ["Interface", n.interface], ["BSSID", n.bssid], ["Addresses", n.addresses], ["Gateway", n.gateway], ["DNS", n.dns],
+      ["Security", n.security],
     ]));
+    const more = factList([
+      ["Interface", n.interface], ["BSSID", n.bssid], ["Frequency", n.frequency_mhz === undefined ? "" : n.frequency_mhz + " MHz"],
+      ["Addresses", n.addresses], ["Gateway", n.gateway], ["DNS", n.dns],
+    ]);
+    if (more.childElementCount) {
+      const adv = el("details", "dev-group");
+      const sum = el("summary", "dev-group-summary", "Advanced");
+      sum.dataset.key = "net-adv:" + (n.interface || n.name || "");
+      adv.appendChild(sum);
+      adv.appendChild(more);
+      box.appendChild(adv);
+    }
   }
   if (c.bluetooth_blocked !== undefined) box.appendChild(el("p", "", "Bluetooth is " + (c.bluetooth_blocked ? "switched off" : "on")));
   for (const name of c.local_overrides || []) box.appendChild(el("p", "hint", "Changed on the stick by the admin: " + name));
@@ -1017,10 +1272,9 @@ function bluetoothSection(stick) {
   const c = stick.last?.connectivity;
   const devices = c?.bluetooth || [];
   const alerts = stick.bluetooth_alerts || [];
-  if (!c && !alerts.length) return box;
-  box.appendChild(el("h3", "", "Bluetooth devices"));
-  if (!devices.length) box.appendChild(el("p", "muted", "No Bluetooth devices reported."));
-  else {
+  if (!devices.length && !alerts.length) return box;
+  if (devices.length) {
+    box.appendChild(el("h3", "", "Bluetooth devices"));
     box.appendChild(proofTable(["Device", "Kind", "State", "Signal", "Sent"], devices.map((d) => [[
       act(d.name || d.address, "bt:" + d.address, () => {
         openDevice.set(stick.stick_id, openDevice.get(stick.stick_id) === d.address ? null : d.address);
@@ -1288,6 +1542,20 @@ function notesPanel(target) {
 // The evidence logs of a stick, decrypted by the Hub. Each fetch is a look in the activity log, so it
 // is made once when the tab opens and again only on "Reload".
 const evidenceLists = new Map();
+const evidenceTimelines = new Map();
+
+const TIMELINE_LABELS = {
+  alert: "Firewall alert",
+  submission: "Suspect submission",
+  restart: "Restart",
+  offline: "Offline",
+  device: "Device",
+  account: "Account",
+  pc: "PC",
+  network: "Network",
+  command: "Command",
+  note: "Note",
+};
 
 async function fetchEvidence(stick) {
   const session = sessionEnds;
@@ -1305,30 +1573,136 @@ async function fetchEvidence(stick) {
   render();
 }
 
+async function fetchEvidenceTimeline(stick) {
+  const session = sessionEnds;
+  const mine = { data: null, failed: false };
+  evidenceTimelines.set(stick.stick_id, mine);
+  let result = { ok: false };
+  try {
+    result = await call("GET", "/api/v1/orgs/" + encodeURIComponent(org) + "/sticks/" + encodeURIComponent(stick.stick_id) + "/evidence/timeline");
+  } catch {
+    // a network failure shows as "could not be loaded"; Reload tries again
+  }
+  if (session !== sessionEnds || evidenceTimelines.get(stick.stick_id) !== mine) return;
+  evidenceTimelines.set(stick.stick_id, { data: result.ok ? result.data : null, failed: !result.ok });
+  render();
+}
+
+// Newest first; neighbours with the same kind, level and text (and no picture) become one row with a count.
+function groupTimeline(items) {
+  const rows = [];
+  for (const item of [...items].sort((x, y) => new Date(y.at) - new Date(x.at))) {
+    const last = rows[rows.length - 1];
+    if (last && !item.picture && !last.item.picture && last.item.kind === item.kind && last.item.level === item.level && last.item.summary === item.summary && last.item.detail === item.detail) {
+      last.times.push(item.at);
+    } else {
+      rows.push({ item, times: [item.at] });
+    }
+  }
+  return rows;
+}
+
+// Rows the owner opened stay open when the page redraws; a row is named by its newest time and text.
+const evidenceOpen = new Set();
+
+function evidenceRow({ item, times }) {
+  const level = item.level === "bad" ? " refused" : item.level === "warn" ? " unconfirmed" : "";
+  const head = [
+    Object.assign(el("span", "ev-time muted", new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), { title: new Date(item.at).toLocaleString() }),
+    el("span", "pill " + (item.level === "bad" ? "off" : item.level === "warn" ? "warn" : "new"), TIMELINE_LABELS[item.kind] || item.kind),
+    el("span", "ev-text", item.summary.replace(/^Firewall alert: /, "") + (times.length > 1 ? "  x" + times.length : "")),
+  ];
+  const more = times.length > 1 || item.detail || item.picture;
+  if (!more) {
+    const row = el("div", "ev-row" + level);
+    row.append(...head);
+    return row;
+  }
+  const row = el("details", "ev-row" + level);
+  const key = selected + "|" + item.at + "|" + item.kind + "|" + item.summary;
+  row.open = evidenceOpen.has(key);
+  row.addEventListener("toggle", () => { if (row.open) evidenceOpen.add(key); else evidenceOpen.delete(key); });
+  const summary = el("summary", "ev-head");
+  summary.dataset.key = "ev:" + key;
+  summary.append(...head);
+  row.appendChild(summary);
+  const cell = el("div", "ev-cell");
+  if (item.detail) cell.appendChild(el("div", "hint", item.detail));
+  if (times.length > 1) cell.appendChild(el("div", "hint", times.map((t) => new Date(t).toLocaleTimeString()).join(" · ")));
+  if (item.picture) {
+    const img = el("img", "thumb");
+    img.src = recordingUrl(item.picture);
+    img.alt = "Screen capture for " + item.summary;
+    img.loading = "lazy";
+    const anchor = el("a", "ev-pic");
+    anchor.href = recordingUrl(item.picture);
+    anchor.target = "_blank";
+    anchor.rel = "noopener";
+    anchor.appendChild(img);
+    cell.appendChild(anchor);
+  }
+  row.appendChild(cell);
+  return row;
+}
+
+// One pill for the stick's own log: complete, damaged, or not received.
+function logStatusPill(stick, cached) {
+  if (!cached || (!cached.data && !cached.failed)) return el("span", "pill new", "Log loading");
+  if (cached.failed) return el("span", "pill off", "Log not loaded");
+  if (!cached.data.length) {
+    const noKey = stick.last && Array.isArray(stick.last.capabilities) && !stick.last.capabilities.includes("evidence");
+    const pill = el("span", "pill new", "Log not received yet");
+    if (noKey) pill.title = "This stick has no data recipient key, so it keeps no encrypted log.";
+    return pill;
+  }
+  const bad = cached.data.find((log) => !log.chain_ok);
+  if (!bad) return el("span", "pill on", "Log complete");
+  const pill = el("span", "pill off", "Log damaged");
+  pill.title = bad.problem || "";
+  return pill;
+}
+
 function evidencePanel(stick) {
   const box = el("div", "net");
-  box.appendChild(el("h3", "", "Evidence"));
-  box.appendChild(el("p", "hint", "Opening this tab is written to the activity log."));
   const cached = evidenceLists.get(stick.stick_id);
+  const timeline = evidenceTimelines.get(stick.stick_id);
   if (!cached) void fetchEvidence(stick);
-  const reload = act("Reload", "evidence-reload", () => { evidenceLists.delete(stick.stick_id); render(); }, "btn sm");
-  box.appendChild(reload);
-  if (!cached || (!cached.data && !cached.failed)) {
+  if (!timeline) void fetchEvidenceTimeline(stick);
+  const bar = el("div", "row");
+  bar.appendChild(logStatusPill(stick, cached));
+  const reload = act("Reload", "evidence-reload", () => {
+    evidenceLists.delete(stick.stick_id);
+    evidenceTimelines.delete(stick.stick_id);
+    render();
+  }, "btn sm");
+  reload.title = "Each look at this tab is written to the activity log.";
+  bar.appendChild(reload);
+  box.appendChild(bar);
+
+  if (!timeline || (!timeline.data && !timeline.failed)) {
     box.appendChild(skeleton());
-  } else if (cached.failed) {
-    box.appendChild(el("p", "bad", "The evidence could not be loaded. Please try again."));
-  } else if (!cached.data.length) {
-    box.appendChild(el("p", "muted", "No evidence logs have arrived from this stick."));
+  } else if (timeline.failed) {
+    box.appendChild(el("p", "bad", "The timeline could not be loaded. Please try again."));
+  } else if (!timeline.data.length) {
+    box.appendChild(el("p", "muted", "No notable events yet."));
+  } else {
+    const list = el("div", "ev-list");
+    for (const row of groupTimeline(timeline.data)) list.appendChild(evidenceRow(row));
+    box.appendChild(list);
   }
-  for (const log of cached && cached.data ? cached.data : []) {
-    box.appendChild(el("h4", "", log.file));
-    box.appendChild(el("p", log.chain_ok ? "hint" : "bad", log.chain_ok ? "No line is missing or changed between the first and the last." : log.problem));
-    if (log.items.length) {
-      box.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
+
+  // The stick's own lines, for a dispute: the timeline above is made from them.
+  if (cached && cached.data && cached.data.length) {
+    const raw = el("details", "ev-raw");
+    const rawSum = el("summary", "muted", "Raw log lines");
+    rawSum.dataset.key = "ev-raw";
+    raw.appendChild(rawSum);
+    for (const log of cached.data) {
+      raw.appendChild(el("h4", "", log.file));
+      if (!log.chain_ok) raw.appendChild(el("p", "bad", log.problem));
+      if (log.items.length) raw.appendChild(table(["Time", "Kind", "Item"], log.items.map((i) => [[String(i.at), i.kind, JSON.stringify(i.item)], ""]), log.file));
     }
-    for (const i of log.items) {
-      if (i.picture) box.appendChild(link("Picture " + (i.item.file || i.picture), recordingUrl(i.picture)));
-    }
+    box.appendChild(raw);
   }
   return box;
 }
@@ -1747,12 +2121,15 @@ function facts(stick) {
   add("Last seen", last ? ago(last.seconds_ago) : "Never");
   add("Computer name", last ? last.hostname : "—");
   add("Running for", last ? span(last.uptime_s) : "—");
+  // Only here, in the details: the low-battery warning is the alert.
+  for (const pill of batteryPill(stick)) add("Battery", pill);
   // Set from Keeper Forge; absent until the stick and the Hub report it.
   add("Asks who is sitting", last ? ({ none: "No, nobody is asked", name: "Yes, the contestant's name", team: "Yes, the team name" }[last.identity_required] || "Not reported") : "—");
   add("Screen recording", last ? last.recorder + " (mode: " + last.recording_mode + ")" : "—");
   add("Keeper OS version", last ? last.image_version : "—");
   add("Protection (as the stick reports)", protectionText(stick.protection));
-  add("Self-test", selfTestText(stick.self_test));
+  // Not important: shown only when it is not green, and the failing check names are in the text.
+  if (stick.self_test && stick.self_test.status !== "green") add("Self-test", selfTestText(stick.self_test));
   if (stick.fallback && stick.fallback.length) add("Network fallback", stick.fallback.map(fallbackText).join("; "));
   const disk = stick.hardware;
   if (disk) {
@@ -1796,25 +2173,25 @@ function accountLinks(accounts) {
   return out;
 }
 
-// "+N more": the first `keep` items show, the rest open on a click. The open ones are kept in `openMore`, so
-// the redraw every few seconds keeps them open; only the click animates (the height, in app.css).
-const openMore = new Set();
-function moreButton(target, count, noun, key) {
+// What the person has opened ("+N more", the device lists, ...) is kept in `ui.flags`, so a redraw keeps it open; see keepUi().
+// The click animates (the height, in app.css).
+const ui = { flags: new Set(), typedAt: 0, late: false };
+function moreButton(target, count, noun, key, showAll) {
   const button = el("button", "btn sm more-btn");
   button.type = "button";
   button.dataset.key = "more:" + key;
   const sync = () => {
-    const open = openMore.has(key);
-    button.textContent = open ? "Show fewer" : "+" + count + " more " + noun;
+    const open = ui.flags.has(key);
+    button.textContent = open ? "Show fewer" : showAll ? "Show all " + (count + showAll) : "+" + count + " more " + noun;
     button.setAttribute("aria-expanded", String(open));
     target.classList.toggle("open", open);
   };
-  button.addEventListener("click", () => { if (!openMore.delete(key)) openMore.add(key); sync(); });
+  button.addEventListener("click", () => { if (!ui.flags.delete(key)) ui.flags.add(key); sync(); });
   sync();
   return button;
 }
 
-function moreList(items, keep, noun, key, tag, className) {
+function moreList(items, keep, noun, key, tag, className, showAll) {
   const box = el("div");
   const part = (nodes) => { const node = el(tag, className); node.append(...nodes); return node; };
   box.appendChild(part(items.slice(0, keep)));
@@ -1823,7 +2200,7 @@ function moreList(items, keep, noun, key, tag, className) {
   const inner = el("div", "more-inner");
   inner.appendChild(part(items.slice(keep)));
   wrap.appendChild(inner);
-  box.append(wrap, moreButton(wrap, items.length - keep, noun, key));
+  box.append(wrap, moreButton(wrap, items.length - keep, noun, key, showAll ? keep : 0));
   return box;
 }
 
@@ -1918,7 +2295,7 @@ detailDialog.addEventListener("close", () => {
   deviceDetailsCache = null;
   detailFull = false;
   detailMore = false;
-  openMore.clear();
+  ui.flags.clear();
   detailDialog.classList.remove("is-entering", "is-leaving");
   detailDialog.dataset.mode = "panel";
   render();
@@ -1980,6 +2357,49 @@ function deviceName(device) {
   return device.name || [device.bus, device.class].join(" · ");
 }
 
+function deviceItem(item, attention) {
+  const cls = "dev-item" + (attention ? " dev-attention" : "") + (item.mismatch ? " refused" : "");
+  const details = el("details", cls);
+  const summary = el("summary", "dev-summary");
+  summary.appendChild(el("span", "dev-name", item.label));
+  if (item.mismatch || item.blocked) {
+    const state = item.mismatch ? deviceState(item) : "Blocked";
+    summary.appendChild(el("span", "dev-state" + (item.mismatch ? " bad" : " muted"), state));
+  }
+  if (item.note) summary.appendChild(el("span", "dev-note", item.note));
+  details.appendChild(summary);
+  const meta = el("div", "dev-meta");
+  meta.appendChild(plainProofTable(
+    ["Name", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+    item.entries.map((d) => [[
+      d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
+      deviceState(d),
+    ], d.blocked === d.allowed ? "refused" : ""]),
+  ));
+  details.appendChild(meta);
+  return details;
+}
+
+function deviceChangeRow(entry) {
+  const actions = { added: "Added", removed: "Removed", changed: "Changed" };
+  const row = el("li", "dev-change" + (entry.mismatch ? " refused" : ""));
+  const at = new Date(entry.received_at);
+  const time = el("span", "dev-time muted", at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  time.title = at.toLocaleString();
+  row.appendChild(time);
+  row.appendChild(el("span", "dev-name", entry.label));
+  row.appendChild(el("span", "dev-action", entry.trigger === "boot" && entry.action === "added" ? "At boot" : actions[entry.action] || entry.action));
+  if (entry.action === "changed" && entry.before && entry.after) {
+    row.appendChild(el("span", "muted", deviceState(entry.before) + " → " + deviceState(entry.after)));
+  } else {
+    const sample = entry.after || entry.before;
+    if (sample && (entry.mismatch || sample.blocked)) {
+      row.appendChild(el("span", entry.mismatch ? "bad" : "muted", deviceState(sample)));
+    }
+  }
+  return row;
+}
+
 function showDevices(stick, status, data) {
   const box = el("div", "net stack");
   const protection = { full: "Full", partial: "Partial", none: "Unprotected" }[stick.protection?.level ?? status.protection] || "Not reported";
@@ -1998,19 +2418,49 @@ function showDevices(stick, status, data) {
 
   const triggers = { boot: "Boot", change: "Change", selftest: "Self-test" };
   const last = data?.latest;
+  const grouped = data?.grouped;
+  const summary = data?.grouped_history;
   if (last) {
     box.appendChild(el("p", "", "Hub received " + new Date(last.received_at).toLocaleString()
       + " · " + triggers[last.trigger] + " · " + (last.policy_in_force ? "Controls in force" : "Controls reported unapplied")));
-    if (last.devices.length) {
-      box.appendChild(moreRows(plainProofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
-        last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
-          deviceState(d)], d.blocked === d.allowed ? "refused" : ""])), 3, "devices", "devices:" + stick.stick_id));
-    } else {
-      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
-    }
   }
 
-  if (data?.history?.length) {
+  const stickKey = stick.stick_id || "";
+  const allKey = "devices-all:" + stickKey;
+  const builtInKey = "devices-builtin:" + stickKey;
+  const showAll = ui.flags.has(allKey);
+  // By default the history shows only what someone plugged in, like the list below it.
+  const defaultChanges = Array.isArray(summary) ? summary.filter((c) => c.group !== "technical" && c.group !== "built_in") : [];
+  const hiddenChanges = Array.isArray(summary) ? summary.length - defaultChanges.length : 0;
+  const hiddenTech = grouped ? grouped.technical.length : 0;
+
+  if (hiddenTech > 0 || hiddenChanges > 0) {
+    const toggle = el("label", "tools dev-toggle");
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = showAll;
+    check.addEventListener("change", () => {
+      if (check.checked) ui.flags.add(allKey);
+      else ui.flags.delete(allKey);
+      render();
+    });
+    toggle.appendChild(check);
+    const parts = [];
+    if (hiddenTech > 0) parts.push(hiddenTech + " technical");
+    if (hiddenChanges > 0) parts.push(hiddenChanges + (hiddenChanges === 1 ? " hidden change" : " hidden changes"));
+    toggle.appendChild(el("span", "", showAll ? "Show everything" : "Show everything (" + parts.join(", ") + ")"));
+    box.appendChild(toggle);
+  }
+
+  if (Array.isArray(summary)) {
+    const visibleChanges = showAll ? summary : defaultChanges;
+    if (visibleChanges.length) {
+      box.appendChild(el("h3", "", "Devices from boot to now"));
+      const list = el("ul", "dev-changes");
+      for (const entry of visibleChanges) list.appendChild(deviceChangeRow(entry));
+      box.appendChild(list);
+    }
+  } else if (data?.history?.length) {
     box.appendChild(el("h3", "", "Inventory history"));
     const describe = (d) => deviceName(d) + " (" + deviceState(d) + ")";
     box.appendChild(proofTable(["Hub receipt time", "Trigger", "Change", "Device"],
@@ -2020,9 +2470,57 @@ function showDevices(stick, status, data) {
         before && after ? describe(before) + " → " + describe(after) : describe(after || before),
       ]])), "devices-history"));
   }
-  if (last || data?.history?.length) {
-    box.appendChild(el("p", "muted", "The inventory shows devices visible to the booted OS. An unprotected image can omit or misreport devices. Passive hardware and disconnected equipment are outside the OS’s view."));
+
+  if (last && grouped) {
+    const total = grouped.attention.length + grouped.plugged_in.length + grouped.built_in.length + grouped.technical.length;
+    if (!total) {
+      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
+    } else {
+      if (grouped.attention.length) {
+        box.appendChild(el("h3", "dev-head-attention", "Needs attention"));
+        const list = el("div", "dev-list");
+        for (const item of grouped.attention) list.appendChild(deviceItem(item, true));
+        box.appendChild(list);
+      }
+      box.appendChild(el("h3", "", "Plugged in"));
+      if (grouped.plugged_in.length) {
+        const list = el("div", "dev-list");
+        for (const item of grouped.plugged_in) list.appendChild(deviceItem(item, false));
+        box.appendChild(list);
+      } else {
+        box.appendChild(el("p", "muted", "No plugged-in devices reported."));
+      }
+      if (grouped.built_in.length) {
+        const count = grouped.built_in.length;
+        const group = el("details", "dev-group");
+        group.open = ui.flags.has(builtInKey);
+        group.appendChild(el("summary", "dev-group-summary", "Built in (" + count + ")"));
+        group.addEventListener("toggle", () => {
+          if (group.open) ui.flags.add(builtInKey);
+          else ui.flags.delete(builtInKey);
+        });
+        const list = el("div", "dev-list");
+        for (const item of grouped.built_in) list.appendChild(deviceItem(item, false));
+        group.appendChild(list);
+        box.appendChild(group);
+      }
+      if (showAll && grouped.technical.length) {
+        box.appendChild(el("h3", "", "Technical (" + grouped.technical.length + ")"));
+        const list = el("div", "dev-list");
+        for (const item of grouped.technical) list.appendChild(deviceItem(item, false));
+        box.appendChild(list);
+      }
+    }
+  } else if (last) {
+    if (last.devices.length) {
+      box.appendChild(moreRows(plainProofTable(["Device", "Bus", "Class", "Vendor:product", "Hashed serial or MAC", "State"],
+        last.devices.map((d) => [[d.name || "—", d.bus, d.class, d.vendor_product || "—", d.serial_sha256 || "—",
+          deviceState(d)], d.blocked === d.allowed ? "refused" : ""])), 3, "devices", "devices:" + stick.stick_id));
+    } else {
+      box.appendChild(el("p", "muted", "The stick reported an empty inventory."));
+    }
   }
+
   return box;
 }
 
@@ -2110,7 +2608,10 @@ function detailHead(stick) {
 
 function pickTab(stick, id) {
   // One fetch per opening of the Evidence tab: leaving it drops the list.
-  if (detailTab === "evidence" && id !== "evidence") evidenceLists.delete(stick.stick_id);
+  if (detailTab === "evidence" && id !== "evidence") {
+    evidenceLists.delete(stick.stick_id);
+    evidenceTimelines.delete(stick.stick_id);
+  }
   detailTab = id;
   detailMore = false;
   detailFade = true;
@@ -2174,10 +2675,10 @@ function detailTabs(stick, shownTabs, activeTab) {
 function overviewPanel(stick) {
   const panel = el("div", "stack");
   for (const issue of issuesOf(stick)) {
-    const note = el("div", "attn" + (issue.bad ? " bad" : ""));
+    const note = el("div", "attn" + (issue.bad ? " bad" : issue.muted ? " muted" : ""));
     const why = el("div", "why");
     why.appendChild(el("b", "", issue.text));
-    why.appendChild(el("span", "", issue.fix));
+    if (issue.fix) why.appendChild(el("span", "", issue.fix));
     note.appendChild(why);
     panel.appendChild(note);
   }
@@ -2264,32 +2765,124 @@ function detailPanel(stick) {
   }
 }
 
-// The list is drawn again at every refresh: give the focus back to what had it, and keep the cursor
-// in a message being typed.
-function keepFocus(draw, goto) {
+// One mechanism keeps the page as the person left it when a list is drawn again (a refresh every few seconds):
+// the window and inner scrolls, the focus and caret, what was typed in a field, the folded and open <details>.
+// What the person chose (tab, filter, search, selection, sort, "show more") is in variables the draws read, or in `ui.flags`.
+// A node is found again by its id, data-key or data-scroll, or by its place under the nearest one that has one.
+function uiKey(node) {
+  const path = [];
+  for (let n = node; n && n !== document.body && n.parentElement; n = n.parentElement) {
+    const d = n.dataset || {};
+    const anchor = n.id ? "#" + CSS.escape(n.id) : d.key ? "[data-key=" + JSON.stringify(d.key) + "]" : d.scroll ? "[data-scroll=" + JSON.stringify(d.scroll) + "]" : null;
+    if (anchor) return JSON.stringify([anchor, path]);
+    path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  }
+  return JSON.stringify(["body", path]);
+}
+
+function uiFind(key) {
+  const [anchor, path] = JSON.parse(key);
+  let n = anchor === "body" ? document.body : document.querySelector(anchor);
+  for (const at of path) n = n && n.children[at];
+  return n || null;
+}
+
+// A field counts as edited only when the person did it: a value the page set is replaced by the next draw.
+for (const type of ["input", "change"]) document.addEventListener(type, (e) => { if (e.isTrusted && e.target.dataset) e.target.dataset.edited = "1"; }, true);
+document.addEventListener("keydown", () => { ui.typedAt = Date.now(); }, true);
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (!d.matches || !d.matches("details")) return;
+  d.dataset.opened = d.open ? "1" : "0";
+  // A fold with a data-key stays open after it was drawn away (another tab) and back.
+  if (d.dataset.key) { if (d.open) ui.flags.add("open:" + d.dataset.key); else ui.flags.delete("open:" + d.dataset.key); }
+}, true);
+
+function uiSnapshot() {
+  const shut = (n) => n.closest("dialog:not([open])");
+  const boxes = new Map();
+  for (const n of document.querySelectorAll("body *")) {
+    if ((n.scrollTop || n.scrollLeft || n.dataset.scroll) && !shut(n)) boxes.set(uiKey(n), { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 });
+  }
+  const fields = Array.from(document.querySelectorAll("[data-edited]"), (n) => ({ n, key: uiKey(n) })).filter((f) => !shut(f.n))
+    .map(({ n, key }) => ({ n, key, tag: n.tagName, type: n.type, value: n.value, checked: n.checked }));
+  const opened = Array.from(document.querySelectorAll("details[data-opened]"), (n) => [uiKey(n), n.dataset.opened === "1"]);
   const active = document.activeElement;
-  const key = active && active.dataset ? active.dataset.key : null;
-  const at = active && active.selectionStart !== undefined ? active.selectionStart : null;
-  const scrolled = new Map(Array.from(document.querySelectorAll("[data-scroll]"), (n) => [n.dataset.scroll,
-    { top: n.scrollTop, left: n.scrollLeft, end: n.scrollHeight - n.scrollTop - n.clientHeight < 8 }]));
-  draw();
-  // A redraw keeps each scrolled box where it was; a conversation read to the end follows new messages.
-  for (const n of document.querySelectorAll("[data-scroll]")) {
-    const was = scrolled.get(n.dataset.scroll);
-    const follow = n.getAttribute("role") === "log" && (!was || was.end);
-    if (was || follow) n.scrollTo(was ? was.left : 0, follow ? n.scrollHeight : was.top);
+  const focus = active && active !== document.body && !shut(active)
+    ? { key: uiKey(active), at: active.selectionStart ?? null, to: active.selectionEnd ?? null } : null;
+  return { x: scrollX, y: scrollY, boxes, fields, opened, focus };
+}
+
+function uiRestore(snap, goto) {
+  for (const f of snap.fields) {
+    const n = uiFind(f.key);
+    if (!n || n.tagName !== f.tag || n.type !== f.type) continue;
+    // A draw that kept the node and took its mark away has drawn it from state (drawBulk).
+    if (n === f.n && !n.dataset.edited) continue;
+    const box = n.type === "checkbox" || n.type === "radio";
+    // A draw that shows what was typed keeps it in its own state: from then on the draw decides, so a
+    // Send, Save or Clear selection that empties that state is not undone here.
+    if (box ? n.checked === f.checked : n.value === f.value) continue;
+    if (box) n.checked = f.checked; else n.value = f.value;
+    n.dataset.edited = "1";
+  }
+  for (const [key, open] of snap.opened) {
+    const n = uiFind(key);
+    if (n && n.matches("details")) { n.open = open; n.dataset.opened = open ? "1" : "0"; }
+  }
+  for (const n of document.querySelectorAll("details[data-key]")) if (ui.flags.has("open:" + n.dataset.key)) n.open = true;
+  scrollTo(snap.x, snap.y);
+  for (const [key, was] of snap.boxes) {
+    const n = uiFind(key);
+    if (n && n.getAttribute("role") !== "log") n.scrollTo(was.left, was.top);
+  }
+  // A conversation read to the end follows new messages; one scrolled up stays; a new one starts at the end.
+  for (const n of document.querySelectorAll('[role="log"][data-scroll]')) {
+    const was = snap.boxes.get(uiKey(n));
+    n.scrollTo(was ? was.left : 0, !was || was.end ? n.scrollHeight : was.top);
   }
   // A button that opens or closes a confirmation names where the focus goes, so it is never dropped on the page.
-  const want = goto || key;
-  if (!want) return;
-  const again = Array.from(document.querySelectorAll("[data-key]")).find((n) => n.dataset.key === want);
+  const again = goto ? document.querySelector("[data-key=" + JSON.stringify(goto) + "]") : snap.focus && uiFind(snap.focus.key);
+  if (!goto && !again) return;
   // If the opener went disabled (the stick dropped offline), use an enabled control in the same panel.
   const target = again && !again.disabled ? again : goto || again ? document.querySelector("#detail button:not([disabled])") : null;
   if (!target) return;
   // Giving the focus back after a redraw must not move what the person scrolled to.
   target.focus({ preventScroll: !goto });
-  if (!goto && at !== null && target.setSelectionRange) target.setSelectionRange(at, at);
+  if (!goto && snap.focus && snap.focus.at !== null && target.setSelectionRange) {
+    try { target.setSelectionRange(snap.focus.at, snap.focus.to); } catch { /* a type with no caret */ }
+  }
 }
+
+function keepUi(draw, goto) {
+  const snap = uiSnapshot();
+  draw();
+  uiRestore(snap, goto);
+}
+
+// Draw again only when what the draw reads has changed. `holder` remembers the last signature.
+function changed(holder, signature) {
+  if (holder.signature === signature) return false;
+  holder.signature = signature;
+  return true;
+}
+
+// The refresh waits while the person is in the middle of something; it runs once when they are done.
+function uiPaused(f) {
+  return f.hidden || f.dialog || f.dropdown || f.selecting || f.editing || Date.now() - f.typedAt < 10000;
+}
+const uiFacts = () => {
+  const a = document.activeElement;
+  const selection = getSelection();
+  return {
+    hidden: document.hidden,
+    dialog: !!document.querySelector("dialog[open]"),
+    dropdown: !!document.querySelector('[aria-haspopup][aria-expanded="true"], #gsearch[aria-expanded="true"]'),
+    selecting: !!selection && !selection.isCollapsed && selection.toString() !== "",
+    editing: !!a && a.tagName === "SELECT",
+    typedAt: ui.typedAt,
+  };
+};
 
 // Messages: one thread per stick. The page learns of a new message with the list of sticks, a
 // heartbeat after the contestant wrote it, not at once. What was read is kept in this browser.
@@ -2400,7 +2993,7 @@ function threadLog(stick, surface) {
   if (!cached || Date.now() - cached.at > REFRESH_MS) void fetchThread(stick);
   const log = el("div", "msg-thread");
   log.setAttribute("role", "log");
-  // A new element has no height until it is on the page: the key lets keepFocus place it then.
+  // A new element has no height until it is on the page: the key lets keepUi place it then.
   log.dataset.scroll = "thread:" + surface + ":" + stick.stick_id + (cached && cached.data ? "" : ":loading");
   log.setAttribute("aria-label", "Messages of " + teamName(stick));
   if (!cached || !cached.data) {
@@ -2457,6 +3050,27 @@ function stickMessages(stick, key = "reply", quick = false) {
   panel.appendChild(send);
   if (reply.note) panel.appendChild(el("p", reply.bad ? "bad" : "hint", reply.note));
   return panel;
+}
+
+// The laptop's battery, only while the stick is online and reports one (a PC has none). The Hub's
+// "Battery N%" warning below 20% while not charging is the alert; the gauge shows the level by its fill and tint.
+function batteryPill(stick) {
+  const battery = stick.online && stick.last?.battery;
+  if (!battery) return [];
+  const { percent, charging } = battery;
+  const tone = charging ? "on" : percent < 20 ? "off" : percent < 40 ? "warn" : "new";
+  const pill = el("span", "pill batt " + tone);
+  const label = "Battery " + percent + "%" + (charging ? ", charging" : "");
+  pill.setAttribute("role", "img");
+  pill.setAttribute("aria-label", label);
+  pill.title = label;
+  const gauge = el("span", "batt-gauge");
+  const fill = el("i");
+  fill.style.width = percent + "%";
+  gauge.appendChild(fill);
+  pill.append(gauge, el("span", "", percent + "%"));
+  if (charging) pill.appendChild(el("span", "batt-bolt"));
+  return [pill];
 }
 
 // What the stick is recording, from its latest report; an offline stick's last word may be old.
@@ -3055,6 +3669,22 @@ function batchBar(shown) {
   return bar;
 }
 
+// What a click on a row of `order` picks, as [ids, on]. Shift+click sets the rows from the last clicked one to this
+// one to this row's new state; any other click (Ctrl/Cmd+click too) toggles this row alone.
+function rangePick(order, anchor, id, picked, shift) {
+  const on = !picked.has(id);
+  const from = shift ? order.indexOf(anchor) : -1;
+  const to = order.indexOf(id);
+  if (from < 0 || to < 0) return [[id], on];
+  return [order.slice(Math.min(from, to), Math.max(from, to) + 1), on];
+}
+
+// A click on a control inside a row does what that control does, and a click that ends a text drag picks nothing.
+function rowClickPicks(target, box, dragged) {
+  const control = target.closest("a,button,input,select,textarea,summary,[data-no-select]");
+  return (!control || control === box) && !dragged;
+}
+
 function batchTable(shown) {
   const wrap = el("div", "ck-table-wrap");
   const table = el("table", "ck-table");
@@ -3088,8 +3718,31 @@ function batchTable(shown) {
       box.checked = batch.picked.has(s.stick_id);
       box.dataset.key = "batch-check:" + s.stick_id;
       box.setAttribute("aria-label", "Select " + teamName(s));
-      box.addEventListener("change", () => pickSticks([s.stick_id], box.checked));
+      box.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); box.click(); } });
       check.appendChild(box);
+      // The whole row is the checkbox's target; its clicks (the box's own too) arrive here.
+      row.dataset.clickable = "true";
+      if (box.checked) row.dataset.selected = row.dataset.active = "true";
+      // Shift would otherwise stretch a text selection to the clicked row.
+      row.addEventListener("mousedown", (event) => { if (event.shiftKey && rowClickPicks(event.target, box, false)) event.preventDefault(); });
+      // Space or Enter on the focused row picks it, like the box does.
+      row.tabIndex = 0;
+      row.dataset.key = "batch-row:" + s.stick_id;
+      row.setAttribute("aria-selected", String(box.checked));
+      row.addEventListener("keydown", (event) => {
+        if (event.target !== row || (event.key !== " " && event.key !== "Enter")) return;
+        event.preventDefault();
+        batch.anchor = s.stick_id;
+        pickSticks([s.stick_id], !batch.picked.has(s.stick_id));
+      });
+      row.addEventListener("click", (event) => {
+        if (!rowClickPicks(event.target, box, String(document.getSelection() || "") !== "")) return;
+        // The redraw sets the box; the browser must not flip it a second time.
+        event.preventDefault();
+        const [ids, on] = rangePick(shown.map((t) => t.stick_id), batch.anchor, s.stick_id, batch.picked, event.shiftKey);
+        batch.anchor = s.stick_id;
+        pickSticks(ids, on);
+      });
     }
     const team = cell(row, "");
     team.append(el("b", "", teamName(s)), el("span", "act-sub", [s.site, machineOf(s)].filter(Boolean).join(" · ")));
@@ -3310,8 +3963,14 @@ function drawActions() {
   box.append(batchTiles(active), layout);
 }
 
+// The refresh draws only when the data it brought, the page or the minute (for "3 min ago") is different.
+const drawn = {};
+function renderIfChanged() {
+  if (changed(drawn, JSON.stringify([currentPage(), org, myRole, sticksLoaded, sticks, contests, profiles, siteLists, activity, activityLoaded, Math.floor(Date.now() / 60000)]))) render();
+}
+
 function render(goto) {
-  keepFocus(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
+  keepUi(() => { drawSticks(); drawOverview(); drawContests(); drawProfiles(); drawMessages(); drawActions(); drawHistory(); }, goto);
 }
 
 // Contests: a stick belongs to the one whose name is in its Contest field. Rounds reuse contestPanel.
@@ -3354,10 +4013,11 @@ function saveContest(name, change) {
     }
     const next = change(contests.find((c) => c.name === name));
     if (!next) return false;
+    const payload = { default_profile_id: next.default_profile_id, rounds: next.rounds, notice_language: next.notice_language || null };
     const response = await fetch(contestUrl(name), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ default_profile_id: next.default_profile_id, rounds: next.rounds, notice_language: next.notice_language || null }),
+      body: JSON.stringify(payload),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -3639,6 +4299,39 @@ function stickSites(stick) {
   return box;
 }
 
+// The profile's default list of a contest, shown when no list is saved. Cached for 30 s.
+const profileViews = new Map();
+const profileExpanded = new Set();
+
+function profileListBox(contest) {
+  const key = org + ":" + contest;
+  const box = el("div", "stack");
+  // The profile is for admins; a viewer after a sign-out must not see what an admin cached.
+  if (!isAdmin()) { profileViews.clear(); return box; }
+  const cached = profileViews.get(key);
+  if (!cached || Date.now() - cached.at > 30000) {
+    profileViews.set(key, { at: Date.now(), profile: cached ? cached.profile : undefined });
+    void profileSites(contest).then((profile) => profileViews.set(key, { at: Date.now(), profile }), () => {}).then(() => render());
+  }
+  const profile = cached && cached.profile;
+  if (!profile) {
+    box.appendChild(el("p", "muted", cached && cached.profile === null ? "No list saved: sticks keep their own profile list." : "No list saved."));
+    return box;
+  }
+  box.appendChild(el("p", "muted", "Default profile \"" + profile.name + "\" (new sticks start from it; a stick may differ):"));
+  const open = profileExpanded.has(key);
+  const list = open ? profile.sites : profile.sites.slice(0, 8);
+  box.appendChild(sitePills(list, "Nothing: every site is blocked"));
+  if (profile.sites.length > 8) {
+    const toggle = act(open ? "Show fewer" : "+" + (profile.sites.length - 8) + " more", "profile-sites-more", () => {
+      if (open) profileExpanded.delete(key); else profileExpanded.add(key);
+      render();
+    }, "btn sm");
+    box.appendChild(toggle);
+  }
+  return box;
+}
+
 function contestSites(name, members) {
   const box = el("div", "stack");
   const live = members.filter((s) => !isInactive(s));
@@ -3651,7 +4344,7 @@ function contestSites(name, members) {
   if (counts.childElementCount) box.appendChild(counts);
   const saved = ownSites(siteLists.contest_firewalls, name);
   if (saved) box.appendChild(sitePills(saved, "Nothing: every site is blocked"));
-  else box.appendChild(el("p", "muted", "No list saved: each stick keeps the list of its profile."));
+  else box.appendChild(profileListBox(name));
   const own = live.length - follow.length;
   if (own) box.appendChild(el("p", "muted", own + (own === 1 ? " stick has its own list" : " sticks have their own lists") + " and ignores this one until reset."));
   const canReset = !!(saved || ownSites(siteLists.contests, name));
@@ -4049,9 +4742,28 @@ function drawProfiles() {
     edit.type = "button";
     edit.addEventListener("click", () => void editProfile(profile.id));
     head.appendChild(edit);
+    const remove = el("button", "btn sm danger", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", () => void deleteProfile(profile));
+    head.appendChild(remove);
     wrap.appendChild(head);
     return wrap;
   }));
+}
+
+// A contest's default profile is deleted only after a second yes: the Hub answers 409 and names the contests.
+async function deleteProfile(profile) {
+  const msg = document.getElementById("profile-msg");
+  if (!await askConfirm({ title: "Delete profile?", text: "\"" + profile.name + "\" is removed from the Hub with its wallpaper and Wi-Fi password. Sticks already written keep working.", ok: "Delete profile", danger: true })) return;
+  let sent = await call("DELETE", profileUrl(profile.id));
+  if (sent.status === 409) {
+    const text = (sent.data && sent.data.error) || "Contests start from this profile.";
+    if (!await askConfirm({ title: "Delete it anyway?", text, ok: "Delete profile", danger: true })) return;
+    sent = await call("DELETE", profileUrl(profile.id) + "?force=true");
+  }
+  msg.textContent = sent.ok || sent.status === 404 ? "" : (sent.data && sent.data.error) || "The profile could not be deleted (HTTP " + sent.status + ").";
+  await Promise.all([loadProfiles(), loadContests()]);
+  render();
 }
 
 // Set up: a first-run guide for a profile, a contest and sticks, without Keeper Forge. The organization exists
@@ -4357,11 +5069,37 @@ function roundState(window, now) {
   return now < Date.parse(window.end) ? ["Running", "on"] : ["Ended", "new"];
 }
 
-// A round's line: judge and number, then when it runs, as the judge says.
-function roundLine(round, data) {
-  const window = data && data.round;
-  return judgeName(round.judge) + " round " + round.round_id
-    + (window ? " · " + new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT) + " (" + lasting(window.start, window.end) + ")" : "");
+// A round's line: the judge as a small label, then the round number.
+function roundLabel(round) {
+  const line = el("span", "contest-round");
+  line.append(el("span", "contest-judge", judgeName(round.judge)), "Round " + round.round_id);
+  return line;
+}
+
+// ["Sat 20 Dec, 16:00", "20:00", "4 h"]: the end's day is left out when it is the start's.
+function windowRange(start, end) {
+  const from = new Date(start);
+  const to = new Date(end);
+  const sameDay = from.toDateString() === to.toDateString();
+  return [from.toLocaleString([], DAY_FORMAT), to.toLocaleString([], sameDay ? { hour: "2-digit", minute: "2-digit" } : DAY_FORMAT), lasting(start, end)];
+}
+
+// When a contest runs, in local time; the time zone and the UTC times are in the tooltip.
+function windowLine(window) {
+  const line = el("span", "contest-when");
+  if (!window) {
+    line.textContent = "Times not set";
+    return line;
+  }
+  const [from, to, length] = windowRange(window.start, window.end);
+  const at = (iso, text) => { const t = el("time", "", text); t.dateTime = iso; return t; };
+  // A narrow list breaks the line only before "to", never inside the end or the duration.
+  const rest = el("span");
+  rest.append("to ", at(window.end, to), " (" + length + ")");
+  line.append(at(window.start, from), " ", rest);
+  const utc = (iso) => new Date(iso).toISOString().slice(0, 16).replace("T", " ");
+  line.title = "Local time (" + Intl.DateTimeFormat().resolvedOptions().timeZone + "). UTC: " + utc(window.start) + " to " + utc(window.end);
+  return line;
 }
 
 // The report and its downloads, in the header of the contest.
@@ -4514,7 +5252,7 @@ function drawHealth(health, requested, session) {
   }
   sections.push(incidentsCard(requested, session, operator));
   if (!operator) sections.push(el("p", "ck-muted", "Queue depth, dead letters and hourly counts are shown to the operator's admins only."));
-  healthData.replaceChildren(...sections);
+  keepUi(() => healthData.replaceChildren(...sections));
 }
 
 // The open incidents of the public status page. An operator admin publishes one in the right-hand panel and marks it resolved.
@@ -4654,8 +5392,14 @@ async function uploadContestDoc(base, file, limit, chunkSize, progress) {
     if (!result.ok) throw new Error("The upload was interrupted. Select the same file to retry.");
   }
   progress("Checking the document…");
-  const done = await call("POST", url + "/complete");
+  let done = await call("POST", url + "/complete");
+  // 202: the Hub is still checking a large file. Asking again joins that check and returns its outcome.
+  for (let tries = 0; done.status === 202 && tries < 120; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    done = await call("POST", url + "/complete");
+  }
   if (!done.ok) throw new Error(done.data?.error || "Could not finish the upload. Select the same file to retry.");
+  if (done.status === 202) throw new Error("The Hub is still checking the document. Select the same file again in a few minutes.");
 }
 
 async function editContestDocs(contest) {
@@ -4916,9 +5660,18 @@ function roundData(contest) {
   return cached && cached.data;
 }
 
+const WINDOW_SOURCE_LABELS = { profile: "From default profile", judge: "From judge", contest: "Set earlier on this contest" };
+
+function contestWindow(contest, data) {
+  if (contest.starts_at && contest.ends_at) return { start: contest.starts_at, end: contest.ends_at };
+  return data && data.round ? data.round : null;
+}
+
 function contestState(contest, data) {
+  const window = contestWindow(contest, data);
+  if (window) return roundState(window, Date.now());
   if (!contest.rounds.length) return ["No round set", "off"];
-  return data && data.round ? roundState(data.round, Date.now()) : null;
+  return null;
 }
 
 // What needs a look in a contest, in words: the warning bar says them and "See submissions" follows the last.
@@ -4927,23 +5680,14 @@ function contestNeeds(members, data) {
   const count = (n, one, many) => (n ? n + " " + (n === 1 ? one : many) : "");
   return [
     count(live.filter(isOffline).length, "stick offline", "sticks offline"),
-    count(live.filter((s) => s.readiness?.status === "failing").length, "failing readiness", "failing readiness"),
     count(live.filter(needsLook).length, "stick with a warning", "sticks with a warning"),
     count(live.filter((s) => s.firewall?.state === "pending").length, "stick waiting for its firewall", "sticks waiting for their firewall"),
     count((data && data.suspect) || 0, "suspect submission", "suspect submissions"),
   ].filter(Boolean);
 }
 
-// Offline, failing readiness, a warning or a firewall still waiting: the sticks "Needs a look" shows.
-const stickProblem = (stick) => rank(stick) <= 1 || (!!stick.readiness && stick.readiness.status !== "ready") || stick.firewall?.state === "pending";
-
-function stickIssuesList(stick) {
-  return [...new Set([...stick.warnings, ...(stick.readiness && stick.readiness.status !== "ready" ? stick.readiness.issues : [])])];
-}
-
-function stickIssues(stick) {
-  return stickIssuesList(stick).join(" · ");
-}
+// Offline, a warning or a firewall still waiting: the sticks "Needs a look" shows.
+const stickProblem = (stick) => rank(stick) <= 1 || stick.firewall?.state === "pending";
 
 function pickContestTab(id) {
   if (id === contestTab) return;
@@ -5006,18 +5750,23 @@ function placeTabs() {
   indNow = to;
 }
 
-function contestHead(contest, data) {
+function contestHead(contest, data, members) {
   const panel = el("section", "ck-panel ck-stack");
   const top = el("div", "row contest-top");
   top.appendChild(el("h2", "ck-h2", contest.name));
   const state = contestState(contest, data);
   if (state) top.appendChild(el("span", "pill " + state[1], state[0]));
   top.appendChild(el("span", "grow"));
+  if (isAdmin() && contestTab === "overview") top.appendChild(act("Make announcement", "announce", () => openAnnouncement(contest, members), "ck-btn ck-btn--sm"));
   top.appendChild(juryReportLinks(contest.name));
   panel.appendChild(top);
   // A contest has one round. One stored with more keeps them until an admin chooses which stays.
-  const lines = contest.rounds.map((round) => roundLine(round, contestViews.get(contestKey(round.round_id, round.judge, contest.name))?.data));
-  panel.appendChild(el("p", "muted", lines.length ? lines.join(" · ") : "No judge round is configured. Only stick reports are shown."));
+  const window = contestWindow(contest, data);
+  const about = el("div", "contest-about");
+  if (contest.rounds.length) about.append(...contest.rounds.map(roundLabel));
+  else about.appendChild(el("span", "muted", "No judge round is configured. Only stick reports are shown."));
+  if (window || contest.rounds.length) about.appendChild(windowLine(window));
+  panel.appendChild(about);
   panel.appendChild(contestTabs(data));
   return panel;
 }
@@ -5072,7 +5821,7 @@ function roomRank(stick) {
   const status = roomStatus(stick);
   return openOffline(stick) || stick.warnings?.length || stick.self_test?.status === "red" || stick.last?.recorder === "low disk" ? 0
     : status === "Offline" ? 1
-    : (stick.readiness && stick.readiness.status !== "ready") || ["none", "partial"].includes(stick.protection?.level) || stick.self_test?.status === "amber" ? 2 : 3;
+    : ["none", "partial"].includes(stick.protection?.level) || stick.self_test?.status === "amber" ? 2 : 3;
 }
 const byRoomRank = (a, b) => roomRank(a) - roomRank(b) || teamName(a).localeCompare(teamName(b), undefined, { numeric: true });
 
@@ -5096,7 +5845,7 @@ function roomCard(room) {
   const online = room.members.filter((s) => s.online).length;
   const offline = room.members.filter((s) => roomStatus(s) === "Offline").length;
   const look = room.members.filter((s) => roomRank(s) === 0 && roomStatus(s) !== "Offline").length;
-  const networks = [...new Set(room.members.map((s) => s.readiness?.network || s.venue_network).filter(Boolean))];
+  const networks = [...new Set(room.members.map((s) => s.venue_network).filter(Boolean))];
   const top = el("span", "hub-split");
   top.append(el("h3", "ck-h3", room.name), useIcon("chevron-right"));
   card.append(top, el("span", "hub-sub", [networks.join(", "), plural(room.members.length, "stick", "sticks")].filter(Boolean).join(" · ")));
@@ -5147,7 +5896,6 @@ function roomTile(stick) {
   badges.append(el("span", "pill " + { Online: "on", Offline: "off", Paused: "warn" }[status], status), recorderPill(stick));
   tile.append(badges,
     el("span", "", "Protection · " + ({ full: "Full", partial: "Partial", none: "None" }[stick.protection?.level] || "Not reported")),
-    el("span", "", "Self-test · " + selfTestText(stick.self_test)),
     el("span", "", alert ? "1 open alert" : "0 open alerts"));
   const deviceFlags = stick.device_status?.flags;
   if (deviceFlags?.length) tile.append(el("span", "", plural(deviceFlags.length, "device flag", "device flags")), el("span", "ck-muted", deviceFlags[0].text));
@@ -5239,13 +5987,11 @@ function drawCrumbs(contest) {
   });
 }
 
-const READINESS = { failing: ["Failing", "off"], warning: ["Warning", "warn"], ready: ["Ready", "on"] };
-
 // Problem sticks first; a click opens the stick panel; the ones past STICK_KEEP open on "+N more sticks".
 function contestSticks(contest, members) {
   const panel = el("section", "ck-panel ck-panel--flush");
   const head = el("div", "ck-panel-head");
-  head.appendChild(el("h2", "ck-h2", "Sticks and readiness"));
+  head.appendChild(el("h2", "ck-h2", "Sticks"));
   head.appendChild(el("span", "muted", "Problems first"));
   panel.appendChild(head);
   if (!members.length) {
@@ -5308,7 +6054,7 @@ function contestSticks(contest, members) {
   const table = el("table", "ck-table");
   table.setAttribute("aria-label", "Sticks of the contest");
   const header = el("tr");
-  for (const name of ["Team", "Connection", "Readiness", "Signed in"]) {
+  for (const name of ["Team", "Connection", "Warnings", "Signed in"]) {
     const th = el("th", "", name);
     th.scope = "col";
     header.appendChild(th);
@@ -5326,19 +6072,18 @@ function contestSticks(contest, members) {
     // The whole row opens the stick panel; the button is for the keyboard and screen readers.
     row.addEventListener("click", () => selectStick(stick.stick_id));
     who.appendChild(pick);
-    const place = [machineOf(stick), stick.readiness?.network || stick.venue_network].filter(Boolean).join(" · ");
+    const place = [machineOf(stick), stick.venue_network].filter(Boolean).join(" · ");
     if (place) who.appendChild(el("div", "hub-sub", place));
     const state = el("td");
     const pill = statusPill(stick);
     pill.title = stateOf(stick);
     state.appendChild(pill);
     const ready = el("td");
-    const known = stick.readiness && READINESS[stick.readiness.status];
-    ready.appendChild(known ? el("span", "pill " + known[1], known[0]) : document.createTextNode("—"));
-    const issues = stickIssuesList(stick);
-    if (issues.length === 1) {
+    const issues = stick.warnings;
+    if (!issues.length) ready.append("—");
+    else if (issues.length === 1) {
       ready.appendChild(el("div", "hub-sub", issues[0]));
-    } else if (issues.length > 1) {
+    } else {
       const details = el("details", "hub-ready-details");
       details.addEventListener("click", (event) => event.stopPropagation());
       details.appendChild(el("summary", "hub-sub", issues.length + " issues"));
@@ -5367,8 +6112,70 @@ function contestOverview(contest, members, data) {
   return box;
 }
 
+// The Hub's own check of a message (ck-protocol is_valid_message_text), so the dialog says what is wrong before sending.
+const ANNOUNCE_MAX = 500;
+function announcementProblem(text) {
+  const length = [...text.trim()].length;
+  if (!length) return "Write the announcement.";
+  if (length > ANNOUNCE_MAX) return "Shorten the announcement to " + ANNOUNCE_MAX + " characters (now " + length + ").";
+  if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text)) return "Remove tabs and other invisible characters.";
+  return "";
+}
+
+// One message to every stick of the contest. Sending asks once more with the number, so a stray click sends nothing.
+function openAnnouncement(contest, members) {
+  const offline = members.filter((s) => !s.online).length;
+  const text = el("textarea", "input");
+  text.rows = 6;
+  // Room past the limit: a pasted text that is too long is said so, not cut silently.
+  text.maxLength = ANNOUNCE_MAX * 2;
+  text.setAttribute("aria-label", "Announcement");
+  text.placeholder = "Write the announcement…";
+  const left = el("span", "ck-hint");
+  left.setAttribute("aria-live", "polite");
+  const note = el("p", "ck-muted", "Every contestant of " + contest.name + " gets it in the Messages window of their stick." +
+    (offline ? " " + sticksOf(offline) + " offline now get it if they come back within an hour." : ""));
+  const status = el("p", "", "");
+  status.setAttribute("role", "status");
+  const cancel = kitButton("Cancel", "btn", () => ui.close());
+  const send = kitButton("Send", "btn pri", null, "submit");
+  let asked = false;
+  let busy = false;
+  const update = () => {
+    const problem = announcementProblem(text.value);
+    const count = [...text.value.trim()].length;
+    left.textContent = problem && count ? problem : (ANNOUNCE_MAX - count) + " characters left";
+    left.classList.toggle("bad", !!problem && count > 0);
+    send.disabled = busy || !!problem;
+    send.textContent = asked ? "Yes, send to " + sticksOf(members.length) : "Send";
+  };
+  text.addEventListener("input", () => { asked = false; status.textContent = ""; update(); });
+  const submit = async () => {
+    if (busy || announcementProblem(text.value)) return;
+    if (!asked) { asked = true; status.className = "bad"; status.textContent = "Send to " + sticksOf(members.length) + "? Press again to confirm."; update(); return; }
+    busy = true; asked = false; update();
+    const result = await call("POST", "/api/v1/orgs/" + encodeURIComponent(org) + "/messages", { text: text.value.trim(), contest: contest.name });
+    busy = false;
+    if (result.ok) {
+      const skipped = result.data.skipped.length;
+      text.value = "";
+      cancel.textContent = "Close";
+      status.className = skipped ? "bad" : "";
+      status.textContent = "Queued for " + sticksOf(result.data.sent) + (offline ? " (" + offline + " offline now)" : "") + ". Each stick shows it with its next report." +
+        (skipped ? " Not sent to " + skipped + ": " + [...new Set(result.data.skipped.map((s) => s.error))].slice(0, 3).join(" ") : "");
+      for (const stick of members) threads.delete(stick.stick_id);
+    } else {
+      status.className = "bad";
+      status.textContent = (result.data && result.data.error) || "The announcement could not be sent (HTTP " + result.status + ").";
+    }
+    update();
+  };
+  const ui = openKit({ title: "Make announcement", sub: contest.name, sticky: true, body: [note, text, left, status], foot: [cancel, send], onSubmit: () => void submit(), focus: text });
+  update();
+}
+
 function contestSubmissions(contest) {
-  const box = el("div", "ck-stack");
+  const box = el("div", "ck-stack sx-root");
   if (!contest.rounds.length) {
     const empty = el("section", "ck-panel ck-stack");
     empty.append(el("p", "ck-muted", "No judge round is configured yet. Add a judge round in Setup to see submissions here."));
@@ -5462,6 +6269,18 @@ function contestSetup(contest, members) {
   }
   if (admin && contest.rounds.length) roundNodes.push(el("p", "hint", "A contest has one round. Remove it to choose another."));
   section("Judge round", ...roundNodes);
+  const timeNodes = [];
+  if (contest.starts_at && contest.ends_at) {
+    const source = WINDOW_SOURCE_LABELS[contest.window_source];
+    timeNodes.push(el("p", "muted",
+      new Date(contest.starts_at).toLocaleString([], DAY_FORMAT) + " to "
+      + new Date(contest.ends_at).toLocaleString([], DAY_FORMAT)
+      + " (" + lasting(contest.starts_at, contest.ends_at) + ")"
+      + (source ? " · " + source : "")));
+  } else {
+    timeNodes.push(el("p", "muted", "Times not set. They come from the judge round" + (contest.rounds.length ? "." : ": set the round above.")));
+  }
+  section("Contest times", ...timeNodes);
   section("Defaults for new sticks", ...defaults);
   if (admin) {
     const docs = el("button", "btn sm", "Documents for contestants");
@@ -5528,7 +6347,6 @@ function deleteContest(contest) {
   return panel;
 }
 
-const SHORT_DAY = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
 // all, live, soon or ended: a contest with no round is only in "all".
 const contestKind = (state) => (state ? { Running: "live", "Not started": "soon", Ended: "ended" }[state[0]] : undefined);
 
@@ -5542,8 +6360,9 @@ function contestRow(contest, data, state) {
   if (contest.name === contestPick) button.setAttribute("aria-current", "true");
   const left = el("span", "contest-pick-name");
   left.appendChild(el("b", "", contest.name));
-  const when = data && data.round ? " · " + new Date(data.round.start).toLocaleString([], SHORT_DAY) : "";
-  left.appendChild(el("span", "hub-sub", round ? judgeName(round.judge) + " " + round.round_id + when : "No round set"));
+  if (round) left.appendChild(roundLabel(round));
+  const window = contestWindow(contest, data);
+  if (window || round) left.appendChild(windowLine(window));
   const side = el("span", "contest-pick-side");
   if (state) side.appendChild(el("span", "pill " + state[1], state[0]));
   side.appendChild(el("span", "hub-sub", members.length ? members.filter((s) => s.online).length + " of " + members.length + " online" : "No sticks"));
@@ -5569,7 +6388,7 @@ function contestPage(contest) {
   const members = sticks.filter((s) => !isInactive(s) && s.contest === contest.name);
   const data = roundData(contest);
   const page = el("div", "ck-stack");
-  page.appendChild(contestHead(contest, data));
+  page.appendChild(contestHead(contest, data, members));
   roomCount = roomList(members).length;
   const panel = contestTab === "submissions" ? contestSubmissions(contest) : contestTab === "setup" ? contestSetup(contest, members) : contestTab === "rooms" ? contestRooms(contest, members) : contestOverview(contest, members, data);
   panel.id = "contest-panel";
@@ -5585,64 +6404,112 @@ function contestPage(contest) {
   return page;
 }
 
-// The overview: one card for each page, each with its numbers, each a link to the page.
+// The contests the Overview shows: the ones running now (until the same 30 min after the end as contestOver), else the
+// last to end, and the next to start. One without a known start and end is left to the Contests page.
+function overviewPicks(list, now, graceMs) {
+  const known = list.filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end));
+  const live = known.filter((c) => c.start <= now && now <= c.end + graceMs);
+  const ended = known.filter((c) => now > c.end + graceMs).sort((a, b) => b.end - a.end);
+  const next = known.filter((c) => c.start > now).sort((a, b) => a.start - b.start)[0] || null;
+  return { live, last: live.length ? null : ended[0] || null, next };
+}
+
+// "3 h 20 min" or, past a day and a half, "8 days".
+const fromNow = (a, b) => (b - a >= 1.5 * 864e5 ? Math.round((b - a) / 864e5) + " days" : lasting(new Date(a).toISOString(), new Date(b).toISOString()));
+
+// A link that opens a contest of the Contests page on one of its tabs.
+function contestLink(contest, tab, className, text) {
+  const a = el("a", className, text);
+  a.href = "/contests";
+  a.addEventListener("click", () => { contestPick = contest.name; contestTab = tab; });
+  return a;
+}
+
+// The overview, one screen: the contest now (or the last one) with its numbers, what needs a person, the latest
+// activity and the next contest. The other contests are on the Contests page.
 function drawOverview() {
-  const live = sticks.filter((s) => !isInactive(s));
-  const tile = (href, title, big, note) => {
-    const a = el("a", "card well stack");
-    a.href = href;
-    a.append(el("h2", "", title), el("b", "", big), el("span", "muted", note));
-    return a;
-  };
-  const attnCount = live.filter((s) => needsLook(s) && !contestOver(s)).length;
-  const offlineAlerts = live.filter((s) => { const a = openOffline(s); return a && !a.hub_outage; }).length;
-  const roundCount = contests.reduce((n, c) => n + c.rounds.length, 0);
-  const tiles = [
-    tile("/sticks", "Sticks", live.filter((s) => s.online).length + " of " + live.length + " online",
-      attnCount + (attnCount === 1 ? " needs a look, " : " need a look, ") + live.filter(isOffline).length + " offline, " + offlineAlerts + (offlineAlerts === 1 ? " offline alert" : " offline alerts")),
-    tile("/contests", "Contests", contestsLoaded ? String(contests.length) : "", contestsLoaded ? roundCount + (roundCount === 1 ? " judge round" : " judge rounds") : ""),
-  ];
-  if (isAdmin()) tiles.push(tile("/profiles", "Profiles", contestsLoaded ? String(profiles.length) : "", contestsLoaded ? "Settings written to sticks" : ""));
-  document.getElementById("overview-tiles").replaceChildren(...tiles);
-  drawOverviewContests(live);
+  const now = Date.now();
+  const picks = overviewPicks(contests.map((contest) => {
+    const window = contestWindow(contest, roundData(contest));
+    return { contest, start: window ? Date.parse(window.start) : NaN, end: window ? Date.parse(window.end) : NaN };
+  }), now, QUIET_AFTER_MS);
+  const focus = picks.live.length ? picks.live : picks.last ? [picks.last] : [];
+  const heads = focus.map(({ contest, start, end }) => {
+    const head = el("div", "ov-head");
+    const [state, tone] = roundState({ start: new Date(start).toISOString(), end: new Date(end).toISOString() }, now);
+    head.append(el("span", "ov-eyebrow", now <= end ? "Now" : picks.live.length ? "Just ended" : "Last contest"),
+      contestLink(contest, "overview", "ov-name", contest.name), el("span", "pill " + tone, state));
+    const time = el("span", "muted ov-when", new Date(start).toLocaleString([], DAY_FORMAT) + " to " + new Date(end).toLocaleString([], DAY_FORMAT));
+    time.appendChild(el("b", "", now < end ? " · ends in " + fromNow(now, end) : " · ended " + fromNow(end, now) + " ago"));
+    head.appendChild(time);
+    return head;
+  });
+  document.getElementById("overview-focus").replaceChildren(...heads);
+
+  const tiles = document.getElementById("overview-tiles");
+  if (!sticksLoaded) { if (!tiles.querySelector(".skel")) tiles.replaceChildren(skeleton(1)); }
+  else {
+    const live = sticks.filter((s) => !isInactive(s));
+    const sticksLink = (value) => { const a = el("a"); a.href = "/sticks"; a.addEventListener("click", () => setFilter(value)); return a; };
+    const tile = (a, title, big, note, tone) => {
+      a.className = ck("ov-tile" + (tone ? " " + tone : ""));
+      a.replaceChildren(el("span", "ov-label", title), el("b", "", big), el("span", "muted", note));
+      return a;
+    };
+    const offline = live.filter(isOffline).length;
+    const look = live.filter((s) => needsLook(s) && !contestOver(s)).length;
+    const list = [
+      tile(sticksLink(offline ? "offline" : "all"), "Online", live.filter((s) => s.online).length + " / " + live.length, offline ? offline + " offline" : "All reporting", offline && "warn"),
+      tile(sticksLink("attn"), "Need a look", String(look), look ? "Sticks with a warning" : "No warnings", look && "warn"),
+    ];
+    for (const { contest } of focus) {
+      const data = roundData(contest);
+      const go = contestLink(contest, "submissions", "", "");
+      const label = "Submissions" + (focus.length > 1 ? " · " + contest.name : "");
+      const matched = data && (data.submissions || []).filter((x) => submissionState(x) === "matched").length;
+      list.push(data ? tile(go, label, String((data.submissions || []).length), matched + " matched · " + (data.suspect || 0) + " suspect", data.suspect && "bad")
+        : tile(go, label, "–", contest.rounds.length ? "" : "No judge round"));
+    }
+    tiles.replaceChildren(...list);
+  }
+  document.getElementById("overview-now").hidden = sticksLoaded && !focus.length && !sticks.length;
+  drawOverviewContests(picks.next, now);
   drawOverviewActivity();
 }
 
-// One line for each contest: when its round runs, and how many of its sticks are online.
-function drawOverviewContests(live) {
+// The next contest in one line, and the way to all of them.
+function drawOverviewContests(next, now) {
   const box = document.getElementById("overview-contests");
   if (!contests.length) { box.replaceChildren(); return; }
-  const rows = contests.map((contest) => {
-    const members = live.filter((s) => s.contest === contest.name);
-    const round = contest.rounds[0];
-    const cached = round && contestViews.get(contestKey(round.round_id, round.judge, contest.name));
-    if (round && (!cached || Date.now() - cached.at > 30000)) void fetchContest(round.round_id, round.judge, contest.name);
-    const window = cached && cached.data && cached.data.round;
-    const row = el("a", "card well row");
-    row.href = "/contests";
-    row.appendChild(el("b", "", contest.name));
-    if (window) {
-      const [text, tone] = roundState(window, Date.now());
-      row.appendChild(el("span", "pill " + tone, text));
-      row.appendChild(el("span", "muted", new Date(window.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(window.end).toLocaleString([], DAY_FORMAT)));
-    }
-    row.appendChild(el("span", "grow"));
-    row.appendChild(el("span", "muted", members.filter((s) => s.online).length + " of " + members.length + " online"));
-    return row;
-  });
-  box.replaceChildren(el("h2", "ck-h2", "Contests"), ...rows);
+  const row = el("div", "ck-panel ov-next");
+  if (next) {
+    row.append(el("span", "ov-eyebrow", "Next"), contestLink(next.contest, "overview", "ov-name", next.contest.name),
+      el("span", "muted", new Date(next.start).toLocaleString([], DAY_FORMAT) + " to " + new Date(next.end).toLocaleString([], DAY_FORMAT) + " · in " + fromNow(now, next.start)));
+  } else row.appendChild(el("span", "muted", "No contest planned"));
+  const all = el("a", "ck-link ov-all", "All contests (" + contests.length + ")");
+  all.href = "/contests";
+  row.appendChild(all);
+  box.replaceChildren(row);
 }
 
 // The latest things done in the organization, for admins, who are the ones the Hub tells.
 function drawOverviewActivity() {
   const box = document.getElementById("overview-activity");
   const entries = worthTelling();
-  if (!isAdmin() || !entries.length) { box.replaceChildren(); return; }
-  const list = el("ul", "ck-list");
+  box.hidden = !isAdmin() || !entries.length;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const list = el("ul", "ov-list");
   for (const entry of entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5)) {
-    list.appendChild(el("li", "", (entry.actor ? entry.actor + ": " : "") + entry.what + " · " + new Date(entry.at).toLocaleString([], DAY_FORMAT)));
+    const li = el("li");
+    const seconds = Math.max(0, Math.round((Date.now() - Date.parse(entry.at)) / 1000));
+    li.append(el("span", "ov-text", (entry.actor ? entry.actor + ": " : "") + entry.what), el("span", "muted", seconds < 86400 ? ago(seconds) : when(entry.at)));
+    list.appendChild(li);
   }
-  box.replaceChildren(el("h2", "ck-h2", "Recent activity"), list);
+  const more = el("a", "ck-link", "History");
+  more.href = "/history";
+  const head = el("div", "ov-panel-head");
+  head.append(el("h2", "ck-h2", "Recent activity"), more);
+  box.replaceChildren(head, list);
 }
 
 function drawContests() {
@@ -5718,8 +6585,9 @@ function newContestDialog() {
     // The same PUT replaces a contest, so a name already used must not send an empty one over it.
     if (contests.some((c) => c.name === text)) { status.textContent = "A contest with this name already exists."; return; }
     const rounds = round.value ? [{ judge: judge.value, round_id: Number(round.value) }] : [];
+    const created = { name: text, default_profile_id: pick.value || null, rounds };
     add.disabled = true;
-    const saved = await saveContest(text, (c) => c ? null : { name: text, default_profile_id: pick.value || null, rounds });
+    const saved = await saveContest(text, (c) => c ? null : created);
     add.disabled = false;
     // saveContest says why in the page's status line when the contest was not saved.
     if (!saved) { status.textContent = document.getElementById("contest-msg").textContent; return; }
@@ -5789,15 +6657,6 @@ function drawSticks() {
     if (needsLook(stick) && !contestOver(stick)) counts.attn += 1;
     if (neverSeen(stick)) counts.new += 1;
   }
-  document.getElementById("n-online").textContent = sticksLoaded ? counts.online : "";
-  document.getElementById("n-of").textContent = sticksLoaded ? "of " + counts.all + " online" : "";
-  document.getElementById("hero-note").textContent = !sticksLoaded ? "" : counts.all === 0
-    ? "No sticks yet. Create them in Keeper Forge."
-    : [
-      counts.attn ? counts.attn + (counts.attn === 1 ? " needs a look" : " need a look") : "No warnings",
-      counts.offline ? counts.offline + " offline" : "",
-      counts.new ? counts.new + " not activated" : "",
-    ].filter(Boolean).join(" · ");
   const navCount = document.getElementById("nav-count");
   navCount.hidden = counts.attn === 0;
   navCount.textContent = counts.attn;
@@ -5858,7 +6717,6 @@ function drawSticks() {
       note.title = "The stick's own word; a changed system could say anything.";
       name.appendChild(note);
     }
-    if (stick.self_test && stick.self_test.status !== "green") name.appendChild(el("span", stick.self_test.status === "red" ? "bad" : "ck-muted", " self-test " + stick.self_test.status + (stick.self_test.this_boot ? "" : " (earlier start-up)")));
     cell(row, withPerson(stick));
     cell(row, stick.last ? ago(stick.last.seconds_ago) : "Never", stick.last ? "" : "ck-muted");
     cell(row, String(stick.submissions ?? 0), "ck-td-num");
@@ -5892,7 +6750,7 @@ function drawSticks() {
   empty.hidden = shown.length > 0;
   if (!sticksLoaded) { if (!empty.firstElementChild) empty.replaceChildren(skeleton(5)); } else empty.textContent = sticks.length ? "No sticks match your search." : "No sticks yet. Create them in Keeper Forge.";
 
-  // The contests page opens the same stick panel from its readiness table.
+  // The contests page opens the same stick panel from its sticks table.
   if (!["sticks", "overview", "contests"].includes(currentPage())) return;
   const current = sticks.find((s) => s.stick_id === selected);
   detailPanel(current);
@@ -6473,7 +7331,7 @@ function drawPeople(goto) {
   if (!peopleData) return;
   const { base, members, invitations, roles } = peopleData;
   if (confirmingMember && !members.some((m) => m.user_id === confirmingMember)) confirmingMember = null;
-  keepFocus(() => {
+  keepUi(() => {
     const choices = document.getElementById("invite-roles");
     if (choices.dataset.roles !== roles.join()) {
       choices.dataset.roles = roles.join();
@@ -6725,6 +7583,7 @@ async function refresh() {
       // Nor are the recordings and their pictures.
       recordingLists.clear();
       evidenceLists.clear();
+      evidenceTimelines.clear();
       recordingViews.clear();
       thumbs.clear();
       // An open stick or picture would stay on top of the sign-in page.
@@ -6803,7 +7662,7 @@ async function refresh() {
       listedAt = null;
       activity = [];
       activityOrg = org;
-      if (account.email !== myEmail) evidenceLists.clear(); // a late answer for the old account finds its entry gone and is dropped
+      if (account.email !== myEmail) { evidenceLists.clear(); evidenceTimelines.clear(); } // a late answer for the old account finds its entry gone and is dropped
       clearHealth();
       // Also where the picker was not used: an invitation, or an organization that is gone.
       resetBatch();
@@ -6824,7 +7683,7 @@ async function refresh() {
     show(page);
     if (guideWanted) { guideWanted = false; openHelp("guide"); }
     // Not waited for: the page does not depend on the log. It never rejects.
-    void loadActivity().then(() => { drawTools(); if (page === "history" || detailTab === "activity") render(); });
+    void loadActivity().then(() => { drawTools(); if (page === "history" || detailTab === "activity") renderIfChanged(); });
     if (page === "forge") {
       refreshFailed = false;
       problem.hidden = true;
@@ -6883,11 +7742,11 @@ async function refresh() {
     sticksLoaded = true;
     announceOffline(sticks);
     listedAt = new Date();
-    recordNews();
+    toastNewAlerts();
     drawTools();
     // The sticks do not wait for contests and profiles; the draw after them adds their data. Not for the
     // Contests page: its form must stay hidden until the contest list is known, or a save could replace one.
-    if (page === "sticks" || page === "overview") render();
+    if (page === "sticks" || page === "overview") renderIfChanged();
     // Whatever changed the organization, its contests are loaded again.
     if (contestsOrg !== org) contestsLoaded = false;
     // Marked loaded only when both answered, so a failure is tried again by the next refresh.
@@ -6905,7 +7764,7 @@ async function refresh() {
     await loadSites();
     if (myGen !== navGen) return;
     refreshFailed = false;
-    render();
+    renderIfChanged();
     document.getElementById("live-text").textContent = "Live · updated " + new Date().toLocaleTimeString();
     problem.hidden = true;
   } catch (error) {
@@ -7177,11 +8036,18 @@ document.getElementById("status-filter").addEventListener("change", (event) => s
 
 void openedFromMail().then(refresh);
 window.addEventListener("hashchange", () => openedFromMail());
-setInterval(() => {
-  if (DATA_PAGES.has(view) || view === "people" || refreshFailed) void refresh();
-}, REFRESH_MS);
+function tick() {
+  if (!(DATA_PAGES.has(view) || view === "people" || refreshFailed)) return;
+  // Asked again as soon as the person is done, instead of redrawing under their hands.
+  ui.late = uiPaused(uiFacts());
+  if (!ui.late) void refresh();
+}
+setInterval(tick, REFRESH_MS);
+document.addEventListener("visibilitychange", () => { if (ui.late && !document.hidden) tick(); });
+document.addEventListener("close", () => { if (ui.late) setTimeout(tick, 0); }, true);
 
 // Sidebar tools: status tiles, notifications from what already needs a look, search over what is loaded, collapse.
+const bell = {};
 function drawTools() {
   // All sticks & Online always match the table; Needs attention & Offline exclude ended contests just like matchesFilter().
   const active = sticks.filter((s) => !isInactive(s));
@@ -7192,57 +8058,26 @@ function drawTools() {
   document.getElementById("acct-avatar").textContent = email.slice(0, 2).toUpperCase();
   document.getElementById("acct-label").textContent = document.getElementById("org-name").textContent || "Account";
   document.getElementById("acct-sub").textContent = email;
-  const events = newsRows();
-  const items = attention();
+  const rows = attentionRows();
   const read = readItems();
-  const unread = events.filter((item) => item.unread).length + items.filter((item) => !read.has(item.key)).length;
+  const unread = rows.filter((row) => row.items.some((item) => !read.has(item.key))).length;
   const count = document.getElementById("notif-count");
   count.hidden = unread === 0;
   count.textContent = unread;
-  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " new" : "Notifications");
+  document.getElementById("notif-btn").setAttribute("aria-label", unread ? "Notifications, " + unread + " need attention" : "Notifications");
   const menu = document.getElementById("notif-menu");
-  const signature = JSON.stringify([events.map((item) => [item.at, item.id, item.text]), items.map((item) => [item.key, item.title, item.label])]);
-  if (menu.dataset.signature === signature) return;
-  menu.dataset.signature = signature;
+  const signature = JSON.stringify(rows.map((row) => [row.key, row.what, row.items.map((item) => [item.key, read.has(item.key)])]));
+  if (!changed(bell, signature)) return;
   const hadFocus = menu.contains(document.activeElement);
-  // What needs a person comes first, in colour; the record of what happened follows.
-  menu.replaceChildren(el("h2", "menu-head", "Needs attention"));
-  if (!items.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
-  for (const item of items.slice(0, BELL_LIMIT)) {
-    const [, words, tone] = attentionKind(item.kind);
-    const row = el("button", "menu-item attn-item attn-" + item.kind);
-    row.type = "button";
-    row.setAttribute("role", "menuitem");
-    const sub = el("span", "attn-sub");
-    const parts = [when(item.at), item.label].filter(Boolean);
-    for (const part of parts) sub.appendChild(el("span", "", part));
-    row.append(el("span", "pill " + tone, words), el("b", "", item.title), sub);
-    row.addEventListener("click", () => { closeMenus(); markRead(item.key); item.run(); });
-    menu.append(row);
-  }
-  if (items.length > BELL_LIMIT) {
-    const all = el("button", "menu-item", "See all " + items.length + " on the overview");
-    all.type = "button";
-    all.setAttribute("role", "menuitem");
-    all.addEventListener("click", () => { closeMenus(); navigate("/"); });
-    menu.append(all);
-  }
-  if (events.length) menu.append(el("h2", "menu-head", "Recent activity"));
-  const add = (id, text, item) => {
-    const row = el("button", "menu-item", text);
-    row.type = "button";
-    row.setAttribute("role", "menuitem");
-    if (item.unread) row.prepend(el("span", "msg-unread"));
-    row.addEventListener("click", () => {
-      closeMenus();
-      markNewsItemRead(item);
-      navigate("/sticks");
-      // A deleted stick has no details to open.
-      if (sticks.some((s) => s.stick_id === id)) selectStick(id);
-    });
-    menu.append(row);
-  };
-  for (const item of events) add(item.id, new Date(item.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + " · " + item.text, item);
+  // Only what needs a person; the record of what happened is on the stick's Activity tab and on History.
+  keepUi(() => {
+    const head = el("div", "menu-head-row");
+    head.appendChild(el("h2", "menu-head", "Needs attention"));
+    if (rows.length) head.appendChild(act("Clear all", "attn-clear-all-bell", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+    menu.replaceChildren(head);
+    if (!rows.length) menu.append(el("p", "muted menu-empty", "Nothing needs attention."));
+    else menu.append(moreList(rows.map((row) => attentionRow(row, read, "bell:")), BELL_ROWS, "items", "bell-more", "ul", "attn-rows", true));
+  });
   if (hadFocus) document.getElementById("notif-btn").focus();
 }
 
@@ -7253,7 +8088,6 @@ let activityOrg = null;
 const wantsFullActivity = () => currentPage() === "history" || (detailTab === "activity" && detailDialog.open);
 const activityPath = () => "/api/v1/orgs/" + encodeURIComponent(org) + "/activity" + (wantsFullActivity() ? "?limit=1000" : "");
 let activityLoaded = false;
-const newestActivity = () => Math.max(0, ...activity.map((entry) => Date.parse(entry.at)));
 let logsAsked = 0;
 let logShown = 0;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
@@ -7271,9 +8105,6 @@ async function loadActivity() {
     activity = entries;
     activityLoaded = true;
   } catch (error) { return; /* the list from before stays; the next refresh asks again */ }
-  // A first visit does not announce the whole log.
-  const kept = readNews();
-  if (kept.activityRead === undefined) writeNews({ ...kept, activityRead: newestActivity() });
 }
 
 // Entries about everyday editing: kept in the Hub's log, left out of the bell and the overview.
@@ -7696,53 +8527,45 @@ function drawHistory() {
 // A contest is over a while after its last round ends; the Hub says when. Its sticks then stop
 // notifying, as they go offline while the room packs up. Their own pages still show everything.
 const QUIET_AFTER_MS = 30 * 60 * 1000;
+const QUIET_BEFORE_MS = 30 * 60 * 1000;
+function contestOf(stick) {
+  return stick && contestsOrg === org && contests.find((c) => c.name === stick.contest);
+}
 function contestOver(stick) {
-  const contest = stick && contestsOrg === org && contests.find((c) => c.name === stick.contest);
+  const contest = contestOf(stick);
   return !!(contest && contest.ends_at && Date.now() > Date.parse(contest.ends_at) + QUIET_AFTER_MS);
 }
-const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
-
-// The bell's list: what this browser noticed and, for admins, the Hub's log, newest first.
-function newsRows() {
-  const kept = readNews();
-  const events = kept.events.filter((item) => !stickOver(item.id));
-  if (!isAdmin()) return events;
-  const logged = worthTelling().filter((entry) => !stickOver(entry.stick_id)).map((entry) => {
-    const at = Date.parse(entry.at);
-    return { id: entry.stick_id, at, text: entry.actor ? entry.actor + ": " + entry.what : entry.what, logId: entry.id,
-      unread: at > (kept.activityRead ?? Infinity) && entry.actor !== myEmail && !(kept.readLogs || []).includes(entry.id) };
-  });
-  // What the log already says is not said a second time. A stick can also change in ways the log
-  // does not see (the registry file), so a notice is dropped only when the log says that same
-  // thing about that stick.
-  // An entry from before the compared list is about an earlier time. The slack covers a browser
-  // clock that differs from the Hub's; past it, a notice shows twice rather than not at all.
-  const inLog = (item) => !!item.logged
-    && activity.some((entry) => entry.stick_id === item.id && new RegExp(item.logged).test(entry.what)
-      && Date.parse(entry.at) >= (item.since || 0) - CLOCK_SLACK_MS);
-  return events.filter((item) => !inLog(item)).concat(logged).sort((a, b) => b.at - a.at).slice(0, NEWS_LIMIT);
+function beforeContest(stick) {
+  const contest = contestOf(stick);
+  return !!(contest && contest.starts_at && Date.now() < Date.parse(contest.starts_at) - QUIET_BEFORE_MS);
 }
+// Outside the contest window (more than 30 min before start or after end). Without a known boundary
+// this returns false so an offline stick keeps its red check-power/network advice.
+const outsideContest = (stick) => contestOver(stick) || beforeContest(stick);
+const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
 
 // What needs a person now, worked out from the sticks as they are: the bell and the overview show the
 // same list, worst first.
 const ATTENTION = [
-  // [kind, pill, tone, filter]
-  ["blocked", "Blocked site", "off", "Blocked sites"],
-  ["bluetooth", "Bluetooth", "off", "Bluetooth"],
-  ["verify", "Verify contestant", "warn", "Verify"],
-  ["warning", "Warning", "warn", "Warnings"],
-  ["message", "Message", "info", "Messages"],
-  ["offline", "Offline", "new", "Offline"],
+  // [kind, pill, tone, severity]. "serious" alone raises a toast.
+  ["blocked", "Blocked site", "off", "serious"],
+  ["bluetooth", "Bluetooth", "off", "serious"],
+  ["verify", "Verify contestant", "warn", "warning"],
+  ["warning", "Warning", "warn", "warning"],
+  ["message", "Message", "info", "notice"],
+  ["offline", "Offline", "new", "warning"],
 ];
 const attentionKind = (kind) => ATTENTION.find(([k]) => k === kind);
-let attentionShow = "all";
-const BELL_LIMIT = 30;
+const BELL_ROWS = 8;
+// As many rows as the window leaves room for (about 53px each, 520px for the rest of the page); the others are behind "Show all".
+const overviewRows = () => Math.max(3, Math.min(10, Math.floor((innerHeight - 520) / 53)));
 const when = (at) => (at ? new Date(at).toLocaleString([], DAY_FORMAT) : "");
 
 function openStick(id) {
   if (currentPage() !== "overview") navigate("/sticks");
   detailTab = "overview";
   evidenceLists.clear();
+  evidenceTimelines.clear();
   selectStick(id);
 }
 
@@ -7752,41 +8575,42 @@ function attentionOf(stick) {
   const name = teamName(stick);
   const place = [stick.site, machineOf(stick)].filter(Boolean).join(" · ");
   // `mark` says which occurrence this is, so a new one counts as unread again.
-  const add = (kind, mark, at, title, detail, label = "Open stick", run = () => openStick(stick.stick_id)) =>
-    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, title, detail, label, run });
+  // `group` joins the same trouble on several sticks into one line ("5 sticks offline").
+  const add = (kind, mark, at, what, detail, label = "Open stick", run = () => openStick(stick.stick_id), group) =>
+    list.push({ kind, key: kind + ":" + stick.stick_id + ":" + mark, at: Date.parse(at) || 0, who: name, what, title: name + " " + what, detail, label, run, group });
   const [alert, ...earlier] = stick.network_alerts || [];
   if (alert) {
-    const picture = alert.recording_id ? "Screenshot taken" : alert.screenshot ? "Screenshot on its way" : "No screenshot";
+    const picture = alert.recording_id ? ["Screenshot taken", pictureDelay(alert)].filter(Boolean).join(", ") : alert.screenshot ? "Screenshot on its way" : "No screenshot";
     const detail = [picture, earlier.length ? earlier.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = alert.recording_id ? () => showMedia({ kind: "snapshot", file: alert.screenshot }, recordingUrl(alert.recording_id)) : undefined;
-    add("blocked", alert.at, alert.at, name + ": the firewall flagged " + alert.what, detail, see && "See screenshot", see);
+    add("blocked", alert.at, alert.at, "the firewall flagged " + alert.what, detail, see && "See screenshot", see);
   }
   const [radio, ...earlierRadio] = stick.bluetooth_alerts || [];
   if (radio) {
     const detail = [earlierRadio.length ? earlierRadio.length + " earlier" : "", place].filter(Boolean).join(" · ");
     const see = radio.recording_id ? () => showMedia({ kind: "snapshot", file: radio.screenshot }, recordingUrl(radio.recording_id)) : undefined;
-    add("bluetooth", radio.at, radio.at, name + ": " + radio.what, detail, see && "See screenshot", see);
+    add("bluetooth", radio.at, radio.at, radio.what, detail, see && "See screenshot", see);
   }
   if (stick.account_switched) {
     for (const judge of new Set(stick.accounts.map((a) => a.judge))) {
       const used = stick.accounts.filter((a) => a.judge === judge);
       if (used.length < 2) continue;
       add("verify", judge + ":" + used.map((a) => a.handle).join(","), used.map((a) => a.first_seen).sort().pop(),
-        name + ": a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
+        "a second account on " + judgeName(judge), "Accounts: " + used.map((a) => a.handle).join(", "), "Review");
     }
   }
   // The Hub's warning about two accounts says what the "verify" item above already says.
   const said = (warning) => stick.account_switched && /^More than one .* account was used/.test(warning);
   // The network flag is one of the warnings already.
   for (const warning of stick.warnings.filter((w) => !said(w))) {
-    add("warning", warning, null, name + ": " + warning, fixFor(warning));
+    add("warning", warning, null, warning, fixFor(warning), undefined, undefined, "warning:" + warning);
   }
   if (unreadMessages(stick)) {
-    add("message", stick.last_message_at, stick.last_message_at, name + " wrote to you", place,
+    add("message", stick.last_message_at, stick.last_message_at, "wrote to you", place,
       "Reply", () => navigate("/messages?stick=" + encodeURIComponent(stick.stick_id)));
   }
   if (isOffline(stick)) {
-    add("offline", stick.last.received_at, stick.last.received_at, name + " stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "));
+    add("offline", stick.last.received_at, stick.last.received_at, "stopped reporting", [stick.last.hostname, place].filter(Boolean).join(" · "), undefined, undefined, "offline");
   }
   return list;
 }
@@ -7796,6 +8620,110 @@ function attention() {
   return sticks.flatMap(attentionOf).sort((a, b) => rank(a) - rank(b) || b.at - a.at);
 }
 
+// One line for each thing, or for each trouble shared by several sticks. `items` are already ranked; a group sits
+// where its first item is, and `at` is its newest item.
+function groupAttention(items) {
+  const rows = [];
+  const byGroup = new Map();
+  for (const item of items) {
+    const row = item.group && byGroup.get(item.group);
+    if (row) { row.items.push(item); row.at = Math.max(row.at, item.at); continue; }
+    const made = { kind: item.kind, key: item.group || item.key, items: [item], at: item.at };
+    if (item.group) byGroup.set(item.group, made);
+    rows.push(made);
+  }
+  return rows.map((row) => {
+    const first = row.items[0];
+    if (row.items.length < 2) return { ...row, who: first.who, what: first.what, detail: first.detail, label: first.label, run: first.run, title: first.title };
+    return { ...row, who: row.items.length + " sticks", what: first.what, detail: first.kind === "warning" ? first.detail : "", label: "Show sticks", title: row.items.length + " sticks " + first.what,
+      run: () => { navigate("/sticks"); setFilter(first.kind === "offline" ? "offline" : "attn"); } };
+  });
+}
+
+// What the person cleared with the cross or "Clear all". Kept as item keys in this browser, per account and
+// organization, and dropped once the cause is gone, so the same trouble coming back shows again.
+const dismissKey = () => "ck-dismiss:" + myEmail + ":" + org;
+const dismissFallback = new Map();
+function dismissedItems() {
+  if (dismissFallback.has(dismissKey())) return dismissFallback.get(dismissKey());
+  try {
+    const kept = JSON.parse(localStorage.getItem(dismissKey()));
+    if (Array.isArray(kept)) return new Set(kept);
+  } catch (error) { /* storage blocked or damaged: nothing is cleared */ }
+  return new Set();
+}
+function saveDismissed(keys) {
+  try {
+    localStorage.setItem(dismissKey(), JSON.stringify([...keys]));
+    dismissFallback.delete(dismissKey());
+  } catch (error) { dismissFallback.set(dismissKey(), new Set(keys)); }
+}
+function dismissItems(keys) {
+  saveDismissed(new Set([...dismissedItems(), ...keys]));
+  render();
+}
+// The rows on screen: ranked, not cleared, grouped. Also forgets cleared items whose cause went away.
+function attentionRows() {
+  const all = attention();
+  const kept = dismissedItems();
+  if (sticksLoaded && [...kept].some((k) => !all.some((item) => item.key === k))) {
+    for (const k of [...kept]) if (!all.some((item) => item.key === k)) kept.delete(k);
+    saveDismissed(kept);
+  }
+  return groupAttention(all.filter((item) => !kept.has(item.key)));
+}
+
+// The same line in the bell and on the Overview: severity, who, what, when, one action and a cross; the advice
+// and the sticks of a group are behind "Details".
+const openAttn = new Set();
+// `where` keeps the keys of the bell and the Overview copies of a row apart, so each fold and focus is its own.
+function attentionRow(row, read, where = "") {
+  const [, words, tone] = attentionKind(row.kind);
+  const fresh = row.items.some((item) => !read.has(item.key));
+  const li = el("li", "attn-row attn-" + row.kind + (fresh ? " unread" : ""));
+  const text = el("span", "attn-text");
+  text.append(el("b", "", row.who), " " + row.what);
+  if (fresh) text.appendChild(el("span", "sr", " (unread)"));
+  const keys = row.items.map((item) => item.key);
+  const open = act(row.label, "attn-open:" + where + row.key, () => { markRead(...keys); closeMenus(); row.run(); }, "btn sm");
+  open.setAttribute("aria-label", row.label + ": " + row.title);
+  const clear = act("×", "attn-clear:" + where + row.key, () => dismissItems(keys), "btn sm");
+  clear.setAttribute("aria-label", "Dismiss: " + row.title);
+  const ageOf = (at) => (at ? ago(Math.max(0, Math.round((Date.now() - at) / 1000))) : "");
+  li.append(el("span", "pill " + tone, words), text, el("span", "ck-muted attn-when", ageOf(row.at)), open, clear);
+  if (row.detail || row.items.length > 1) {
+    const more = el("details", "attn-extra");
+    more.dataset.key = "attn-extra:" + where + row.key;
+    more.open = openAttn.has(row.key);
+    more.addEventListener("toggle", () => { if (more.open) openAttn.add(row.key); else openAttn.delete(row.key); });
+    more.appendChild(el("summary", "", "Details"));
+    if (row.detail) more.appendChild(el("p", "attn-sub", row.detail));
+    if (row.items.length > 1) {
+      const list = el("ul", "attn-members");
+      for (const item of row.items) {
+        const member = el("li");
+        const go = el("button", "ck-link", item.who);
+        go.type = "button";
+        go.addEventListener("click", () => { markRead(item.key); closeMenus(); item.run(); });
+        member.append(go, el("span", "ck-muted", " " + ageOf(item.at)));
+        list.appendChild(member);
+      }
+      more.appendChild(list);
+    }
+    li.appendChild(more);
+  }
+  return li;
+}
+
+// Serious new alerts raise one toast; the ones open at load are not news.
+let toasted = null;
+function toastNewAlerts() {
+  const cleared = dismissedItems();
+  const serious = attention().filter((item) => attentionKind(item.kind)[3] === "serious" && !cleared.has(item.key));
+  const fresh = toasted && toasted.org === org ? serious.filter((item) => !toasted.keys.has(item.key)) : [];
+  toasted = { org, keys: new Set(serious.map((item) => item.key)) };
+  if (fresh.length) notice(fresh.length === 1 ? fresh[0].title : fresh.length + " new serious alerts. See the bell.", false);
+}
 // Which items were read is kept in this browser, as their keys; they hold no names of people.
 const readKey = () => "ck-attn:" + myEmail + ":" + org;
 const readFallback = new Map();
@@ -7811,10 +8739,10 @@ function readItems() {
 
 // An entry is read when it is opened, never in bulk: a click that hides every warning is how a real problem is missed.
 // Keys of entries that are handled (gone from the list) are dropped here, so the list kept in the browser stays short.
-function markRead(key) {
+function markRead(...opened) {
   const now = new Set(attention().map((item) => item.key));
   const keys = [...readItems()].filter((k) => now.has(k));
-  if (!keys.includes(key)) keys.push(key);
+  for (const key of opened) if (!keys.includes(key)) keys.push(key);
   try {
     localStorage.setItem(readKey(), JSON.stringify(keys));
     readFallback.delete(readKey());
@@ -7822,122 +8750,26 @@ function markRead(key) {
   drawTools();
 }
 
-// The list on the overview, with a filter for each kind.
+// The list on the Overview: the worst rows first, the rest behind "Show all N".
 function drawAttention() {
   const box = document.getElementById("attn-list");
-  box.hidden = !sticksLoaded;
-  box.replaceChildren();
-  const items = attention();
+  box.hidden = !sticksLoaded || !sticks.length;
+  const rows = attentionRows();
   const read = readItems();
-  if (!items.some((item) => item.kind === attentionShow)) attentionShow = "all";
-  const head = el("div", "attn-head");
-  head.appendChild(el("h2", "ck-h2 grow", "Needs attention"));
-  box.appendChild(head);
-  if (!items.length) { box.appendChild(el("p", "muted", "Nothing needs attention.")); return; }
-  const bar = el("div", "cmd-bar");
-  for (const [kind, , , filterName] of [["all", "", "", "All"], ...ATTENTION]) {
-    const found = kind === "all" ? items.length : items.filter((item) => item.kind === kind).length;
-    if (!found) continue;
-    const button = act(filterName + " · " + found, "attn-show:" + kind, () => { attentionShow = kind; render(); }, attentionShow === kind ? "btn sm pri" : "btn sm");
-    button.setAttribute("aria-pressed", String(attentionShow === kind));
-    bar.appendChild(button);
-  }
-  box.appendChild(bar);
-  const list = el("ul", "attn-rows");
-  for (const item of items.filter((i) => attentionShow === "all" || i.kind === attentionShow)) {
-    const [, words, tone] = attentionKind(item.kind);
-    const fresh = !read.has(item.key);
-    const row = list.appendChild(el("li", "card attn-row attn-" + item.kind + (fresh ? " unread" : "")));
-    const text = el("div", "attn-text");
-    text.append(el("b", "", item.title), el("span", "attn-sub", item.detail));
-    if (fresh) text.appendChild(el("span", "sr", "Unread"));
-    const open = act(item.label, "attn-open:" + item.key, () => { markRead(item.key); item.run(); });
-    open.setAttribute("aria-label", item.label + ": " + item.title);
-    row.append(el("span", "pill " + tone, words), text, el("span", "attn-sub", when(item.at)), open);
-  }
-  box.appendChild(list);
-}
-
-// What changed since the list this browser saw last. With nothing seen before there is nothing to
-// compare with, so a first visit does not announce every stick.
-function changes(seen, list) {
-  const now = {};
-  const events = [];
-  for (const stick of list) {
-    const id = stick.stick_id;
-    const state = { name: teamName(stick), booted: !!(stick.activated && stick.last), online: stick.online,
-      retired: isRetired(stick), archived: isArchived(stick), warnings: stick.warnings };
-    now[id] = state;
-    if (!seen) continue;
-    const was = seen[id];
-    const say = (what, logged) => events.push({ id, text: state.name + ": " + what, logged });
-    if (!was) { if (!isInactive(stick)) say("new stick added", "^(prepared|a new stick enrolled|wrote the USB)"); }
-    else {
-      if (state.retired && !was.retired) say("key retired, the stick was written again", "^retired the key");
-      if (state.archived && !was.archived) say("archived", "^archived ");
-      else if (was.archived && !state.archived) say("restored from the archive", "^restored ");
-    }
-    if (isInactive(stick)) continue;
-    if (was) {
-      if (state.booted && !was.booted) say("reported for the first time", "booted for the first time$");
-      else if (!state.online && was.online) say("went offline");
-    }
-    for (const warning of state.warnings) if (!was || !was.warnings.includes(warning)) say(warning);
-  }
-  for (const id in seen || {}) if (!now[id]) events.push({ id, text: seen[id].name + ": deleted", logged: "^deleted " });
-  return { seen: now, events };
-}
-
-// shortcut: going offline, warnings and, for viewers, everything here is found by comparing lists in
-// this browser, so a change that comes and goes between two loads is missed; have the Hub log those
-// too when organisers need them shared or emailed.
-const NEWS_LIMIT = 50;
-// What storage refused to keep: newer than what it still holds.
-const newsUnsaved = {};
-const newsKey = () => "ck-news:" + myEmail + ":" + org;
-
-function readNews() {
-  const empty = { seen: null, events: [] };
-  if (!org) return empty;
-  if (newsUnsaved[newsKey()]) return newsUnsaved[newsKey()];
-  try {
-    const kept = JSON.parse(localStorage.getItem(newsKey()));
-    if (kept && Array.isArray(kept.events)) return kept;
-  } catch (error) { /* storage blocked or damaged: start again */ }
-  return empty;
-}
-
-function writeNews(news) {
-  try {
-    localStorage.setItem(newsKey(), JSON.stringify(news));
-    delete newsUnsaved[newsKey()];
-  } catch (error) { newsUnsaved[newsKey()] = news; }
+  const head = el("div", "ov-panel-head");
+  head.appendChild(el("h2", "ck-h2", "Needs attention"));
+  if (rows.length) head.append(el("span", "pill warn", String(rows.length)), el("span", "grow"), act("Clear all", "attn-clear-all", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+  if (!rows.length) { box.replaceChildren(head, el("p", "muted", "Nothing needs attention.")); return; }
+  box.replaceChildren(head, moreList(rows.map((row) => attentionRow(row, read)), overviewRows(), "items", "attn-more", "ul", "attn-rows", true));
 }
 
 // Team names and user names must not stay behind on a shared computer.
 function forgetNews() {
-  for (const key in newsUnsaved) delete newsUnsaved[key];
   readFallback.clear();
+  dismissFallback.clear();
   try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith("ck-news:") || key.startsWith("ck-attn:")) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (/^ck-(news|attn|dismiss):/.test(key)) localStorage.removeItem(key);
   } catch (error) { /* storage blocked: nothing was written */ }
-}
-
-function recordNews() {
-  const kept = readNews();
-  const found = changes(kept.seen, sticks);
-  const at = Date.now();
-  // `since` is the list compared with: the change happened after it.
-  const fresh = found.events.map((item) => ({ ...item, at, since: kept.seenAt || 0, unread: true }));
-  writeNews({ ...kept, seen: found.seen, seenAt: at, events: fresh.concat(kept.events).slice(0, NEWS_LIMIT) });
-}
-
-// One entry of Recent activity, read when it is opened: a noticed change by its time and text, a logged one by its id.
-function markNewsItemRead(item) {
-  const kept = readNews();
-  if (item.logId) { writeNews({ ...kept, readLogs: [...new Set([...(kept.readLogs || []), item.logId])].slice(-200) }); drawTools(); return; }
-  writeNews({ ...kept, events: kept.events.map((e) => (e.at === item.at && e.id === item.id && e.text === item.text ? { ...e, unread: false } : e)) });
-  drawTools();
 }
 
 for (const tile of document.querySelectorAll("#stick-tiles .ck-tile")) {
@@ -7958,6 +8790,8 @@ function closeMenus() {
   notifMenu.hidden = true;
   notifBtn.setAttribute("aria-expanded", "false");
   document.getElementById("gresults").hidden = true;
+  document.getElementById("gsearch").setAttribute("aria-expanded", "false");
+  document.getElementById("gsearch").removeAttribute("aria-activedescendant");
 }
 notifBtn.addEventListener("click", () => {
   const open = notifMenu.hidden;
@@ -7970,35 +8804,132 @@ document.addEventListener("keydown", (event) => { if (event.key === "Escape") cl
 document.addEventListener("click", (event) => { if (!event.target.closest(".ck-menu-wrap, .ck-chrome-search")) closeMenus(); });
 
 const PAGES = [["Overview", "/"], ["Sticks", "/sticks"], ["Messages", "/messages"], ["Actions", "/actions"], ["Contests", "/contests"], ["Profiles", "/profiles"], ["People", "/people"], ["Downloads", "/download/image"]];
-function searchAll(text) {
-  const q = text.trim().toLowerCase();
-  if (!q) return [];
-  const has = (value) => String(value || "").toLowerCase().includes(q);
-  const found = [];
-  for (const s of sticks) if (has(teamName(s)) || has(s.reported_person) || has(s.team) || has(s.site) || has(s.stick_id) || has(s.current_user) || has(s.machine_number)) found.push({ group: "Sticks", text: withPerson(s), go: () => { navigate("/sticks"); selectStick(s.stick_id); } });
-  if (peopleData) for (const m of peopleData.members) if (has(m.email)) found.push({ group: "People", text: m.email, go: () => navigate("/people") });
-  for (const c of contests) if (has(c.name)) found.push({ group: "Contests", text: c.name, go: () => navigate("/contests") });
-  for (const [name, path] of PAGES) if (has(name)) found.push({ group: "Pages", text: name, go: () => navigate(path) });
-  return found.slice(0, 8);
+// Per group, so a word every stick shares does not push the contests and people out of the list.
+const FIND_GROUP_MAX = 5;
+function searchIndex(data, text) {
+  if (!fold(text).trim()) return [];
+  const out = [];
+  const take = (group, list, hay, label, sub) => {
+    let n = 0;
+    for (const item of list || []) {
+      if (n === FIND_GROUP_MAX) break;
+      if (textHas(hay(item), text)) out.push({ group, item, key: group + ":" + n++, text: label(item), sub: sub(item) });
+    }
+  };
+  const rounds = (c) => (c.rounds || []).map((r) => r.judge + " " + r.round_id).join(", ");
+  take("Sticks", data.sticks, stickText, withPerson, (s) => [machineOf(s), s.last?.hostname, s.contest].filter(Boolean).join(" · "));
+  take("Contests", data.contests, (c) => c.name + " " + rounds(c), (c) => c.name, rounds);
+  take("Profiles", data.profiles, (p) => p.name, (p) => p.name, () => "");
+  take("People", data.people?.members, (m) => m.email, (m) => m.email, (m) => m.role || "");
+  take("People", data.people?.invitations, (i) => i.email, (i) => i.email, () => "Invited");
+  take("Pages", data.pages, (p) => p[0], (p) => p[0], () => "");
+  return out;
 }
+
+// The pages that do not list sticks (People, Health, Downloads, Forge) never load them, and the people
+// are only loaded on People, so the box keeps its own copy for the organization, asked for when it is used.
+// Kept per account too, so the next one to sign in never sees the last one's people.
+const findCache = { who: null, at: 0 };
+const findWho = () => org + "|" + myEmail;
+let findAsking = false;
+function findData() {
+  const own = findCache.who === findWho() ? findCache : {};
+  return {
+    sticks: sticksLoaded ? sticks : own.sticks,
+    contests: contestsLoaded ? contests : own.contests,
+    profiles: contestsLoaded ? profiles : own.profiles,
+    people: peopleData || own.people,
+    pages: PAGES,
+  };
+}
+async function loadFindData() {
+  if (!org || findAsking || (findCache.who === findWho() && Date.now() - findCache.at < 30000)) return;
+  findAsking = true;
+  const asked = org;
+  const who = findWho();
+  const get = (path) => fetch("/api/v1/orgs/" + encodeURIComponent(asked) + path, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const admin = isAdmin();
+  const [s, c, p, m, i] = await Promise.all([get("/sticks"), get("/contests"), admin ? get("/profiles") : null,
+    admin ? get("/members") : null, admin ? get("/invitations") : null]);
+  findAsking = false;
+  // An answer for the organization or account left behind is dropped.
+  if (who !== findWho()) return;
+  Object.assign(findCache, { who, at: Date.now(), sticks: s || [], contests: c || [], profiles: p || [],
+    people: m && i ? { members: m, invitations: i } : null });
+  if (!gresults.hidden) showFound();
+}
+
 const gsearch = document.getElementById("gsearch");
 const gresults = document.getElementById("gresults");
-gsearch.addEventListener("input", () => {
-  const found = searchAll(gsearch.value);
+gresults.setAttribute("role", "listbox");
+gresults.setAttribute("aria-label", "Search results");
+let found = [];
+let foundAt = -1;
+function openFound(item) {
+  closeMenus();
+  gsearch.value = "";
+  if (item.group === "Sticks") { navigate("/sticks"); selectStick(item.item.stick_id); }
+  else if (item.group === "Contests") { contestPick = item.item.name; contestTab = "overview"; navigate("/contests"); }
+  else if (item.group === "Profiles") { navigate("/profiles"); void editProfile(item.item.id); }
+  else if (item.group === "People") navigate("/people");
+  else navigate(item.item[1]);
+}
+function markFound(at) {
+  foundAt = at;
+  gresults.querySelectorAll("[role=option]").forEach((li, n) => li.setAttribute("aria-selected", String(n === at)));
+  const active = at >= 0 && document.getElementById("gfind-" + at);
+  if (active) { gsearch.setAttribute("aria-activedescendant", active.id); active.scrollIntoView({ block: "nearest" }); }
+  else gsearch.removeAttribute("aria-activedescendant");
+}
+function showFound() {
+  // The highlighted result stays highlighted when the list is drawn again with new data.
+  const keep = found[foundAt]?.key;
+  found = searchIndex(findData(), gsearch.value);
+  const open = !!gsearch.value.trim();
   gresults.replaceChildren();
-  gresults.hidden = !gsearch.value.trim();
-  if (!found.length) gresults.append(el("li", "muted menu-empty", "No matches"));
-  for (const item of found) {
-    const li = el("li");
-    const button = el("button", "menu-item", item.group + " · " + item.text);
-    button.type = "button";
-    button.addEventListener("click", () => { closeMenus(); gsearch.value = ""; item.go(); });
-    li.append(button);
+  gresults.hidden = !open;
+  gsearch.setAttribute("aria-expanded", String(open));
+  if (open && !found.length) gresults.append(el("li", "muted menu-empty", findAsking ? "Searching…" : "No matches"));
+  found.forEach((item, n) => {
+    if (item.group !== found[n - 1]?.group) {
+      const head = el("li", "ck-find-group", item.group);
+      head.setAttribute("role", "presentation");
+      gresults.append(head);
+    }
+    const li = el("li", "menu-item ck-find-item");
+    li.id = "gfind-" + n;
+    li.setAttribute("role", "option");
+    li.append(el("span", "ck-find-name", item.text));
+    if (item.sub) li.append(el("span", "ck-find-sub", item.sub));
+    // Not on click: the input would lose focus first and close the list under the pointer.
+    li.addEventListener("mousedown", (event) => { event.preventDefault(); openFound(item); });
     gresults.append(li);
-  }
-  document.getElementById("gstatus").textContent = found.length === 1 ? "1 result" : found.length + " results";
+  });
+  markFound(found.findIndex((item) => item.key === keep));
+  document.getElementById("gstatus").textContent = open ? (found.length === 1 ? "1 result" : found.length + " results") : "";
+}
+let findTimer = 0;
+gsearch.addEventListener("focus", () => void loadFindData());
+gsearch.addEventListener("input", () => {
+  void loadFindData();
+  clearTimeout(findTimer);
+  findTimer = setTimeout(showFound, 120);
 });
-gsearch.addEventListener("keydown", (event) => { if (event.key === "Enter") { const first = gresults.hidden ? null : gresults.querySelector("button"); if (first) first.click(); } });
+gsearch.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (gresults.hidden) { showFound(); return; }
+    if (!found.length) return;
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    markFound((foundAt + step + found.length + (foundAt < 0 && step < 0 ? 1 : 0)) % found.length);
+  } else if (event.key === "Enter") {
+    clearTimeout(findTimer);
+    showFound();
+    const item = found[Math.max(foundAt, 0)];
+    if (item) openFound(item);
+  }
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.getElementById("side").hidden) { event.preventDefault(); gsearch.focus(); }
 });
@@ -8029,6 +8960,7 @@ function drawBulk(shown, visible) {
   const ids = visible.filter((s) => !isInactive(s)).map((s) => s.stick_id);
   all.hidden = !isAdmin() || ids.length === 0;
   all.checked = ids.length > 0 && ids.every((id) => bulk.has(id));
+  delete all.dataset.edited; // kept in `bulk`, and the box stays in the page: keepUi must not put an old tick back after Clear selection
   all.indeterminate = !all.checked && ids.some((id) => bulk.has(id));
   all.onchange = () => { for (const id of ids) { if (all.checked) bulk.add(id); else bulk.delete(id); } render(); };
   bulkBox.replaceChildren();
@@ -8185,7 +9117,7 @@ const HELP_ARTICLES = [
   ] },
 ];
 const HELP_CHECKLIST = [
-  ["Before", ["Check each stick's readiness on the contest's Overview", "Set the allowed sites (the firewall) on the contest's Setup tab", "Set the judge round of the contest"]],
+  ["Before", ["Check that no stick shows a warning on the contest's Overview", "Set the allowed sites (the firewall) on the contest's Setup tab", "Set the judge round of the contest"]],
   ["During", ["Watch the contest's Overview and Sticks", "Message everyone from Messages", "Pause the contest from Actions if needed", "Send an action to many sticks; History tags it Global"]],
   ["After", ["Open the jury report from the contest's header", "Export History as CSV before it passes 30 days"]],
 ];
@@ -8195,7 +9127,6 @@ const HELP_GLOSSARY = [
   ["Profile", "what a stick does in a contest: allowed sites, recording, wallpaper."],
   ["Round", "one judge round of a contest, with its own number."],
   ["Firewall", "the allowed sites; everything else is blocked."],
-  ["Readiness", "the check of a stick before the contest starts."],
   ["Global action", "one action sent to many sticks at once; History tags it Global."],
 ];
 // Taken from CHANGELOG.md (the release notes), newest first.

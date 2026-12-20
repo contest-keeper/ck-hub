@@ -224,7 +224,7 @@ impl Hub {
     }
 
     /// The sticks of a contest that can be sent to, or the chosen ones without repeats.
-    fn target_ids(
+    pub(crate) fn target_ids(
         &self,
         organization: &str,
         targets: &Targets,
@@ -362,6 +362,7 @@ mod tests {
                 protection: None,
                 clock_offset_ms: None,
                 devices_sha256: None,
+                battery: None,
             };
             store.record_heartbeat(&org, heartbeat, now).expect("write");
         }

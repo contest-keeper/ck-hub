@@ -1066,6 +1066,7 @@ impl Sim {
             config_trust: None,
             connectivity: None,
             devices_sha256: None,
+            battery: None,
             // Not `session` (it needs a boot key) and not `fallback`.
             capabilities: ["resend", "self_test", "pause", "evidence", "countdown"]
                 .map(str::to_owned)
@@ -2451,7 +2452,7 @@ mod tests {
     #[test]
     fn the_hub_address_must_be_https_or_exactly_loopback() {
         for good in [
-            "https://hub.dev.contestkeeper.com",
+            "https://hub-dev.contestkeeper.com",
             "https://hub.example.org:8443/x",
             "http://localhost",
             "http://localhost:8088",

@@ -1470,6 +1470,18 @@ pub trait Store: Send + Sync {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError>;
 
+    /// Atomically replaces a completed recording (`old_id`) with a staged replacement (`new_id`),
+    /// transferring the target file name and `created_at` to `new_id`, marking it complete, and
+    /// releasing `new_id`'s staging file-name lock. Returns `false` if either row is missing or changed.
+    fn replace_recording(
+        &self,
+        organization: &str,
+        old_id: &str,
+        new_id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError>;
+
     /// The saved privacy notice of an organization (W7 7.4), if it wrote one.
     fn privacy_notice(&self, organization: &str) -> Result<Option<String>, StoreError>;
 
@@ -1568,6 +1580,29 @@ pub struct Contest {
     /// The language its sticks show the privacy notice and How-to in first. `None` is English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_language: Option<String>,
+    /// Optional start time typed by the organiser. Used when the profile and judge give no window.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starts_at: Option<OffsetDateTime>,
+    /// Optional end time typed by the organiser. Used when the profile and judge give no window.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ends_at: Option<OffsetDateTime>,
+}
+
+impl Contest {
+    /// The organiser's typed window on this contest, when both bounds are set and `ends_at > starts_at`.
+    pub fn window(&self) -> Option<crate::judge::RoundWindow> {
+        let (start, end) = self.starts_at.zip(self.ends_at)?;
+        // Reject inverted or zero-length stored windows so callers never see an invalid span.
+        (end > start).then_some(crate::judge::RoundWindow { start, end })
+    }
 }
 
 /// A line of the optional CSV of names an organiser uploaded for a contest.

@@ -31,12 +31,13 @@ use crate::status::{
 /// A stick gives up after 5 seconds, so the Hub and then the queue must answer inside that.
 const HUB_WAIT_FOR_REPORT: Duration = Duration::from_secs(3);
 const QUEUE_WAIT: Duration = Duration::from_millis(1500);
-/// Every request holds a thread while it waits, so a hung Hub must not keep them long. Only a chunk
-/// of a recording, which the Hub also has to store, may take minutes.
+/// Every request holds a thread while it waits, so a hung Hub must not keep them long. A chunk of a
+/// recording, which the Hub also has to store, may take longer. Cloudflare gives up on an answer after
+/// 100 seconds, and the stick after 90, so no wait is longer than that.
 const HUB_WAIT: Duration = Duration::from_secs(30);
-const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(300);
-// A document finalization reads its whole private blob to verify it.
-const HUB_WAIT_FOR_DOCUMENT: Duration = Duration::from_secs(200);
+const HUB_WAIT_FOR_CHUNK: Duration = Duration::from_secs(90);
+// A document finalization answers 202 and goes on in the background when it takes longer.
+const HUB_WAIT_FOR_DOCUMENT: Duration = Duration::from_secs(90);
 /// The legacy Hub status probe gives a sleeping Hub time to wake up.
 const HUB_WAIT_FOR_STATUS: Duration = Duration::from_secs(20);
 /// Component probes run in the background with their own shorter timeout.

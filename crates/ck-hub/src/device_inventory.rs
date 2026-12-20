@@ -14,6 +14,8 @@ use crate::store::{BootSpan, SeenHeartbeat, StoreError, StoredEvent};
 const REPORT_GRACE: Duration = Duration::seconds(120);
 /// How many of a stick's newest device reports the Hub reads: each may be 160 KiB.
 pub(crate) const MAX_DEVICE_REPORTS: u32 = 200;
+/// Boot reports kept on top of the newest ones, one per boot.
+pub(crate) const MAX_BOOT_REPORTS: u32 = 50;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeviceReading {
@@ -175,9 +177,9 @@ pub(crate) fn latest<'a>(
 }
 
 #[derive(Serialize)]
-struct DeviceChange {
-    before: Option<Device>,
-    after: Option<Device>,
+pub(crate) struct DeviceChange {
+    pub(crate) before: Option<Device>,
+    pub(crate) after: Option<Device>,
 }
 
 fn identity(device: &Device) -> (&str, &str, Option<&str>, Option<&str>) {
@@ -222,11 +224,13 @@ fn changes(previous: &[Device], current: &[Device]) -> Vec<DeviceChange> {
 }
 
 #[derive(Serialize)]
-struct HistoryEntry {
+pub(crate) struct HistoryEntry {
+    #[serde(skip)]
+    boot: String,
     #[serde(with = "time::serde::rfc3339")]
-    received_at: OffsetDateTime,
-    trigger: DeviceTrigger,
-    changes: Vec<DeviceChange>,
+    pub(crate) received_at: OffsetDateTime,
+    pub(crate) trigger: DeviceTrigger,
+    pub(crate) changes: Vec<DeviceChange>,
 }
 
 fn history(
@@ -254,15 +258,36 @@ fn history(
             item.event.seq,
         )
     });
+    // The store appends older boot reports to the newest window, so the report after one of them
+    // follows a gap. What changed inside the gap has no time, so it is not shown as a change.
+    let gap_starts: Vec<_> = stored
+        .iter()
+        .take(stored.len().saturating_sub(MAX_DEVICE_REPORTS as usize))
+        .map(|item| (item.event.boot_id.as_str(), item.event.seq))
+        .collect();
+    let mut after_gap = false;
     let mut previous = Vec::new();
     let mut history = Vec::new();
     for item in items {
         let Some(snapshot) = DeviceSnapshot::of(item) else {
             continue;
         };
+        let across_gap = std::mem::replace(
+            &mut after_gap,
+            gap_starts.contains(&(item.event.boot_id.as_str(), item.event.seq)),
+        ) && snapshot.report.trigger != DeviceTrigger::Boot;
+        if across_gap {
+            previous = snapshot.report.devices;
+            continue;
+        }
+        // A boot report lists everything present at boot, so it is diffed against nothing.
+        if snapshot.report.trigger == DeviceTrigger::Boot {
+            previous.clear();
+        }
         let changed = changes(&previous, &snapshot.report.devices);
         if !changed.is_empty() {
             history.push(HistoryEntry {
+                boot: item.event.boot_id.clone(),
                 received_at: snapshot.received_at,
                 trigger: snapshot.report.trigger,
                 changes: changed,
@@ -274,11 +299,668 @@ fn history(
     history
 }
 
+/// USB vendor IDs of major phone manufacturers, checked only alongside phone-like USB classes.
+const PHONE_USB_VENDORS: &[&str] = &[
+    "0421", // Nokia
+    "04e8", // Samsung
+    "05ac", // Apple
+    "0fce", // Sony Mobile
+    "1004", // LG
+    "12d1", // Huawei
+    "18d1", // Google
+    "22b8", // Motorola
+    "22d9", // Oppo
+    "2717", // Xiaomi
+    "2970", // Nothing
+    "2a70", // OnePlus
+    "2ae5", // Fairphone
+    "2d95", // Vivo
+    "2e04", // HMD / Nokia
+];
+
+/// Exact `(vendor_product, name)` pairs emitted by Linux for built-in ACPI / host-bus non-keyboard
+/// input nodes (`BUS_HOST`). Matched only when `bus == "other"` and `class == "input"`.
+const TECHNICAL_ACPI_INPUTS: &[(&str, &str)] = &[
+    ("0000:0001", "Power Button"),
+    ("0000:0003", "Sleep Button"),
+    ("0000:0005", "Lid Switch"),
+    ("0000:0006", "Video Bus"),
+    ("001f:0001", "PC Speaker"),
+];
+
+const BOOT_STICK_NOTE: &str = "The stick this computer booted from.";
+
+const SECOND_KEYBOARD_NOTE: &str =
+    "Second keyboard detected — devices that type by themselves appear as a keyboard.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DeviceGroup {
+    Attention,
+    PluggedIn,
+    BuiltIn,
+    Technical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct GroupedDevice {
+    label: String,
+    group: DeviceGroup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    mismatch: bool,
+    allowed: bool,
+    blocked: bool,
+    entries: Vec<Device>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct GroupedDevices {
+    attention: Vec<GroupedDevice>,
+    plugged_in: Vec<GroupedDevice>,
+    built_in: Vec<GroupedDevice>,
+    technical: Vec<GroupedDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct DeviceChangeSummary {
+    #[serde(with = "time::serde::rfc3339")]
+    received_at: OffsetDateTime,
+    trigger: DeviceTrigger,
+    action: &'static str,
+    label: String,
+    group: DeviceGroup,
+    mismatch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Device>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<Device>,
+}
+
+fn vendor_id(vendor_product: Option<&str>) -> Option<String> {
+    let (vendor, _) = vendor_product?.split_once(':')?;
+    Some(vendor.to_ascii_lowercase())
+}
+
+fn nonzero_vendor_product(vendor_product: Option<&str>) -> Option<String> {
+    let (vendor, product) = vendor_product?.split_once(':')?;
+    // Never merge devices with missing or zero vendor/product IDs; unrelated virtual or ACPI
+    // devices commonly share `0000:0000`.
+    if vendor.is_empty()
+        || product.is_empty()
+        || vendor.bytes().all(|b| b == b'0')
+        || product.bytes().all(|b| b == b'0')
+    {
+        return None;
+    }
+    Some(format!(
+        "{}:{}",
+        vendor.to_ascii_lowercase(),
+        product.to_ascii_lowercase()
+    ))
+}
+
+fn is_phone_usb(device: &Device) -> bool {
+    if device.bus != "usb" {
+        return false;
+    }
+    // Check both vendor ID and USB interface class so an Apple keyboard/mouse (`hid`) or hub is
+    // not flagged as a phone, while tethering (`network`), MTP/PTP (`storage`), ADB/usbmux
+    // (`class-ff`), and composite/RNDIS (`class-ef`) from phone vendors are surfaced.
+    let Some(vid) = vendor_id(device.vendor_product.as_deref()) else {
+        return false;
+    };
+    PHONE_USB_VENDORS.contains(&vid.as_str())
+        && matches!(
+            device.class.as_str(),
+            "storage" | "network" | "class-ff" | "class-ef" | "class-00" | "class-02" | "class-0a"
+        )
+}
+
+fn is_technical_pci(class: &str) -> bool {
+    // Only hide known kernel-reported 4-hex PCI base+subclass codes (chips/controllers whose
+    // attached disks, screens, network interfaces, and USB devices are reported separately).
+    // `unknown` and docking stations (`0a`) stay visible.
+    if class.len() != 4 || !class.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let base = class[..2].to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "00" | "01"
+            | "02"
+            | "03"
+            | "04"
+            | "05"
+            | "06"
+            | "07"
+            | "08"
+            | "09"
+            | "0b"
+            | "0c"
+            | "0d"
+            | "10"
+            | "11"
+            | "12"
+            | "13"
+    )
+}
+
+fn is_technical_host_input(device: &Device) -> bool {
+    // Never hide input devices by name alone or hide every `other` input: `ck-os` currently maps
+    // both `BUS_HOST` (ACPI buttons, HDA jacks) and `BUS_VIRTUAL` (software-emulated `uinput`
+    // keyboards) to `bus = "other"`. Restrict hiding to exact kernel `(vendor_product, name)`
+    // pairs so spoofed USB names and unknown `other` inputs stay visible.
+    if device.bus != "other" || device.class != "input" {
+        return false;
+    }
+    let (Some(vp), Some(name)) = (
+        device.vendor_product.as_deref(),
+        device.name.as_deref().map(str::trim),
+    ) else {
+        return false;
+    };
+    let vp_lower = vp.to_ascii_lowercase();
+    if TECHNICAL_ACPI_INPUTS
+        .iter()
+        .any(|&(id, label)| vp_lower == id && name == label)
+    {
+        return true;
+    }
+    vp_lower == "0000:0000" && (name.starts_with("HDA ") || name.starts_with("HD-Audio Generic "))
+}
+
+fn is_internal_display(name: &str) -> bool {
+    // DRM connector names come from `/sys/class/drm` (`card0-eDP-1`, `card0-LVDS-1`, `card0-DSI-1`).
+    name.split('-')
+        .any(|part| matches!(part, "eDP" | "LVDS" | "DSI"))
+}
+
+/// A stick built before the `boot` and `internal` fields reports no marker for itself, so its boot
+/// stick is the only USB storage in the boot report, with or without a serial. With two or more the
+/// Hub cannot tell which is ours and shows them all. A newer stick marks itself, so this stays out.
+fn boot_stick(stored: &[StoredEvent], boot: &str) -> Option<Device> {
+    let first = stored
+        .iter()
+        .filter(|s| s.event.kind == EventKind::Devices && s.event.boot_id == boot)
+        .min_by_key(|s| s.event.seq)
+        .and_then(DeviceSnapshot::of)
+        .filter(|snapshot| snapshot.report.trigger == DeviceTrigger::Boot)?;
+    if first
+        .report
+        .devices
+        .iter()
+        .any(|d| d.boot.is_some() || d.internal.is_some())
+    {
+        return None;
+    }
+    let mut usb_storage = first
+        .report
+        .devices
+        .iter()
+        .filter(|d| d.bus == "usb" && d.class == "storage");
+    match (usb_storage.next(), usb_storage.next()) {
+        (Some(only), None) => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// An old stick also lists its own disk a second time, as a SCSI disk with the same name.
+fn same_disk(own: &Device, device: &Device) -> bool {
+    device.bus == "scsi"
+        && device.class == "disk"
+        && device.name.is_some()
+        && device.name == own.name
+}
+
+/// Serial and vendor/product must both match, so a lookalike drive stays visible.
+fn same_stick(own: &Device, device: &Device) -> bool {
+    (
+        &own.bus,
+        &own.class,
+        &own.vendor_product,
+        &own.serial_sha256,
+    ) == (
+        &device.bus,
+        &device.class,
+        &device.vendor_product,
+        &device.serial_sha256,
+    )
+}
+
+/// The boot stick is standard, so it goes under "Show everything", unless its state is wrong.
+fn classify_for(
+    device: &Device,
+    boot_stick: Option<&Device>,
+) -> (DeviceGroup, Option<&'static str>) {
+    let ours = device.boot == Some(true)
+        || boot_stick.is_some_and(|own| same_stick(own, device) || same_disk(own, device));
+    if ours && device.allowed != device.blocked {
+        (DeviceGroup::Technical, Some(BOOT_STICK_NOTE))
+    } else {
+        classify(device)
+    }
+}
+
+fn classify(device: &Device) -> (DeviceGroup, Option<&'static str>) {
+    // Policy mismatches always surface first so a disallowed/misconfigured device is never hidden.
+    if !device.allowed && !device.blocked {
+        return (
+            DeviceGroup::Attention,
+            Some("Disallowed by policy, not blocked."),
+        );
+    }
+    if device.allowed && device.blocked {
+        return (
+            DeviceGroup::Attention,
+            Some("Allowed by policy, but blocked."),
+        );
+    }
+    if device.bus == "usb" && device.class == "storage" {
+        let note = if device.blocked {
+            "USB storage or imaging device (blocked)."
+        } else {
+            "USB storage or imaging device."
+        };
+        return (DeviceGroup::Attention, Some(note));
+    }
+    if is_phone_usb(device) {
+        return (
+            DeviceGroup::Attention,
+            Some("Phone or tethering device (by USB vendor and class)."),
+        );
+    }
+    if device.bus == "usb" && device.class == "wwan" {
+        return (DeviceGroup::Attention, Some("USB cellular / WWAN modem."));
+    }
+
+    // Technical noise is checked strictly by structured fields, never by name alone.
+    if (device.bus == "pci" && is_technical_pci(&device.class))
+        || (device.bus == "usb" && device.class == "hub")
+        || is_technical_host_input(device)
+    {
+        return (DeviceGroup::Technical, None);
+    }
+
+    // A newer stick reads it from the kernel (the USB port's `removable`, the bus a device sits on).
+    match device.internal {
+        Some(true) => return (DeviceGroup::BuiltIn, None),
+        Some(false) => return (DeviceGroup::PluggedIn, None),
+        None => {}
+    }
+
+    // Built-in devices are identified by bus/class (note: USB webcams lack a removable flag in the
+    // protocol, so they intentionally stay in `PluggedIn` rather than trusting their name).
+    let built_in = (matches!(device.bus.as_str(), "nvme" | "mmc" | "scsi")
+        && device.class == "disk")
+        || (device.bus == "pci" && matches!(device.class.as_str(), "wifi" | "ethernet"))
+        || (device.bus == "bluetooth" && device.class == "adapter")
+        || (matches!(device.bus.as_str(), "ps2" | "i2c") && device.class == "input")
+        || (device.bus == "drm"
+            && device.class == "display"
+            && device.name.as_deref().is_some_and(is_internal_display));
+    if built_in {
+        return (DeviceGroup::BuiltIn, None);
+    }
+
+    // Fail-safe default: any unknown device stays visible.
+    (DeviceGroup::PluggedIn, None)
+}
+
+fn primary_name(entries: &[Device]) -> Option<&str> {
+    // Prefer the non-`input` device name (e.g. `usb/hid` product string) over auxiliary input nodes.
+    if let Some(name) = entries
+        .iter()
+        .filter(|d| d.class != "input")
+        .find_map(|d| d.name.as_deref().map(str::trim).filter(|n| !n.is_empty()))
+    {
+        return Some(name);
+    }
+    let input_names: Vec<&str> = entries
+        .iter()
+        .filter_map(|d| d.name.as_deref().map(str::trim).filter(|n| !n.is_empty()))
+        .collect();
+    input_names
+        .iter()
+        .copied()
+        .filter(|n| !n.ends_with(" Consumer Control") && !n.ends_with(" System Control"))
+        .min_by_key(|n| n.len())
+        .or_else(|| input_names.first().copied())
+}
+
+fn pci_class_label(class: &str) -> &'static str {
+    if class.len() < 2 {
+        return "PCI device";
+    }
+    match class[..2].to_ascii_lowercase().as_str() {
+        "01" => "Storage controller",
+        "02" => "Network controller",
+        "03" => "Graphics controller",
+        "04" => "Audio controller",
+        "05" => "Memory controller",
+        "06" => "PCI bridge",
+        "07" => "Communication controller",
+        "08" => "System peripheral",
+        "09" => "Input controller",
+        "0a" => "Docking station",
+        "0b" => "Processor",
+        "0c" => {
+            if class.eq_ignore_ascii_case("0c03") {
+                "USB controller"
+            } else {
+                "Serial bus controller"
+            }
+        }
+        "0d" => "Wireless controller",
+        "10" => "Encryption controller",
+        "11" => "Signal controller",
+        _ => "PCI device",
+    }
+}
+
+fn format_label(prefix: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) if name.eq_ignore_ascii_case(prefix) => prefix.to_owned(),
+        Some(name) => format!("{prefix}: {name}"),
+        None => prefix.to_owned(),
+    }
+}
+
+fn device_label(entries: &[Device]) -> String {
+    let name = primary_name(entries);
+    let primary = entries
+        .iter()
+        .find(|d| d.class != "input")
+        .unwrap_or(&entries[0]);
+    match (primary.bus.as_str(), primary.class.as_str()) {
+        ("usb", "storage") => format_label("USB storage", name),
+        ("usb", "hub") => format_label("USB hub", name),
+        ("usb", "audio") => format_label("Audio", name),
+        ("usb", "video") => format_label("Camera", name),
+        ("usb", "network") => format_label("USB network", name),
+        ("drm", "display") => {
+            let prefix = if name.is_some_and(is_internal_display) {
+                "Built-in display"
+            } else {
+                "Display"
+            };
+            format_label(prefix, name)
+        }
+        ("nvme" | "mmc" | "scsi", "disk") => format_label("Internal disk", name),
+        ("pci" | "usb", "wifi") => format_label("Wi-Fi", name),
+        ("pci" | "usb", "ethernet") => format_label("Ethernet", name),
+        ("pci" | "usb", "wwan") => format_label("Cellular modem", name),
+        ("bluetooth", "adapter") => format_label("Bluetooth", name),
+        ("thunderbolt", _) => format_label("Thunderbolt", name),
+        ("pci", class) if name.is_none() => pci_class_label(class).to_owned(),
+        (_, "hid" | "input") => {
+            let lower = name.map(str::to_ascii_lowercase);
+            let prefix = match lower.as_deref() {
+                Some(n) if n.contains("mouse") && !n.contains("keyboard") => Some("Mouse"),
+                Some(n) if n.contains("touchpad") || n.contains("trackpad") => Some("Touchpad"),
+                Some(n) if n.contains("headset") || n.contains("headphone") => Some("Headset"),
+                Some(n) if n.contains("keyboard") || n.contains("kbd") || n.contains("keypad") => {
+                    Some("Keyboard")
+                }
+                _ => None,
+            };
+            match (prefix, name) {
+                (Some(prefix), name) => format_label(prefix, name),
+                (None, Some(name)) => name.to_owned(),
+                (None, None) => format!("{} · {}", primary.bus, primary.class),
+            }
+        }
+        _ => match name {
+            Some(name) => name.to_owned(),
+            None => format!("{} · {}", primary.bus, primary.class),
+        },
+    }
+}
+
+fn is_keyboard(entries: &[Device], group: DeviceGroup) -> bool {
+    if group == DeviceGroup::Technical {
+        return false;
+    }
+    if !entries
+        .iter()
+        .any(|d| matches!(d.class.as_str(), "hid" | "input"))
+    {
+        return false;
+    }
+    // Check the primary name so a gaming mouse whose auxiliary input node ends in "Mouse Keyboard"
+    // does not falsely count as a second keyboard.
+    let Some(lower) = primary_name(entries).map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    if (lower.contains("mouse") || lower.contains("touchpad") || lower.contains("headset"))
+        && !lower.contains("keyboard")
+    {
+        return false;
+    }
+    lower.contains("keyboard") || lower.contains("kbd") || lower.contains("keypad")
+}
+
+struct PendingGroup {
+    bus: String,
+    vendor_product: Option<String>,
+    serial: Option<String>,
+    entries: Vec<Device>,
+}
+
+fn can_merge(group: &PendingGroup, device: &Device, vp: &str) -> bool {
+    if group.bus != device.bus || group.vendor_product.as_deref() != Some(vp) {
+        return false;
+    }
+    if let (Some(existing), Some(incoming)) =
+        (group.serial.as_deref(), device.serial_sha256.as_deref())
+        && existing != incoming
+    {
+        return false;
+    }
+    // `sys/class/input` emits multiple sub-nodes for one physical device; merge them into their
+    // matching `(bus, vendor_product)` group. For non-input entries, `sys/bus/usb` and `sys/bus/pci`
+    // emit one entry per physical device/function, so two identical non-input classes (e.g. two
+    // identical USB keyboards without serials) stay separate.
+    device.class == "input" || !group.entries.iter().any(|e| e.class == device.class)
+}
+
+fn merge_physical(devices: &[Device]) -> Vec<Vec<Device>> {
+    // Visit non-input entries first so each physical USB/PCI device seeds its own group before
+    // auxiliary `input` sub-nodes attach.
+    let mut ordered: Vec<&Device> = devices.iter().collect();
+    ordered.sort_by_key(|d| d.class == "input");
+    let mut groups: Vec<PendingGroup> = Vec::new();
+    for device in ordered {
+        let vp = nonzero_vendor_product(device.vendor_product.as_deref());
+        if let Some(vp_str) = vp.as_deref()
+            && let Some(target) = groups.iter_mut().find(|g| can_merge(g, device, vp_str))
+        {
+            if target.serial.is_none() {
+                target.serial.clone_from(&device.serial_sha256);
+            }
+            target.entries.push(device.clone());
+            continue;
+        }
+        groups.push(PendingGroup {
+            bus: device.bus.clone(),
+            vendor_product: vp,
+            serial: device.serial_sha256.clone(),
+            entries: vec![device.clone()],
+        });
+    }
+    groups.into_iter().map(|g| g.entries).collect()
+}
+
+fn boot_label(note: Option<&str>, entries: &[Device]) -> String {
+    if note == Some(BOOT_STICK_NOTE) {
+        "This stick".to_owned()
+    } else {
+        device_label(entries)
+    }
+}
+
+fn group_devices(devices: &[Device], boot_stick: Option<&Device>) -> GroupedDevices {
+    // Two current devices that look like the boot stick cannot be told apart, so none is hidden.
+    let boot_stick =
+        boot_stick.filter(|own| devices.iter().filter(|d| same_stick(own, d)).count() == 1);
+    let items: Vec<GroupedDevice> = merge_physical(devices)
+        .into_iter()
+        .map(|entries| {
+            let mut group = DeviceGroup::Technical;
+            let mut note: Option<String> = None;
+            for entry in &entries {
+                let (entry_group, entry_note) = classify_for(entry, boot_stick);
+                if entry_group < group {
+                    group = entry_group;
+                    note = entry_note.map(str::to_owned);
+                } else if entry_group == group && note.is_none() {
+                    note = entry_note.map(str::to_owned);
+                }
+            }
+            GroupedDevice {
+                label: boot_label(note.as_deref(), &entries),
+                group,
+                note,
+                mismatch: entries.iter().any(|d| d.allowed == d.blocked),
+                allowed: entries.iter().all(|d| d.allowed),
+                blocked: entries.iter().any(|d| d.blocked),
+                entries,
+            }
+        })
+        .collect();
+    // An old stick lists itself twice (USB storage and SCSI disk): show one "This stick".
+    let (own, mut items): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|item| item.note.as_deref() == Some(BOOT_STICK_NOTE));
+    let mut own = own.into_iter();
+    if let Some(mut stick) = own.next() {
+        for twin in own {
+            stick.entries.extend(twin.entries);
+        }
+        items.push(stick);
+    }
+
+    // Promote every keyboard after the first (preferring a built-in keyboard as primary) to
+    // `Attention` because keystroke-injection hardware enumerates as an extra keyboard.
+    let mut keyboard_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| is_keyboard(&item.entries, item.group))
+        .map(|(idx, _)| idx)
+        .collect();
+    keyboard_indices.sort_by_key(|&idx| items[idx].group != DeviceGroup::BuiltIn);
+    for &idx in keyboard_indices.iter().skip(1) {
+        let item = &mut items[idx];
+        item.group = DeviceGroup::Attention;
+        item.note = match item.note.take() {
+            Some(existing) if !existing.contains(SECOND_KEYBOARD_NOTE) => {
+                Some(format!("{existing} {SECOND_KEYBOARD_NOTE}"))
+            }
+            Some(existing) => Some(existing),
+            None => Some(SECOND_KEYBOARD_NOTE.to_owned()),
+        };
+    }
+
+    let mut out = GroupedDevices {
+        attention: Vec::new(),
+        plugged_in: Vec::new(),
+        built_in: Vec::new(),
+        technical: Vec::new(),
+    };
+    for item in items {
+        match item.group {
+            DeviceGroup::Attention => out.attention.push(item),
+            DeviceGroup::PluggedIn => out.plugged_in.push(item),
+            DeviceGroup::BuiltIn => out.built_in.push(item),
+            DeviceGroup::Technical => out.technical.push(item),
+        }
+    }
+    out
+}
+
+fn summarize_history(
+    entries: &[HistoryEntry],
+    boot_sticks: &BTreeMap<&str, Device>,
+) -> Vec<DeviceChangeSummary> {
+    let mut out = Vec::new();
+    for entry in entries {
+        // Only a boot report is known to hold the stick once: a later add of the same drive stays visible.
+        let boot_stick = boot_sticks
+            .get(entry.boot.as_str())
+            .filter(|_| entry.trigger == DeviceTrigger::Boot);
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let mut changed = Vec::new();
+        for change in &entry.changes {
+            match (&change.before, &change.after) {
+                (None, Some(after)) => added.push(after.clone()),
+                (Some(before), None) => removed.push(before.clone()),
+                (Some(before), Some(after)) => changed.push((before.clone(), after.clone())),
+                (None, None) => {}
+            }
+        }
+        for (action, list) in [("added", added), ("removed", removed)] {
+            for merged in merge_physical(&list) {
+                let group = merged
+                    .iter()
+                    .map(|d| classify_for(d, boot_stick).0)
+                    .min()
+                    .unwrap_or(DeviceGroup::PluggedIn);
+                let mismatch = merged.iter().any(|d| d.allowed == d.blocked);
+                let ours = merged
+                    .iter()
+                    .all(|d| classify_for(d, boot_stick).1 == Some(BOOT_STICK_NOTE));
+                let label = boot_label(ours.then_some(BOOT_STICK_NOTE), &merged);
+                let representative = merged
+                    .iter()
+                    .find(|d| d.class != "input")
+                    .or(merged.first())
+                    .cloned();
+                out.push(DeviceChangeSummary {
+                    received_at: entry.received_at,
+                    trigger: entry.trigger,
+                    action,
+                    label,
+                    group,
+                    mismatch,
+                    before: (action == "removed")
+                        .then(|| representative.clone())
+                        .flatten(),
+                    after: (action == "added").then_some(representative).flatten(),
+                });
+            }
+        }
+        for (before, after) in changed {
+            let group = classify_for(&before, boot_stick)
+                .0
+                .min(classify_for(&after, boot_stick).0);
+            let mismatch = before.allowed == before.blocked || after.allowed == after.blocked;
+            out.push(DeviceChangeSummary {
+                received_at: entry.received_at,
+                trigger: entry.trigger,
+                action: "changed",
+                label: boot_label(
+                    classify_for(&after, boot_stick).1,
+                    std::slice::from_ref(&after),
+                ),
+                group,
+                mismatch,
+                before: Some(before),
+                after: Some(after),
+            });
+        }
+    }
+    out
+}
+
 #[derive(Serialize)]
 pub(crate) struct DeviceView {
     status: DeviceStatus,
     latest: Option<DeviceSnapshot>,
-    history: Vec<HistoryEntry>,
+    pub(crate) history: Vec<HistoryEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grouped: Option<GroupedDevices>,
+    grouped_history: Vec<DeviceChangeSummary>,
 }
 
 impl Hub {
@@ -313,10 +995,25 @@ impl Hub {
             stored.len(),
             (self.clock)(),
         );
+        let history = history(&stored, &boots, boot);
+        // Each boot is judged on its own boot report: another boot may have had other drives.
+        let boot_sticks: BTreeMap<&str, Device> = history
+            .iter()
+            .map(|entry| entry.boot.as_str())
+            .chain(boot)
+            .filter_map(|id| Some((id, boot_stick(&stored, id)?)))
+            .collect();
+        let grouped = latest.as_ref().map(|snapshot| {
+            let own = boot.and_then(|id| boot_sticks.get(id));
+            group_devices(&snapshot.report.devices, own)
+        });
+        let grouped_history = summarize_history(&history, &boot_sticks);
         Ok(Some(DeviceView {
             status,
             latest,
-            history: history(&stored, &boots, boot),
+            history,
+            grouped,
+            grouped_history,
         }))
     }
 }
@@ -522,6 +1219,996 @@ mod tests {
         assert_eq!(
             flags.iter().map(|flag| flag.kind).collect::<Vec<_>>(),
             ["devices_policy", "devices_state"]
+        );
+    }
+
+    fn dev(
+        bus: &str,
+        class: &str,
+        vp: Option<&str>,
+        name: Option<&str>,
+        serial: Option<&str>,
+        allowed: bool,
+        blocked: bool,
+    ) -> Device {
+        Device {
+            bus: bus.to_owned(),
+            class: class.to_owned(),
+            vendor_product: vp.map(str::to_owned),
+            name: name.map(str::to_owned),
+            serial_sha256: serial.map(str::to_owned),
+            allowed,
+            blocked,
+            boot: None,
+            internal: None,
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn classification_hides_only_known_technical_and_resists_name_spoofing() {
+        // Known technical PCI and USB hub entries.
+        assert_eq!(
+            classify(&dev(
+                "pci",
+                "0600",
+                Some("8086:9a14"),
+                None,
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Technical
+        );
+        assert_eq!(
+            classify(&dev(
+                "pci",
+                "0c03",
+                Some("8086:a0ed"),
+                None,
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Technical
+        );
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "hub",
+                Some("1d6b:0002"),
+                Some("xHCI Host Controller"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Technical
+        );
+        // Unknown PCI class and docking stations stay visible.
+        assert_eq!(
+            classify(&dev(
+                "pci",
+                "unknown",
+                Some("1234:5678"),
+                None,
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        assert_eq!(
+            classify(&dev(
+                "pci",
+                "0a00",
+                Some("1234:5678"),
+                None,
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+
+        // Exact host-bus ACPI buttons and HDA jacks are technical.
+        assert_eq!(
+            classify(&dev(
+                "other",
+                "input",
+                Some("0000:0001"),
+                Some("Power Button"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Technical
+        );
+        assert_eq!(
+            classify(&dev(
+                "other",
+                "input",
+                Some("0000:0000"),
+                Some("HDA Intel PCH Headphone"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Technical
+        );
+
+        // Anti-spoofing: USB devices claiming to be HDA, USB Hub, or Power Button stay visible.
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "hid",
+                Some("1234:5678"),
+                Some("HDA Intel PCH Headphone"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "hid",
+                Some("1234:5678"),
+                Some("Linux Foundation 2.0 root hub"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "input",
+                Some("0000:0001"),
+                Some("Power Button"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        // Anti-spoofing: unknown `other` inputs (e.g. uinput virtual keyboards) stay visible.
+        assert_eq!(
+            classify(&dev(
+                "other",
+                "input",
+                Some("0000:0000"),
+                Some("ydotoold virtual device"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        assert_eq!(
+            classify(&dev(
+                "other",
+                "input",
+                None,
+                Some("Power Button"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn built_in_vs_plugged_in_and_attention_rules() {
+        // Built-in by structured bus/class.
+        for built_in in [
+            dev("nvme", "disk", None, Some("Samsung SSD"), None, true, false),
+            dev("mmc", "disk", None, Some("eMMC"), None, true, false),
+            dev("scsi", "disk", None, Some("SATA SSD"), None, true, false),
+            dev("pci", "wifi", None, Some("wlan0"), None, true, false),
+            dev("pci", "ethernet", None, Some("enp0s3"), None, true, false),
+            dev(
+                "bluetooth",
+                "adapter",
+                None,
+                Some("hci0"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "ps2",
+                "input",
+                Some("0001:0001"),
+                Some("AT Translated Set 2 keyboard"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "i2c",
+                "input",
+                Some("06cb:1234"),
+                Some("Synaptics Touchpad"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "drm",
+                "display",
+                None,
+                Some("card0-eDP-1"),
+                None,
+                true,
+                false,
+            ),
+        ] {
+            assert_eq!(classify(&built_in).0, DeviceGroup::BuiltIn, "{built_in:?}");
+        }
+
+        // External display and USB webcam stay plugged in (USB lacks a built-in flag).
+        assert_eq!(
+            classify(&dev(
+                "drm",
+                "display",
+                None,
+                Some("card0-HDMI-A-1"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "video",
+                Some("04f2:b6d9"),
+                Some("Integrated Camera"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+
+        // Attention: USB storage, phone tethering/ADB, and policy mismatches.
+        let (group, note) = classify(&dev(
+            "usb",
+            "storage",
+            Some("0781:5583"),
+            Some("Ultra Fit"),
+            None,
+            false,
+            false,
+        ));
+        assert_eq!(group, DeviceGroup::Attention);
+        assert!(note.unwrap().contains("not blocked"));
+
+        let (group, note) = classify(&dev(
+            "usb",
+            "storage",
+            Some("0781:5583"),
+            Some("Ultra Fit"),
+            None,
+            false,
+            true,
+        ));
+        assert_eq!(group, DeviceGroup::Attention);
+        assert!(note.unwrap().contains("blocked"));
+
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "network",
+                Some("18d1:4ee3"),
+                Some("Pixel"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Attention
+        );
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "class-ff",
+                Some("05ac:12a8"),
+                Some("iPhone"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::Attention
+        );
+        // Apple HID keyboard/mouse is not flagged as a phone.
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "hid",
+                Some("05ac:024f"),
+                Some("Magic Keyboard"),
+                None,
+                true,
+                false
+            ))
+            .0,
+            DeviceGroup::PluggedIn
+        );
+        // Mismatch overrides technical classification.
+        assert_eq!(
+            classify(&dev(
+                "usb",
+                "hub",
+                Some("1d6b:0002"),
+                None,
+                None,
+                false,
+                false
+            ))
+            .0,
+            DeviceGroup::Attention
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn merges_same_physical_device_and_keeps_distinct_or_zero_id_devices_separate() {
+        let s1 = "1".repeat(64);
+        let s2 = "2".repeat(64);
+        let devices = vec![
+            // Same Logitech mouse (USB HID + two input nodes).
+            dev(
+                "usb",
+                "hid",
+                Some("046d:c084"),
+                Some("Logitech G203"),
+                Some(&s1),
+                true,
+                false,
+            ),
+            dev(
+                "usb",
+                "input",
+                Some("046d:c084"),
+                Some("Logitech G203"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "usb",
+                "input",
+                Some("046d:c084"),
+                Some("Logitech G203 Consumer Control"),
+                None,
+                true,
+                false,
+            ),
+            // Two distinct devices with zero/missing IDs.
+            dev(
+                "usb",
+                "hid",
+                Some("0000:0000"),
+                Some("Gadget A"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "usb",
+                "hid",
+                Some("0000:0000"),
+                Some("Gadget B"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "usb",
+                "hid",
+                Some("0000:1234"),
+                Some("Gadget C"),
+                None,
+                true,
+                false,
+            ),
+            dev("usb", "hid", None, Some("Gadget D"), None, true, false),
+            // Two identical USB drives with different serials stay separate.
+            dev(
+                "usb",
+                "storage",
+                Some("0781:5583"),
+                Some("Flash"),
+                Some(&s1),
+                false,
+                true,
+            ),
+            dev(
+                "usb",
+                "storage",
+                Some("0781:5583"),
+                Some("Flash"),
+                Some(&s2),
+                false,
+                true,
+            ),
+            // Two identical non-input USB devices without serials stay separate.
+            dev(
+                "usb",
+                "audio",
+                Some("0d8c:0014"),
+                Some("Headset"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "usb",
+                "audio",
+                Some("0d8c:0014"),
+                Some("Headset"),
+                None,
+                true,
+                false,
+            ),
+            // PCI and USB sharing a VID:PID do not merge.
+            dev(
+                "pci",
+                "unknown",
+                Some("046d:c084"),
+                Some("PCI Mystery"),
+                None,
+                true,
+                false,
+            ),
+        ];
+        let grouped = group_devices(&devices, None);
+        assert_eq!(grouped.attention.len(), 2);
+        let mouse = grouped
+            .plugged_in
+            .iter()
+            .find(|g| g.entries.len() == 3)
+            .expect("merged mouse");
+        assert_eq!(mouse.entries.len(), 3);
+        // 1 mouse + 4 zero/missing + 2 headsets + 1 PCI mystery = 8.
+        assert_eq!(grouped.plugged_in.len(), 8);
+    }
+
+    #[test]
+    fn second_keyboard_is_promoted_to_attention_without_false_positive_on_mouse() {
+        let devices = vec![
+            dev(
+                "ps2",
+                "input",
+                Some("0001:0001"),
+                Some("AT Translated Set 2 keyboard"),
+                None,
+                true,
+                false,
+            ),
+            // Gaming mouse with auxiliary "Keyboard" input node should NOT trigger second keyboard.
+            dev(
+                "usb",
+                "hid",
+                Some("046d:c084"),
+                Some("G203 Gaming Mouse"),
+                None,
+                true,
+                false,
+            ),
+            dev(
+                "usb",
+                "input",
+                Some("046d:c084"),
+                Some("G203 Gaming Mouse Keyboard"),
+                None,
+                true,
+                false,
+            ),
+        ];
+        let grouped = group_devices(&devices, None);
+        assert_eq!(grouped.attention, Vec::new());
+        assert_eq!(grouped.built_in.len(), 1);
+        assert_eq!(grouped.plugged_in.len(), 1);
+        assert_eq!(grouped.plugged_in[0].label, "Mouse: G203 Gaming Mouse");
+
+        // Adding a second real keyboard promotes it to attention while keeping the built-in primary.
+        let mut with_second = devices;
+        with_second.push(dev(
+            "usb",
+            "hid",
+            Some("413c:2113"),
+            Some("Dell KB216 Keyboard"),
+            None,
+            true,
+            false,
+        ));
+        with_second.push(dev(
+            "usb",
+            "input",
+            Some("413c:2113"),
+            Some("Dell KB216 Keyboard"),
+            None,
+            true,
+            false,
+        ));
+        let grouped = group_devices(&with_second, None);
+        assert_eq!(grouped.built_in.len(), 1);
+        assert_eq!(grouped.attention.len(), 1);
+        assert_eq!(grouped.attention[0].label, "Keyboard: Dell KB216 Keyboard");
+        assert_eq!(
+            grouped.attention[0].note.as_deref(),
+            Some(SECOND_KEYBOARD_NOTE)
+        );
+    }
+
+    #[test]
+    fn history_summary_deduplicates_and_tags_technical() {
+        let mouse_hid = dev(
+            "usb",
+            "hid",
+            Some("046d:c084"),
+            Some("G203 Mouse"),
+            None,
+            true,
+            false,
+        );
+        let mouse_in = dev(
+            "usb",
+            "input",
+            Some("046d:c084"),
+            Some("G203 Mouse"),
+            None,
+            true,
+            false,
+        );
+        let hub = dev(
+            "usb",
+            "hub",
+            Some("1d6b:0002"),
+            Some("Root Hub"),
+            None,
+            true,
+            false,
+        );
+        let drive = dev(
+            "usb",
+            "storage",
+            Some("0781:5583"),
+            Some("SanDisk"),
+            None,
+            false,
+            true,
+        );
+
+        // `history` is newest-first.
+        let entries = vec![
+            HistoryEntry {
+                boot: String::new(),
+                received_at: START + Duration::minutes(5),
+                trigger: DeviceTrigger::Change,
+                changes: vec![
+                    DeviceChange {
+                        before: None,
+                        after: Some(mouse_hid),
+                    },
+                    DeviceChange {
+                        before: None,
+                        after: Some(mouse_in),
+                    },
+                    DeviceChange {
+                        before: None,
+                        after: Some(drive),
+                    },
+                ],
+            },
+            HistoryEntry {
+                boot: String::new(),
+                received_at: START,
+                trigger: DeviceTrigger::Boot,
+                changes: vec![DeviceChange {
+                    before: None,
+                    after: Some(hub),
+                }],
+            },
+        ];
+        let summary = summarize_history(&entries, &BTreeMap::new());
+        // Mouse HID + input merge into 1 added entry, drive is 1 added entry, hub is 1 boot entry.
+        assert_eq!(summary.len(), 3);
+        assert!(
+            summary
+                .iter()
+                .any(|s| s.label == "Mouse: G203 Mouse" && s.action == "added")
+        );
+        assert!(
+            summary
+                .iter()
+                .any(|s| s.label == "USB storage: SanDisk" && s.group == DeviceGroup::Attention)
+        );
+        assert!(
+            summary
+                .iter()
+                .any(|s| s.group == DeviceGroup::Technical && s.trigger == DeviceTrigger::Boot)
+        );
+    }
+
+    fn report_at(
+        boot: &str,
+        seq: u64,
+        trigger: &str,
+        devices: &[Device],
+        at: OffsetDateTime,
+    ) -> StoredEvent {
+        let mut stored = device_event(at, true);
+        stored.event.boot_id = boot.to_owned();
+        stored.event.seq = seq;
+        stored.event.payload =
+            json!({"trigger": trigger, "policy_in_force": true, "devices": devices});
+        stored
+    }
+
+    fn usb_drive(serial: &str) -> Device {
+        dev(
+            "usb",
+            "storage",
+            Some("0781:5583"),
+            Some("Drive"),
+            Some(serial),
+            true,
+            false,
+        )
+    }
+
+    #[test]
+    fn the_only_usb_storage_at_boot_is_the_boot_stick_and_is_not_a_warning() {
+        let ours = usb_drive("aa");
+        let theirs = usb_drive("bb");
+        let boot = report_at("b", 1, "boot", std::slice::from_ref(&ours), START);
+        let later = report_at("b", 2, "change", &[ours.clone(), theirs.clone()], START);
+        let stored = [later, boot];
+        let own = boot_stick(&stored, "b");
+        assert_eq!(own.as_ref(), Some(&ours));
+        let mut lookalike = ours.clone();
+        lookalike.vendor_product = Some("0781:9999".to_owned());
+        assert_eq!(group_devices(&[lookalike], own.as_ref()).attention.len(), 1);
+        let grouped = group_devices(&[ours, theirs], own.as_ref());
+        assert_eq!(grouped.technical.len(), 1);
+        assert_eq!(grouped.technical[0].note.as_deref(), Some(BOOT_STICK_NOTE));
+        assert_eq!(grouped.attention.len(), 1);
+    }
+
+    #[test]
+    fn two_usb_drives_at_boot_or_a_later_report_leave_everything_visible() {
+        let two = report_at("b", 1, "boot", &[usb_drive("aa"), usb_drive("bb")], START);
+        assert_eq!(boot_stick(&[two], "b"), None);
+        let late = report_at("b", 1, "change", &[usb_drive("aa")], START);
+        assert_eq!(boot_stick(&[late], "b"), None);
+        // A newer stick marks itself, so the guess stays out even when it marks nothing.
+        let mut marked = usb_drive("aa");
+        marked.internal = Some(false);
+        let new = report_at("b", 1, "boot", &[marked], START);
+        assert_eq!(boot_stick(&[new], "b"), None);
+    }
+
+    /// The owner's laptop booted from a `SanDisk` stick, as an old stick reports it: the stick twice
+    /// (USB storage and a SCSI disk of the same name) and every part of the laptop.
+    fn owner_laptop(serial: Option<&str>) -> Vec<Device> {
+        let entry = |bus, class, vp, name| dev(bus, class, vp, Some(name), None, true, false);
+        vec![
+            entry("bluetooth", "adapter", None, "hci0"),
+            entry(
+                "usb",
+                "video",
+                Some("0408:5348"),
+                "HP Wide Vision HD Camera",
+            ),
+            entry("usb", "class-ff", Some("04f3:0c7d"), "ELAN:ARM-M4"),
+            entry("usb", "hid", Some("0b05:19f6"), "ASUS MOUSE MD200"),
+            entry("usb", "network", Some("8087:0033"), "Bluetooth Radio"),
+            dev(
+                "usb",
+                "storage",
+                Some("0781:5596"),
+                Some("SanDisk 3.2Gen1"),
+                serial,
+                true,
+                false,
+            ),
+            entry("drm", "display", None, "card0-eDP-1"),
+            entry("nvme", "disk", None, "SAMSUNG MZVLQ256HBJD-00BH1"),
+            entry("pci", "wifi", None, "wlo1"),
+            entry("scsi", "disk", None, "SanDisk 3.2Gen1"),
+            entry(
+                "i2c",
+                "input",
+                Some("04f3:315d"),
+                "ELAN0754:00 04F3:315D Mouse",
+            ),
+            entry("other", "input", Some("0000:0000"), "HP WMI hotkeys"),
+            entry(
+                "ps2",
+                "input",
+                Some("0001:0001"),
+                "AT Translated Set 2 keyboard",
+            ),
+        ]
+    }
+
+    fn labels(items: &[GroupedDevice]) -> Vec<&str> {
+        items.iter().map(|item| item.label.as_str()).collect()
+    }
+
+    #[test]
+    fn an_old_stick_is_found_with_or_without_a_serial_and_shown_once() {
+        for serial in [Some("aa"), None] {
+            let devices = owner_laptop(serial);
+            let stored = [report_at("b", 1, "boot", &devices, START)];
+            let own = boot_stick(&stored, "b");
+            let grouped = group_devices(&devices, own.as_ref());
+            assert_eq!(grouped.attention, Vec::new(), "{serial:?}");
+            let stick: Vec<_> = grouped
+                .technical
+                .iter()
+                .filter(|item| item.label == "This stick")
+                .collect();
+            assert_eq!(stick.len(), 1);
+            assert_eq!(stick[0].entries.len(), 2);
+            // Without the new field the laptop's own USB parts cannot be told from plugged ones.
+            assert_eq!(
+                labels(&grouped.plugged_in),
+                [
+                    "Camera: HP Wide Vision HD Camera",
+                    "ELAN:ARM-M4",
+                    "Mouse: ASUS MOUSE MD200",
+                    "USB network: Bluetooth Radio",
+                    "HP WMI hotkeys"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_stick_shows_only_what_was_plugged_in() {
+        let mut devices = owner_laptop(Some("aa"));
+        // A newer stick does not list itself as a SCSI disk and marks every device.
+        devices.retain(|d| d.bus != "scsi");
+        for device in &mut devices {
+            device.internal = Some(device.name.as_deref() != Some("ASUS MOUSE MD200"));
+            if device.class == "storage" {
+                device.boot = Some(true);
+                device.internal = Some(false);
+            }
+        }
+        let grouped = group_devices(&devices, None);
+        assert_eq!(grouped.attention, Vec::new());
+        assert_eq!(labels(&grouped.plugged_in), ["Mouse: ASUS MOUSE MD200"]);
+        assert_eq!(labels(&grouped.technical), ["This stick"]);
+        assert_eq!(grouped.built_in.len(), 10);
+        // The history hides the same built-in parts and labels the stick.
+        let stored = [report_at("b", 1, "boot", &devices, START)];
+        let summary = summarize_history(&history(&stored, &[], Some("b")), &BTreeMap::new());
+        let shown: Vec<_> = summary
+            .iter()
+            .filter(|c| !matches!(c.group, DeviceGroup::BuiltIn | DeviceGroup::Technical))
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(shown, ["Mouse: ASUS MOUSE MD200"]);
+        assert!(summary.iter().any(|c| c.label == "This stick"));
+    }
+
+    #[test]
+    fn unknown_and_plugged_in_storage_stay_visible() {
+        let mut other = usb_drive("bb");
+        other.internal = Some(false);
+        let mut unknown = dev(
+            "usb",
+            "hid",
+            Some("1234:5678"),
+            Some("Gadget"),
+            None,
+            true,
+            false,
+        );
+        unknown.internal = None;
+        let mut stick = usb_drive("aa");
+        stick.boot = Some(true);
+        let grouped = group_devices(&[stick, other, unknown], None);
+        assert_eq!(labels(&grouped.attention), ["USB storage: Drive"]);
+        assert_eq!(labels(&grouped.plugged_in), ["Gadget"]);
+    }
+
+    #[test]
+    fn a_boot_stick_with_a_wrong_state_still_needs_attention() {
+        let mut ours = usb_drive("aa");
+        ours.allowed = false;
+        let grouped = group_devices(&[ours.clone()], Some(&ours));
+        assert_eq!(grouped.attention.len(), 1);
+    }
+
+    #[test]
+    fn history_lists_everything_present_at_each_boot_then_the_changes() {
+        let mouse = dev(
+            "usb",
+            "hid",
+            Some("046d:c084"),
+            Some("Mouse"),
+            None,
+            true,
+            false,
+        );
+        let hub = dev(
+            "usb",
+            "hub",
+            Some("1d6b:0002"),
+            Some("Hub"),
+            None,
+            true,
+            false,
+        );
+        let stored = [
+            report_at("one", 1, "boot", &[mouse.clone(), hub.clone()], START),
+            report_at(
+                "one",
+                2,
+                "change",
+                std::slice::from_ref(&hub),
+                START + Duration::minutes(5),
+            ),
+            report_at(
+                "two",
+                1,
+                "boot",
+                &[mouse.clone(), hub],
+                START + Duration::minutes(60),
+            ),
+        ];
+        let boots = [];
+        let entries = history(&stored, &boots, Some("two"));
+        let summary = summarize_history(&entries, &BTreeMap::new());
+        let seen: Vec<_> = summary
+            .iter()
+            .map(|c| (c.label.as_str(), c.action, c.trigger))
+            .collect();
+        // Newest first: the second boot lists both devices again, even though the mouse was
+        // already known, and it does not repeat the removal from the first boot.
+        assert_eq!(
+            seen.iter().filter(|c| c.2 == DeviceTrigger::Boot).count(),
+            4
+        );
+        assert_eq!(seen.iter().filter(|c| c.1 == "removed").count(), 1);
+        assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn the_boot_stick_is_judged_per_boot_in_the_history() {
+        let (a, b) = (usb_drive("aa"), usb_drive("bb"));
+        let stored = [
+            report_at("one", 1, "boot", &[a.clone(), b], START),
+            report_at(
+                "two",
+                1,
+                "boot",
+                std::slice::from_ref(&a),
+                START + Duration::minutes(60),
+            ),
+        ];
+        let entries = history(&stored, &[], Some("two"));
+        let sticks: BTreeMap<&str, Device> = ["one", "two"]
+            .into_iter()
+            .filter_map(|id| Some((id, boot_stick(&stored, id)?)))
+            .collect();
+        let groups: Vec<_> = summarize_history(&entries, &sticks)
+            .iter()
+            .map(|c| c.group)
+            .collect();
+        // Boot two hides its stick; boot one could not tell its two drives apart, so both stay.
+        assert_eq!(
+            groups
+                .iter()
+                .filter(|g| **g == DeviceGroup::Attention)
+                .count(),
+            2
+        );
+        assert_eq!(groups.len(), 3);
+    }
+
+    #[test]
+    fn two_devices_that_look_like_the_boot_stick_are_both_shown() {
+        let ours = usb_drive("aa");
+        let grouped = group_devices(&[ours.clone(), ours.clone()], Some(&ours));
+        assert_eq!(grouped.technical.len(), 0);
+    }
+
+    #[test]
+    fn a_consistent_copy_is_not_hidden_next_to_a_mismatched_twin() {
+        let ours = usb_drive("aa");
+        let mut twin = ours.clone();
+        twin.allowed = false;
+        let grouped = group_devices(&[ours.clone(), twin], Some(&ours));
+        assert_eq!(grouped.technical.len(), 0);
+    }
+
+    #[test]
+    fn a_later_add_of_the_boot_stick_drive_stays_visible_in_the_history() {
+        let ours = usb_drive("aa");
+        let stored = [
+            report_at("b", 1, "boot", std::slice::from_ref(&ours), START),
+            report_at("b", 2, "change", &[], START + Duration::minutes(1)),
+            report_at(
+                "b",
+                3,
+                "change",
+                std::slice::from_ref(&ours),
+                START + Duration::minutes(2),
+            ),
+        ];
+        let sticks = BTreeMap::from([("b", ours.clone())]);
+        let summary = summarize_history(&history(&stored, &[], Some("b")), &sticks);
+        let groups: Vec<_> = summary.iter().map(|c| (c.trigger, c.group)).collect();
+        assert!(groups.contains(&(DeviceTrigger::Boot, DeviceGroup::Technical)));
+        assert_eq!(
+            groups
+                .iter()
+                .filter(|g| g.1 == DeviceGroup::Attention)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn changes_inside_a_trimmed_gap_are_not_shown_as_changes() {
+        let mouse = dev(
+            "usb",
+            "hid",
+            Some("046d:c084"),
+            Some("Mouse"),
+            None,
+            true,
+            false,
+        );
+        let mut stored = vec![report_at(
+            "b",
+            1,
+            "boot",
+            std::slice::from_ref(&mouse),
+            START,
+        )];
+        // The mouse left inside the trimmed interval; the window starts at seq 6 without it.
+        for seq in 6..6 + u64::from(MAX_DEVICE_REPORTS) {
+            stored.push(report_at(
+                "b",
+                seq,
+                "change",
+                &[],
+                START + Duration::minutes(10),
+            ));
+        }
+        let entries = history(&stored, &[], Some("b"));
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.changes.iter().all(|c| c.before.is_none()))
         );
     }
 }

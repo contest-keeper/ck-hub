@@ -24,6 +24,7 @@ const ORGANIZER_PASSWORD: &str = "correct horse battery";
 
 struct Setup {
     dir: TempDir,
+    hub: Arc<Hub>,
     app: Router,
     now: Arc<Mutex<OffsetDateTime>>,
     store: Arc<TestCosmos>,
@@ -129,9 +130,11 @@ fn build(judge: Option<Arc<dyn Judge>>, with_images: bool) -> Option<Setup> {
     } else {
         hub
     };
-    let app = router(Arc::new(hub));
+    let hub = Arc::new(hub);
+    let app = router(Arc::clone(&hub));
     Some(Setup {
         dir,
+        hub,
         app,
         now,
         store,
@@ -169,6 +172,7 @@ fn heartbeat_body(stick: &str, boot: &str, seq: u64) -> Vec<u8> {
         protection: None,
         clock_offset_ms: None,
         devices_sha256: None,
+        battery: None,
     };
     serde_json::to_vec(&heartbeat).expect("json")
 }
@@ -1812,6 +1816,10 @@ async fn every_answer_forbids_framing_and_outside_resources() {
         response.headers()["strict-transport-security"],
         "max-age=31536000"
     );
+    assert_eq!(
+        response.headers()["referrer-policy"],
+        "strict-origin-when-cross-origin"
+    );
     let policy = response.headers()["content-security-policy"]
         .to_str()
         .expect("text");
@@ -2315,9 +2323,36 @@ async fn the_dashboard_follows_the_ui_feedback() {
     assert!(script.contains("stick.network_alerts"));
     assert!(script.contains("panel.appendChild(networkAlerts(stick))"));
     // Each table pages on its own: two judges' histories must not share a page number.
-    assert!(script.contains("\"history:\" + name") && script.contains("\"contest:\" + key"));
+    assert!(script.contains("\"history:\" + name") && script.contains("\"acct:\" + key"));
     // The alerts of one Bluetooth device and the full list page apart.
     assert!(script.contains("\"bt:\" + id") && script.contains("\"device:\" + d.address"));
+}
+
+/// The stick's submissions are one line each with an expander, and a match is not listed twice.
+#[tokio::test]
+async fn stick_submissions_are_compact_and_not_listed_twice() {
+    let Some(setup) = setup() else { return };
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(
+        script.contains("subList(\"reported:\" + name") && script.contains("subList(\"activity\"")
+    );
+    assert!(script.contains(
+        "const isMatch = (j) => j.from_stick && reported.has(j.stick_submission_id) && !j.suspect"
+    ));
+    assert!(script.contains("Pages visited on the judges"));
+    // The contest page groups per account (suspect first) and pages the accounts, never one long list.
+    assert!(
+        script.contains("b.suspect - a.suspect") && script.contains("view.shown += ACCOUNT_STEP")
+    );
+    assert!(script.contains("submissionState(s) !== view.status"));
+    // Each status choice says how many it would show under the other filters.
+    assert!(script.contains("counts[submissionState(s)]++"));
 }
 
 /// Saved and edited profiles are everyday editing: the overview and the admin's bell leave them out.
@@ -2331,9 +2366,8 @@ async fn profile_edits_stay_out_of_the_bell_and_the_overview() {
     let (_, script) = call(&setup.app, request).await;
     assert!(script.contains("const ROUTINE = /^((saved|edited) the profile |opened (recording|screenshot) |downloaded all recordings)/;"));
     assert!(script.contains("activity.filter((entry) => !ROUTINE.test(entry.what))"));
-    // Both lists read the filtered entries, and the definition is the third mention.
+    // The overview reads the filtered entries; the bell lists only what needs a person, never the log.
     assert!(script.contains("const entries = worthTelling();"));
-    assert!(script.contains("const logged = worthTelling().filter("));
     let routes = include_str!("../../src/routes/profiles.rs");
     assert!(
         routes.contains("\"saved the profile {}\"") && routes.contains("\"edited the profile {}\"")
@@ -2412,12 +2446,12 @@ async fn the_script_draws_the_bell_and_the_overview_from_one_list() {
         .body(Body::empty())
         .expect("request");
     let (_, script) = call(&setup.app, request).await;
-    assert_eq!(script.matches("const items = attention();").count(), 2);
+    assert_eq!(script.matches("const rows = attentionRows();").count(), 2);
     for kind in ["blocked", "verify", "warning", "message", "offline"] {
         assert!(script.contains(&format!("add(\"{kind}\", ")), "{kind}");
     }
     // The read marks are removed at logout with the rest of what this browser kept.
-    assert!(script.contains("key.startsWith(\"ck-attn:\")"));
+    assert!(script.contains("/^ck-(news|attn|dismiss):/.test(key)"));
     // Marks that storage refused are forgotten at logout too, and no warning is listed twice.
     assert!(script.contains("readFallback.clear();"));
     assert!(!script.contains("stick.warnings, stick.network_flag"));
@@ -2512,6 +2546,8 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -2529,6 +2565,8 @@ async fn a_submission_in_another_contest_is_listed_in_the_history_as_a_suspect()
                     round_id: 99,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -2850,6 +2888,8 @@ async fn the_contest_list_says_when_each_contest_starts_and_ends() {
             })
             .collect(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     let organization = setup
         .store
@@ -2929,6 +2969,8 @@ async fn countdown_updates_are_signed_capability_gated_and_limited_per_stick() {
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("kept");
@@ -3032,6 +3074,8 @@ async fn an_organizer_window_overrides_a_rescheduled_gym_on_the_list_and_on_stic
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("contest");
@@ -3149,6 +3193,8 @@ async fn the_contest_list_does_not_wait_for_the_judge() {
                     round_id: 2285,
                 }],
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("kept");
@@ -3203,8 +3249,43 @@ async fn the_script_stops_notifying_about_sticks_of_an_ended_contest() {
     );
     assert!(script.contains("filter === \"attn\" && (!needsLook(stick) || contestOver(stick))"));
     assert!(script.contains("filter === \"offline\" && (!isOffline(stick) || contestOver(stick))"));
-    assert!(script.contains("const events = kept.events.filter((item) => !stickOver(item.id));"));
-    assert!(script.contains("worthTelling().filter((entry) => !stickOver(entry.stick_id))"));
+}
+
+/// Outside the contest window (more than 30 min before start or after end), an offline stick's
+/// overview banner shows only the muted offline duration without the red check-power advice.
+#[tokio::test]
+async fn the_script_mutes_offline_advice_outside_the_contest_window() {
+    let Some(setup) = setup() else { return };
+    let (_, script) = call(
+        &setup.app,
+        Request::get("/assets/app.js")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(script.contains("Date.now() < Date.parse(contest.starts_at) - QUIET_BEFORE_MS"));
+    assert!(
+        script.contains(
+            "const outsideContest = (stick) => contestOver(stick) || beforeContest(stick);"
+        )
+    );
+    assert!(script.contains("list.push(outsideContest(stick)\n      ? { text, muted: true }"));
+    assert!(script.contains("if (alert && contestOver(stick) && !alert.hub_outage)"));
+    assert!(script.contains("muted: \"ck-muted\""));
+    assert!(script.contains("issue.muted ? \" muted\" : \"\""));
+    assert!(script.contains("if (issue.fix) why.appendChild(el(\"span\", \"\", issue.fix));"));
+
+    let (_, css) = call(
+        &setup.app,
+        Request::get("/assets/app.css")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert!(css.contains(".attn.ck-muted{background:var(--soft);color:var(--muted)}"));
+    assert!(css.contains(
+        ":root[data-look=\"classic\"] .attn.ck-muted{border-color:var(--line);background:var(--soft);color:var(--muted)}"
+    ));
 }
 
 #[tokio::test]
@@ -3226,6 +3307,8 @@ async fn jury_report_checks_organization_and_contest_and_escapes_the_html() {
         default_profile_id: None,
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     for org in [&default.id, &private.id] {
         setup.store.put_contest(org, &contest).expect("kept");
@@ -3341,6 +3424,8 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
                         round_id: 2285,
                     }],
                     notice_language: None,
+                    starts_at: None,
+                    ends_at: None,
                 },
             )
             .expect("contest");
@@ -3435,7 +3520,8 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
         .expect("request");
     let (status, html) = call(&setup.app, request).await;
     assert_eq!(status, StatusCode::OK, "{html}");
-    assert!(html.contains("Matched (weak)"));
+    assert!(html.contains("Suspect"));
+    assert!(!html.contains("Matched (weak)"));
     assert!(html.contains("did not verify this event with an online boot key"));
     let sticks = people
         .iter()
@@ -3448,58 +3534,16 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
     );
 }
 
-fn assign_readiness_contest(
-    setup: &Setup,
-    now: OffsetDateTime,
-    window: ck_protocol::ContestWindow,
-) {
-    let org = setup
-        .store
-        .organization_by_slug("default")
-        .expect("store")
-        .expect("org");
-    setup
-        .store
-        .put_profile(
-            &org.id,
-            ck_hub::NewProfile {
-                id: "spring".into(),
-                name: "Spring".into(),
-                settings: serde_json::json!({"contest_window": window}),
-                wallpaper: None,
-            },
-            now,
-        )
-        .expect("profile");
-    setup
-        .store
-        .put_contest(
-            &org.id,
-            &ck_hub::Contest {
-                name: "Spring".into(),
-                default_profile_id: Some("spring".into()),
-                rounds: Vec::new(),
-                notice_language: None,
-            },
-        )
-        .expect("contest");
-}
-
+/// A red self-test and a protection short of full are stick warnings.
 #[tokio::test]
-async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address() {
+async fn a_failed_self_test_and_partial_protection_are_warnings() {
     let Some(setup) = setup() else { return };
-    let now = time::macros::datetime!(2026-11-12 10:05 UTC);
-    *setup.now.lock().expect("clock") = now;
-    let start = "2026-11-12T10:10:00Z".parse().expect("start");
-    let end = "2026-11-12T12:00:00Z".parse().expect("end");
-    assign_readiness_contest(&setup, now, ck_protocol::ContestWindow { start, end });
-
     let boot = serde_json::json!({
         "image_version": "test", "fingerprint_sha256": "a".repeat(64), "clean_shutdown": true,
-        "protection": {"secure_boot": true, "verity": true, "signed_uki": true, "boot_mode": "uefi"}
+        "protection": {"secure_boot": false, "verity": true, "signed_uki": true, "boot_mode": "uefi"}
     });
     let self_test = serde_json::json!({
-        "trigger": "schedule", "checks": [{"name": "lang.cpp", "ok": true, "duration_ms": 5}]
+        "trigger": "schedule", "checks": [{"name": "lang.cpp", "ok": false, "duration_ms": 5}]
     });
     for (seq, kind, payload) in [
         (1, EventKind::Boot, boot),
@@ -3510,78 +3554,40 @@ async fn readiness_uses_the_current_stick_evidence_and_masks_the_venue_address()
             StatusCode::OK
         );
     }
+    // The protection is read for the boot the stick's heartbeat names.
+    let body = heartbeat_body("stick-a", "boot-1234567890", 1);
+    let request = Request::post("/api/v1/heartbeat")
+        .extension(axum::extract::ConnectInfo(
+            "203.0.113.91:12345"
+                .parse::<std::net::SocketAddr>()
+                .expect("address"),
+        ))
+        .header(STICK_HEADER, "stick-a")
+        .header(SIGNATURE_HEADER, sign(TOKEN_A, &body))
+        .body(Body::from(body))
+        .expect("request");
+    assert_eq!(call(&setup.app, request).await.0, StatusCode::OK);
     let cookie = organizer_cookie(&setup.app).await;
-    let peer = "203.0.113.91:12345"
-        .parse::<std::net::SocketAddr>()
-        .expect("address");
-    let window_digest = ck_protocol::contest_window_sha256(start, end);
-    let no_issue: &[&str] = &[];
-    for (seq, hash, policy_in_force, status, expected) in [
-        (1, window_digest.clone(), None, "ready", no_issue),
-        (
-            2,
-            "c".repeat(64),
-            None,
-            "failing",
-            &["Contest window differs from the Hub"],
-        ),
-        (3, window_digest.clone(), Some(true), "ready", no_issue),
-        (
-            4,
-            window_digest,
-            Some(false),
-            "warning",
-            &["The stick reported that its configured device controls were not applied."],
-        ),
-    ] {
-        let mut heartbeat: Heartbeat =
-            serde_json::from_slice(&heartbeat_body("stick-a", "boot-1234567890", seq))
-                .expect("heartbeat");
-        heartbeat.sent_at = now.into();
-        heartbeat.contest_window_sha256 = Some(hash);
-        heartbeat.allowed_sites_sha256 = Some(ck_protocol::allowed_sites_sha256(&[]));
-        heartbeat.clock_offset_ms = Some(0);
-        heartbeat.queue = Some(ck_protocol::QueueState {
-            disk_free_mb: 1024,
-            ..Default::default()
-        });
-        if let Some(policy_in_force) = policy_in_force {
-            let payload = serde_json::json!({
-                "trigger": "selftest", "policy_in_force": policy_in_force, "devices": []
-            });
-            assert_eq!(
-                send_kind(&setup.app, seq, EventKind::Devices, payload).await,
-                StatusCode::OK
-            );
-            heartbeat
-                .capabilities
-                .push(ck_protocol::capability::DEVICES.to_owned());
-            heartbeat.devices_sha256 = Some(ck_protocol::devices_sha256(&[]));
-        }
-        let body = serde_json::to_vec(&heartbeat).expect("body");
-        let request = Request::post("/api/v1/heartbeat")
-            .extension(axum::extract::ConnectInfo(peer))
-            .header(STICK_HEADER, "stick-a")
-            .header(SIGNATURE_HEADER, sign(TOKEN_A, &body))
-            .body(Body::from(body))
-            .expect("request");
-        assert_eq!(call(&setup.app, request).await.0, StatusCode::OK);
-        let request = Request::get("/api/v1/orgs/default/sticks")
-            .header("cookie", &cookie)
-            .body(Body::empty())
-            .expect("request");
-        let (code, text) = call(&setup.app, request).await;
-        assert_eq!(code, StatusCode::OK, "{text}");
-        let sticks: Vec<serde_json::Value> = serde_json::from_str(&text).expect("JSON");
-        let stick = sticks
-            .iter()
-            .find(|stick| stick["stick_id"] == "stick-a")
-            .expect("assigned stick");
-        let readiness = &stick["readiness"];
-        assert_eq!(readiness["contest"], "Spring");
-        assert_eq!(readiness["network"], "203.0.113.0");
-        assert_eq!(readiness["status"], status, "{readiness}");
-        assert_eq!(readiness["issues"], serde_json::json!(expected));
+    let request = Request::get("/api/v1/orgs/default/sticks")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .expect("request");
+    let (code, text) = call(&setup.app, request).await;
+    assert_eq!(code, StatusCode::OK, "{text}");
+    let sticks: Vec<serde_json::Value> = serde_json::from_str(&text).expect("JSON");
+    let warnings = &sticks
+        .iter()
+        .find(|stick| stick["stick_id"] == "stick-a")
+        .expect("stick")["warnings"];
+    for expected in ["Self-test failed: lang.cpp", "Protection partial"] {
+        assert!(
+            warnings
+                .as_array()
+                .expect("list")
+                .iter()
+                .any(|w| w == expected),
+            "{warnings}"
+        );
     }
 }
 
@@ -3598,6 +3604,8 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         default_profile_id: None,
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let viewer = organizer_cookie(&setup.app).await;
@@ -3631,6 +3639,8 @@ async fn the_names_csv_is_admin_only_checked_kept_and_survives_a_contest_save() 
         default_profile_id: None,
         rounds: Vec::new(),
         notice_language: None,
+        starts_at: None,
+        ends_at: None,
     };
     setup.store.put_contest(&org.id, &spring).expect("contest");
     let kept = setup.store.contest_names(&org.id, "Spring").expect("names");
@@ -3699,6 +3709,175 @@ async fn the_notice_language_of_a_contest_is_saved_listed_and_limited_to_the_sti
     let body = r#"{"default_profile_id":null,"rounds":[],"notice_language":null}"#;
     assert_eq!(call(&setup.app, save(body)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(language().await, None);
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end API and contest_mode round-trip on one setup"
+)]
+async fn typed_contest_times_are_ignored_and_old_ones_stay_read_only_after_the_judge() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let owner = user_cookie(&setup.app, "owner@example.org").await;
+    let save = |name: &str, body: &str| {
+        Request::put(format!("/api/v1/orgs/default/contests/{name}"))
+            .header("host", "hub.example.org")
+            .header("origin", "https://hub.example.org")
+            .header("cookie", owner.clone())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("request")
+    };
+    let fetch_list = || async {
+        let request = Request::get("/api/v1/orgs/default/contests")
+            .header("host", "hub.example.org")
+            .header("cookie", owner.clone())
+            .body(Body::empty())
+            .expect("request");
+        let (status, text) = call(&setup.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        (
+            serde_json::from_str::<serde_json::Value>(&text).expect("json"),
+            text,
+        )
+    };
+    let typed_start = "2026-11-14T09:00:00Z";
+    let typed_end = "2026-11-14T11:00:00Z";
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization")
+        .id;
+    let find = |list: &serde_json::Value, name: &str| {
+        list.as_array()
+            .expect("list")
+            .iter()
+            .find(|c| c["name"] == name)
+            .expect("contest")
+            .clone()
+    };
+
+    // Times typed in a body are not stored any more, and nothing is refused for them.
+    let body = format!(
+        r#"{{"default_profile_id":null,"rounds":[{{"judge":"codeforces","round_id":99}}],"starts_at":"{typed_start}","ends_at":"{typed_end}"}}"#
+    );
+    let (status, text) = call(&setup.app, save("New", &body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    let (list, _) = fetch_list().await;
+    let new = find(&list, "New");
+    assert!(new.get("starts_at").is_none());
+    assert!(new.get("ends_at").is_none());
+    assert!(new.get("configured_starts_at").is_none());
+
+    // A contest saved before keeps its typed times, read only: they are the last fallback.
+    let old = |name: &str, round_id: u64| ck_hub::Contest {
+        name: name.to_owned(),
+        default_profile_id: None,
+        rounds: vec![ck_hub::Round {
+            judge: ck_hub::JudgeKind::Codeforces,
+            round_id,
+        }],
+        notice_language: None,
+        starts_at: Some(time::macros::datetime!(2026-11-14 09:00 UTC)),
+        ends_at: Some(time::macros::datetime!(2026-11-14 11:00 UTC)),
+    };
+    setup
+        .store
+        .put_contest(&organization, &old("Private", 99))
+        .expect("contest");
+    setup
+        .store
+        .put_contest(&organization, &old("Public", 2285))
+        .expect("contest");
+    // A later save from the page leaves them alone, and an attempt to clear them does nothing.
+    let keep = r#"{"default_profile_id":null,"rounds":[{"judge":"codeforces","round_id":99}],"starts_at":null,"ends_at":null}"#;
+    let (status, text) = call(&setup.app, save("Private", keep)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    let (list, _) = fetch_list().await;
+    let private = find(&list, "Private");
+    assert_eq!(private["starts_at"], serde_json::json!(typed_start));
+    assert_eq!(private["ends_at"], serde_json::json!(typed_end));
+    assert_eq!(private["window_source"], serde_json::json!("contest"));
+    assert!(private.get("configured_starts_at").is_none());
+
+    // The judge round's window wins over the old typed one.
+    setup.hub.warm_all_rounds();
+    let (list, _) = fetch_list().await;
+    let public = find(&list, "Public");
+    assert_eq!(
+        public["starts_at"],
+        serde_json::json!("2026-11-12T10:00:00Z")
+    );
+    assert_eq!(public["ends_at"], serde_json::json!("2026-11-12T12:00:00Z"));
+    assert_eq!(public["window_source"], serde_json::json!("judge"));
+
+    // contest_mode follows the old typed window of Private while the judge's decides for Public.
+    let initial_now = *setup.now.lock().expect("clock");
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-14 09:30 UTC);
+    let mode = setup
+        .hub
+        .contest_mode(Duration::minutes(30), Duration::minutes(15))
+        .expect("old typed times keep contest_mode known");
+    *setup.now.lock().expect("clock") = initial_now;
+    assert!(mode.up);
+}
+
+/// The contest-size job starts with an empty cache. When the judge runs the contest past the typed
+/// end, it must still ask the judge and keep the Hub big until the judge's end.
+#[tokio::test]
+async fn contest_mode_follows_a_judge_that_ends_after_the_typed_times() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization")
+        .id;
+    // Saved before typed times were dropped from the API, so stored directly. The judge's round
+    // 2285 runs 2026-11-12 10:00-12:00 UTC; the typed times end at 10:30.
+    setup
+        .store
+        .put_contest(
+            &organization,
+            &ck_hub::Contest {
+                name: "Extended".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+                notice_language: None,
+                starts_at: Some(time::macros::datetime!(2026-11-12 08:00 UTC)),
+                ends_at: Some(time::macros::datetime!(2026-11-12 10:30 UTC)),
+            },
+        )
+        .expect("contest");
+
+    // A fresh Hub over the same store, as the job is: nothing cached about the round.
+    let now = Arc::clone(&setup.now);
+    let job = Hub::new(
+        Registry::open(setup.dir.path().join("registry.json")).expect("registry"),
+        setup.store.clone(),
+        None,
+        Box::new(move || *now.lock().expect("clock")),
+    )
+    .with_judge(Arc::new(RoundJudge));
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-12 11:30 UTC);
+    job.warm_unfinished_rounds(Duration::minutes(15))
+        .expect("warm");
+    let mode = job
+        .contest_mode(Duration::minutes(30), Duration::minutes(15))
+        .expect("mode");
+    assert!(mode.up, "the judge's round still runs at 11:30");
+    assert_eq!(
+        mode.until,
+        Some(time::macros::datetime!(2026-11-12 12:15 UTC))
+    );
 }
 
 /// The page files are kept for a year and sent gzipped on request; the page and the API are never

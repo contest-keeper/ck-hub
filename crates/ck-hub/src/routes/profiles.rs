@@ -6,6 +6,8 @@ use super::{
     Response, Role, State, StatusCode, content_type, denied, json, require, require_in, rfc3339,
     unavailable,
 };
+use crate::profiles::ProfileDeletion;
+use axum::extract::Query;
 
 /// A profile with a wallpaper at the limit: the picture in base64 (a third larger) and the settings.
 pub(super) const MAX_PROFILE_BODY_BYTES: usize =
@@ -152,6 +154,42 @@ async fn read(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: Strin
     }
 }
 
+/// The one place the Wi-Fi password leaves the Hub: to an admin of the profile's organization,
+/// whose Forge writes it on sticks. Not logged, not cached; 404 when the profile has none.
+pub(super) async fn wifi_password_in(
+    State(hub): State<Arc<Hub>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let password = with_profiles(hub, &headers, Some(slug), move |hub, org| {
+        Ok(hub.profile(org, &id)?.and_then(|mut p| {
+            p.settings
+                .pointer_mut("/wifi/password")
+                .map(serde_json::Value::take)
+        }))
+    })
+    .await;
+    match password {
+        Ok(Some(password)) => Json(json!({ "password": password })).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "The profile has no saved Wi-Fi password." })),
+        )
+            .into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// Every answer of the Wi-Fi password route, refusals and extractor errors too: a cached one could
+/// outlive a password saved or a role changed.
+pub(super) async fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
 pub(super) async fn save_profile(
     State(hub): State<Arc<Hub>>,
     Path(id): Path<String>,
@@ -254,23 +292,38 @@ async fn wallpaper(
     }
 }
 
+/// `?force=true` deletes a profile that contests start from and takes it off them.
+#[derive(serde::Deserialize)]
+pub(super) struct RemoveQuery {
+    #[serde(default)]
+    force: bool,
+}
+
 pub(super) async fn remove_profile(
     State(hub): State<Arc<Hub>>,
     Path(id): Path<String>,
+    Query(query): Query<RemoveQuery>,
     headers: HeaderMap,
 ) -> Response {
-    remove(hub, headers, None, id).await
+    remove(hub, headers, None, id, query.force).await
 }
 
 pub(super) async fn remove_profile_in(
     State(hub): State<Arc<Hub>>,
     Path((slug, id)): Path<(String, String)>,
+    Query(query): Query<RemoveQuery>,
     headers: HeaderMap,
 ) -> Response {
-    remove(hub, headers, Some(slug), id).await
+    remove(hub, headers, Some(slug), id, query.force).await
 }
 
-async fn remove(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: String) -> Response {
+async fn remove(
+    hub: Arc<Hub>,
+    headers: HeaderMap,
+    slug: Option<String>,
+    id: String,
+    force: bool,
+) -> Response {
     let access = match admin_of(&hub, &headers, slug).await {
         Ok(access) => access,
         Err(reason) => return denied(reason),
@@ -282,17 +335,30 @@ async fn remove(hub: Arc<Hub>, headers: HeaderMap, slug: Option<String>, id: Str
             .ok()
             .and_then(|all| all.into_iter().find(|profile| profile.id == id))
             .map_or_else(|| id.clone(), |profile| profile.name);
-        let deleted = hub.delete_profile(&access.organization.id, &id)?;
-        if deleted {
+        let done = hub.delete_profile(&access.organization.id, &id, force)?;
+        if done == ProfileDeletion::Deleted {
             let what = format!("deleted the profile {name}");
             hub.note(&access.organization.id, &access.account.email, what, None);
         }
-        Ok::<_, crate::store::StoreError>(deleted)
+        Ok::<_, crate::store::StoreError>(done)
     })
     .await;
     match removed {
-        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Ok(false)) => no_such_profile(),
+        Ok(Ok(ProfileDeletion::Deleted)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(ProfileDeletion::Missing)) => no_such_profile(),
+        Ok(Ok(ProfileDeletion::InUse(contests))) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!(
+                    "{} contest(s) start from this profile: {}. Deleting it leaves them without a default profile; sticks already written keep working.",
+                    contests.len(),
+                    contests.join(", ")
+                ),
+                "count": contests.len(),
+                "contests": contests,
+            })),
+        )
+            .into_response(),
         Ok(Err(error)) => {
             tracing::error!("{error}");
             unavailable()

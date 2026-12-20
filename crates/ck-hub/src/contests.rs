@@ -29,6 +29,49 @@ fn unavailable(error: &StoreError) -> ContestError {
     ContestError::Unavailable
 }
 
+/// Where a contest's effective time window came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSource {
+    Profile,
+    Judge,
+    Contest,
+}
+
+/// Resolves a contest's effective window and its source.
+///
+/// Precedence: the profile's P3 `contest_window` overrides the judge (for rescheduled or shared
+/// gyms); otherwise the judge's window wins when present; the organiser's typed `starts_at` and
+/// `ends_at` on the contest are used when neither provides one.
+pub fn resolve_contest_window(
+    profile: Option<RoundWindow>,
+    judge: Option<RoundWindow>,
+    typed: Option<RoundWindow>,
+) -> Option<(RoundWindow, WindowSource)> {
+    profile
+        .map(|w| (w, WindowSource::Profile))
+        .or_else(|| judge.map(|w| (w, WindowSource::Judge)))
+        .or_else(|| typed.map(|w| (w, WindowSource::Contest)))
+}
+
+/// Checks the optional start and end times typed on a contest: either both are absent, or both are
+/// set with `ends_at > starts_at`.
+pub fn validate_contest_times(
+    starts_at: Option<OffsetDateTime>,
+    ends_at: Option<OffsetDateTime>,
+) -> Result<(), ContestError> {
+    match (starts_at, ends_at) {
+        // Half-specified windows cannot form a RoundWindow for the scaler or watcher.
+        (Some(_), None) | (None, Some(_)) => Err(ContestError::Invalid(
+            "set both start and end times, or leave both empty".to_owned(),
+        )),
+        (Some(start), Some(end)) if end <= start => Err(ContestError::Invalid(
+            "the contest must end after it starts".to_owned(),
+        )),
+        (None, None) | (Some(_), Some(_)) => Ok(()),
+    }
+}
+
 /// The organizer's P3 window, when their contest has a default profile that sets it.
 pub(crate) fn profile_window(
     store: &dyn Store,
@@ -48,21 +91,24 @@ pub(crate) fn profile_window(
     }))
 }
 
-/// The contest windows configured for this judge round, including later reuse of the round.
+/// The profile windows configured for this judge round, and the typed fallback windows on the
+/// contests that follow it, including later reuse of the round.
 pub(crate) fn windows_for_round(
     store: &dyn Store,
     organization: &str,
     round: Round,
-) -> Result<Vec<RoundWindow>, StoreError> {
-    let mut windows = Vec::new();
+) -> Result<(Vec<RoundWindow>, Vec<RoundWindow>), StoreError> {
+    let mut profile = Vec::new();
+    let mut typed = Vec::new();
     for contest in store
         .contests(organization)?
         .iter()
         .filter(|c| c.rounds.contains(&round))
     {
-        windows.extend(profile_window(store, organization, contest)?);
+        profile.extend(profile_window(store, organization, contest)?);
+        typed.extend(contest.window());
     }
-    Ok(windows)
+    Ok((profile, typed))
 }
 
 /// Prefer the window that is running, then the next one, then the latest past one.
@@ -144,6 +190,10 @@ pub(crate) fn contest_mode_of(
 }
 
 impl Hub {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the stored Contest fields directly"
+    )]
     pub fn put_contest(
         &self,
         organization: &str,
@@ -151,6 +201,8 @@ impl Hub {
         default_profile_id: Option<String>,
         rounds: Vec<Round>,
         notice_language: Option<String>,
+        starts_at: Option<OffsetDateTime>,
+        ends_at: Option<OffsetDateTime>,
     ) -> Result<(), ContestError> {
         // The name is what a stick's `contest` text is compared with, so it is kept exactly as sent.
         if name.trim().is_empty()
@@ -185,6 +237,7 @@ impl Hub {
         {
             return Err(ContestError::Invalid("there is no such profile".to_owned()));
         }
+        validate_contest_times(starts_at, ends_at)?;
         self.check_notice_filled(organization)
             .map_err(|e| match e {
                 crate::privacy::PrivacyError::Invalid(why) => ContestError::Invalid(why),
@@ -195,6 +248,8 @@ impl Hub {
             default_profile_id,
             rounds,
             notice_language,
+            starts_at,
+            ends_at,
         };
         self.store
             .put_contest(organization, &contest)
@@ -213,23 +268,55 @@ impl Hub {
         Ok(())
     }
 
-    /// Every contest of every organization that has a round, with its window when one is known.
+    /// Resolves a contest's effective window without waiting on a judge: profile window, then
+    /// cached judge rounds, then the organiser's typed times on the contest.
+    pub fn effective_contest_window(
+        &self,
+        organization: &str,
+        contest: &Contest,
+    ) -> Result<Option<(RoundWindow, WindowSource)>, StoreError> {
+        let profile = profile_window(self.store.as_ref(), organization, contest)?;
+        let judge = if profile.is_none() {
+            self.contest_round_window(contest)
+        } else {
+            None
+        };
+        Ok(resolve_contest_window(profile, judge, contest.window()))
+    }
+
+    /// Every contest of every organization, with its effective window(s) when known from cached
+    /// judge data, profile window, or typed times on the contest.
     fn contest_windows(&self) -> Result<(Vec<RoundWindow>, bool, Vec<Contest>), StoreError> {
         let mut windows = Vec::new();
         let mut unknown = false;
         let mut with_rounds = Vec::new();
         for organization in self.store.organizations()? {
             for contest in self.store.contests(&organization.id)? {
-                // Each round on its own: a legacy contest with two rounds is not up in the hours between them.
-                let mut own: Vec<Option<RoundWindow>> = contest
-                    .rounds
-                    .iter()
-                    .map(|round| self.known_round_of(round.judge, round.round_id))
-                    .collect();
                 let profile = profile_window(&*self.store, &organization.id, &contest)?;
-                unknown |= profile.is_none() && own.iter().any(Option::is_none);
-                own.push(profile);
-                windows.extend(own.into_iter().flatten());
+                let typed = contest.window();
+                if let Some(profile) = profile {
+                    windows.push(profile);
+                } else if contest.rounds.is_empty() {
+                    windows.extend(typed);
+                } else {
+                    // Each round on its own: a legacy contest with two rounds is not up in the hours between them.
+                    let mut missing_round = false;
+                    let mut used_typed = false;
+                    for round in &contest.rounds {
+                        if let Some(window) = self.known_round_of(round.judge, round.round_id) {
+                            windows.push(window);
+                        } else {
+                            missing_round = true;
+                            if let Some(fallback) = typed
+                                && !used_typed
+                            {
+                                windows.push(fallback);
+                                used_typed = true;
+                            }
+                        }
+                    }
+                    unknown |= typed.is_none() && missing_round;
+                }
                 with_rounds.push(contest);
             }
         }
@@ -254,6 +341,34 @@ impl Hub {
         Ok(mode)
     }
 
+    /// For the contest-size job, which starts with an empty cache: asks the judges about the rounds of
+    /// contests not over, so `contest_mode` can read their windows. A contest whose profile window
+    /// ended more than `grace` ago is skipped, so old contests cost no judge request. Typed times only
+    /// skip it a day after they end: the judge wins over them and may have moved the contest later.
+    pub fn warm_unfinished_rounds(&self, grace: Duration) -> Result<(), StoreError> {
+        let now = (self.clock)();
+        let ended = |window: RoundWindow, after: Duration| {
+            window.end.checked_add(after).is_some_and(|end| end < now)
+        };
+        let mut open = Vec::new();
+        for organization in self.store.organizations()? {
+            for contest in self.store.contests(&organization.id)? {
+                let over = match profile_window(&*self.store, &organization.id, &contest)? {
+                    Some(profile) => ended(profile, grace),
+                    None => contest
+                        .window()
+                        .is_some_and(|typed| ended(typed, grace.max(Duration::days(1)))),
+                };
+                if over {
+                    continue;
+                }
+                open.push(contest);
+            }
+        }
+        self.warm_rounds(&open);
+        Ok(())
+    }
+
     /// Fills the cache `contest_mode` reads. Slow when a judge is: run it after answering.
     pub fn warm_all_rounds(&self) {
         if let Ok((_, _, contests)) = self.contest_windows() {
@@ -265,11 +380,13 @@ impl Hub {
         self.store.contests(organization)
     }
 
-    /// When the contest's last round ends, as its judges last said, without asking them. `None` when it
-    /// has no round or a judge has not said for one of its rounds yet: the page then never treats the
-    /// contest as over.
+    /// When the contest's last round ends, as its judges last said (falling back to typed times on
+    /// the contest), without asking them. `None` when none is known yet: the page then never treats
+    /// the contest as over.
     pub(crate) fn contest_ends_at(&self, contest: &Contest) -> Option<OffsetDateTime> {
-        self.contest_round_window(contest).map(|window| window.end)
+        self.contest_round_window(contest)
+            .or_else(|| contest.window())
+            .map(|window| window.end)
     }
 
     pub(crate) fn contest_round_window(&self, contest: &Contest) -> Option<RoundWindow> {
@@ -413,6 +530,82 @@ mod tests {
                 until: None,
                 next_start: None
             }
+        );
+    }
+
+    #[test]
+    fn contest_deserializes_without_starts_and_ends_at() {
+        let json = r#"{"name":"Legacy","default_profile_id":null,"rounds":[]}"#;
+        let contest: Contest = serde_json::from_str(json).expect("legacy contest");
+        assert_eq!(contest.starts_at, None);
+        assert_eq!(contest.ends_at, None);
+        assert_eq!(contest.window(), None);
+        // Optional bounds are omitted on serialize when unset.
+        let encoded = serde_json::to_value(&contest).expect("json");
+        assert!(encoded.get("starts_at").is_none());
+        assert!(encoded.get("ends_at").is_none());
+    }
+
+    #[test]
+    fn resolve_contest_window_precedence() {
+        let profile = window(10, 20);
+        let judge = window(30, 40);
+        let typed = window(50, 60);
+        assert_eq!(
+            resolve_contest_window(Some(profile), Some(judge), Some(typed)),
+            Some((profile, WindowSource::Profile))
+        );
+        assert_eq!(
+            resolve_contest_window(None, Some(judge), Some(typed)),
+            Some((judge, WindowSource::Judge))
+        );
+        assert_eq!(
+            resolve_contest_window(None, None, Some(typed)),
+            Some((typed, WindowSource::Contest))
+        );
+        assert_eq!(resolve_contest_window(None, None, None), None);
+    }
+
+    #[test]
+    fn validate_contest_times_checks_bounds() {
+        assert_eq!(validate_contest_times(None, None), Ok(()));
+        assert_eq!(validate_contest_times(Some(at(10)), Some(at(20))), Ok(()));
+        assert!(matches!(
+            validate_contest_times(Some(at(10)), None),
+            Err(ContestError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_contest_times(None, Some(at(20))),
+            Err(ContestError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_contest_times(Some(at(20)), Some(at(20))),
+            Err(ContestError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_contest_times(Some(at(30)), Some(at(20))),
+            Err(ContestError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn contest_window_ignores_half_or_inverted_bounds() {
+        let make = |starts_at, ends_at| Contest {
+            name: "X".to_owned(),
+            default_profile_id: None,
+            rounds: Vec::new(),
+            notice_language: None,
+            starts_at,
+            ends_at,
+        };
+        assert_eq!(make(None, None).window(), None);
+        assert_eq!(make(Some(at(10)), None).window(), None);
+        assert_eq!(make(None, Some(at(20))).window(), None);
+        assert_eq!(make(Some(at(20)), Some(at(20))).window(), None);
+        assert_eq!(make(Some(at(30)), Some(at(20))).window(), None);
+        assert_eq!(
+            make(Some(at(10)), Some(at(20))).window(),
+            Some(window(10, 20))
         );
     }
 }

@@ -48,21 +48,15 @@ Work in progress. It works today:
 - People: accounts and organizations with owner, admin and viewer roles, invitations, and mail through Azure
   Communication Services.
 - Keeper Forge: sign-in through the browser, stick registration, contest profiles and signed stick settings.
+  Admins edit and delete profiles on the Profiles page too; a contest's default profile is deleted only after
+  a second confirmation, which takes it off that contest.
 - With Azure Storage: image downloads, and recordings and screenshots uploaded by sticks.
 - Optional `ck-hub ingress`: a proxy that queues what sticks send in Azure Service Bus while the Hub cannot
   take it, and shows a status page.
 
 ## How it fits
 
-```mermaid
-flowchart LR
-    Forge["Keeper Forge"] -->|writes| Stick["USB stick<br/>Keeper OS + ck-agent"]
-    Forge -->|registers sticks| Hub["Keeper Hub"]
-    Stick -->|signed reports| Hub
-    Hub -->|commands| Stick
-    Stick -->|submissions| Judge["Judge<br/>Codeforces, vJudge"]
-    Judge -->|submission list| Hub
-```
+<p align="center"><img src="docs/images/how-it-fits.svg" width="100%" alt="Keeper Forge writes the USB sticks and registers them with Keeper Hub. Each stick sends signed reports to the Hub and gets commands back. Contestants submit to the judge, and the Hub reads the judge's submission list to compare."></p>
 
 [Keeper Forge](https://github.com/contest-keeper/ck-forge) prepares the sticks,
 [Keeper OS](https://github.com/contest-keeper/ck-os) runs on them,
@@ -72,17 +66,7 @@ deployed with [ck-infra](https://github.com/contest-keeper/ck-infra).
 
 ## Allowed sites during a contest
 
-```mermaid
-sequenceDiagram
-    actor O as Organizer
-    participant H as Keeper Hub
-    participant S as USB stick
-    O->>H: allow a site for a contest or a stick
-    S->>H: heartbeat with a hash of its list
-    H-->>S: signed command with the new list
-    Note over S: Proxy reloads, list is saved<br/>and applied again at boot
-    S->>H: result of the command
-```
+<p align="center"><img src="docs/images/hub-allowed-sites.svg" width="100%" alt="The organizer allows a site in Keeper Hub. The stick's next heartbeat carries a hash of its list, the Hub answers with a signed command holding the new list, the stick reloads its proxy and saves the list, then reports the result."></p>
 
 A stick gets the contest's list and its own list together. An image too old to report its list cannot be
 sent one.
@@ -111,13 +95,7 @@ image `ghcr.io/contest-keeper/ck-hub`. Then:
 
 With the optional proxy (`ck-hub ingress`), what sticks send is kept while the Hub cannot take it:
 
-```mermaid
-flowchart LR
-    Stick["USB stick"] -->|reports| Proxy["Proxy<br/>ck-hub ingress"]
-    Proxy -->|passes on| Hub["Keeper Hub"]
-    Proxy -->|Hub cannot take them| Queue["Azure Service Bus<br/>queue"]
-    Queue -->|read later| Hub
-```
+<p align="center"><img src="docs/images/hub-outage-queue.svg" width="100%" alt="Sticks report to the proxy, which passes reports on to Keeper Hub. While the Hub cannot take them, the proxy puts them in an Azure Service Bus queue, and the Hub reads them later."></p>
 
 The proxy also serves a public status page at `/status`.
 
@@ -148,7 +126,6 @@ The proxy also serves a public status page at `/status`.
 - Not tested end to end with a real contest on real sticks.
 - Watching Kilonova is not built.
 - Run one copy only: login lockouts are counted in memory.
-- A production deployment does not exist yet.
 
 ## Test
 
@@ -165,7 +142,12 @@ Store tests also run on Cosmos DB when the emulator is set up; see [docs/configu
 - [docs/configuration.md](docs/configuration.md): the main flags and environment variables, and the Cosmos DB tests.
 - [docs/accounts.md](docs/accounts.md): accounts, organizations, roles, staff, invitations and registering sticks.
 - [docs/api.md](docs/api.md): the main HTTP routes.
-- [docs/non-relational-store.md](docs/non-relational-store.md): how the data is laid out.
+- [docs/contest-flags.md](docs/contest-flags.md): what each contest flag means, and what it does not prove.
+- [docs/non-relational-store.md](docs/non-relational-store.md): how the data is stored.
+- [docs/two-places.md](docs/two-places.md): how the Hub spots a copied stick.
+- [docs/capacity.md](docs/capacity.md) and [docs/replicas.md](docs/replicas.md): how many sticks one Hub takes, and why it runs as one copy.
+- [docs/storage-identity.md](docs/storage-identity.md): how storage links are signed.
+- [docs/user-checks.md](docs/user-checks.md): checks a person runs by hand on the develop Hub.
 
 ## Contributing
 

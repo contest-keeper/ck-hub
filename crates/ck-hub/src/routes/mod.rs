@@ -81,7 +81,7 @@ use enrolment::{
     MAX_SIGN_REQUEST_BYTES, claim_enrolment, config_hash_in, config_signing_key, enrol,
     hardware_write_in, mint_code_in, sign_config_in,
 };
-use evidence::{evidence_of, upload_evidence};
+use evidence::{evidence_of, evidence_timeline, upload_evidence};
 use notes::{add_contest_note_in, add_note_in, contest_notes_of, notes_of};
 use organizations::{
     accept_invitation, accept_own_invitation, data_recipient, invitations_of, invite, members_of,
@@ -91,8 +91,9 @@ use organizations::{
 use pause::{end_pause_in, start_contest_pause_in, start_pause_in};
 use privacy::{MAX_PRIVACY_BODY_BYTES, privacy_notice_of, save_privacy_notice};
 use profiles::{
-    edit_profile_in, list_profiles, profile_in, profile_wallpaper, profile_wallpaper_in,
+    edit_profile_in, list_profiles, no_store, profile_in, profile_wallpaper, profile_wallpaper_in,
     profiles_in, read_profile, remove_profile, remove_profile_in, save_profile, save_profile_in,
+    wifi_password_in,
 };
 use recordings::{
     complete_upload, download_recordings, put_chunk, recordings_of, start_upload, upload_status,
@@ -262,6 +263,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(contest_notes_of).post(add_contest_note_in),
         )
         .route("/api/v1/orgs/{slug}/sticks/{id}/evidence", get(evidence_of))
+        .route(
+            "/api/v1/orgs/{slug}/sticks/{id}/evidence/timeline",
+            get(evidence_timeline),
+        )
         .route(
             "/api/v1/orgs/{slug}/sticks/{id}/evidence/{file}",
             axum::routing::put(upload_evidence),
@@ -467,6 +472,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
             get(profile_wallpaper_in),
         )
         .route(
+            "/api/v1/orgs/{slug}/profiles/{id}/wifi-password",
+            get(wifi_password_in).layer(axum::middleware::map_response(no_store)),
+        )
+        .route(
             "/api/v1/orgs/{slug}/profiles/{id}/settings",
             axum::routing::put(edit_profile_in)
                 .layer(DefaultBodyLimit::max(MAX_SETTINGS_BYTES + 4096)),
@@ -513,6 +522,11 @@ async fn security_headers(mut response: Response) -> Response {
     headers.insert("x-robots-tag", "noindex, nofollow".parse().expect("valid"));
     headers.insert("x-content-type-options", "nosniff".parse().expect("valid"));
     headers.insert("x-frame-options", "DENY".parse().expect("valid"));
+    // Not `no-referrer`: browsers then send `Origin: null` on some POSTs, which the CSRF check refuses.
+    headers.insert(
+        "referrer-policy",
+        "strict-origin-when-cross-origin".parse().expect("valid"),
+    );
     // A browser that has seen the Hub once never asks it over plain HTTP again, where the first
     // request could be answered by someone else. Browsers ignore this on plain HTTP itself.
     headers.insert(

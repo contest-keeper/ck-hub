@@ -58,8 +58,45 @@ pub struct EntryView {
     pub content_type: String,
     pub blocked: bool,
     pub boot: String,
+    /// How the browser says the request began, from Sec-Fetch-*: `user`, `page`, `background`, or
+    /// `probably page` for a refused request that came right after an allowed page. Empty when
+    /// unknown (an old stick, or a program). A label for sorting only: it never hides a refusal.
+    #[serde(default)]
+    pub origin: String,
     /// How many times the same request was made.
     pub count: usize,
+}
+
+/// A program can send these headers too, so the result only orders and labels, never drops a refusal.
+fn origin_of(entry: &Value) -> &'static str {
+    let (mode, dest) = (field(entry, "sf_mode"), field(entry, "sf_dest"));
+    match mode {
+        "" => "",
+        "navigate" if matches!(dest, "iframe" | "frame" | "embed" | "object") => "background",
+        "navigate" if field(entry, "sf_user") == "?1" => "user",
+        "navigate" => "page",
+        _ => "background",
+    }
+}
+
+/// How soon after an allowed page a refused request counts as loaded by that page, in seconds.
+const PAGE_LOAD_SECS: i64 = 2;
+
+/// A refused https request has no Sec-Fetch headers (the browser stops at the tunnel), so one that
+/// follows an allowed page within [`PAGE_LOAD_SECS`] is labelled as probably loaded by it.
+fn mark_page_loads(entries: &mut [EntryView]) {
+    let mut pages: Vec<i64> = entries.iter().filter(|e| !e.blocked).map(|e| e.t).collect();
+    pages.sort_unstable();
+    for entry in entries
+        .iter_mut()
+        .filter(|e| e.blocked && e.origin.is_empty())
+    {
+        // The newest page at or before the request.
+        let after = pages.partition_point(|&t| t <= entry.t);
+        if after > 0 && entry.t - pages[after - 1] <= PAGE_LOAD_SECS {
+            "probably page".clone_into(&mut entry.origin);
+        }
+    }
 }
 
 fn text(entry: &Value, key: &str) -> String {
@@ -104,6 +141,7 @@ fn entry_of(entry: &Value, boot: &str) -> EntryView {
         ms: number(entry, "ms"),
         content_type: text(entry, "type"),
         boot: boot.chars().take(8).collect(),
+        origin: origin_of(entry).to_owned(),
         count: 1,
     }
 }
@@ -155,6 +193,9 @@ fn useful_parts(host: &str, entry: &impl Fields) -> bool {
     if entry.blocked() {
         return true;
     }
+    if entry.origin() == "background" {
+        return false;
+    }
     if entry.method() == "CONNECT" {
         return false;
     }
@@ -169,6 +210,7 @@ trait Fields {
     fn content_type(&self) -> &str;
     fn status(&self) -> u64;
     fn blocked(&self) -> bool;
+    fn origin(&self) -> &str;
 }
 
 impl Fields for EntryView {
@@ -187,6 +229,9 @@ impl Fields for EntryView {
     fn blocked(&self) -> bool {
         self.blocked
     }
+    fn origin(&self) -> &str {
+        &self.origin
+    }
 }
 
 impl Fields for Value {
@@ -204,6 +249,9 @@ impl Fields for Value {
     }
     fn blocked(&self) -> bool {
         refused(field(self, "result"), self.status())
+    }
+    fn origin(&self) -> &str {
+        origin_of(self)
     }
 }
 
@@ -282,6 +330,7 @@ pub fn view(stored: &[StoredEvent]) -> NetworkView {
         }
     }
     entries.truncate(MAX_ENTRIES);
+    mark_page_loads(&mut entries);
     NetworkView {
         requests,
         hidden: total - requests,
@@ -568,19 +617,21 @@ impl Tally {
             .collect();
         lines.sort_unstable_by(|a, b| b.at.cmp(&a.at));
         lines.truncate(MAX_ENTRIES);
+        let mut entries: Vec<EntryView> = lines
+            .into_iter()
+            .map(|seen| EntryView {
+                count: seen.count,
+                ..seen.entry.clone()
+            })
+            .collect();
+        mark_page_loads(&mut entries);
         NetworkView {
             requests,
             hidden: self.total - requests,
             blocked,
             bytes,
             hosts,
-            entries: lines
-                .into_iter()
-                .map(|seen| EntryView {
-                    count: seen.count,
-                    ..seen.entry.clone()
-                })
-                .collect(),
+            entries,
         }
     }
 }
@@ -592,6 +643,57 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
+
+    #[test]
+    fn fetch_headers_label_and_hide_but_never_hide_a_refusal() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let page = |mode: &str, user: &str, dest: &str, t: u64, path: &str| {
+            json!({"t": t, "method": "GET", "host": "a.example", "path": path, "status": 200,
+                   "result": "TCP_MISS", "type": "text/html",
+                   "sf_mode": mode, "sf_user": user, "sf_dest": dest})
+        };
+        let entries = json!({"entries": [
+            page("navigate", "?1", "document", 100, "/typed"),
+            page("navigate", "-", "document", 101, "/redirect"),
+            page("navigate", "-", "iframe", 102, "/frame"),
+            page("no-cors", "-", "image", 103, "/ad"),
+            // A program claims to be background; refused all the same.
+            {"t": 104, "method": "GET", "host": "x.example", "path": "/", "status": 403,
+             "result": "TCP_DENIED", "type": "text/html", "sf_mode": "no-cors"},
+            // Refused tunnel with no headers: right after an allowed page, and long after.
+            {"t": 102, "method": "CONNECT", "host": "ads.example:443", "status": 403, "result": "TCP_DENIED"},
+            {"t": 200, "method": "CONNECT", "host": "far.example:443", "status": 403, "result": "TCP_DENIED"},
+        ]});
+        let event = StoredEvent {
+            received_at: at,
+            integrity: None,
+            online_keyed: false,
+            event: Event {
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                boot_id: "boot".into(),
+                seq: 1,
+                prev_hash: String::new(),
+                sent_at: at.into(),
+                kind: EventKind::Network,
+                payload: entries,
+            },
+        };
+        let view = view(&[event]);
+        let origin = |host: &str, path: &str| {
+            view.entries
+                .iter()
+                .find(|e| e.host == host && e.path == path)
+                .map(|e| e.origin.as_str())
+        };
+        assert_eq!(origin("a.example", "/typed"), Some("user"));
+        assert_eq!(origin("a.example", "/redirect"), Some("page"));
+        assert_eq!(origin("a.example", "/frame"), None);
+        assert_eq!(origin("a.example", "/ad"), None);
+        assert_eq!(origin("x.example", "/"), Some("background")); // shown and counted all the same
+        assert_eq!(origin("ads.example", ""), Some("probably page"));
+        assert_eq!(origin("far.example", ""), Some(""));
+        assert_eq!(view.blocked, 3);
+    }
 
     #[test]
     fn counts_agree_with_the_view() {

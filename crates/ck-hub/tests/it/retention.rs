@@ -144,6 +144,7 @@ fn heartbeat(stick: &str) -> Heartbeat {
         protection: None,
         clock_offset_ms: None,
         devices_sha256: None,
+        battery: None,
     }
 }
 
@@ -191,6 +192,8 @@ impl Setup {
                         })
                         .unwrap_or_default(),
                     notice_language: None,
+                    starts_at: None,
+                    ends_at: None,
                 },
             )
             .expect("contest");
@@ -1411,6 +1414,8 @@ async fn contestant_preview_refuses_a_legacy_multi_round_contest_explicitly() {
                     })
                     .into(),
                 notice_language: None,
+                starts_at: None,
+                ends_at: None,
             },
         )
         .expect("legacy contest");

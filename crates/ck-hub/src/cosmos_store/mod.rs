@@ -1102,7 +1102,17 @@ impl Store for CosmosStore {
             None,
             Some(crate::device_inventory::MAX_DEVICE_REPORTS),
         )?;
-        newest.reverse();
+        // The boot report lists what was present at boot, so a flood of change reports must not trim it.
+        let boots = self.events_of(
+            organization,
+            stick,
+            " AND c.event.kind = 'devices' AND c.event.payload.trigger = 'boot'",
+            None,
+            Some(crate::device_inventory::MAX_BOOT_REPORTS),
+        )?;
+        let known: std::collections::HashSet<_> = newest.iter().map(|doc| doc.id.clone()).collect();
+        newest.extend(boots.into_iter().filter(|doc| !known.contains(&doc.id)));
+        newest.sort_by(|a, b| a.ord.cmp(&b.ord));
         newest.into_iter().map(stored_event).collect()
     }
 
@@ -1933,6 +1943,17 @@ impl Store for CosmosStore {
 
     fn delete_recording(&self, organization: &str, id: &str) -> Result<(), StoreError> {
         self.x_delete_recording(organization, id)
+    }
+
+    fn replace_recording(
+        &self,
+        organization: &str,
+        old_id: &str,
+        new_id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        self.x_replace_recording(organization, old_id, new_id, now, expires_at)
     }
 
     fn privacy_notice(&self, organization: &str) -> Result<Option<String>, StoreError> {

@@ -400,11 +400,51 @@ impl Hub {
         self.store.profile_wallpaper(organization, id)
     }
 
-    pub fn delete_profile(&self, organization: &str, id: &str) -> Result<bool, StoreError> {
+    /// Deletes the profile with its wallpaper and sealed Wi-Fi password (both in its documents).
+    /// Sticks hold their own copy of the settings, so only contests refer to a profile.
+    pub fn delete_profile(
+        &self,
+        organization: &str,
+        id: &str,
+        force: bool,
+    ) -> Result<ProfileDeletion, StoreError> {
+        if self.store.profile(organization, id)?.is_none() {
+            return Ok(ProfileDeletion::Missing);
+        }
+        let users: Vec<_> = self
+            .store
+            .contests(organization)?
+            .into_iter()
+            .filter(|c| c.default_profile_id.as_deref() == Some(id))
+            .collect();
+        // Guard: a contest whose default profile is gone cannot be saved again, so the admin
+        // must agree to take the profile off those contests.
+        if !users.is_empty() && !force {
+            return Ok(ProfileDeletion::InUse(
+                users.into_iter().map(|c| c.name).collect(),
+            ));
+        }
+        for mut contest in users {
+            contest.default_profile_id = None;
+            self.store.put_contest(organization, &contest)?;
+        }
         let deleted = self.store.delete_profile(organization, id)?;
         self.views_changed(organization);
-        Ok(deleted)
+        Ok(if deleted {
+            ProfileDeletion::Deleted
+        } else {
+            ProfileDeletion::Missing
+        })
     }
+}
+
+/// What a profile deletion did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProfileDeletion {
+    Deleted,
+    Missing,
+    /// Not deleted: the default profile of these contests.
+    InUse(Vec<String>),
 }
 
 const SEALED: &str = "password_enc";

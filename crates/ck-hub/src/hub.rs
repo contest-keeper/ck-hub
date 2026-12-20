@@ -149,8 +149,6 @@ pub struct StickView {
     /// `applied`, `pending` or `unsupported`, once the stick has sent a heartbeat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites_state: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<crate::readiness::Readiness>,
     pub venue_network: Option<IpAddr>,
     pub bound_handle: Option<String>,
     /// The whole allowlist: what was saved, what the stick reports and how the two compare.
@@ -274,6 +272,9 @@ pub struct LastHeartbeat {
     pub queue: Option<ck_protocol::QueueState>,
     /// The stick's clock minus the Hub's, in ms, as the stick measured it at its last reply.
     pub clock_offset_ms: Option<i64>,
+    /// The laptop's battery; absent on a PC without one and from a stick that does not report it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery: Option<ck_protocol::Battery>,
     /// What the stick says it can do; the page offers a capability button only for one listed.
     pub capabilities: Vec<String>,
 }
@@ -798,9 +799,9 @@ impl Hub {
             .or_else(|| {
                 let cached = self.contest_round_window(&contest);
                 if self.round_refresh_due(&contest, now) {
-                    refresh_window(contest);
+                    refresh_window(contest.clone());
                 }
-                cached
+                cached.or_else(|| contest.window())
             });
         let Some(window) = window else {
             return Ok(None);
@@ -1711,6 +1712,16 @@ impl Hub {
             &live_calls,
             &evidence,
         );
+        // Before calling a submission the stick did not report a suspect, ask the other sticks.
+        let others: Vec<_> = self
+            .store
+            .submission_events(organization)?
+            .into_iter()
+            .filter(|event| event.accepted && event.key.0 != id.as_str())
+            .collect();
+        submissions::credit_other_sticks(&mut view, &others);
+        let mut vjudge = vjudge;
+        submissions::credit_other_sticks(&mut vjudge, &others);
         let seen = account_watch::accounts(stored);
         // An account only an `account` event names still needs its history checked, or marked unreadable:
         // leaving it out would read as "this account submitted nothing".
@@ -2018,7 +2029,8 @@ impl Hub {
                     now,
                 )
             })
-            .or(judge_window);
+            .or(judge_window)
+            .or_else(|| selected.and_then(Contest::window));
         let current: Vec<_> = roster
             .iter()
             .filter(assigned)
@@ -2039,7 +2051,8 @@ impl Hub {
             {
                 let other_window =
                     crate::contests::profile_window(&*self.store, organization, other)?
-                        .or(judge_window);
+                        .or(judge_window)
+                        .or_else(|| other.window());
                 if other_window.is_none_or(|w| w.start < window.end && window.start < w.end) {
                     ambiguous = true;
                     break;
@@ -2398,7 +2411,6 @@ impl Hub {
                 tracing::warn!("the holes of the sticks could not be read: {error}");
                 HashMap::new()
             });
-        let mut readiness_windows = HashMap::new();
         for entry in &entries {
             let seen = heartbeats.get(&entry.stick_id).cloned();
             let boot = seen.as_ref().map(|s| s.heartbeat.boot_id.clone());
@@ -2450,6 +2462,7 @@ impl Hub {
                 .and_then(|s| s.heartbeat.queue.as_ref()?.full_since)
                 .map(ck_protocol::Timestamp::as_offset_date_time);
             let clock_offset_ms = seen.as_ref().and_then(|s| s.heartbeat.clock_offset_ms);
+            let battery = seen.as_ref().and_then(|s| s.heartbeat.battery);
             let device_status = crate::device_inventory::DeviceStatus::new(
                 seen.as_ref(),
                 summary.latest_devices.as_ref(),
@@ -2479,34 +2492,6 @@ impl Hub {
                 });
             }
             let venue_network = seen.as_ref().and_then(|seen| seen.network);
-            let assigned = crate::roster::contest_of(entry, &contests);
-            let window_matches = if let Some(contest) = assigned {
-                let window = if let Some(window) = readiness_windows.get(&contest.name) {
-                    *window
-                } else {
-                    let window = crate::contests::profile_window(
-                        self.store.as_ref(),
-                        organization,
-                        contest,
-                    )?
-                    .or_else(|| self.contest_round_window(contest));
-                    readiness_windows.insert(contest.name.clone(), window);
-                    window
-                };
-                window
-                    .zip(
-                        seen.as_ref()
-                            .and_then(|s| s.heartbeat.contest_window_sha256.as_deref()),
-                    )
-                    .map(|(window, hash)| {
-                        hash.eq_ignore_ascii_case(&ck_protocol::contest_window_sha256(
-                            window.start.into(),
-                            window.end.into(),
-                        ))
-                    })
-            } else {
-                None
-            };
             let last = seen.map(|s| LastHeartbeat {
                 received_at: s.received_at,
                 seconds_ago: (now - s.received_at).whole_seconds().max(0),
@@ -2525,6 +2510,7 @@ impl Hub {
                 connectivity: s.heartbeat.connectivity.clone(),
                 queue: s.heartbeat.queue.clone(),
                 clock_offset_ms: s.heartbeat.clock_offset_ms,
+                battery: s.heartbeat.battery,
                 capabilities: s.heartbeat.capabilities.clone(),
             });
             let mut view = StickView {
@@ -2560,7 +2546,6 @@ impl Hub {
                 last,
                 allowed_sites,
                 sites_state,
-                readiness: None,
                 venue_network,
                 bound_handle: crate::roster::current_handle(&roster, &entry.stick_id, now),
                 firewall,
@@ -2602,6 +2587,7 @@ impl Hub {
                             .map(|flag| flag.text),
                     );
                     found.extend(clock_warning(clock_offset_ms));
+                    found.extend(battery_warning(battery));
                     found.extend(refusal_warning(&refused));
                     found.extend(
                         spans
@@ -2613,14 +2599,14 @@ impl Hub {
                     found
                 },
             };
-            view.readiness = assigned.map(|contest| {
-                crate::readiness::Readiness::assess(
-                    &contest.name,
-                    venue_network,
-                    &view,
-                    window_matches,
-                )
-            });
+            if let Some(test) = view.self_test.as_ref().filter(|t| t.status == "red") {
+                let names: Vec<&str> = test.failing.iter().map(|c| c.name.as_str()).collect();
+                view.warnings
+                    .push(format!("Self-test failed: {}", names.join(", ")));
+            }
+            if let Some(p) = view.protection.as_ref().filter(|p| p.level != "full") {
+                view.warnings.push(format!("Protection {}", p.level));
+            }
             views.push(view);
         }
         self.took_in(organization, news.as_ref());
@@ -2690,7 +2676,7 @@ impl Hub {
     /// `heartbeat_network_changed`, kept for a minute while the window runs and for good once it
     /// ended. shortcut: a receipt that arrives late (queued) for an ended window is not seen until
     /// a restart; upgrade to a folded flag if that matters.
-    fn network_changed_cached(
+    pub(crate) fn network_changed_cached(
         &self,
         organization: &str,
         stick: &StickId,
@@ -3592,6 +3578,16 @@ pub(crate) fn clock_warning(offset_ms: Option<i64>) -> Option<String> {
     })
 }
 
+/// A laptop below this percent and not charging will stop soon, and a stick that stops loses the
+/// contest's record.
+const BATTERY_LOW_PERCENT: u8 = 20;
+
+pub(crate) fn battery_warning(battery: Option<ck_protocol::Battery>) -> Option<String> {
+    let battery = battery?;
+    (battery.percent < BATTERY_LOW_PERCENT && !battery.charging)
+        .then(|| format!("Battery {}%", battery.percent))
+}
+
 fn time_span(seconds: u64) -> String {
     if seconds >= 3600 {
         format!("{} h {} min", seconds / 3600, seconds % 3600 / 60)
@@ -3736,6 +3732,22 @@ fn minute_of(at: &OffsetDateTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_low_battery_warns_only_while_not_charging() {
+        let battery = |percent, charging| Some(ck_protocol::Battery { percent, charging });
+        assert_eq!(
+            battery_warning(battery(14, false)).as_deref(),
+            Some("Battery 14%")
+        );
+        assert_eq!(
+            battery_warning(battery(19, false)).as_deref(),
+            Some("Battery 19%")
+        );
+        assert_eq!(battery_warning(battery(20, false)), None);
+        assert_eq!(battery_warning(battery(5, true)), None);
+        assert_eq!(battery_warning(None), None);
+    }
+
     use super::*;
     use crate::kept_events::kept_event_bytes;
     use crate::store::KeptEvent;
@@ -3959,10 +3971,33 @@ mod tests {
                     protection: None,
                     clock_offset_ms: None,
                     devices_sha256: None,
+                    battery: None,
                 },
                 at,
             )
             .expect("hb");
+    }
+
+    /// The page reads `last.battery` of the stick list; a stored heartbeat must keep it on the way.
+    #[test]
+    fn the_stick_list_carries_the_battery_of_the_last_heartbeat() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let heartbeat: Heartbeat = serde_json::from_value(json!({
+            "stick_id": "stick-a", "boot_id": "boot-1", "seq": 1, "sent_at": "2027-01-15T08:00:00Z",
+            "uptime_s": 5, "hostname": "pc", "image_version": "1", "config_sha256": "0".repeat(64),
+            "team": "A", "site": "Lab", "recording": {"mode": "off", "state": "off"},
+            "battery": {"percent": 73, "charging": true}
+        }))
+        .expect("heartbeat");
+        store.record_heartbeat(&org, heartbeat, t0).expect("hb");
+        let sticks = serde_json::to_value(hub.sticks(&org).expect("sticks")).expect("json");
+        assert_eq!(
+            sticks[0]["last"]["battery"],
+            json!({"percent": 73, "charging": true})
+        );
     }
 
     type CacheHubSetup = (
@@ -4470,6 +4505,41 @@ mod tests {
             crate::device_inventory::MAX_DEVICE_REPORTS as usize
         );
         assert_eq!(kept.last().map(|item| item.event.seq), Some(total));
+        assert!(
+            kept.windows(2)
+                .all(|pair| pair[0].event.seq < pair[1].event.seq)
+        );
+    }
+
+    #[test]
+    fn the_boot_report_survives_a_flood_of_change_reports() {
+        let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("time");
+        let Some((_dir, _hub, store, _now, org)) = setup_cache_test_hub(t0) else {
+            return;
+        };
+        let stick = StickId::parse("stick-a").expect("id");
+        append_test_event(
+            &store,
+            &org,
+            &stick,
+            1,
+            EventKind::Devices,
+            json!({"trigger": "boot"}),
+            t0,
+        );
+        for seq in 2..=u64::from(crate::device_inventory::MAX_DEVICE_REPORTS) + 5 {
+            append_test_event(
+                &store,
+                &org,
+                &stick,
+                seq,
+                EventKind::Devices,
+                json!({"trigger": "change"}),
+                t0,
+            );
+        }
+        let kept = store.device_events(&org, &stick).expect("events");
+        assert_eq!(kept.first().map(|item| item.event.seq), Some(1));
         assert!(
             kept.windows(2)
                 .all(|pair| pair[0].event.seq < pair[1].event.seq)

@@ -497,6 +497,10 @@ pub(crate) async fn page(State(ingress): State<Arc<Ingress>>) -> impl IntoRespon
             ),
             (axum::http::header::X_FRAME_OPTIONS, "DENY"),
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                axum::http::header::REFERRER_POLICY,
+                "strict-origin-when-cross-origin",
+            ),
         ],
         Html(render(&view)),
     )
