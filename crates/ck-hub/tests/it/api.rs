@@ -3821,6 +3821,61 @@ async fn typed_contest_times_are_ignored_and_old_ones_stay_read_only_after_the_j
     assert!(mode.up);
 }
 
+/// The contest-size job starts with an empty cache. When the judge runs the contest past the typed
+/// end, it must still ask the judge and keep the Hub big until the judge's end.
+#[tokio::test]
+async fn contest_mode_follows_a_judge_that_ends_after_the_typed_times() {
+    let Some(setup) = setup_with(Some(Arc::new(RoundJudge))) else {
+        return;
+    };
+    let organization = setup
+        .store
+        .organization_by_slug("default")
+        .expect("store")
+        .expect("organization")
+        .id;
+    // Saved before typed times were dropped from the API, so stored directly. The judge's round
+    // 2285 runs 2026-11-12 10:00-12:00 UTC; the typed times end at 10:30.
+    setup
+        .store
+        .put_contest(
+            &organization,
+            &ck_hub::Contest {
+                name: "Extended".to_owned(),
+                default_profile_id: None,
+                rounds: vec![ck_hub::Round {
+                    judge: ck_hub::JudgeKind::Codeforces,
+                    round_id: 2285,
+                }],
+                notice_language: None,
+                starts_at: Some(time::macros::datetime!(2026-11-12 08:00 UTC)),
+                ends_at: Some(time::macros::datetime!(2026-11-12 10:30 UTC)),
+            },
+        )
+        .expect("contest");
+
+    // A fresh Hub over the same store, as the job is: nothing cached about the round.
+    let now = Arc::clone(&setup.now);
+    let job = Hub::new(
+        Registry::open(setup.dir.path().join("registry.json")).expect("registry"),
+        setup.store.clone(),
+        None,
+        Box::new(move || *now.lock().expect("clock")),
+    )
+    .with_judge(Arc::new(RoundJudge));
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-12 11:30 UTC);
+    job.warm_unfinished_rounds(Duration::minutes(15))
+        .expect("warm");
+    let mode = job
+        .contest_mode(Duration::minutes(30), Duration::minutes(15))
+        .expect("mode");
+    assert!(mode.up, "the judge's round still runs at 11:30");
+    assert_eq!(
+        mode.until,
+        Some(time::macros::datetime!(2026-11-12 12:15 UTC))
+    );
+}
+
 /// The page files are kept for a year and sent gzipped on request; the page and the API are never
 /// compressed or kept.
 #[tokio::test]
