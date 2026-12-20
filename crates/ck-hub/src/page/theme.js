@@ -105,7 +105,7 @@
       if (event.key === "Escape") { close(true); return; }
       if (event.key !== "Tab") return;
       // The overlay hides the page from the pointer, so keep Tab inside the dialog as well.
-      var items = panel.querySelectorAll("button");
+      var items = panel.querySelectorAll("button, select");
       var first = items[0], last = items[items.length - 1];
       if (!panel.contains(document.activeElement)) { event.preventDefault(); first.focus(); }
       else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
@@ -127,8 +127,7 @@
     }
     function sync() {
       Array.prototype.forEach.call(panel.querySelectorAll("[role='radio']"), function (item) {
-        var group = item.dataset.group;
-        var on = item.dataset.value === (group === "theme" ? look() : group === "lang" ? lang : mode());
+        var on = item.dataset.group === "theme" ? item.dataset.value === look() : item.dataset.value === mode();
         item.setAttribute("aria-checked", String(on));
         item.tabIndex = on ? 0 : -1;
       });
@@ -140,8 +139,7 @@
       var next = items[(items.indexOf(document.activeElement) + keys[event.key] + items.length) % items.length];
       event.preventDefault();
       next.focus();
-      // A language is chosen with Enter or Space: choosing one reloads the page, so arrows only move.
-      if (next.dataset.group !== "lang") next.click();
+      next.click();
     }
 
     function draw() {
@@ -189,22 +187,21 @@
       });
       body.appendChild(seg);
       body.appendChild(make("h3", "", t("settings.language")));
-      var langs = make("div", "set-seg");
-      langs.setAttribute("role", "radiogroup");
-      langs.setAttribute("aria-label", t("settings.language"));
-      langs.addEventListener("keydown", arrows);
+      // A list, not a row of buttons: it holds any number of languages, each by its own name, in its own language.
+      var langs = make("div", "ck-select");
+      var pickLang = make("select", "ck-input");
+      pickLang.setAttribute("aria-label", t("settings.language"));
       LANGS.forEach(function (id) {
-        // The page is drawn again in the new language; every text is read once, when drawn.
-        var item = radio("lang", id, lang === id, function () {
-          if (id === lang) return;
-          document.cookie = "ck_lang=" + id + "; Path=/; Max-Age=31536000; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
-          location.reload();
-        });
-        // Each language by its own name, in its own language.
-        item.textContent = TEXTS[id]["lang.name"];
-        item.lang = id;
-        langs.appendChild(item);
+        var option = new Option(TEXTS[id]["lang.name"], id, false, id === lang);
+        option.lang = id;
+        pickLang.appendChild(option);
       });
+      // The page is drawn again in the new language; every text is read once, when drawn.
+      pickLang.addEventListener("change", function () {
+        document.cookie = "ck_lang=" + pickLang.value + "; Path=/; Max-Age=31536000; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
+        location.reload();
+      });
+      langs.appendChild(pickLang);
       body.appendChild(langs);
       var foot = make("div", "set-foot");
       var done = make("button", "set-done", t("common.done"));
