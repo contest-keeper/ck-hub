@@ -1,13 +1,14 @@
 # How the Hub stores its data
 
-**In short:** the Hub keeps everything in one Azure Cosmos DB container. Each organization's data sits in a
+**In short:** the Hub keeps its data in one Azure Cosmos DB container; only the bytes of recordings,
+screenshots and image downloads live in Azure Blob Storage. Each organization's data sits in a
 partition of its own, so one organization's queries never read another's. There is no other database.
 
 ## Layout
 
 - One container (`CK_COSMOS_CONTAINER`, default `hub`) in one database (`CK_COSMOS_DATABASE`, default
   `ckhub`), partitioned by `/pk` (`crates/ck-hub/src/cosmos_store/mod.rs`).
-- Everything of one organization (sticks, heartbeats, events, contests, profiles, recordings, notes) is in the
+- Everything of one organization (sticks, heartbeats, events, contests, profiles, recording metadata, notes) is in the
   partition named by its organization id. A batch inside that partition is one transaction, which is how
   the Hub keeps related writes together.
 - Accounts, sessions and the lookups by email, organization slug and token hash live outside the

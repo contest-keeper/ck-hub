@@ -47,9 +47,11 @@ database and container CPU time, and a bigger container costs more, so the owner
    ```
 
 3. Cost control. Azure reports cost hours or days late, so keep the run small instead of watching the bill:
-   read the resource group's accumulated cost before the first level; scale nothing up during the run; never
-   run more than 2.5 hours in total; stop when the cost so far plus 1 USD would pass the approved budget; read
-   the cost again after the cleanup and once more 72 hours later. Do not stop `loadsim` with Ctrl+C: it prints
+   read the resource group's accumulated cost before the first level (the baseline). The run cost is a later
+   reading minus that baseline. Read it before each level, once during it (at about 15 minutes) and after it,
+   and stop when the run cost plus 1 USD would pass the approved budget. Scale nothing up during the run and
+   never run more than 2.5 hours in total, because readings can lag. Read the cost again after the cleanup and
+   once more 72 hours later. Do not stop `loadsim` with Ctrl+C: it prints
    its table only when a level ends. Run each level for 30 minutes and keep the printed table:
 
    ```bash

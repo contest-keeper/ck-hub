@@ -1,8 +1,8 @@
 # Flagging a stick that is in two places at once
 
-**In short:** if someone copies a stick (or its secret) and runs both copies, the Hub shows the warning
-"Possible copy: two machines are sending heartbeats as this stick at the same time." It does not block the
-stick: deciding what to do stays with the organizer.
+**In short:** if someone copies a stick (or its secret) and runs both copies, the Hub may show the warning
+"Possible copy: two machines are sending heartbeats as this stick at the same time." It appears when both copies run at the same
+time with different boots (see the limits below). It does not block the stick: deciding what to do stays with the organizer.
 
 ## How the Hub notices
 
