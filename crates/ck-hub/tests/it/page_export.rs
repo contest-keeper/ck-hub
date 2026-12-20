@@ -14,7 +14,10 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
          csvCell('Team A'), csvCell('say \"hi\"'), csvCell(7), csvCell(null), csvCell('%x'), csvCell('|x')]));",
         function_source("csvCell")
     );
-    let output = match Command::new("node").args(["-e", &script]).output() {
+    let output = match Command::new("node")
+        .args(["-e", &with_texts(&script)])
+        .output()
+    {
         Ok(output) => output,
         Err(error) => {
             assert!(
@@ -49,6 +52,18 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
     );
 }
 
+/// The script with the page's `t()` and `tn()` in front, reading the English catalogue as /assets/i18n.js does.
+fn with_texts(script: &str) -> String {
+    // Node reads the files itself: inlined, the catalogue makes the command line too long on Windows.
+    let page =
+        serde_json::to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/page/")).expect("a string");
+    format!(
+        "var {{ CK_LANG, CK_LOCALE, t, tn }} = (() => {{ const fs = require(\"fs\"); const page = {page};\n\
+         return new Function(\"document\", \"CK_TEXTS\", fs.readFileSync(page + \"i18n.js\", \"utf8\") + \"\\nreturn {{ CK_LANG, CK_LOCALE, t, tn }};\")\n\
+         ({{ cookie: \"\" }}, {{ en: JSON.parse(fs.readFileSync(page + \"i18n/en.json\", \"utf8\")) }}); }})();\n{script}"
+    )
+}
+
 /// The source of `function name`, up to the `}` that closes it at the start of a line.
 fn function_source(name: &str) -> String {
     let start = format!("function {name}(");
@@ -75,7 +90,10 @@ fn a_submissions_row_carries_the_name_of_each_column_for_the_card_view() {
          console.log(JSON.stringify([table.className, table.children[0].className,          table.children[1].children.map((td) => td.dataset.label)]));",
         function_source("plainProofTable")
     );
-    let output = match Command::new("node").args(["-e", &script]).output() {
+    let output = match Command::new("node")
+        .args(["-e", &with_texts(&script)])
+        .output()
+    {
         Ok(output) => output,
         Err(error) => {
             assert!(
@@ -135,7 +153,10 @@ fn the_newest_stable_debian_image_is_the_one_recommended() {
         line_source("const RECOMMENDED_FAMILY"),
         function_source("pickRecommended"),
     );
-    let output = match Command::new("node").args(["-e", &script]).output() {
+    let output = match Command::new("node")
+        .args(["-e", &with_texts(&script)])
+        .output()
+    {
         Ok(output) => output,
         Err(error) => {
             assert!(
@@ -186,7 +207,10 @@ fn the_connectivity_renderers_keep_hostile_text_literal_and_page_each_alert_tabl
         function_source("deviceDetails"),
         function_source("bluetoothAlertTable"),
     );
-    let output = match Command::new("node").args(["-e", &script]).output() {
+    let output = match Command::new("node")
+        .args(["-e", &with_texts(&script)])
+        .output()
+    {
         Ok(output) => output,
         Err(error) => {
             assert!(
@@ -346,7 +370,10 @@ fn the_devices_tab_refreshes_on_a_new_sequence_and_ignores_a_stale_response() {
 }
 
 fn run_devices_script(script: &str) -> Option<std::process::Output> {
-    match Command::new("node").args(["-e", script]).output() {
+    match Command::new("node")
+        .args(["-e", &with_texts(script)])
+        .output()
+    {
         Ok(output) => Some(output),
         Err(error) => {
             assert!(
@@ -527,7 +554,10 @@ fn the_battery_gauge_is_tinted_by_level_and_read_out_in_words() {
            show(true, {{ percent: 40, charging: false }})]));",
         function_source("batteryPill")
     );
-    let output = match Command::new("node").args(["-e", &script]).output() {
+    let output = match Command::new("node")
+        .args(["-e", &with_texts(&script)])
+        .output()
+    {
         Ok(output) => output,
         Err(error) => {
             assert!(
@@ -562,8 +592,8 @@ fn a_contest_window_names_the_end_day_only_when_it_differs() {
         r#"{}
         {}
         {}
-        const time = (iso) => new Date(iso).toLocaleString([], {{ hour: "2-digit", minute: "2-digit" }});
-        const day = (iso) => new Date(iso).toLocaleString([], DAY_FORMAT);
+        const time = (iso) => new Date(iso).toLocaleString(CK_LOCALE, {{ hour: "2-digit", minute: "2-digit" }});
+        const day = (iso) => new Date(iso).toLocaleString(CK_LOCALE, DAY_FORMAT);
         const same = windowRange("2026-12-20T16:00:00Z", "2026-12-20T20:00:00Z");
         const night = windowRange("2026-12-20T22:00:00Z", "2026-12-21T01:30:00Z");
         console.log(JSON.stringify([
@@ -574,7 +604,7 @@ fn a_contest_window_names_the_end_day_only_when_it_differs() {
         function_source("windowRange")
     );
     let output = match Command::new("node")
-        .args(["-e", &script])
+        .args(["-e", &with_texts(&script)])
         .env("TZ", "UTC")
         .output()
     {
@@ -629,7 +659,7 @@ fn the_search_box_finds_every_kind_of_thing_from_any_page() {
          sticks.push({{ stick_id: 'x1', team: 'Solo', contest: 'Iași', last: {{ hostname: 'pc-lab3' }}, accounts: [{{ judge: 'codeforces', handle: 'tourist' }}], readiness: {{ network: 'Sala-5G' }} }});\n\
          const data = {{ sticks, contests: [{{ name: 'Echipa Cup', rounds: [{{ judge: 'vjudge', round_id: '778899' }}] }}],\n\
            profiles: [{{ id: 'p1', name: 'Finala' }}], people: {{ members: [{{ email: 'ana@x.ro' }}], invitations: [{{ email: 'bob@x.ro' }}] }} }};\n\
-         const find = (q) => searchIndex(data, q).map((r) => r.group + ':' + r.text);\n\
+         const find = (q) => searchIndex(data, q).map((r) => t(r.group) + ':' + r.text);\n\
          console.log(JSON.stringify([find('PC-LAB3'), find('tourist'), find('sala-5g'), find('778899'), find('iasi lab3'), find('finala'), find('bob'), find('  '),\n\
            find('echipa a').filter((r) => r.startsWith('Sticks')).length, find('echipa a').includes('Contests:Echipa Cup')]));",
         line_source("const fold"),
@@ -641,7 +671,10 @@ fn the_search_box_finds_every_kind_of_thing_from_any_page() {
         function_source("stickText"),
         function_source("searchIndex"),
     );
-    let output = match Command::new("node").args(["-e", &script]).output() {
+    let output = match Command::new("node")
+        .args(["-e", &with_texts(&script)])
+        .output()
+    {
         Ok(output) => output,
         Err(error) => {
             assert!(

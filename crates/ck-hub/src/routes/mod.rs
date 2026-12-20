@@ -185,6 +185,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             crate::status::INCIDENTS_ROUTE,
             axum::routing::put(status::authorize_incidents),
         )
+        .route("/assets/i18n.js", get(i18n_js))
         .route("/assets/theme.js", get(theme_js))
         .route("/assets/app.js", get(app_js))
         .route("/assets/jury-report.css", get(jury_report_css))
@@ -496,6 +497,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .fallback(unknown_address)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(axum::middleware::from_fn(crate::csrf::guard))
+        .layer(axum::middleware::from_fn(crate::i18n::translate_errors))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&hub),
             crate::source::layer,
@@ -611,6 +613,17 @@ async fn theme_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     )
 }
 
+async fn i18n_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    static GZ: OnceLock<Bytes> = OnceLock::new();
+    asset(
+        &headers,
+        query.as_deref(),
+        "text/javascript; charset=utf-8",
+        crate::i18n::script(),
+        &GZ,
+    )
+}
+
 async fn app_js(headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     static GZ: OnceLock<Bytes> = OnceLock::new();
     asset(
@@ -694,6 +707,7 @@ pub(crate) fn asset_version() -> &'static str {
         for file in [THEME_JS, APP_JS, APP_CSS, CK_CSS, LOGO_SVG, JURY_REPORT_CSS] {
             hash.update(file.as_bytes());
         }
+        hash.update(crate::i18n::script().as_bytes());
         let digest = hash.finalize();
         format!(
             "{:016x}",
