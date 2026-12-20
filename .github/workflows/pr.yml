@@ -13,12 +13,12 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: contest-keeper/.github/.github/workflows/common-ci.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
+    uses: contest-keeper/.github/.github/workflows/common-ci.yml@258bc286f440585418f5586d6c34866335b483a3 # main
   rust:
     permissions:
       contents: read
       pull-requests: read
-    uses: contest-keeper/.github/.github/workflows/rust-ci.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
+    uses: contest-keeper/.github/.github/workflows/rust-ci.yml@258bc286f440585418f5586d6c34866335b483a3 # main
     with:
       nextest: true
   # The Hub runs on Cosmos DB, so its store is tested there. The shared Rust job has no emulator and only
