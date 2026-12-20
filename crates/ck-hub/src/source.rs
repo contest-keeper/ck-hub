@@ -30,9 +30,63 @@ pub(crate) const ACCOUNT_WINDOW_SECONDS: i64 = 3600;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source(pub String);
 
+/// Cloudflare's edge addresses, from <https://www.cloudflare.com/ips-v4> and
+/// <https://www.cloudflare.com/ips-v6> as published on 2026-12-20. Update them when that list changes.
+const CLOUDFLARE: [&str; 22] = [
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+    "2400:cb00::/32",
+    "2606:4700::/32",
+    "2803:f800::/32",
+    "2405:b500::/32",
+    "2405:8100::/32",
+    "2a06:98c0::/29",
+    "2c0f:f248::/32",
+];
+
+fn in_range(ip: IpAddr, range: &str) -> bool {
+    let Some((net, bits)) = range.split_once('/') else {
+        return false;
+    };
+    let (Ok(net), Ok(bits)) = (net.parse::<IpAddr>(), bits.parse::<u32>()) else {
+        return false;
+    };
+    match (ip.to_canonical(), net) {
+        (IpAddr::V4(ip), IpAddr::V4(net)) => {
+            let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+            u32::from(ip) & mask == u32::from(net) & mask
+        }
+        (IpAddr::V6(ip), IpAddr::V6(net)) => {
+            let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+            u128::from(ip) & mask == u128::from(net) & mask
+        }
+        _ => false,
+    }
+}
+
+fn from_cloudflare(address: &str) -> bool {
+    address
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| CLOUDFLARE.iter().any(|range| in_range(ip, range)))
+}
+
 /// The rightmost `X-Forwarded-For` entry is the address the Azure Container Apps ingress appended,
 /// so a client cannot choose it; the entries before it are whatever the client sent. Without the
-/// header the address of the socket is used.
+/// header the address of the socket is used. When that address is Cloudflare's, Cloudflare's
+/// `CF-Connecting-IP` names the client.
 pub(crate) fn source_of(headers: &HeaderMap, peer: Option<SocketAddr>) -> Source {
     let forwarded = headers
         .get_all("x-forwarded-for")
@@ -46,7 +100,15 @@ pub(crate) fn source_of(headers: &HeaderMap, peer: Option<SocketAddr>) -> Source
         || peer.map_or_else(|| "unknown".to_owned(), |peer| peer.ip().to_string()),
         str::to_owned,
     );
-    bucket(&text)
+    // Trusted only from a Cloudflare hop: anyone else could send the header and pick any address.
+    let cloudflare_client = from_cloudflare(&text)
+        .then(|| headers.get("cf-connecting-ip")?.to_str().ok())
+        .flatten()
+        .and_then(|value| value.trim().parse::<IpAddr>().ok());
+    match cloudflare_client {
+        Some(client) => bucket(&client.to_string()),
+        None => bucket(&text),
+    }
 }
 
 /// What an address is counted as. One IPv6 client usually holds a whole /64 and could take a new
@@ -254,5 +316,61 @@ mod tests {
         );
         assert_eq!(source_of(&headers(&[]), peer), Source("10.0.0.9".into()));
         assert_eq!(source_of(&headers(&[]), None), Source("unknown".into()));
+    }
+
+    #[test]
+    fn the_cloudflare_client_counts_only_behind_a_cloudflare_hop() {
+        let peer = Some("10.0.0.9:1".parse().expect("addr"));
+        let with_cf = |forwarded: &str, client: &str| {
+            let mut map = headers(&[forwarded]);
+            map.insert("cf-connecting-ip", client.parse().expect("header"));
+            map
+        };
+        // Direct: no Cloudflare hop, so the ingress's address is the client.
+        assert_eq!(
+            source_of(&with_cf("6.6.6.6, 1.2.3.4", "9.9.9.9"), peer),
+            Source("1.2.3.4".into())
+        );
+        // Through Cloudflare: the edge address is replaced by the client Cloudflare saw.
+        assert_eq!(
+            source_of(&with_cf("1.2.3.4, 162.158.1.2", "1.2.3.4"), peer),
+            Source("1.2.3.4".into())
+        );
+        assert_eq!(
+            source_of(&with_cf("2606:4700::1", "2001:db8:1:2::7"), peer),
+            Source("2001:db8:1:2::/64".into())
+        );
+        // A Cloudflare hop with a header that is no address keeps the hop.
+        assert_eq!(
+            source_of(&with_cf("162.158.1.2", "junk"), peer),
+            Source("162.158.1.2".into())
+        );
+        assert_eq!(
+            source_of(&headers(&["162.158.1.2"]), peer),
+            Source("162.158.1.2".into())
+        );
+    }
+
+    #[test]
+    fn the_cloudflare_ranges_parse_and_end_where_they_say() {
+        for range in CLOUDFLARE {
+            let (net, bits) = range.split_once('/').expect("a range");
+            assert!(
+                net.parse::<IpAddr>().is_ok() && bits.parse::<u8>().is_ok(),
+                "{range}"
+            );
+        }
+        for (address, inside) in [
+            ("173.245.48.0", true),
+            ("173.245.63.255", true),
+            ("173.245.64.0", false),
+            ("173.245.47.255", false),
+            ("::ffff:104.16.0.1", true),
+            ("2a06:98c7:ffff::1", true),
+            ("2a06:98c8::", false),
+            ("1.2.3.4", false),
+        ] {
+            assert_eq!(from_cloudflare(address), inside, "{address}");
+        }
     }
 }

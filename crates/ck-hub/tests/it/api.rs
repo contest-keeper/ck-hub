@@ -1816,6 +1816,10 @@ async fn every_answer_forbids_framing_and_outside_resources() {
         response.headers()["strict-transport-security"],
         "max-age=31536000"
     );
+    assert_eq!(
+        response.headers()["referrer-policy"],
+        "strict-origin-when-cross-origin"
+    );
     let policy = response.headers()["content-security-policy"]
         .to_str()
         .expect("text");

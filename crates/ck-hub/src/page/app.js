@@ -5392,8 +5392,14 @@ async function uploadContestDoc(base, file, limit, chunkSize, progress) {
     if (!result.ok) throw new Error("The upload was interrupted. Select the same file to retry.");
   }
   progress("Checking the document…");
-  const done = await call("POST", url + "/complete");
+  let done = await call("POST", url + "/complete");
+  // 202: the Hub is still checking a large file. Asking again joins that check and returns its outcome.
+  for (let tries = 0; done.status === 202 && tries < 120; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    done = await call("POST", url + "/complete");
+  }
   if (!done.ok) throw new Error(done.data?.error || "Could not finish the upload. Select the same file to retry.");
+  if (done.status === 202) throw new Error("The Hub is still checking the document. Select the same file again in a few minutes.");
 }
 
 async function editContestDocs(contest) {
