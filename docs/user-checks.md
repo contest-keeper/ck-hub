@@ -73,7 +73,7 @@ database and container CPU time, and the container may need more than 0.25 vCPU,
 
 ## 4. `RELEASE_PLEASE_TOKEN`
 
-`.github/workflows/release.yml` passes `secrets.RELEASE_PLEASE_TOKEN` to the shared release-please workflow. Without it
+`.github/workflows/develop.yml` passes `secrets.RELEASE_PLEASE_TOKEN` to the shared release-please workflow. Without it
 release PRs cannot be opened by the workflow. Create a fine-grained personal access token (or a GitHub App token) that
 can read and write contents and pull requests on the repository, then store it yourself; never paste it in a chat or a
 file:
