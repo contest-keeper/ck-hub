@@ -2,11 +2,12 @@
 # The design handoff's stylesheet is vendored: its font ranges are hexadecimal, not words.
 # The licence list is generated from crate names; a crate called writeable is not a typo.
 # The Romanian default stick notice is a whole text in another language.
+# The Romanian catalogue of the page is a whole text in another language too.
 [default]
 extend-ignore-re = ["(?s)DEFAULT_RO: &str = r\".*?\";"]
 
 [files]
-extend-exclude = ["THIRD-PARTY-LICENSES", "CHANGELOG.md", "crates/ck-hub/src/page/ck.css"]
+extend-exclude = ["THIRD-PARTY-LICENSES", "CHANGELOG.md", "crates/ck-hub/src/page/ck.css", "crates/ck-hub/src/page/i18n/ro.json"]
 
 # Romanian words in the mail texts.
 [default.extend-words]

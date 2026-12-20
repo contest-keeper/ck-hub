@@ -54,14 +54,13 @@ fn a_cell_that_would_run_as_a_formula_gets_a_leading_apostrophe() {
 
 /// The script with the page's `t()` and `tn()` in front, reading the English catalogue as /assets/i18n.js does.
 fn with_texts(script: &str) -> String {
-    let i18n = serde_json::to_string(concat!(
-        include_str!("../../src/page/i18n.js"),
-        "\nreturn { CK_LANG, CK_LOCALE, t, tn };"
-    ))
-    .expect("a string");
+    // Node reads the files itself: inlined, the catalogue makes the command line too long on Windows.
+    let page =
+        serde_json::to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/page/")).expect("a string");
     format!(
-        "var {{ CK_LANG, CK_LOCALE, t, tn }} = new Function(\"document\", \"CK_TEXTS\", {i18n})({{ cookie: \"\" }}, {{ en: {} }});\n{script}",
-        include_str!("../../src/page/i18n/en.json")
+        "var {{ CK_LANG, CK_LOCALE, t, tn }} = (() => {{ const fs = require(\"fs\"); const page = {page};\n\
+         return new Function(\"document\", \"CK_TEXTS\", fs.readFileSync(page + \"i18n.js\", \"utf8\") + \"\\nreturn {{ CK_LANG, CK_LOCALE, t, tn }};\")\n\
+         ({{ cookie: \"\" }}, {{ en: JSON.parse(fs.readFileSync(page + \"i18n/en.json\", \"utf8\")) }}); }})();\n{script}"
     )
 }
 
@@ -593,8 +592,8 @@ fn a_contest_window_names_the_end_day_only_when_it_differs() {
         r#"{}
         {}
         {}
-        const time = (iso) => new Date(iso).toLocaleString([], {{ hour: "2-digit", minute: "2-digit" }});
-        const day = (iso) => new Date(iso).toLocaleString([], DAY_FORMAT);
+        const time = (iso) => new Date(iso).toLocaleString(CK_LOCALE, {{ hour: "2-digit", minute: "2-digit" }});
+        const day = (iso) => new Date(iso).toLocaleString(CK_LOCALE, DAY_FORMAT);
         const same = windowRange("2026-12-20T16:00:00Z", "2026-12-20T20:00:00Z");
         const night = windowRange("2026-12-20T22:00:00Z", "2026-12-21T01:30:00Z");
         console.log(JSON.stringify([
@@ -660,7 +659,7 @@ fn the_search_box_finds_every_kind_of_thing_from_any_page() {
          sticks.push({{ stick_id: 'x1', team: 'Solo', contest: 'Iași', last: {{ hostname: 'pc-lab3' }}, accounts: [{{ judge: 'codeforces', handle: 'tourist' }}], readiness: {{ network: 'Sala-5G' }} }});\n\
          const data = {{ sticks, contests: [{{ name: 'Echipa Cup', rounds: [{{ judge: 'vjudge', round_id: '778899' }}] }}],\n\
            profiles: [{{ id: 'p1', name: 'Finala' }}], people: {{ members: [{{ email: 'ana@x.ro' }}], invitations: [{{ email: 'bob@x.ro' }}] }} }};\n\
-         const find = (q) => searchIndex(data, q).map((r) => r.group + ':' + r.text);\n\
+         const find = (q) => searchIndex(data, q).map((r) => t(r.group) + ':' + r.text);\n\
          console.log(JSON.stringify([find('PC-LAB3'), find('tourist'), find('sala-5g'), find('778899'), find('iasi lab3'), find('finala'), find('bob'), find('  '),\n\
            find('echipa a').filter((r) => r.startsWith('Sticks')).length, find('echipa a').includes('Contests:Echipa Cup')]));",
         line_source("const fold"),
