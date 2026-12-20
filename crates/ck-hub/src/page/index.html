@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>Keeper Hub</title>
+<script src="/assets/i18n.js?v=@v"></script>
 <script src="/assets/theme.js?v=@v"></script>
 <link rel="stylesheet" href="/assets/ck.css?v=@v">
 <link rel="stylesheet" href="/assets/app.css?v=@v">
@@ -71,53 +72,53 @@
   <header class="ck-chrome">
     <div class="ck-sidebar-top">
       <a class="ck-brand ck-chrome-btn" href="/"><img class="logo" src="/favicon.svg?v=@v" alt="" width="22" height="22"><span class="ck-sidebar-brand-label">Keeper Hub</span></a>
-      <span class="ck-menu-wrap"><button class="ck-sidebar-tool" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu" aria-label="Notifications"><span class="hub-anchor"><svg class="ck-ico" aria-hidden="true"><use href="#i-bell"/></svg><span class="ck-chrome-badge" id="notif-count" hidden>0</span></span></button><div class="ck-menu" id="notif-menu" role="menu" aria-label="Notifications" hidden></div></span>
-      <button class="ck-sidebar-tool ck-sidebar-collapse" id="rail-toggle" type="button" aria-pressed="false" aria-controls="side" aria-expanded="true" aria-label="Collapse navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
-      <button class="ck-sidebar-tool ck-sidebar-close" id="nav-close" type="button" aria-label="Close navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button>
+      <span class="ck-menu-wrap"><button class="ck-sidebar-tool" id="notif-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu" aria-label="Notifications" data-t-aria-label="nav.notifications"><span class="hub-anchor"><svg class="ck-ico" aria-hidden="true"><use href="#i-bell"/></svg><span class="ck-chrome-badge" id="notif-count" hidden>0</span></span></button><div class="ck-menu" id="notif-menu" role="menu" aria-label="Notifications" data-t-aria-label="nav.notifications" hidden></div></span>
+      <button class="ck-sidebar-tool ck-sidebar-collapse" id="rail-toggle" type="button" aria-pressed="false" aria-controls="side" aria-expanded="true" aria-label="Collapse navigation" data-t-aria-label="nav.collapse"><svg class="ck-ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
+      <button class="ck-sidebar-tool ck-sidebar-close" id="nav-close" type="button" aria-label="Close navigation" data-t-aria-label="nav.close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <div class="ck-chrome-select"><select id="org" aria-label="Organization"></select></div>
+    <div class="ck-chrome-select"><select id="org" aria-label="Organization" data-t-aria-label="nav.organization"></select></div>
     <div class="ck-chrome-search" role="search">
       <svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="gsearch" type="text" role="combobox" aria-autocomplete="list" aria-controls="gresults" aria-expanded="false" aria-label="Search sticks, people and contests" placeholder="Find a stick or person" autocomplete="off">
+      <input id="gsearch" type="text" role="combobox" aria-autocomplete="list" aria-controls="gresults" aria-expanded="false" aria-label="Search sticks, people and contests" data-t-aria-label="search.global_label" placeholder="Find a stick or person" data-t-placeholder="search.global_placeholder" autocomplete="off">
       <kbd class="ck-find-key" aria-hidden="true">/</kbd>
       <span class="ck-sr" id="gstatus" role="status"></span>
       <ul class="ck-menu ck-find-results" id="gresults" hidden></ul>
     </div>
   </header>
   <aside class="ck-rail">
-    <nav class="ck-rail-nav" aria-label="Main">
+    <nav class="ck-rail-nav" aria-label="Main" data-t-aria-label="nav.main">
       <div class="hub-section">
-        <a class="ck-rail-link" href="/" id="nav-overview"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg><span class="ck-rail-label">Overview</span></a>
-        <div class="ck-rail-group">Operations</div>
-        <a class="ck-rail-link" href="/sticks" id="nav-sticks"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg><span class="ck-rail-label">Sticks</span><span class="ck-pill ck-rail-count" id="nav-count" hidden></span></a>
-        <a class="ck-rail-link" href="/messages" id="nav-messages"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg><span class="ck-rail-label">Messages</span><span class="ck-pill ck-rail-count" id="nav-msg-count" hidden></span></a>
-        <a class="ck-rail-link" href="/actions" id="nav-actions"><svg class="ck-ico" aria-hidden="true"><use href="#i-zap"/></svg><span class="ck-rail-label">Actions</span></a>
-        <a class="ck-rail-link" href="/contests" id="nav-contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="ck-rail-label">Contests</span></a>
-        <a class="ck-rail-link" href="/profiles" id="nav-profiles"><svg class="ck-ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="ck-rail-label">Profiles</span></a>
+        <a class="ck-rail-link" href="/" id="nav-overview"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg><span class="ck-rail-label" data-t="nav.overview">Overview</span></a>
+        <div class="ck-rail-group" data-t="nav.operations">Operations</div>
+        <a class="ck-rail-link" href="/sticks" id="nav-sticks"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg><span class="ck-rail-label" data-t="nav.sticks">Sticks</span><span class="ck-pill ck-rail-count" id="nav-count" hidden></span></a>
+        <a class="ck-rail-link" href="/messages" id="nav-messages"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg><span class="ck-rail-label" data-t="nav.messages">Messages</span><span class="ck-pill ck-rail-count" id="nav-msg-count" hidden></span></a>
+        <a class="ck-rail-link" href="/actions" id="nav-actions"><svg class="ck-ico" aria-hidden="true"><use href="#i-zap"/></svg><span class="ck-rail-label" data-t="nav.actions">Actions</span></a>
+        <a class="ck-rail-link" href="/contests" id="nav-contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="ck-rail-label" data-t="nav.contests">Contests</span></a>
+        <a class="ck-rail-link" href="/profiles" id="nav-profiles"><svg class="ck-ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="ck-rail-label" data-t="nav.profiles">Profiles</span></a>
       </div>
       <div class="hub-section">
-        <div class="ck-rail-group">Organization</div>
-        <a class="ck-rail-link" href="/health" id="nav-health"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg><span class="ck-rail-label">Health</span></a>
-        <a class="ck-rail-link" href="/history" id="nav-history" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-clock"/></svg><span class="ck-rail-label">History</span></a>
-        <a class="ck-rail-link" href="/people" id="nav-people"><svg class="ck-ico" aria-hidden="true"><use href="#i-users"/></svg><span class="ck-rail-label">People</span></a>
+        <div class="ck-rail-group" data-t="nav.organization">Organization</div>
+        <a class="ck-rail-link" href="/health" id="nav-health"><svg class="ck-ico" aria-hidden="true"><use href="#i-info"/></svg><span class="ck-rail-label" data-t="nav.health">Health</span></a>
+        <a class="ck-rail-link" href="/history" id="nav-history" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-clock"/></svg><span class="ck-rail-label" data-t="nav.history">History</span></a>
+        <a class="ck-rail-link" href="/people" id="nav-people"><svg class="ck-ico" aria-hidden="true"><use href="#i-users"/></svg><span class="ck-rail-label" data-t="nav.people">People</span></a>
       </div>
       <div class="hub-section">
-        <div class="ck-rail-group">Resources</div>
-        <a class="ck-rail-link" href="/download/image" id="nav-downloads"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg><span class="ck-rail-label">Downloads</span></a>
+        <div class="ck-rail-group" data-t="nav.resources">Resources</div>
+        <a class="ck-rail-link" href="/download/image" id="nav-downloads"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg><span class="ck-rail-label" data-t="nav.downloads">Downloads</span></a>
       </div>
     </nav>
   </aside>
   <footer class="ck-sidebar-footer">
-    <span class="ck-menu-wrap"><button class="ck-sidebar-tool ck-sidebar-row" id="help-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="help-menu" aria-label="Help and guides"><svg class="ck-ico" aria-hidden="true"><use href="#i-help"/></svg><span class="ck-rail-label">Help and guides</span></button>
-    <div class="ck-menu hub-up" id="help-menu" role="menu" aria-label="Help and guides" hidden></div></span>
-    <span class="ck-menu-wrap"><button class="ck-sidebar-tool ck-sidebar-account" id="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acct-menu" aria-label="Account"><span class="ck-avatar" id="acct-avatar" aria-hidden="true"></span><span class="ck-sidebar-account-copy"><span class="hub-strong" id="acct-label">Account</span><span class="ck-hint" id="acct-sub"></span></span><svg class="ck-ico ck-sidebar-account-chevron" aria-hidden="true"><use href="#i-chevron-up"/></svg></button>
-    <div class="ck-menu hub-up" id="acct-menu" role="menu" aria-label="Account" hidden>
+    <span class="ck-menu-wrap"><button class="ck-sidebar-tool ck-sidebar-row" id="help-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="help-menu" aria-label="Help and guides" data-t-aria-label="help.menu_label"><svg class="ck-ico" aria-hidden="true"><use href="#i-help"/></svg><span class="ck-rail-label" data-t="help.menu_label">Help and guides</span></button>
+    <div class="ck-menu hub-up" id="help-menu" role="menu" aria-label="Help and guides" data-t-aria-label="help.menu_label" hidden></div></span>
+    <span class="ck-menu-wrap"><button class="ck-sidebar-tool ck-sidebar-account" id="acct-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="acct-menu" aria-label="Account" data-t-aria-label="account.title"><span class="ck-avatar" id="acct-avatar" aria-hidden="true"></span><span class="ck-sidebar-account-copy"><span class="hub-strong" id="acct-label" data-t="account.title">Account</span><span class="ck-hint" id="acct-sub"></span></span><svg class="ck-ico ck-sidebar-account-chevron" aria-hidden="true"><use href="#i-chevron-up"/></svg></button>
+    <div class="ck-menu hub-up" id="acct-menu" role="menu" aria-label="Account" data-t-aria-label="account.title" hidden>
       <div class="hub-who"><b id="acct-name"></b><span class="ck-hint" id="acct-email"></span><span class="ck-hint" id="acct-org"></span></div>
-      <button class="ck-menu-item" type="button" role="menuitem" id="acct-appearance"><svg class="ck-ico" aria-hidden="true"><use href="#i-palette"/></svg>Appearance</button>
-      <button class="ck-menu-item" type="button" role="menuitem" id="acct-totp"><svg class="ck-ico" aria-hidden="true"><use href="#i-lock"/></svg>Two-factor sign-in</button>
-      <button class="ck-menu-item" type="button" role="menuitem" id="acct-logout"><svg class="ck-ico" aria-hidden="true"><use href="#i-log-out"/></svg>Log out</button>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-appearance"><svg class="ck-ico" aria-hidden="true"><use href="#i-palette"/></svg><span data-t="account.appearance">Appearance</span></button>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-totp"><svg class="ck-ico" aria-hidden="true"><use href="#i-lock"/></svg><span data-t="account.totp">Two-factor sign-in</span></button>
+      <button class="ck-menu-item" type="button" role="menuitem" id="acct-logout"><svg class="ck-ico" aria-hidden="true"><use href="#i-log-out"/></svg><span data-t="account.log_out">Log out</span></button>
     </div></span>
-    <span id="org-name" hidden></span><span id="who-name" hidden></span><button id="logout" type="button" hidden>Log out</button>
+    <span id="org-name" hidden></span><span id="who-name" hidden></span><button id="logout" type="button" hidden data-t="account.log_out">Log out</button>
     <div id="settings-host" hidden><span data-settings></span></div>
     <!--legal-links-->
   </footer>
@@ -125,48 +126,48 @@
 <div class="ck-scrim" id="nav-scrim" hidden></div>
 <div class="ck-frame-main" id="main">
   <div class="hub-signedout-tools" id="topline"><span data-settings></span></div>
-  <div class="ck-sidebar-mobile-toggle"><button class="ck-btn ck-btn--sm" id="nav-open" type="button" aria-controls="side" aria-expanded="false" aria-label="Open navigation"><svg class="ck-ico" aria-hidden="true"><use href="#i-menu"/></svg></button></div>
+  <div class="ck-sidebar-mobile-toggle"><button class="ck-btn ck-btn--sm" id="nav-open" type="button" aria-controls="side" aria-expanded="false" aria-label="Open navigation" data-t-aria-label="nav.open"><svg class="ck-ico" aria-hidden="true"><use href="#i-menu"/></svg></button></div>
   <div class="ck-stack hub-head" id="pagehead" hidden>
-    <nav aria-label="Breadcrumb" id="crumbs"><ol class="ck-crumbs"><li><a href="/">Keeper Hub</a></li><li><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg><span id="crumb-org"></span></li><li><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg><span id="crumb-page" aria-current="page"></span></li></ol></nav>
+    <nav aria-label="Breadcrumb" data-t-aria-label="page.breadcrumb" id="crumbs"><ol class="ck-crumbs"><li><a href="/">Keeper Hub</a></li><li><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg><span id="crumb-org"></span></li><li><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg><span id="crumb-page" aria-current="page"></span></li></ol></nav>
     <header class="ck-pagehead">
       <div class="ck-pagehead-text">
-        <div class="ck-pagehead-title"><h1 class="ck-h1" id="page-title">Keeper Hub</h1><span class="ck-live" id="live" role="status" hidden><span class="ck-dot ck-dot--ok"></span><span id="live-text">Live</span></span></div>
+        <div class="ck-pagehead-title"><h1 class="ck-h1" id="page-title">Keeper Hub</h1><span class="ck-live" id="live" role="status" hidden><span class="ck-dot ck-dot--ok"></span><span id="live-text" data-t="page.live">Live</span></span></div>
       </div>
-      <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="page-actions" hidden>
-        <button class="ck-btn ck-btn--ghost" id="act-messages" type="button" aria-haspopup="dialog"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg>Messages</button>
-        <button class="ck-btn ck-btn--icon ck-btn--ghost" id="act-refresh" type="button" aria-label="Refresh" title="Refresh"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-        <button class="ck-btn ck-btn--icon ck-btn--ghost" id="act-export" type="button" aria-label="Export" title="Export"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg></button>
+      <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" data-t-aria-label="page.actions" id="page-actions" hidden>
+        <button class="ck-btn ck-btn--ghost" id="act-messages" type="button" aria-haspopup="dialog"><svg class="ck-ico" aria-hidden="true"><use href="#i-message"/></svg><span data-t="nav.messages">Messages</span></button>
+        <button class="ck-btn ck-btn--icon ck-btn--ghost" id="act-refresh" type="button" aria-label="Refresh" data-t-aria-label="common.refresh" title="Refresh" data-t-title="common.refresh"><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button class="ck-btn ck-btn--icon ck-btn--ghost" id="act-export" type="button" aria-label="Export" data-t-aria-label="common.export" title="Export" data-t-title="common.export"><svg class="ck-ico" aria-hidden="true"><use href="#i-download"/></svg></button>
       </div>
-      <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" id="contest-actions" hidden>
-        <button class="ck-btn ck-btn--primary" id="contest-new" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>New contest</button>
+      <div class="ck-cmdbar" role="toolbar" aria-label="Page actions" data-t-aria-label="page.actions" id="contest-actions" hidden>
+        <button class="ck-btn ck-btn--primary" id="contest-new" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg><span data-t="contests.new">New contest</span></button>
       </div>
     </header>
   </div>
   <main class="ck-stack" id="content">
   <div id="notice" class="ck-note ck-note--flash" role="status" hidden></div>
   <div id="my-invitations" class="ck-stack" aria-live="polite"></div>
-  <div id="problem" class="ck-note ck-note--error" role="alert" hidden>The Hub could not be reached. The list below is the last one received.</div>
-  <div id="booting" class="skel" role="status" aria-busy="true"><span class="ck-sr">Loading</span><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div></div>
+  <div id="problem" class="ck-note ck-note--error" role="alert" hidden data-t="page.unreachable">The Hub could not be reached. The list below is the last one received.</div>
+  <div id="booting" class="skel" role="status" aria-busy="true"><span class="ck-sr" data-t="common.loading">Loading</span><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div><div class="skel-line" aria-hidden="true"></div></div>
   <div class="ck-center hub-narrow" id="login-center" hidden>
   <form id="login" class="ck-panel" autocomplete="on" novalidate>
     <div class="ck-stack ck-auth-heading">
       <span class="ck-brand ck-auth-brand"><img class="logo" src="/favicon.svg?v=@v" alt="" width="22" height="22">Keeper Hub</span>
-      <h1 class="ck-h1" id="login-title">Welcome back</h1>
+      <h1 class="ck-h1" id="login-title" data-t="login.welcome_back">Welcome back</h1>
       <p class="ck-muted" id="login-intro"></p>
     </div>
     <div id="login-error" class="ck-note ck-note--error" role="alert" hidden></div>
-    <div class="ck-field" id="email-row"><label class="ck-label" for="user">Email</label><input class="ck-input" id="user" name="email" type="email" autocomplete="username" required></div>
+    <div class="ck-field" id="email-row"><label class="ck-label" for="user" data-t="login.email">Email</label><input class="ck-input" id="user" name="email" type="email" autocomplete="username" required></div>
     <div class="ck-field" id="pass-row">
-      <label class="ck-label" for="pass" id="pass-label">Password</label>
-      <div class="ck-input-wrap"><input class="ck-input" id="pass" name="password" type="password" autocomplete="current-password" required><button class="ck-btn ck-btn--icon" type="button" id="pw-toggle" aria-pressed="false" aria-controls="pass" aria-label="Show password"><svg class="ck-ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+      <label class="ck-label" for="pass" id="pass-label" data-t="login.password">Password</label>
+      <div class="ck-input-wrap"><input class="ck-input" id="pass" name="password" type="password" autocomplete="current-password" required><button class="ck-btn ck-btn--icon" type="button" id="pw-toggle" aria-pressed="false" aria-controls="pass" aria-label="Show password" data-t-aria-label="login.show_password"><svg class="ck-ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
       <span class="ck-hint" id="pass-help" hidden></span>
     </div>
-    <div class="ck-field" id="code-row" hidden><label class="ck-label" for="code">Code from your authenticator app</label><input class="ck-input" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></div>
-    <button class="ck-btn ck-btn--primary" type="submit" id="login-submit">Sign in</button>
+    <div class="ck-field" id="code-row" hidden><label class="ck-label" for="code" data-t="login.code_label">Code from your authenticator app</label><input class="ck-input" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></div>
+    <button class="ck-btn ck-btn--primary" type="submit" id="login-submit" data-t="login.sign_in">Sign in</button>
     <div class="hub-split">
-      <a class="ck-link" href="#" id="to-forgot">Forgot password?</a>
-      <span id="new-here"><a class="ck-link" href="#" id="to-register">Create an account</a></span>
-      <button class="ck-btn ck-btn--ghost" type="button" id="to-login" hidden>Back to sign in</button>
+      <a class="ck-link" href="#" id="to-forgot" data-t="login.forgot">Forgot password?</a>
+      <span id="new-here"><a class="ck-link" href="#" id="to-register" data-t="login.create_account">Create an account</a></span>
+      <button class="ck-btn ck-btn--ghost" type="button" id="to-login" hidden data-t="login.back_to_sign_in">Back to sign in</button>
     </div>
     <span id="login-links" hidden></span>
     <!--legal-links-->
@@ -174,49 +175,49 @@
   </div>
   <div class="ck-center hub-narrow" id="forge-center" hidden>
   <section id="forge" class="ck-panel" aria-live="polite">
-    <div class="ck-stack ck-auth-heading"><h1 class="ck-h1">Connect Keeper Forge</h1><p class="ck-muted">Allow Keeper Forge to register sticks for your organization.</p></div>
-    <form class="ck-field" id="forge-code-form" hidden><label class="ck-label" for="forge-code-input">Code shown in Keeper Forge</label><input class="ck-input ck-mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="ck-btn ck-btn--primary" type="submit" id="forge-code-submit">Continue</button></form>
-    <div class="ck-panel ck-panel--solid hub-pair" id="forge-code-box" hidden><span class="ck-muted">Does this match the code shown in Keeper Forge?</span><b class="ck-mono hub-code" id="forge-code"></b><span class="ck-muted">The code expires in 10 minutes.</span></div>
-    <dl class="ck-props ck-props--stacked"><div><dt>Signed in as</dt><dd id="forge-who"></dd></div><div><dt>Organization</dt><dd id="forge-org"></dd></div></dl>
+    <div class="ck-stack ck-auth-heading"><h1 class="ck-h1" data-t="forge.connect_title">Connect Keeper Forge</h1><p class="ck-muted" data-t="forge.connect_intro">Allow Keeper Forge to register sticks for your organization.</p></div>
+    <form class="ck-field" id="forge-code-form" hidden><label class="ck-label" for="forge-code-input" data-t="forge.code_label">Code shown in Keeper Forge</label><input class="ck-input ck-mono" id="forge-code-input" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="K7QM-42XP"><button class="ck-btn ck-btn--primary" type="submit" id="forge-code-submit" data-t="forge.continue">Continue</button></form>
+    <div class="ck-panel ck-panel--solid hub-pair" id="forge-code-box" hidden><span class="ck-muted" data-t="forge.code_match">Does this match the code shown in Keeper Forge?</span><b class="ck-mono hub-code" id="forge-code"></b><span class="ck-muted" data-t="forge.code_expires">The code expires in 10 minutes.</span></div>
+    <dl class="ck-props ck-props--stacked"><div><dt data-t="forge.signed_in_as">Signed in as</dt><dd id="forge-who"></dd></div><div><dt data-t="nav.organization">Organization</dt><dd id="forge-org"></dd></div></dl>
     <div id="forge-result" class="ck-note" role="alert" hidden></div>
-    <div class="hub-inline"><button class="ck-btn ck-btn--primary" type="button" id="forge-yes">Yes, connect Keeper Forge</button><button class="ck-btn" type="button" id="forge-no">No</button></div>
-    <div class="hub-forge-back"><a class="ck-link" href="/" id="forge-back">Back to Hub</a></div>
+    <div class="hub-inline"><button class="ck-btn ck-btn--primary" type="button" id="forge-yes" data-t="forge.yes_connect">Yes, connect Keeper Forge</button><button class="ck-btn" type="button" id="forge-no" data-t="common.no">No</button></div>
+    <div class="hub-forge-back"><a class="ck-link" href="/" id="forge-back" data-t="forge.back_to_hub">Back to Hub</a></div>
   </section>
   </div>
   <section id="view-overview" class="ck-stack" hidden>
     <div class="ck-stack" id="overview-setup"></div>
-    <section class="ck-panel" id="overview-now" aria-label="Summary"><div class="ck-stack" id="overview-focus"></div><div id="overview-tiles"></div></section>
+    <section class="ck-panel" id="overview-now" aria-label="Summary" data-t-aria-label="overview.summary"><div class="ck-stack" id="overview-focus"></div><div id="overview-tiles"></div></section>
     <div class="ov-grid">
-      <section class="ck-panel" id="attn-list" aria-label="Needs attention" hidden></section>
-      <section class="ck-panel" id="overview-activity" aria-label="Recent activity" hidden></section>
+      <section class="ck-panel" id="attn-list" aria-label="Needs attention" data-t-aria-label="sticks.needs_attention" hidden></section>
+      <section class="ck-panel" id="overview-activity" aria-label="Recent activity" data-t-aria-label="overview.recent_activity" hidden></section>
     </div>
     <div id="overview-contests"></div>
   </section>
   <section id="view-sticks" class="ck-stack" hidden>
     <div class="ck-tiles" id="stick-tiles" aria-live="polite">
-      <button class="ck-tile ck-tile--info" type="button" data-tile="all" aria-pressed="true"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg>All sticks</span><span class="ck-tile-value" id="t-all">0</span></button>
-      <button class="ck-tile ck-tile--ok" type="button" data-tile="online" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-circle-check"/></svg>Online</span><span class="ck-tile-value" id="t-online">0</span></button>
-      <button class="ck-tile ck-tile--warn" type="button" data-tile="attn" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-alert"/></svg>Needs attention</span><span class="ck-tile-value" id="t-attn">0</span></button>
-      <button class="ck-tile ck-tile--danger" type="button" data-tile="offline" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-circle-off"/></svg>Offline</span><span class="ck-tile-value" id="t-offline">0</span></button>
+      <button class="ck-tile ck-tile--info" type="button" data-tile="all" aria-pressed="true"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-hard-drive"/></svg><span data-t="sticks.all">All sticks</span></span><span class="ck-tile-value" id="t-all">0</span></button>
+      <button class="ck-tile ck-tile--ok" type="button" data-tile="online" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-circle-check"/></svg><span data-t="sticks.online">Online</span></span><span class="ck-tile-value" id="t-online">0</span></button>
+      <button class="ck-tile ck-tile--warn" type="button" data-tile="attn" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-alert"/></svg><span data-t="sticks.needs_attention">Needs attention</span></span><span class="ck-tile-value" id="t-attn">0</span></button>
+      <button class="ck-tile ck-tile--danger" type="button" data-tile="offline" aria-pressed="false"><span class="ck-tile-label"><svg class="ck-ico" aria-hidden="true"><use href="#i-circle-off"/></svg><span data-t="sticks.offline">Offline</span></span><span class="ck-tile-value" id="t-offline">0</span></button>
     </div>
     <section class="ck-panel ck-panel--flush">
       <div class="ck-toolbar">
-        <div class="ck-toolbar-search"><svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg><input class="ck-input" id="search" type="search" aria-label="Find sticks" placeholder="Find by stick, team or room" autocomplete="off"></div>
-        <div class="ck-select"><select class="ck-input" id="status-filter" aria-label="Status"><option value="all">Any status</option><option value="online">Online</option><option value="attn">Needs attention</option><option value="offline">Offline</option><option value="new">Not activated</option><option value="archived">Archived</option></select></div>
+        <div class="ck-toolbar-search"><svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg><input class="ck-input" id="search" type="search" aria-label="Find sticks" data-t-aria-label="sticks.find_label" placeholder="Find by stick, team or room" data-t-placeholder="sticks.find_placeholder" autocomplete="off"></div>
+        <div class="ck-select"><select class="ck-input" id="status-filter" aria-label="Status" data-t-aria-label="common.status"><option value="all" data-t="sticks.any_status">Any status</option><option value="online" data-t="sticks.online">Online</option><option value="attn" data-t="sticks.needs_attention">Needs attention</option><option value="offline" data-t="sticks.offline">Offline</option><option value="new" data-t="sticks.filter_not_activated">Not activated</option><option value="archived" data-t="sticks.filter_archived">Archived</option></select></div>
         <span id="creator-slot"></span>
         <span class="hub-end">
-          <div class="ck-seg ck-seg--icons" role="radiogroup" aria-label="View"><button type="button" role="radio" data-view="table" aria-checked="true" aria-label="List" title="List"><svg class="ck-ico" aria-hidden="true"><use href="#i-rows"/></svg></button><button type="button" role="radio" data-view="board" aria-checked="false" aria-label="Board" title="Board"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg></button></div>
-          <button class="ck-btn ck-btn--icon" id="density" type="button" aria-pressed="false" aria-label="Compact rows" title="Compact rows"><svg class="ck-ico" aria-hidden="true"><use href="#i-rows"/></svg></button>
+          <div class="ck-seg ck-seg--icons" role="radiogroup" aria-label="View" data-t-aria-label="sticks.view"><button type="button" role="radio" data-view="table" aria-checked="true" aria-label="List" data-t-aria-label="sticks.view_list" title="List" data-t-title="sticks.view_list"><svg class="ck-ico" aria-hidden="true"><use href="#i-rows"/></svg></button><button type="button" role="radio" data-view="board" aria-checked="false" aria-label="Board" data-t-aria-label="sticks.view_board" title="Board" data-t-title="sticks.view_board"><svg class="ck-ico" aria-hidden="true"><use href="#i-layout"/></svg></button></div>
+          <button class="ck-btn ck-btn--icon" id="density" type="button" aria-pressed="false" aria-label="Compact rows" data-t-aria-label="sticks.compact_rows" title="Compact rows" data-t-title="sticks.compact_rows"><svg class="ck-ico" aria-hidden="true"><use href="#i-rows"/></svg></button>
         </span>
       </div>
       <div class="hub-chips" id="stick-chips" hidden></div>
-      <div class="ck-bulkbar" id="bulk" role="region" aria-label="Selected sticks" hidden></div>
+      <div class="ck-bulkbar" id="bulk" role="region" aria-label="Selected sticks" data-t-aria-label="sticks.bulk_label" hidden></div>
       <div id="table-view">
-        <div class="ck-table-wrap"><table class="ck-table" aria-label="Sticks" id="sticks-table" data-density="comfortable"><thead><tr><th class="ck-td-check" scope="col"><input class="ck-checkbox" type="checkbox" id="pick-all" aria-label="Select all shown sticks"></th><th scope="col">Status</th><th scope="col">Stick</th><th scope="col">Team</th><th scope="col">Last seen</th><th class="ck-td-num" scope="col">Submissions</th><th class="ck-td-num" scope="col"><span class="sr-only">Messages</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+        <div class="ck-table-wrap"><table class="ck-table" aria-label="Sticks" data-t-aria-label="nav.sticks" id="sticks-table" data-density="comfortable"><thead><tr><th class="ck-td-check" scope="col"><input class="ck-checkbox" type="checkbox" id="pick-all" aria-label="Select all shown sticks" data-t-aria-label="sticks.select_all_shown"></th><th scope="col" data-t="common.status">Status</th><th scope="col" data-t="sticks.col_stick">Stick</th><th scope="col" data-t="sticks.col_team">Team</th><th scope="col" data-t="sticks.col_last_seen">Last seen</th><th class="ck-td-num" scope="col" data-t="sticks.col_submissions">Submissions</th><th class="ck-td-num" scope="col"><span class="sr-only" data-t="nav.messages">Messages</span></th></tr></thead><tbody id="rows"></tbody></table></div>
         <p class="ck-muted hub-pad" id="empty" hidden></p>
       </div>
       <div class="ck-board hub-board" id="board" hidden></div>
-      <div class="hub-pager"><span class="ck-muted" id="pager-count"></span><span class="hub-end"><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-prev" type="button" aria-label="Previous page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><span class="ck-muted" id="page-of">Page 1 of 1</span><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-next" type="button" aria-label="Next page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg></button></span></div>
+      <div class="hub-pager"><span class="ck-muted" id="pager-count"></span><span class="hub-end"><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-prev" type="button" aria-label="Previous page" data-t-aria-label="sticks.prev_page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><span class="ck-muted" id="page-of" data-t="sticks.page_one_of_one">Page 1 of 1</span><button class="ck-btn ck-btn--icon ck-btn--sm" id="page-next" type="button" aria-label="Next page" data-t-aria-label="sticks.next_page" disabled><svg class="ck-ico" aria-hidden="true"><use href="#i-chevron-right"/></svg></button></span></div>
     </section>
     <p class="ck-sr" id="cmd-status" role="status"></p>
   </section>
@@ -228,68 +229,68 @@
   <section id="view-actions" class="ck-stack" hidden><div id="actions" class="ck-stack"></div><p class="ck-sr" id="batch-status" role="status"></p></section>
   <section id="view-contests" class="ck-stack" hidden>
     <div class="hub-split" id="contests-card">
-      <section class="ck-panel ck-panel--flush" id="contest-side" aria-label="Contests" hidden>
-        <div class="ck-toolbar"><div class="ck-toolbar-search"><svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg><input class="ck-input" type="search" id="contest-search" aria-label="Find a contest" placeholder="Find a contest" autocomplete="off"></div></div>
-        <div class="contest-filter"><div class="ck-seg" id="contest-filter" role="radiogroup" aria-label="Show contests"><button type="button" role="radio" data-f="all" aria-checked="true">All</button><button type="button" role="radio" data-f="live" aria-checked="false">Live</button><button type="button" role="radio" data-f="soon" aria-checked="false">Soon</button><button type="button" role="radio" data-f="ended" aria-checked="false">Ended</button></div></div>
+      <section class="ck-panel ck-panel--flush" id="contest-side" aria-label="Contests" data-t-aria-label="nav.contests" hidden>
+        <div class="ck-toolbar"><div class="ck-toolbar-search"><svg class="ck-ico" aria-hidden="true"><use href="#i-search"/></svg><input class="ck-input" type="search" id="contest-search" aria-label="Find a contest" data-t-aria-label="contests.find" placeholder="Find a contest" data-t-placeholder="contests.find" autocomplete="off"></div></div>
+        <div class="contest-filter"><div class="ck-seg" id="contest-filter" role="radiogroup" aria-label="Show contests" data-t-aria-label="contests.show"><button type="button" role="radio" data-f="all" aria-checked="true" data-t="common.all">All</button><button type="button" role="radio" data-f="live" aria-checked="false" data-t="page.live">Live</button><button type="button" role="radio" data-f="soon" aria-checked="false" data-t="contests.filter_soon">Soon</button><button type="button" role="radio" data-f="ended" aria-checked="false" data-t="contests.filter_ended">Ended</button></div></div>
         <div id="contest-list"></div>
       </section>
       <div id="contests" class="ck-stack"></div>
     </div>
-    <p class="ck-muted" id="contests-empty" hidden>No contests yet.</p>
+    <p class="ck-muted" id="contests-empty" hidden data-t="contests.none_yet">No contests yet.</p>
     <p class="ck-hint" id="contest-msg" role="status"></p>
   </section>
   <section id="view-profiles" class="ck-stack" hidden>
     <div class="ck-stack" id="profiles-card" hidden>
-      <div class="hub-inline"><button class="ck-btn ck-btn--primary" id="profile-new" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>New profile</button></div>
-      <p class="ck-muted" id="profiles-empty" hidden>No profiles yet. Create one here, or in Keeper Forge.</p>
+      <div class="hub-inline"><button class="ck-btn ck-btn--primary" id="profile-new" type="button"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg><span data-t="profiles.new">New profile</span></button></div>
+      <p class="ck-muted" id="profiles-empty" hidden data-t="profiles.none_yet">No profiles yet. Create one here, or in Keeper Forge.</p>
       <div id="profiles" class="ck-stack"></div>
       <p class="ck-hint" id="profile-msg" role="status"></p>
     </div>
   </section>
   <section id="view-people" class="ck-stack" hidden>
-    <p id="people-denied" class="ck-muted" hidden>Only an owner or administrator can view the members of an organization.</p>
+    <p id="people-denied" class="ck-muted" hidden data-t="people.denied">Only an owner or administrator can view the members of an organization.</p>
     <div id="people" class="ck-stack" hidden>
-      <section class="ck-panel" aria-labelledby="mem-h"><div class="ck-panel-head"><h2 class="ck-h2" id="mem-h">Members <span class="ck-muted" id="mem-count"></span></h2></div><ul class="ck-list" id="members"></ul></section>
-      <section class="ck-panel" aria-labelledby="inv-h"><div class="ck-panel-head"><h2 class="ck-h2" id="inv-h">Waiting for an answer</h2></div><ul class="ck-list" id="invitations"></ul><p class="ck-muted" id="no-invitations">There are no open invitations.</p></section>
+      <section class="ck-panel" aria-labelledby="mem-h"><div class="ck-panel-head"><h2 class="ck-h2" id="mem-h"><span data-t="people.members">Members</span> <span class="ck-muted" id="mem-count"></span></h2></div><ul class="ck-list" id="members"></ul></section>
+      <section class="ck-panel" aria-labelledby="inv-h"><div class="ck-panel-head"><h2 class="ck-h2" id="inv-h" data-t="people.waiting">Waiting for an answer</h2></div><ul class="ck-list" id="invitations"></ul><p class="ck-muted" id="no-invitations" data-t="people.no_invitations">There are no open invitations.</p></section>
       <section class="ck-panel" aria-labelledby="new-h">
-        <div class="ck-panel-head"><h2 class="ck-h2" id="new-h">Invite someone</h2></div>
+        <div class="ck-panel-head"><h2 class="ck-h2" id="new-h" data-t="invite.title">Invite someone</h2></div>
         <form class="ck-stack" id="invite-form">
-          <div class="ck-field"><label class="ck-label" for="invite-email">Email</label><input class="ck-input" id="invite-email" type="email" required autocomplete="off"></div>
-          <fieldset class="ck-stack hub-fieldset" id="invite-roles"><legend class="ck-label">Role</legend></fieldset>
-          <div><button class="ck-btn ck-btn--primary" type="submit"><svg class="ck-ico" aria-hidden="true"><use href="#i-mail"/></svg>Send invitation</button></div>
+          <div class="ck-field"><label class="ck-label" for="invite-email" data-t="login.email">Email</label><input class="ck-input" id="invite-email" type="email" required autocomplete="off"></div>
+          <fieldset class="ck-stack hub-fieldset" id="invite-roles"><legend class="ck-label" data-t="invite.role">Role</legend></fieldset>
+          <div><button class="ck-btn ck-btn--primary" type="submit"><svg class="ck-ico" aria-hidden="true"><use href="#i-mail"/></svg><span data-t="invite.send">Send invitation</span></button></div>
           <div id="invite-msg" class="ck-hint" role="status"></div>
         </form>
       </section>
     </div>
     <p id="people-msg" class="ck-hint" role="status"></p>
     <section id="staff" class="ck-panel" aria-labelledby="plat" hidden>
-      <div class="ck-panel-head"><div><h2 class="ck-h2" id="plat">Platform <span class="ck-pill ck-pill--staff">Staff only</span></h2><p class="ck-hint">Approve new accounts, or create an organization and invite its first owner.</p></div></div>
-      <h3 class="ck-label">Accounts waiting for approval</h3>
+      <div class="ck-panel-head"><div><h2 class="ck-h2" id="plat"><span data-t="org.platform">Platform</span> <span class="ck-pill ck-pill--staff" data-t="org.staff_only">Staff only</span></h2><p class="ck-hint" data-t="org.staff_intro">Approve new accounts, or create an organization and invite its first owner.</p></div></div>
+      <h3 class="ck-label" data-t="org.pending_accounts">Accounts waiting for approval</h3>
       <ul class="ck-list" id="pending-accounts"></ul>
       <p class="ck-hint" id="pending-msg" role="status"></p>
       <form class="ck-stack" id="staff-form">
-        <div class="ck-field"><label class="ck-label" for="staff-slug">Short name</label><input class="ck-input" id="staff-slug" required autocomplete="off"><span class="ck-hint">Letters and dashes. Used in links.</span></div>
-        <div class="ck-field"><label class="ck-label" for="staff-name">Name people see</label><input class="ck-input" id="staff-name" required autocomplete="off"></div>
-        <div class="ck-field"><label class="ck-label" for="staff-owner">First owner's email</label><input class="ck-input" id="staff-owner" type="email" required autocomplete="off"></div>
-        <div><button class="ck-btn ck-btn--primary" type="submit">Create and invite owner</button></div>
+        <div class="ck-field"><label class="ck-label" for="staff-slug" data-t="org.short_name">Short name</label><input class="ck-input" id="staff-slug" required autocomplete="off"><span class="ck-hint" data-t="org.short_name_hint">Letters and dashes. Used in links.</span></div>
+        <div class="ck-field"><label class="ck-label" for="staff-name" data-t="org.display_name">Name people see</label><input class="ck-input" id="staff-name" required autocomplete="off"></div>
+        <div class="ck-field"><label class="ck-label" for="staff-owner" data-t="org.first_owner_email">First owner's email</label><input class="ck-input" id="staff-owner" type="email" required autocomplete="off"></div>
+        <div><button class="ck-btn ck-btn--primary" type="submit" data-t="org.create_invite">Create and invite owner</button></div>
         <span class="ck-hint" id="staff-msg" role="status"></span>
       </form>
-      <details><summary id="orgs-summary">Existing organizations</summary><ul class="ck-list" id="all-orgs"></ul></details>
+      <details><summary id="orgs-summary" data-t="org.existing">Existing organizations</summary><ul class="ck-list" id="all-orgs"></ul></details>
     </section>
   </section>
   <section id="view-downloads" class="ck-stack" hidden>
-    <div class="ck-tabs" role="tablist" id="dl-tabs" hidden><button type="button" role="tab" id="dl-tab-os" aria-selected="true" aria-controls="dl-os">Keeper OS and Forge</button><button type="button" role="tab" id="dl-tab-files" aria-selected="false" aria-controls="dl-files">Contestant files</button></div>
+    <div class="ck-tabs" role="tablist" id="dl-tabs" hidden><button type="button" role="tab" id="dl-tab-os" aria-selected="true" aria-controls="dl-os" data-t="downloads.tab_os">Keeper OS and Forge</button><button type="button" role="tab" id="dl-tab-files" aria-selected="false" aria-controls="dl-files" data-t="downloads.contestant_files">Contestant files</button></div>
     <section class="ck-panel ck-panel--flush" id="dl-files" role="tabpanel" aria-labelledby="dl-tab-files" hidden>
-      <div class="ck-panel-head hub-pad"><h2 class="ck-h2">Shown on the contestant desktop</h2><a class="ck-btn ck-btn--sm" id="dl-files-manage" href="/contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg>Upload in a contest</a></div>
+      <div class="ck-panel-head hub-pad"><h2 class="ck-h2" data-t="downloads.files_heading">Shown on the contestant desktop</h2><a class="ck-btn ck-btn--sm" id="dl-files-manage" href="/contests"><svg class="ck-ico" aria-hidden="true"><use href="#i-plus"/></svg><span data-t="downloads.upload_in_contest">Upload in a contest</span></a></div>
       <p id="dl-files-status" class="ck-hint hub-pad" role="status"></p>
-      <div class="ck-table-wrap"><table class="ck-table" aria-label="Contestant files" id="dl-files-table" hidden><thead><tr><th scope="col">File</th><th scope="col">For</th><th scope="col">Size</th><th scope="col"><span class="ck-sr">Actions</span></th></tr></thead><tbody id="dl-files-list"></tbody></table></div>
-      <p class="ck-hint hub-pad">Pick, upload and remove files in a contest's Documents for contestants. Keeper Forge offers the same list.</p>
+      <div class="ck-table-wrap"><table class="ck-table" aria-label="Contestant files" data-t-aria-label="downloads.contestant_files" id="dl-files-table" hidden><thead><tr><th scope="col" data-t="downloads.col_file">File</th><th scope="col" data-t="downloads.col_for">For</th><th scope="col" data-t="downloads.col_size">Size</th><th scope="col"><span class="ck-sr" data-t="nav.actions">Actions</span></th></tr></thead><tbody id="dl-files-list"></tbody></table></div>
+      <p class="ck-hint hub-pad" data-t="downloads.files_hint">Pick, upload and remove files in a contest's Documents for contestants. Keeper Forge offers the same list.</p>
     </section>
     <div class="ck-stack" id="dl-os" role="tabpanel" aria-labelledby="dl-tab-os">
     <section class="ck-panel ck-panel--flush" aria-labelledby="os-dl">
-      <div class="ck-panel-head hub-pad"><h2 class="ck-h2" id="os-dl">Keeper OS images</h2><button id="image-download-retry" class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" type="button" aria-label="Try again" title="Try again" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+      <div class="ck-panel-head hub-pad"><h2 class="ck-h2" id="os-dl" data-t="downloads.os_images">Keeper OS images</h2><button id="image-download-retry" class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" type="button" aria-label="Try again" data-t-aria-label="common.retry" title="Try again" data-t-title="common.retry" hidden><svg class="ck-ico" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
       <p id="image-download-status" class="ck-hint hub-pad" role="status"></p>
-      <div class="ck-table-wrap"><table class="ck-table" aria-label="Keeper OS images" id="image-table" hidden><thead><tr><th scope="col">Image</th><th scope="col">Size</th><th scope="col"><span class="ck-sr">Actions</span></th></tr></thead><tbody id="image-download-list"></tbody></table></div>
+      <div class="ck-table-wrap"><table class="ck-table" aria-label="Keeper OS images" data-t-aria-label="downloads.os_images" id="image-table" hidden><thead><tr><th scope="col" data-t="downloads.col_image">Image</th><th scope="col" data-t="downloads.col_size">Size</th><th scope="col"><span class="ck-sr" data-t="nav.actions">Actions</span></th></tr></thead><tbody id="image-download-list"></tbody></table></div>
     </section>
     <section class="ck-panel" aria-labelledby="forge-dl">
       <div class="ck-panel-head"><h2 class="ck-h2" id="forge-dl">Keeper Forge</h2>
@@ -301,11 +302,11 @@
     </div>
   </section>
   </main>
-  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details"><div id="detail" class="ck-stack"></div></dialog>
-  <dialog class="ck-dialog ck-panel-dlg" id="mp-dialog" aria-label="Messages"><div id="mp" class="ck-stack"></div></dialog>
-  <dialog class="ck-dialog" id="media-dialog" aria-labelledby="media-title"><div class="kit-shell"><div class="kit-head"><div class="kit-title"><h2 class="ck-h2" id="media-title">Recording</h2></div><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="media-close" type="button" aria-label="Close" title="Close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button></div><div id="media-box" class="ck-dialog-body ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn ck-btn--primary" id="media-done" type="button">Done</button></div></div></dialog>
-  <dialog class="ck-dialog" id="help-dialog" aria-label="Help and guides"><div class="kit-shell" id="help-root"></div></dialog>
-  <dialog class="ck-dialog ck-panel-dlg" id="sp-dialog" aria-label="Details"><div id="sp" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="detail-dialog" aria-label="Stick details" data-t-aria-label="sticks.details"><div id="detail" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog ck-panel-dlg" id="mp-dialog" aria-label="Messages" data-t-aria-label="nav.messages"><div id="mp" class="ck-stack"></div></dialog>
+  <dialog class="ck-dialog" id="media-dialog" aria-labelledby="media-title"><div class="kit-shell"><div class="kit-head"><div class="kit-title"><h2 class="ck-h2" id="media-title" data-t="recordings.title">Recording</h2></div><button class="ck-btn ck-btn--icon ck-btn--ghost ck-btn--sm" id="media-close" type="button" aria-label="Close" data-t-aria-label="common.close" title="Close" data-t-title="common.close"><svg class="ck-ico" aria-hidden="true"><use href="#i-x"/></svg></button></div><div id="media-box" class="ck-dialog-body ck-stack"></div><div class="ck-dialog-foot"><button class="ck-btn ck-btn--primary" id="media-done" type="button" data-t="common.done">Done</button></div></div></dialog>
+  <dialog class="ck-dialog" id="help-dialog" aria-label="Help and guides" data-t-aria-label="help.menu_label"><div class="kit-shell" id="help-root"></div></dialog>
+  <dialog class="ck-dialog ck-panel-dlg" id="sp-dialog" aria-label="Details" data-t-aria-label="page.details"><div id="sp" class="ck-stack"></div></dialog>
 </div>
 </div>
 <script defer src="/assets/app.js?v=@v"></script>

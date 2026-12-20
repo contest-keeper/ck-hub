@@ -40,6 +40,7 @@ mod forge;
 mod health;
 mod holes;
 mod hub;
+mod i18n;
 mod images;
 mod inbox;
 mod ingress;

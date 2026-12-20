@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import "./texts.mjs";
 
 const app = readFileSync(new URL("../../src/page/app.js", import.meta.url), "utf8");
 const source = app.match(/const ANNOUNCE_MAX = \d+;\nfunction announcementProblem\(text\) \{[\s\S]*?\n\}\n/);

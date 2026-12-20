@@ -1,5 +1,6 @@
 // Theme (a list, today Default and Classic) and mode (system, light, dark) are set before first paint, so the page never flashes the wrong one.
 // The Settings button and its small dialog are built here, so every page gets the same one.
+// The language too: /assets/i18n.js (loaded first) holds every catalogue; t() and tn() read the chosen one.
 (function () {
   // Written in two parts: the page must hold no outside address as text; this is only a name the browser needs.
   const SVG_NS = "http" + "://www.w3.org/2000/svg";
@@ -7,10 +8,25 @@
   // To add a theme: one entry here and its tokens in app.css under :root[data-look="<id>"]. `id` is what the page and the browser keep;
   // the saved value of the first one is "modern", so choices saved before the rename keep working.
   var THEMES = [
-    { id: "modern", name: "Default", note: "Calm and roomy.", preview: "m" },
-    { id: "classic", name: "Classic", note: "The old look.", preview: "c" },
+    { id: "modern", name: "settings.theme_default", note: "settings.theme_default_note", preview: "m" },
+    { id: "classic", name: "settings.theme_classic", note: "settings.theme_classic_note", preview: "c" },
   ];
-  var MODES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+  var MODES = [["system", "settings.mode_system"], ["light", "settings.mode_light"], ["dark", "settings.mode_dark"]];
+  // Every catalogue the server sends, English first (i18n.js). A new language is a new catalogue on the server, nothing here.
+  var TEXTS = window.CK_TEXTS;
+  var LANGS = Object.keys(TEXTS);
+  var lang = window.CK_LANG;
+  root.lang = lang;
+  // Static text of a page: data-t for the text, data-t-<attribute> for an attribute (aria-label, title, placeholder, alt).
+  function translate(scope) {
+    Array.prototype.forEach.call(scope.querySelectorAll("*"), function (node) {
+      Array.prototype.forEach.call(node.attributes, function (attr) {
+        if (attr.name === "data-t") node.textContent = t(attr.value);
+        else if (attr.name.indexOf("data-t-") === 0) node.setAttribute(attr.name.slice(7), t(attr.value));
+      });
+    });
+  }
+
   function known(id) { return THEMES.some(function (t) { return t.id === id; }); }
   function read(key) { try { return localStorage.getItem(key); } catch (error) { return null; } }
   function save(key, value) { try { localStorage.setItem(key, value); } catch (error) { /* the choice lasts until the page closes */ } }
@@ -66,7 +82,7 @@
     gear.setAttribute("d", "M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1");
     var hub = document.createElementNS(SVG_NS, "circle");
     hub.setAttribute("cx", "12"); hub.setAttribute("cy", "12"); hub.setAttribute("r", "3");
-    icon.appendChild(hub); icon.appendChild(gear); button.appendChild(icon); var label = make("span", "set-label"); label.textContent = "Settings"; button.appendChild(label); button.setAttribute("aria-label", "Settings"); button.title = "Settings";
+    icon.appendChild(hub); icon.appendChild(gear); button.appendChild(icon); var label = make("span", "set-label"); label.textContent = t("settings.button"); button.appendChild(label); button.setAttribute("aria-label", t("settings.button")); button.title = t("settings.button");
     button.type = "button";
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", "false");
@@ -111,7 +127,8 @@
     }
     function sync() {
       Array.prototype.forEach.call(panel.querySelectorAll("[role='radio']"), function (item) {
-        var on = item.dataset.group === "theme" ? item.dataset.value === look() : item.dataset.value === mode();
+        var group = item.dataset.group;
+        var on = item.dataset.value === (group === "theme" ? look() : group === "lang" ? lang : mode());
         item.setAttribute("aria-checked", String(on));
         item.tabIndex = on ? 0 : -1;
       });
@@ -123,7 +140,8 @@
       var next = items[(items.indexOf(document.activeElement) + keys[event.key] + items.length) % items.length];
       event.preventDefault();
       next.focus();
-      next.click();
+      // A language is chosen with Enter or Space: choosing one reloads the page, so arrows only move.
+      if (next.dataset.group !== "lang") next.click();
     }
 
     function draw() {
@@ -132,46 +150,64 @@
       panel.setAttribute("aria-modal", "true");
       panel.setAttribute("aria-labelledby", "set-title");
       var head = make("div", "set-head");
-      var title = make("h2", "", "Appearance");
+      var title = make("h2", "", t("settings.title"));
       title.id = "set-title";
       head.appendChild(title);
       var x = make("button", "set-x");
       x.type = "button";
-      x.setAttribute("aria-label", "Close");
-      x.title = "Close";
+      x.setAttribute("aria-label", t("common.close"));
+      x.title = t("common.close");
       x.appendChild(iconX());
       x.addEventListener("click", function () { close(true); });
       head.appendChild(x);
       var body = make("div", "set-body");
-      body.appendChild(make("h3", "", "Theme"));
+      body.appendChild(make("h3", "", t("settings.theme")));
       var list = make("div", "set-list");
       list.setAttribute("role", "radiogroup");
-      list.setAttribute("aria-label", "Theme");
+      list.setAttribute("aria-label", t("settings.theme"));
       list.addEventListener("keydown", arrows);
       THEMES.forEach(function (theme) {
         var item = radio("theme", theme.id, look() === theme.id, function () { choose("look", "ck-theme", theme.id); apply(); sync(); });
         var prev = make("span", "set-prev " + theme.preview);
         prev.appendChild(make("i")); prev.appendChild(make("i"));
         var text = make("span", "set-text");
-        text.appendChild(make("b", "", theme.name));
-        text.appendChild(make("span", "", theme.note));
+        text.appendChild(make("b", "", t(theme.name)));
+        text.appendChild(make("span", "", t(theme.note)));
         item.appendChild(prev); item.appendChild(text); item.appendChild(iconCheck());
         list.appendChild(item);
       });
       body.appendChild(list);
-      body.appendChild(make("h3", "", "Mode"));
+      body.appendChild(make("h3", "", t("settings.mode")));
       var seg = make("div", "set-seg");
       seg.setAttribute("role", "radiogroup");
-      seg.setAttribute("aria-label", "Mode");
+      seg.setAttribute("aria-label", t("settings.mode"));
       seg.addEventListener("keydown", arrows);
       MODES.forEach(function (m) {
         var item = radio("mode", m[0], mode() === m[0], function () { choose("mode", "ck-mode", m[0]); apply(); sync(); });
-        item.textContent = m[1];
+        item.textContent = t(m[1]);
         seg.appendChild(item);
       });
       body.appendChild(seg);
+      body.appendChild(make("h3", "", t("settings.language")));
+      var langs = make("div", "set-seg");
+      langs.setAttribute("role", "radiogroup");
+      langs.setAttribute("aria-label", t("settings.language"));
+      langs.addEventListener("keydown", arrows);
+      LANGS.forEach(function (id) {
+        // The page is drawn again in the new language; every text is read once, when drawn.
+        var item = radio("lang", id, lang === id, function () {
+          if (id === lang) return;
+          document.cookie = "ck_lang=" + id + "; Path=/; Max-Age=31536000; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
+          location.reload();
+        });
+        // Each language by its own name, in its own language.
+        item.textContent = TEXTS[id]["lang.name"];
+        item.lang = id;
+        langs.appendChild(item);
+      });
+      body.appendChild(langs);
       var foot = make("div", "set-foot");
-      var done = make("button", "set-done", "Done");
+      var done = make("button", "set-done", t("common.done"));
       done.type = "button";
       done.addEventListener("click", function () { close(true); });
       foot.appendChild(done);
@@ -194,6 +230,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
+    translate(document);
     Array.prototype.forEach.call(document.querySelectorAll("[data-settings]"), build);
   });
 })();

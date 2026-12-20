@@ -1740,7 +1740,7 @@ async fn two_different_users_in_one_boot_are_a_warning_but_a_new_boot_starts_cle
 #[tokio::test]
 async fn the_page_script_is_valid_javascript() {
     let Some(setup) = setup() else { return };
-    for path in ["/assets/theme.js", "/assets/app.js"] {
+    for path in ["/assets/i18n.js", "/assets/theme.js", "/assets/app.js"] {
         let request = Request::get(path).body(Body::empty()).expect("request");
         let (_, script) = call(&setup.app, request).await;
         let file = setup.dir.path().join("page.js");
