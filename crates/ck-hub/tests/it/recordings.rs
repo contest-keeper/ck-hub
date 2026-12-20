@@ -2150,10 +2150,10 @@ mod evidence_view {
         let js = include_str!("../../src/page/app.js");
         let css = include_str!("../../src/page/app.css");
         assert!(js.contains("/evidence/timeline"));
-        assert!(js.contains("Log complete"));
-        assert!(js.contains("Log not received yet"));
-        assert!(js.contains("data recipient"));
-        assert!(js.contains("new sticks start from it; a stick may differ"));
+        assert!(js.contains("\"evidence.log_complete\""));
+        assert!(js.contains("\"evidence.log_not_received\""));
+        assert!(js.contains("\"evidence.no_key_title\""));
+        assert!(js.contains("\"firewall.default_profile\""));
         assert!(css.contains(".ev-cell"));
         assert!(css.contains(".ev-pic"));
     }

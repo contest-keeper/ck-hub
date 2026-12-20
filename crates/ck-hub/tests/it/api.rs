@@ -681,7 +681,9 @@ async fn the_page_is_served_and_needs_nothing_from_outside() {
         "the sidebar navigates between views without full reloads"
     );
     assert!(
-        page.contains("\"Default\"") && page.contains("\"Classic\"") && page.contains("\"System\""),
+        page.contains("\"settings.theme_default\"")
+            && page.contains("\"settings.theme_classic\"")
+            && page.contains("\"settings.mode_system\""),
         "settings offer the Default and Classic themes and System mode"
     );
     // Script and style come from this server: nothing from another address.
@@ -1740,7 +1742,7 @@ async fn two_different_users_in_one_boot_are_a_warning_but_a_new_boot_starts_cle
 #[tokio::test]
 async fn the_page_script_is_valid_javascript() {
     let Some(setup) = setup() else { return };
-    for path in ["/assets/theme.js", "/assets/app.js"] {
+    for path in ["/assets/i18n.js", "/assets/theme.js", "/assets/app.js"] {
         let request = Request::get(path).body(Body::empty()).expect("request");
         let (_, script) = call(&setup.app, request).await;
         let file = setup.dir.path().join("page.js");
@@ -2137,11 +2139,11 @@ async fn the_page_has_the_command_buttons_with_a_confirm_step() {
         "commandPanel",
         "/commands",
         "Message",
-        "Lock",
-        "unlock_screen: \"Unlock\"",
-        "Unlock the screen of ",
+        "\"commands.lock\"",
+        "unlock_screen: \"commands.unlock\"",
+        "unlock_screen: \"commands.confirm_unlock\"",
         "stick.last?.screen_unlock === true",
-        "Shutdown",
+        "\"commands.shutdown\"",
         "Confirm",
         "Cancel",
     ] {
@@ -2345,7 +2347,7 @@ async fn stick_submissions_are_compact_and_not_listed_twice() {
     assert!(script.contains(
         "const isMatch = (j) => j.from_stick && reported.has(j.stick_submission_id) && !j.suspect"
     ));
-    assert!(script.contains("Pages visited on the judges"));
+    assert!(script.contains("t(\"proof.pages_visited\""));
     // The contest page groups per account (suspect first) and pages the accounts, never one long list.
     assert!(
         script.contains("b.suspect - a.suspect") && script.contains("view.shown += ACCOUNT_STEP")
@@ -2390,7 +2392,7 @@ async fn the_script_sends_an_announcement_from_the_ticked_sticks() {
     // The redraw every few seconds keeps what was scrolled.
     assert!(script.contains("log.dataset.scroll") && script.contains("list.dataset.scroll"));
     // How it went is shown and spoken with the teams it is about, and stays in its organization.
-    assert!(script.contains("Sending the announcement…"));
+    assert!(script.contains("t(\"messages.sending_announcement\")"));
     assert!(script.contains("getElementById(\"msg-status\")"));
     assert!(script.contains("if (about) state.note = about + state.note;"));
     assert!(script.contains("if (state !== msg) { state.busy = false; render(); }"));
@@ -2420,7 +2422,7 @@ async fn an_action_that_ends_something_asks_first() {
     assert!(script.contains("if (batch.states !== states) return;"));
     // A message goes only from the box that shows it, and a retry sends what was sent.
     assert!(script.contains("batch.writing = true; render(\"batch-text\")"));
-    assert!(script.contains("batch.result.queued + \" queued, \""));
+    assert!(script.contains("queued: batch.result.queued, skipped: batch.result.skipped"));
     // What was sent is what a retry sends again, and only that text is cleared from the box.
     assert!(script.contains("else void runBatch(type, words);"));
     assert!(
@@ -2470,7 +2472,7 @@ async fn the_script_flags_the_recordings_an_alert_links_to() {
     // Signing out closes what is open and drops a list still on its way.
     assert!(script.contains("detailDialog.close();"));
     assert!(script.contains("if (session !== sessionEnds) return;"));
-    assert!(script.contains("flagged: [\"Flagged\", (r) => flagged.has(r.id)]"));
+    assert!(script.contains("flagged: [\"recordings.flagged\", (r) => flagged.has(r.id)]"));
     assert!(script.contains("thumbs.clear();"));
     assert!(script.contains("() => thumbs.delete(recording.id)"));
 }
@@ -2483,8 +2485,8 @@ async fn the_stick_panel_animates_from_click_flags_only() {
     let get = |path: &'static str| Request::get(path).body(Body::empty()).expect("request");
     let (_, script) = call(&setup.app, get("/assets/app.js")).await;
     for needle in [
-        "\"Expand to full screen\"",
-        "\"Back to side panel\"",
+        "t(\"stick.expand_full\")",
+        "t(\"stick.back_to_panel\")",
         "classList.add(\"is-leaving\")",
         "classList.remove(\"is-entering\")",
         "classList.remove(\"swap-in\")",

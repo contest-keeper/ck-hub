@@ -2,11 +2,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import "./texts.mjs";
 
 const app = readFileSync(new URL("../../src/page/app.js", import.meta.url), "utf8");
 const source = app.match(/function groupAttention\(items\) \{[\s\S]*?\n\}\n/);
 assert.ok(source, "groupAttention is in app.js");
-const groupAttention = new Function(source[0] + "return groupAttention;")();
+const sticksOf = app.match(/const sticksOf = [^\n]*;\n/);
+assert.ok(sticksOf, "sticksOf is in app.js");
+const groupAttention = new Function(sticksOf[0] + source[0] + "return groupAttention;")();
 
 const item = (kind, who, what, at, group) => ({ kind, key: kind + ":" + who, who, what, at, group, title: who + " " + what, detail: "advice", label: "Open stick", run() {} });
 
