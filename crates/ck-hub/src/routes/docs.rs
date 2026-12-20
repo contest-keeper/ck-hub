@@ -229,7 +229,8 @@ const COMPLETE_WAIT: Duration = Duration::from_secs(75);
 /// Checks that are running (`None`) or ended in a refusal no request has read yet, by organization
 /// and document. It is lost with the process, so the next request after a restart checks again.
 static CHECKS: Mutex<BTreeMap<(String, String), Option<DocError>>> = Mutex::new(BTreeMap::new());
-/// Checks go on after their request has ended, so their number is bounded here.
+/// Checks go on after their request has ended, so the number running is bounded here.
+/// shortcut: a refusal nobody asks for again stays until the restart; expire them if that ever adds up.
 const MAX_CHECKS: usize = 8;
 
 async fn checked(
@@ -251,10 +252,7 @@ async fn checked(
                 }
                 // Nothing runs, or it ended: this check is the first, or finds the file ready.
                 None => {
-                    if checks.len() >= MAX_CHECKS {
-                        checks.retain(|_, refusal| refusal.is_none());
-                    }
-                    if checks.len() >= MAX_CHECKS {
+                    if checks.values().filter(|refusal| refusal.is_none()).count() >= MAX_CHECKS {
                         return unavailable();
                     }
                     checks.insert(key.clone(), None);
@@ -268,18 +266,28 @@ async fn checked(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let (send, receive) = oneshot::channel();
+    let running = key.clone();
     tokio::spawn(async move {
         let result = check.await;
-        let refusal = result.as_ref().err().copied();
-        let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
-        match (send.send(result), refusal) {
-            // Nobody is waiting any more: keep the refusal for the next request.
-            (Err(_), Some(refusal)) => checks.insert(key, Some(refusal)),
-            _ => checks.remove(&key),
-        };
+        {
+            let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+            match result.as_ref().err() {
+                // Kept until a request answers with it: sending it does not prove anyone read it.
+                Some(refusal) => checks.insert(running, Some(*refusal)),
+                None => checks.remove(&running),
+            };
+        }
+        // Nobody may be waiting any more.
+        let _ = send.send(result);
     });
     match tokio::time::timeout_at(deadline, receive).await {
-        Ok(Ok(result)) => answer(result),
+        Ok(Ok(result)) => {
+            if result.is_err() {
+                let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+                checks.remove(&key);
+            }
+            answer(result)
+        }
         Ok(Err(_)) => unavailable(),
         Err(_) => pending(),
     }
