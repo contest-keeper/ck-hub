@@ -276,7 +276,7 @@ function ago(seconds) {
 function span(seconds) {
   if (seconds < 90) return seconds + " s";
   if (seconds < 5400) return Math.round(seconds / 60) + " min";
-  return (seconds / 3600).toFixed(1) + " h";
+  return tenths(seconds / 3600) + " h";
 }
 
 // The names the script has always used, in the design's classes, so one stylesheet looks the same
@@ -508,10 +508,15 @@ function stickText(s) {
     s.last?.hostname, s.readiness?.network, s.venue_network, ...(s.accounts || []).flatMap((a) => [a.judge, a.handle])].join(" ");
 }
 
+// One decimal, written the page language's way (1.5 or 1,5).
+function tenths(x) {
+  return x.toLocaleString(CK_LOCALE, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+
 function bytesText(n) {
   if (n < 1024) return n + " B";
-  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
-  return (n / 1048576).toFixed(1) + " MB";
+  if (n < 1048576) return tenths(n / 1024) + " KB";
+  return tenths(n / 1048576) + " MB";
 }
 
 // What each stick's proxy carried and refused, fetched when its details are open and again when
@@ -2115,7 +2120,7 @@ function facts(stick) {
   add(t("stick.fact_contest"), stick.contest);
   if (stick.site) add(t("stick.fact_room"), stick.site);
   // Created by is only a detail here (and a filter on the lists): the creator of the enrolment code, or Unknown.
-  add(t("stick.fact_created_by"), stick.created_by ? stick.created_by : el("span", "ck-muted", UNKNOWN));
+  add(t("stick.fact_created_by"), stick.created_by ? stick.created_by : el("span", "ck-muted", t("common.unknown")));
   const idRow = el("span", "row");
   idRow.append(el("span", "ck-mono", stick.stick_id), copyButton(t("stick.copy_id"), stick.stick_id));
   add(t("stick.fact_stick_id"), idRow);
