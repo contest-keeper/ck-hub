@@ -13,6 +13,7 @@ use base64::Engine as _;
 use ck_protocol::{MAX_DOC_PACKAGES, MAX_DOCS_ARCHIVE_BYTES, is_valid_doc_name, is_valid_sha256};
 use serde::Deserialize;
 use tokio::sync::{Semaphore, oneshot};
+use tokio::time::Instant;
 
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
@@ -237,24 +238,34 @@ async fn checked(
     check: impl Future<Output = Result<Response, DocError>> + Send + 'static,
 ) -> Response {
     let pending = || (StatusCode::ACCEPTED, Json(json!({ "pending": true }))).into_response();
-    {
-        let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
-        match checks.get(&key).copied() {
-            // A second check of the same file would read the whole blob again.
-            Some(None) => return pending(),
-            Some(Some(refusal)) => {
-                checks.remove(&key);
-                return answer(Err(refusal));
+    let deadline = Instant::now() + wait;
+    loop {
+        {
+            let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+            match checks.get(&key).copied() {
+                // A second check of the same file would read the whole blob again: wait for this one.
+                Some(None) => {}
+                Some(Some(refusal)) => {
+                    checks.remove(&key);
+                    return answer(Err(refusal));
+                }
+                // Nothing runs, or it ended: this check is the first, or finds the file ready.
+                None => {
+                    if checks.len() >= MAX_CHECKS {
+                        checks.retain(|_, refusal| refusal.is_none());
+                    }
+                    if checks.len() >= MAX_CHECKS {
+                        return unavailable();
+                    }
+                    checks.insert(key.clone(), None);
+                    break;
+                }
             }
-            None => {}
         }
-        if checks.len() >= MAX_CHECKS {
-            checks.retain(|_, refusal| refusal.is_none());
+        if Instant::now() >= deadline {
+            return pending();
         }
-        if checks.len() >= MAX_CHECKS {
-            return unavailable();
-        }
-        checks.insert(key.clone(), None);
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let (send, receive) = oneshot::channel();
     tokio::spawn(async move {
@@ -267,7 +278,7 @@ async fn checked(
             _ => checks.remove(&key),
         };
     });
-    match tokio::time::timeout(wait, receive).await {
+    match tokio::time::timeout_at(deadline, receive).await {
         Ok(Ok(result)) => answer(result),
         Ok(Err(_)) => unavailable(),
         Err(_) => pending(),
