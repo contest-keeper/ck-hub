@@ -1,6 +1,9 @@
 name: Develop
 
-# Every merge to develop builds the image and deploys it to the develop environment in Azure.
+# Every merge to develop builds the image and deploys it to the develop environment in Azure. It also runs
+# release-please: the release PR goes into develop and the tag is made there, like in ck-protocol. A release
+# is not built again: production.yml tags the sha image of the release commit with the version and deploys it
+# when develop is promoted into main.
 
 on:
   push:
@@ -10,20 +13,30 @@ permissions:
   contents: read
 
 jobs:
+  release-please:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: contest-keeper/.github/.github/workflows/release-please.yml@258bc286f440585418f5586d6c34866335b483a3 # main
+    with:
+      target-branch: develop
+    secrets:
+      token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+
   image:
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
-    uses: contest-keeper/.github/.github/workflows/release-container.yml@73225b127886b0f57faca6ba412a9a63f5f9de5b # develop
+    uses: contest-keeper/.github/.github/workflows/release-container.yml@b271b751ca9a48b0c4593482ffa33f35c2356c59 # develop
 
   deploy:
     needs: image
     permissions:
       contents: read
       id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@389af262db55eb78b7eed212357bb7b22058ddb0 # develop
+    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@44eedd5a5ae49e53b0516fecb014a0cbf6dd2efd # develop
     secrets:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -1,8 +1,9 @@
 name: Production
 
-# Every promotion of develop into main deploys the release it holds to production, like ck-website. The
-# image was published when the release was made (release.yml). The deploy waits for the approval set on
-# the "production" environment of this repository, which must allow the main branch.
+# Every promotion of develop into main deploys the release it holds to production, like ck-website. Develop
+# built the image of the release commit as :sha-<12>; the version job tags it with the version, before the
+# approval. The deploy waits for the approval set on the "production" environment of this repository, which
+# must allow the main branch.
 on:
   push:
     branches: [main]
@@ -16,8 +17,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Publishes ghcr.io/contest-keeper/ck-hub:<version>, :<major>.<minor> and :latest from the sha image of the
+  # release commit, unless the version exists. A copy by tag keeps its digest, SBOM and provenance. Runs on
+  # every production run, so a re-run repairs a missing tag, and a missing image fails before the approval.
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     outputs:
       image_tag: ${{ steps.version.outputs.image_tag }}
     steps:
@@ -26,6 +33,29 @@ jobs:
           persist-credentials: false
       - id: version
         run: echo "image_tag=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the release image
+        env:
+          VERSION: ${{ steps.version.outputs.image_tag }}
+          IMAGE: ghcr.io/${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "$IMAGE:$VERSION exists"; exit 0
+          fi
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha)"
+          source="$IMAGE:sha-${sha:0:12}"
+          # Deploying a tag that does not exist would fail only after the approval.
+          if ! docker buildx imagetools inspect "$source" > /dev/null 2>&1; then
+            echo "::error::$source is missing: no develop build of v$VERSION ($sha). Build and push that image, then re-run this workflow." >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest" "$source"
 
   # infra_ref is main: production only runs Terraform that was promoted. Production has its own settings
   # signing key, never develop's. CLOUDFLARE_API_TOKEN is a secret of the "production" environment.
