@@ -36,11 +36,13 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@44eedd5a5ae49e53b0516fecb014a0cbf6dd2efd # develop
+    uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@5069cea70a6c790113d6bffee9d8cccf59d33b03 # develop
     secrets:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       config_signing_key: ${{ secrets.CK_CONFIG_SIGNING_KEY }}
+      hub_origin_cert_pem: ${{ secrets.HUB_ORIGIN_CERT_PEM }}
+      hub_origin_key_pem: ${{ secrets.HUB_ORIGIN_KEY_PEM }}
     with:
       environment: develop
       infra_ref: develop
