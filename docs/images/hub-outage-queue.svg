@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 230" width="820" height="230" role="img" aria-label="The optional outage queue: sticks report to a proxy, ck-hub ingress, which passes reports on to Keeper Hub. While the Hub cannot take them, the proxy puts them in an Azure Service Bus queue, and the Hub reads them later.">
+<title>The optional outage queue: sticks report to a proxy, ck-hub ingress, which passes reports on to Keeper Hub. While the Hub cannot take them, the proxy puts them in an Azure Service Bus queue, and the Hub reads them later.</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Inter',system-ui,sans-serif;fill:#0F1F2E}
+.t{font-size:14px;font-weight:600}.s{font-size:12px;fill:#56656F}.l{font-size:12px;fill:#3D4B55}
+.h{font-size:12px;font-weight:600;fill:#56656F}
+.box{fill:#F5F9F9;stroke:#9FB3B8;stroke-width:1.2}.key{fill:#E1F1F0;stroke:#0B7C7A;stroke-width:1.6}
+.note{fill:#FFF7E0;stroke:#D6B656;stroke-width:1}.ln{stroke:#3D4B55;stroke-width:1.4;fill:none}
+.dash{stroke-dasharray:5 4}.life{stroke:#9FB3B8;stroke-width:1.2;stroke-dasharray:3 4}
+.bad{stroke:#C0392B}.ah{fill:#3D4B55}.ahb{fill:#C0392B}.x{fill:#C0392B;font-size:14px;font-weight:700}
+@media (prefers-color-scheme:dark){text{fill:#F2F6F8}.s,.h{fill:#9AA8B2}.l{fill:#C4CFD6}
+.box{fill:#131B21;stroke:#3A4C57}.key{fill:#12302F;stroke:#6FD6D2}.note{fill:#2E2812;stroke:#8A7330}
+.ln{stroke:#C4CFD6}.ah{fill:#C4CFD6}.life{stroke:#3A4C57}.bad{stroke:#F07167}.ahb{fill:#F07167}.x{fill:#F07167}}
+</style>
+<rect class="key" x="20" y="40" width="160" height="64" rx="10"/>
+<text class="t" x="100.0" y="77.0" text-anchor="middle">USB stick</text>
+<rect class="box" x="290" y="40" width="200" height="64" rx="10"/>
+<text class="t" x="390.0" y="68.0" text-anchor="middle">Proxy</text>
+<text class="s" x="390.0" y="86.0" text-anchor="middle">ck-hub ingress</text>
+<rect class="box" x="620" y="40" width="180" height="64" rx="10"/>
+<text class="t" x="710.0" y="77.0" text-anchor="middle">Keeper Hub</text>
+<rect class="box" x="290" y="150" width="200" height="64" rx="10"/>
+<text class="t" x="390.0" y="178.0" text-anchor="middle">Queue</text>
+<text class="s" x="390.0" y="196.0" text-anchor="middle">Azure Service Bus</text>
+<polyline class="ln" points="180,72 290,72"/>
+<polygon class="ah" points="290,72 281.0,67.5 281.0,76.5"/>
+<text class="l" x="235" y="64" text-anchor="middle">reports</text>
+<polyline class="ln" points="490,72 620,72"/>
+<polygon class="ah" points="620,72 611.0,67.5 611.0,76.5"/>
+<text class="l" x="555" y="64" text-anchor="middle">passes them on</text>
+<polyline class="ln dash" points="390,104 390,150"/>
+<polygon class="ah" points="390,150 394.5,141.0 385.5,141.0"/>
+<text class="l" x="400" y="132" text-anchor="start">Hub cannot take them</text>
+<polyline class="ln" points="490,182 710,182 710,104"/>
+<polygon class="ah" points="710,104 705.5,113.0 714.5,113.0"/>
+<text class="l" x="600" y="174" text-anchor="middle">read later</text>
+</svg>

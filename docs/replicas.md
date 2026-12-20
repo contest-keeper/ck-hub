@@ -1,4 +1,8 @@
-# Why the Hub stays at one replica
+# Why the Hub runs as one copy
+
+**In short:** some of the Hub's state (login lockouts, rate limits, Forge sign-in codes, the stick registry file)
+lives only in the memory of the running process. Two copies would each have their own, so the Hub runs as exactly
+one copy until all of it moves into the database.
 
 The Hub runs as one copy (`max_replicas = 1` in ck-infra). Moving the login lockouts into the store
 would not be enough to raise it, so that change was not made on its own: half of the state would
@@ -19,4 +23,4 @@ already and is safe to share.
 
 To go beyond one replica, one change has to move all of the rows above that matter (limits, forge
 codes, the registry) into the store, with tests on both store backends. Until then the Container App
-keeps `max_replicas = 1`. The 500-stick capacity run in `capacity.md` was done with one copy.
+keeps `max_replicas = 1`. The 500-stick capacity run in [capacity.md](capacity.md) was done with one copy.
