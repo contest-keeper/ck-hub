@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.12.0](https://github.com/contest-keeper/ck-hub/compare/v0.11.0...v0.12.0) (2026-12-20)
+
+
+### Features
+
+* audit every download of contest recordings ([#467](https://github.com/contest-keeper/ck-hub/issues/467)) ([5d3ac1f](https://github.com/contest-keeper/ck-hub/commit/5d3ac1f060dd85fa53c84276702acb6057acfd5e))
+
+
+### Bug Fixes
+
+* finish a stick deletion in the hub page ([#466](https://github.com/contest-keeper/ck-hub/issues/466)) ([ff10ed7](https://github.com/contest-keeper/ck-hub/commit/ff10ed77ea4441ba212b8cdc16bfb096cc58c4af))
+
 ## [0.11.0](https://github.com/contest-keeper/ck-hub/compare/v0.10.2...v0.11.0) (2026-12-20)
 
 
