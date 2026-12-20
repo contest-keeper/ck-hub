@@ -284,7 +284,7 @@ impl DocUpload {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum DocError {
     Bad(&'static str),
     NotFound,

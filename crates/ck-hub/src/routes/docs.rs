@@ -1,7 +1,8 @@
 //! Admin and Forge access to organization documents and a contest's explicit choices.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -11,7 +12,7 @@ use axum::http::header::{
 use base64::Engine as _;
 use ck_protocol::{MAX_DOC_PACKAGES, MAX_DOCS_ARCHIVE_BYTES, is_valid_doc_name, is_valid_sha256};
 use serde::Deserialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
 
 use super::{
     Arc, Bytes, HeaderMap, Hub, IntoResponse, Json, Path, Response, Role, State, StatusCode,
@@ -204,30 +205,72 @@ pub(super) async fn complete(
         Ok(access) => access,
         Err(reason) => return denied(reason),
     };
-    // The wait for a slot is inside the task, so it counts against the answer's deadline too.
-    let task = tokio::spawn(async move {
+    let key = (access.organization.id.clone(), id.clone());
+    checked(key, COMPLETE_WAIT, async move {
         // Hashing or inspecting two large uploads at once is enough for the Hub.
         let Ok(slot) = FINALIZERS.acquire().await else {
-            return unavailable();
+            return Err(DocError::Unavailable);
         };
-        work(move || {
+        tokio::task::spawn_blocking(move || {
             let _slot = slot;
             finish(&hub, &access, &id)
         })
         .await
-    });
-    within(COMPLETE_WAIT, task).await
+        .unwrap_or(Err(DocError::Unavailable))
+    })
+    .await
 }
 
 /// Cloudflare drops a request that has no answer after 100 seconds. A check still running by then
-/// answers 202 and goes on; the page watches the library until the file is in it.
+/// answers 202 and goes on; the page asks again until it gets the outcome.
 const COMPLETE_WAIT: Duration = Duration::from_secs(75);
 
-async fn within(wait: Duration, task: tokio::task::JoinHandle<Response>) -> Response {
-    match tokio::time::timeout(wait, task).await {
-        Ok(Ok(response)) => response,
+/// Checks that are running (`None`) or ended in a refusal no request has read yet, by organization
+/// and document. It is lost with the process, so the next request after a restart checks again.
+static CHECKS: Mutex<BTreeMap<(String, String), Option<DocError>>> = Mutex::new(BTreeMap::new());
+/// Checks go on after their request has ended, so their number is bounded here.
+const MAX_CHECKS: usize = 8;
+
+async fn checked(
+    key: (String, String),
+    wait: Duration,
+    check: impl Future<Output = Result<Response, DocError>> + Send + 'static,
+) -> Response {
+    let pending = || (StatusCode::ACCEPTED, Json(json!({ "pending": true }))).into_response();
+    {
+        let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+        match checks.get(&key).copied() {
+            // A second check of the same file would read the whole blob again.
+            Some(None) => return pending(),
+            Some(Some(refusal)) => {
+                checks.remove(&key);
+                return answer(Err(refusal));
+            }
+            None => {}
+        }
+        if checks.len() >= MAX_CHECKS {
+            checks.retain(|_, refusal| refusal.is_none());
+        }
+        if checks.len() >= MAX_CHECKS {
+            return unavailable();
+        }
+        checks.insert(key.clone(), None);
+    }
+    let (send, receive) = oneshot::channel();
+    tokio::spawn(async move {
+        let result = check.await;
+        let refusal = result.as_ref().err().copied();
+        let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+        match (send.send(result), refusal) {
+            // Nobody is waiting any more: keep the refusal for the next request.
+            (Err(_), Some(refusal)) => checks.insert(key, Some(refusal)),
+            _ => checks.remove(&key),
+        };
+    });
+    match tokio::time::timeout(wait, receive).await {
+        Ok(Ok(result)) => answer(result),
         Ok(Err(_)) => unavailable(),
-        Err(_) => (StatusCode::ACCEPTED, Json(json!({ "pending": true }))).into_response(),
+        Err(_) => pending(),
     }
 }
 
@@ -887,21 +930,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_slow_completion_answers_accepted_and_still_finishes() {
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = Arc::clone(&done);
-        let slow = tokio::spawn(async move {
+    async fn a_slow_check_runs_once_and_keeps_its_refusal_for_the_next_request() {
+        let key = || ("org".to_owned(), "file".to_owned());
+        let slow = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            StatusCode::OK.into_response()
-        });
-        let early = within(Duration::from_millis(10), slow).await;
-        assert_eq!(early.status(), StatusCode::ACCEPTED);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
-        let fast = tokio::spawn(async { StatusCode::OK.into_response() });
+            Err(DocError::Type)
+        };
+        let short = Duration::from_millis(10);
         assert_eq!(
-            within(Duration::from_secs(5), fast).await.status(),
+            checked(key(), short, slow).await.status(),
+            StatusCode::ACCEPTED
+        );
+        let again = async { panic!("a running check must not start twice") };
+        assert_eq!(
+            checked(key(), short, again).await.status(),
+            StatusCode::ACCEPTED
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let unused = async { panic!("the kept refusal answers without a check") };
+        assert_eq!(
+            checked(key(), short, unused).await.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let fresh = async { Ok(StatusCode::OK.into_response()) };
+        assert_eq!(
+            checked(key(), Duration::from_secs(5), fresh).await.status(),
             StatusCode::OK
         );
     }
