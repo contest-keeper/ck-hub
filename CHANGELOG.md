@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/contest-keeper/ck-hub/compare/v0.12.0...v0.13.0) (2026-12-20)
+
+
+### Features
+
+* translate the hub page into romanian with a language switch ([#470](https://github.com/contest-keeper/ck-hub/issues/470)) ([d5c5db4](https://github.com/contest-keeper/ck-hub/commit/d5c5db46cc9fe36566819c81fdef9fdce915f200))
+
 ## [0.12.0](https://github.com/contest-keeper/ck-hub/compare/v0.11.0...v0.12.0) (2026-12-20)
 
 
