@@ -312,10 +312,12 @@ fn classify(host: &str, method: &str, path: &str) -> Option<Page> {
         }
     } else if on("vjudge.net") && method == "GET" {
         let vj = JudgeKind::Vjudge;
-        // shortcut: the contest of a VJudge problem is in the page's fragment, which a browser
-        // never sends, so only its own `/problem/` pages and messages are told.
-        if path.starts_with("/problem/") {
-            return page(vj, ActivityKind::ProblemOpened, None, None);
+        // A contest shows its problems under `/contest/<id>#problem/A` (the fragment never reaches
+        // the proxy), so a problem's own page (`/problem/HDU-1000`) is one opened outside any
+        // contest: contest 0, as in the judge's history. `/problem/description/..` loads in both.
+        if let Some(rest) = path.strip_prefix("/problem/") {
+            let alone = !rest.contains('/') && rest.contains('-');
+            return page(vj, ActivityKind::ProblemOpened, alone.then_some(0), None);
         }
         if path.starts_with("/message") {
             return page(vj, ActivityKind::MessageOpened, None, None);
@@ -699,6 +701,27 @@ mod tests {
                 .iter()
                 .all(|r| r.contest_related.is_none())
         );
+    }
+
+    #[test]
+    fn vjudge_pages_outside_the_contest_are_marked() {
+        let events = [
+            page(1, 0, "vjudge.net", "/problem/HDU-1000"),
+            page(2, 10, "vjudge.net", "/problem/description/42?1"),
+            page(3, 20, "vjudge.net", "/contest/12"),
+            page(4, 30, "vjudge.net", "/contest/13"),
+        ];
+        let rows = activity(&events, &[(JudgeKind::Vjudge, 12)]);
+        let related = |path: &str| {
+            rows.iter()
+                .find(|r| r.path.starts_with(path))
+                .unwrap_or_else(|| panic!("{path} in {rows:?}"))
+                .contest_related
+        };
+        assert_eq!(related("/problem/HDU"), Some(false));
+        assert_eq!(related("/problem/description"), None);
+        assert_eq!(related("/contest/12"), Some(true));
+        assert_eq!(related("/contest/13"), Some(false));
     }
 
     #[test]
