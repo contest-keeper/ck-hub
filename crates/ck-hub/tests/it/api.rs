@@ -488,6 +488,7 @@ async fn every_page_of_the_hub_is_served_at_its_own_address() {
     for path in [
         "/",
         "/sticks",
+        "/attention",
         "/contests",
         "/profiles",
         "/setup",

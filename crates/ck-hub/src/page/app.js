@@ -6799,6 +6799,7 @@ function currentPage() {
   if (location.pathname === "/sticks") return "sticks";
   if (location.pathname === "/health") return "health";
   if (location.pathname === "/history") return "history";
+  if (location.pathname === "/attention") return "attention";
   if (location.pathname === "/messages") return "messages";
   if (location.pathname === "/actions") return "actions";
   if (location.pathname === "/contests") return "contests";
@@ -6807,7 +6808,7 @@ function currentPage() {
 }
 
 // The pages that show the organization's sticks, contests and profiles.
-const DATA_PAGES = new Set(["overview", "sticks", "health", "history", "messages", "actions", "contests", "profiles"]);
+const DATA_PAGES = new Set(["overview", "sticks", "health", "history", "attention", "messages", "actions", "contests", "profiles"]);
 
 // The admin opens /code and types the code Keeper Forge shows; Forge may also open /code?code=K7QM-42XP. Legacy ?port=..&state=.. .
 function currentForgeAsk() {
@@ -6817,7 +6818,7 @@ const imageStatus = document.getElementById("image-download-status");
 const imageRetry = document.getElementById("image-download-retry");
 const imageList = document.getElementById("image-download-list");
 const imageTable = document.getElementById("image-table");
-const TITLES = { login: "login.log_in", forge: "forge.connect", overview: "nav.overview", sticks: "nav.sticks", health: "nav.health", history: "nav.history", messages: "nav.messages", actions: "nav.actions", contests: "nav.contests", profiles: "nav.profiles", people: "nav.people", downloads: "nav.downloads" };
+const TITLES = { login: "login.log_in", forge: "forge.connect", overview: "nav.overview", sticks: "nav.sticks", health: "nav.health", history: "nav.history", attention: "notif.needs_attention", messages: "nav.messages", actions: "nav.actions", contests: "nav.contests", profiles: "nav.profiles", people: "nav.people", downloads: "nav.downloads" };
 let downloadsLoaded = false;
 let filesOrg = null; // the organization whose contestant files an admin may list
 
@@ -7831,7 +7832,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   // Another organization's open alerts are not news either.
   alertsKnown = null;
   // Show the cleared list now, not the old rows until the Hub answers.
-  if (["sticks", "overview"].includes(currentPage())) render();
+  if (["sticks", "overview", "attention"].includes(currentPage())) render();
   navGen += 1;
   void refresh();
 });
@@ -8035,7 +8036,7 @@ function navigate(path) {
   resetRouteState(false);
 }
 
-const SPA_ROUTES = new Set(["/", "/sticks", "/health", "/history", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
+const SPA_ROUTES = new Set(["/", "/sticks", "/health", "/history", "/attention", "/messages", "/actions", "/contests", "/profiles", "/people", "/download/image"]);
 for (const root of [document.getElementById("side"), document.getElementById("main")]) {
   root.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -8783,17 +8784,27 @@ function markRead(...opened) {
   drawTools();
 }
 
-// The list on the Overview: the worst rows first, the rest behind "Show all N".
+// The list on the Overview: the worst rows that fit, and "Show all N" to the page that lists every one.
 function drawAttention() {
-  const box = document.getElementById("attn-list");
-  box.hidden = !sticksLoaded || !sticks.length;
   const rows = attentionRows();
   const read = readItems();
-  const head = el("div", "ov-panel-head");
-  head.appendChild(el("h2", "ck-h2", t("notif.needs_attention")));
-  if (rows.length) head.append(el("span", "pill warn", String(rows.length)), el("span", "grow"), act(t("notif.clear_all"), "attn-clear-all", () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
-  if (!rows.length) { box.replaceChildren(head, el("p", "muted", t("notif.nothing"))); return; }
-  box.replaceChildren(head, moreList(rows.map((row) => attentionRow(row, read)), overviewRows(), t("more.noun_items"), "attn-more", "ul", "attn-rows", true));
+  const panel = (box, keep, where) => {
+    box.hidden = !sticksLoaded || !sticks.length;
+    const head = el("div", "ov-panel-head");
+    head.appendChild(el("h2", "ck-h2", t("notif.needs_attention")));
+    if (rows.length) head.append(el("span", "pill warn", String(rows.length)), el("span", "grow"), act(t("notif.clear_all"), "attn-clear-all:" + where, () => dismissItems(rows.flatMap((row) => row.items.map((item) => item.key))), "btn sm"));
+    if (!rows.length) { box.replaceChildren(head, el("p", "muted", t("notif.nothing"))); return; }
+    const list = el("ul", "attn-rows");
+    list.append(...rows.slice(0, keep).map((row) => attentionRow(row, read, where)));
+    box.replaceChildren(head, list);
+    if (rows.length > keep) {
+      const all = el("a", "ck-link attn-all", t("more.show_all", { count: rows.length }));
+      all.href = "/attention";
+      box.appendChild(all);
+    }
+  };
+  panel(document.getElementById("attn-list"), overviewRows(), "");
+  panel(document.getElementById("attn-all"), Infinity, "page:");
 }
 
 // Team names and user names must not stay behind on a shared computer.

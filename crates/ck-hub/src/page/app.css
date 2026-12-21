@@ -1457,3 +1457,8 @@ body { min-height: 0; }
 @media (max-width: 640px) {
   :root, :root[data-look] { --k-ctl-h: 44px; --k-ctl-h-sm: 44px; }
 }
+
+/* Needs attention: every detail shows (the text wraps), and the list never scrolls sideways. */
+#attn-list, #attn-all { overflow-x: hidden; }
+#attn-list .attn-text, #attn-all .attn-text { white-space: normal; overflow-wrap: anywhere; }
+.attn-all { display: inline-block; margin-top: var(--k-s-2); }
