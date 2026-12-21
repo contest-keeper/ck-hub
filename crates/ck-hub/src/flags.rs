@@ -284,7 +284,8 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
             ""
         };
         found.push(Flag {
-            kind: if verb == "started" {
+            // A boot that began earlier, even one reported late, makes this a restart, not a first start.
+            kind: if verb == "started" && !input.boots.iter().any(|b| b.began < boot.began) {
                 FIRST_START
             } else {
                 "reboot"
@@ -486,6 +487,17 @@ mod tests {
                 }),
             },
         }
+    }
+
+    #[test]
+    fn an_earlier_boot_reported_late_keeps_a_start_a_restart() {
+        // Boot a began before the window but its report arrives after boot b's.
+        let mut earlier = boot_report("a", 300, None, true, 'a');
+        earlier.event.sent_at = at(50).into();
+        let stored = [boot_report("b", 200, None, true, 'a'), earlier];
+        let flags = window_flags(&input(&boot_starts(&stored)));
+        assert!(flags.iter().any(|f| f.kind == "reboot"), "{flags:?}");
+        assert!(flags.iter().all(|f| f.kind != FIRST_START), "{flags:?}");
     }
 
     #[test]
