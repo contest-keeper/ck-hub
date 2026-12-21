@@ -200,6 +200,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/room", get(page))
         .route("/health", get(page))
         .route("/history", get(page))
+        .route("/attention", get(page))
         .route("/api/v1/orgs/{slug}/health", get(dashboard_health::health))
         .route("/messages", get(page))
         .route("/actions", get(page))

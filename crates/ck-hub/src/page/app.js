@@ -7832,7 +7832,7 @@ document.getElementById("org").addEventListener("change", (event) => {
   // Another organization's open alerts are not news either.
   alertsKnown = null;
   // Show the cleared list now, not the old rows until the Hub answers.
-  if (["sticks", "overview"].includes(currentPage())) render();
+  if (["sticks", "overview", "attention"].includes(currentPage())) render();
   navGen += 1;
   void refresh();
 });
