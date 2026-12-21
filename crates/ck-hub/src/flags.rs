@@ -54,6 +54,8 @@ pub(crate) fn unexplained_reboot(boots: &[BootStart], event_at: OffsetDateTime) 
 /// The kind of a reboot that fell inside an approved pause. The list of sticks leaves it out of the
 /// warnings; the jury report shows it.
 pub(crate) const APPROVED_REBOOT: &str = "approved_reboot";
+/// A stick's first start inside the window (a late arrival): for the jury report, not a warning.
+pub(crate) const FIRST_START: &str = "first_start";
 
 pub struct Input<'a> {
     /// The stick's contest window; without one only the flags that do not need it are made.
@@ -282,7 +284,11 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
             ""
         };
         found.push(Flag {
-            kind: "reboot",
+            kind: if verb == "started" {
+                FIRST_START
+            } else {
+                "reboot"
+            },
             text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.began)),
         });
     }
@@ -492,6 +498,7 @@ mod tests {
         let flags = window_flags(&input(&starts));
         assert_eq!(flags.len(), 2);
         assert!(flags[0].text.contains("started"));
+        assert_eq!(flags[0].kind, FIRST_START);
         assert!(flags[1].text.contains("unclean shutdown"));
     }
 
