@@ -804,7 +804,7 @@ function proofSection(box, data, stick) {
   }
   // Said even when the list is empty: an empty list alone reads as "submitted nothing".
   if (data.history_note) box.appendChild(el("p", "bad", data.history_note));
-  const historyTable = (rows, tag) => proofTable([t("submissions.time"), t("proof.user"), t("proof.contest"), t("submissions.problem"), t("proof.submission"), t("submissions.note")],
+  const historyTable = (rows, key) => proofTable([t("submissions.time"), t("proof.user"), t("proof.contest"), t("submissions.problem"), t("proof.submission"), t("submissions.note")],
       data.history.map((h) => [[
         new Date(h.submitted_at).toLocaleString(CK_LOCALE),
         handleLink(h.handle, kind, data.site),
@@ -814,7 +814,7 @@ function proofSection(box, data, stick) {
         h.suspect ? t("proof.suspect_reason", { reason: (h.reason || "other").replace(/_/g, " "), detail: h.detail || t("proof.no_stick_match") })
           : h.detail ? (h.in_contest ? t("proof.this_contest_note", { detail: h.detail }) : t("proof.note_detail", { detail: h.detail }))
           : h.in_contest ? t("proof.this_contest") : "—",
-      ], h.suspect ? "refused" : ""]), tag + ":" + name);
+      ], h.suspect ? "refused" : ""]), key);
   const history = data.history || [];
   // shortcut: a contest without its own start and end (times only from the judge's round) shows the whole list, as before.
   const contest = contestOf(stick);
@@ -825,13 +825,13 @@ function proofSection(box, data, stick) {
   const shown = during.filter((h) => { const n = (seen.get(h.handle) || 0) + 1; seen.set(h.handle, n); return n <= 10; });
   if (shown.length) {
     box.appendChild(el("h4", "", t(during === history ? "proof.last_10" : "proof.last_10_contest", { judge: name })));
-    box.appendChild(historyTable(shown, "history"));
+    box.appendChild(historyTable(shown, "history:" + name));
   }
   if (history.length > shown.length) {
     const group = el("details", "hub-earlier");
     group.dataset.key = "past:" + name;
     group.appendChild(el("summary", "", t("proof.past_submissions", { count: history.length })));
-    group.appendChild(historyTable(history, "past"));
+    group.appendChild(historyTable(history, "past:" + name));
     box.appendChild(group);
   }
   // One list for both judges (the API sends it on the first view only), so each row names its judge.
