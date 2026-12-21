@@ -3538,7 +3538,7 @@ async fn jury_report_scopes_a_shared_round_to_its_own_sticks_and_window() {
 
 /// A red self-test and a protection short of full are stick warnings.
 #[tokio::test]
-async fn a_failed_self_test_and_partial_protection_are_warnings() {
+async fn a_failed_self_test_is_a_warning_and_partial_protection_is_not() {
     let Some(setup) = setup() else { return };
     let boot = serde_json::json!({
         "image_version": "test", "fingerprint_sha256": "a".repeat(64), "clean_shutdown": true,
@@ -3581,16 +3581,22 @@ async fn a_failed_self_test_and_partial_protection_are_warnings() {
         .iter()
         .find(|stick| stick["stick_id"] == "stick-a")
         .expect("stick")["warnings"];
-    for expected in ["Self-test failed: lang.cpp", "Protection partial"] {
-        assert!(
-            warnings
-                .as_array()
-                .expect("list")
-                .iter()
-                .any(|w| w == expected),
-            "{warnings}"
-        );
-    }
+    assert!(
+        !warnings
+            .as_array()
+            .expect("list")
+            .iter()
+            .any(|w| w == "Protection partial"),
+        "{warnings}"
+    );
+    assert!(
+        warnings
+            .as_array()
+            .expect("list")
+            .iter()
+            .any(|w| w == "Self-test failed: lang.cpp"),
+        "{warnings}"
+    );
 }
 
 #[tokio::test]

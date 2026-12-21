@@ -2579,11 +2579,13 @@ impl Hub {
                     .map(ApprovedPause::end),
                 warnings: {
                     let mut found = summary.warnings;
-                    // An approved reboot is for the jury report, not for the warnings.
+                    // An approved reboot and a first start are for the jury report, not for the warnings.
                     found.extend(
                         window_flags
                             .into_iter()
-                            .filter(|flag| flag.kind != flags::APPROVED_REBOOT)
+                            .filter(|flag| {
+                                ![flags::APPROVED_REBOOT, flags::FIRST_START].contains(&flag.kind)
+                            })
                             .map(|flag| flag.text),
                     );
                     found.extend(clock_warning(clock_offset_ms));
@@ -2604,7 +2606,8 @@ impl Hub {
                 view.warnings
                     .push(format!("Self-test failed: {}", names.join(", ")));
             }
-            if let Some(p) = view.protection.as_ref().filter(|p| p.level != "full") {
+            // Published images report partial protection (evidence.rs), so only none is a warning.
+            if let Some(p) = view.protection.as_ref().filter(|p| p.level == "none") {
                 view.warnings.push(format!("Protection {}", p.level));
             }
             views.push(view);

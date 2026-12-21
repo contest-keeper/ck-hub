@@ -54,6 +54,8 @@ pub(crate) fn unexplained_reboot(boots: &[BootStart], event_at: OffsetDateTime) 
 /// The kind of a reboot that fell inside an approved pause. The list of sticks leaves it out of the
 /// warnings; the jury report shows it.
 pub(crate) const APPROVED_REBOOT: &str = "approved_reboot";
+/// A stick's first start inside the window (a late arrival): for the jury report, not a warning.
+pub(crate) const FIRST_START: &str = "first_start";
 
 pub struct Input<'a> {
     /// The stick's contest window; without one only the flags that do not need it are made.
@@ -282,7 +284,12 @@ fn boot_flags(input: &Input<'_>) -> Vec<Flag> {
             ""
         };
         found.push(Flag {
-            kind: "reboot",
+            // A boot that began earlier, even one reported late, makes this a restart, not a first start.
+            kind: if verb == "started" && !input.boots.iter().any(|b| b.began < boot.began) {
+                FIRST_START
+            } else {
+                "reboot"
+            },
             text: format!("The stick {verb}{unclean} at {}.", hhmm(boot.began)),
         });
     }
@@ -483,6 +490,17 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_boot_reported_late_keeps_a_start_a_restart() {
+        // Boot a began before the window but its report arrives after boot b's.
+        let mut earlier = boot_report("a", 300, None, true, 'a');
+        earlier.event.sent_at = at(50).into();
+        let stored = [boot_report("b", 200, None, true, 'a'), earlier];
+        let flags = window_flags(&input(&boot_starts(&stored)));
+        assert!(flags.iter().any(|f| f.kind == "reboot"), "{flags:?}");
+        assert!(flags.iter().all(|f| f.kind != FIRST_START), "{flags:?}");
+    }
+
+    #[test]
     fn boot_reports_mark_the_first_start_and_an_unclean_restart_in_the_window() {
         let stored = [
             boot_report("first", 100, None, false, 'a'),
@@ -492,6 +510,7 @@ mod tests {
         let flags = window_flags(&input(&starts));
         assert_eq!(flags.len(), 2);
         assert!(flags[0].text.contains("started"));
+        assert_eq!(flags[0].kind, FIRST_START);
         assert!(flags[1].text.contains("unclean shutdown"));
     }
 
