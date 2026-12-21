@@ -739,16 +739,18 @@ function activityRow(a, i) {
   const kindText = ACTIVITY_WHAT[a.kind] ? t(ACTIVITY_WHAT[a.kind]) : String(a.kind).replace(/_/g, " ");
   const what = a.target ? t("activity.what_of", { what: kindText, target: a.target }) : kindText;
   // Said only when it matters: a visit to the contest, or to another one. "No contest named" is not news.
-  const pill = a.contest_related === true ? statePill(t("proof.this_contest"), "on") : a.contest_related === false ? statePill(t("proof.other_contest"), "warn") : "";
+  // On VJudge a page outside the contest is suspect (the owner's rule); elsewhere it stays a note for now.
+  const suspect = a.contest_related === false && a.judge === "vjudge";
+  const pill = a.contest_related === true ? statePill(t("proof.this_contest"), "on") : suspect ? statePill(t("submissions.pill_suspect"), "off") : a.contest_related === false ? statePill(t("proof.other_contest"), "warn") : "";
   return {
     key: "act:" + a.at + ":" + i,
     cells: [el("span", "when", new Date(a.at).toLocaleTimeString(CK_LOCALE)), judgeName(a.judge) + " · " + (a.handle || "—"), what, pill || ""],
     detail: a.path ? el("div", "subdetail", a.path) : null,
-    className: "",
+    className: suspect ? "refused" : "",
   };
 }
 
-function proofSection(box, data) {
+function proofSection(box, data, stick) {
   const kind = data.kind;
   const name = judgeName(kind);
   const problems = data.suspect + data.not_on_judge;
@@ -802,9 +804,7 @@ function proofSection(box, data) {
   }
   // Said even when the list is empty: an empty list alone reads as "submitted nothing".
   if (data.history_note) box.appendChild(el("p", "bad", data.history_note));
-  if (data.history && data.history.length) {
-    box.appendChild(el("h4", "", t("proof.last_10", { judge: name })));
-    box.appendChild(proofTable([t("submissions.time"), t("proof.user"), t("proof.contest"), t("submissions.problem"), t("proof.submission"), t("submissions.note")],
+  const historyTable = (rows, tag) => proofTable([t("submissions.time"), t("proof.user"), t("proof.contest"), t("submissions.problem"), t("proof.submission"), t("submissions.note")],
       data.history.map((h) => [[
         new Date(h.submitted_at).toLocaleString(CK_LOCALE),
         handleLink(h.handle, kind, data.site),
@@ -814,10 +814,30 @@ function proofSection(box, data) {
         h.suspect ? t("proof.suspect_reason", { reason: (h.reason || "other").replace(/_/g, " "), detail: h.detail || t("proof.no_stick_match") })
           : h.detail ? (h.in_contest ? t("proof.this_contest_note", { detail: h.detail }) : t("proof.note_detail", { detail: h.detail }))
           : h.in_contest ? t("proof.this_contest") : "—",
-      ], h.suspect ? "refused" : ""]), "history:" + name));
+      ], h.suspect ? "refused" : ""]), tag + ":" + name);
+  const history = data.history || [];
+  // shortcut: a contest without its own start and end (times only from the judge's round) shows the whole list, as before.
+  const contest = contestOf(stick);
+  const during = contest && contest.starts_at && contest.ends_at
+    ? history.filter((h) => Date.parse(h.submitted_at) >= Date.parse(contest.starts_at) && Date.parse(h.submitted_at) <= Date.parse(contest.ends_at)) : history;
+  // The newest 10 of each account, from the contest's own time.
+  const seen = new Map();
+  const shown = during.filter((h) => { const n = (seen.get(h.handle) || 0) + 1; seen.set(h.handle, n); return n <= 10; });
+  if (shown.length) {
+    box.appendChild(el("h4", "", t(during === history ? "proof.last_10" : "proof.last_10_contest", { judge: name })));
+    box.appendChild(historyTable(shown, "history"));
+  }
+  if (history.length > shown.length) {
+    const group = el("details", "hub-earlier");
+    group.dataset.key = "past:" + name;
+    group.appendChild(el("summary", "", t("proof.past_submissions", { count: history.length })));
+    group.appendChild(historyTable(history, "past"));
+    box.appendChild(group);
   }
   // One list for both judges (the API sends it on the first view only), so each row names its judge.
   if (data.activity && data.activity.length) {
+    const outside = data.activity.filter((a) => a.contest_related === false && a.judge === "vjudge").length;
+    if (outside) box.appendChild(el("p", "bad", tn("proof.vjudge_outside", outside)));
     const group = el("details", "hub-earlier");
     group.dataset.key = "earlier:activity";
     const sum = el("summary", "", t("proof.pages_visited", { count: data.activity.length }));
@@ -839,10 +859,10 @@ function proofPanel(stick) {
     return box;
   }
   const data = cached.data;
-  proofSection(box, data);
+  proofSection(box, data, stick);
   if (data.vjudge) {
     box.appendChild(el("h3", "", "VJudge"));
-    proofSection(box, data.vjudge);
+    proofSection(box, data.vjudge, stick);
   }
   return box;
 }
@@ -8561,7 +8581,7 @@ const stickOver = (id) => contestOver(sticks.find((s) => s.stick_id === id));
 // same list, worst first.
 const ATTENTION = [
   // [kind, pill, tone, severity]. "serious" alone raises a toast.
-  ["blocked", "notif.kind_blocked", "off", "serious"],
+  ["blocked", "notif.kind_blocked", "warn", "warning"],
   ["bluetooth", "notif.kind_bluetooth", "off", "serious"],
   ["verify", "notif.kind_verify", "warn", "warning"],
   ["warning", "notif.kind_warning", "warn", "warning"],

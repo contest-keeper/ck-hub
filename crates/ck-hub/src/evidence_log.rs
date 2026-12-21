@@ -320,7 +320,8 @@ impl Hub {
             items.push(EvidenceTimelineItem {
                 at: alert.at,
                 kind: "alert",
-                level: "bad",
+                // Not "bad": blocked sites give many false alarms (an avatar host, a font server).
+                level: "warn",
                 summary: format!("Firewall alert: {}", alert.what),
                 detail: None,
                 picture: alert.recording_id,

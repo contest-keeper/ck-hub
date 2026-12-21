@@ -2570,7 +2570,17 @@ impl Hub {
                 accounts: summary.accounts,
                 account_switched: summary.account_switched,
                 network_flag: summary.network_flag,
-                notes: summary.notes,
+                // When the stick first started is worth knowing, not a warning.
+                notes: summary
+                    .notes
+                    .into_iter()
+                    .chain(
+                        window_flags
+                            .iter()
+                            .filter(|flag| flag.kind == flags::FIRST_START)
+                            .map(|flag| flag.text.clone()),
+                    )
+                    .collect(),
                 refused_last_hour: refused,
                 offline_spans,
                 paused_until: pauses
