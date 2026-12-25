@@ -4179,7 +4179,7 @@ async function saveWall(asked, key, lock, change) {
     else if (result.ok) Object.assign(editor, { list: siteLines(sent), error: null });
     // A reset also drops the added sites, so the other text box of this target would save from a stale baseline: it reloads.
     if (result.ok && change.reset) for (const other of [lock, "added:" + lock]) if (other !== key) editors.delete(other);
-    else editor.error = (result.data && result.data.error) || t("firewall.save_refused", { status: result.status });
+    if (!result.ok) editor.error = (result.data && result.data.error) || t("firewall.save_refused", { status: result.status });
   } catch (error) {
     editor.error = t("firewall.save_unreachable");
   }
