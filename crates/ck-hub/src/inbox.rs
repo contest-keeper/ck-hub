@@ -8,6 +8,7 @@
 use crate::lock::Locked;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,30 @@ const FIRST_RETRY: Duration = Duration::from_secs(5);
 const LAST_RETRY: Duration = Duration::from_secs(300);
 /// The longest wait while a message is held: well inside the shortest lock a queue is given.
 const LAST_HELD_RETRY: Duration = Duration::from_secs(20);
+/// Messages kept at the same time after an outage. Each takes several round trips to the queue and
+/// the database, so one at a time drains slower than a full contest reports.
+const LANES: usize = 8;
+
+/// A message taken from the queue and not removed from it yet.
+struct Taken {
+    lock: String,
+    headers: HeaderMap,
+    /// `None` when it is larger than anything the Hub accepts.
+    body: Option<Vec<u8>>,
+}
+
+impl Taken {
+    /// Which lane keeps it. Always the same one for a stick, so its messages stay in order.
+    fn lane(&self) -> usize {
+        property(&self.headers, STICK_HEADER)
+            .unwrap_or_default()
+            .bytes()
+            .fold(0, |sum: usize, byte| {
+                sum.wrapping_mul(31).wrapping_add(byte.into())
+            })
+            % LANES
+    }
+}
 
 /// The queue, for the Hub that takes messages out and for the proxy that puts them in, so both
 /// name the properties the same way.
@@ -131,18 +156,37 @@ impl Inbox {
         }
     }
 
-    /// Takes messages out of the queue for as long as the program runs, from a thread of its own.
+    /// Takes messages out of the queue for as long as the program runs: one thread receives them
+    /// and [`LANES`] threads give them to the Hub.
     ///
     /// # Errors
-    /// When the thread cannot be started.
-    pub fn start(self: Arc<Self>, hub: Arc<Hub>) -> std::io::Result<()> {
+    /// When a thread cannot be started.
+    pub fn start(self: Arc<Self>, hub: &Arc<Hub>) -> std::io::Result<()> {
+        let mut lanes = Vec::new();
+        for lane in 0..LANES {
+            // Short: a message that waits here is not renewed, and one whose lock ends comes again.
+            let (sender, taken) = sync_channel(2);
+            lanes.push(sender);
+            let (inbox, hub) = (Arc::clone(&self), Arc::clone(hub));
+            std::thread::Builder::new()
+                .name(format!("inbox-{lane}"))
+                .spawn(move || inbox.keep_all(&hub, &taken))?;
+        }
         std::thread::Builder::new()
             .name("inbox".into())
             .spawn(move || {
                 let mut retry = FIRST_RETRY;
                 loop {
-                    match self.take_one(&hub) {
-                        Ok(_) => retry = FIRST_RETRY,
+                    match self.receive() {
+                        Ok(taken) => {
+                            retry = FIRST_RETRY;
+                            // A full lane makes this wait, so nothing is taken that nobody can keep.
+                            if let Some(taken) = taken
+                                && lanes[taken.lane()].send(taken).is_err()
+                            {
+                                tracing::error!("a thread that empties the queue has ended");
+                            }
+                        }
                         Err(reason) => {
                             tracing::error!("the queue is not being emptied: {reason}");
                             std::thread::sleep(retry);
@@ -154,15 +198,28 @@ impl Inbox {
             .map(|_| ())
     }
 
+    fn keep_all(&self, hub: &Hub, lane: &Receiver<Taken>) {
+        for taken in lane {
+            // Not removed: it comes again when its lock ends, and the Hub drops what it already has.
+            if let Err(reason) = self.keep(hub, &taken) {
+                tracing::error!("a queued message was not removed: {reason}");
+            }
+        }
+    }
+
     /// Hands the oldest waiting message to the Hub and removes it. `false` when none is waiting.
-    /// While the Hub cannot keep the message, it stays held here and no other one is taken.
-    ///
-    /// shortcut: one message at a time keeps their order; take several at once when a long outage's
-    /// backlog drains too slowly.
     ///
     /// # Errors
     /// When the queue cannot be used. A message not yet removed comes back when its lock ends.
     pub fn take_one(&self, hub: &Hub) -> Result<bool, String> {
+        let Some(taken) = self.receive()? else {
+            return Ok(false);
+        };
+        self.keep(hub, &taken).map(|()| true)
+    }
+
+    /// Locks the oldest waiting message. `None` when none arrives in [`WAIT_SECONDS`].
+    fn receive(&self) -> Result<Option<Taken>, String> {
         let token = self.token()?;
         let mut response = self
             .agent
@@ -175,7 +232,7 @@ impl Inbox {
             .map_err(|_| "the queue cannot be reached".to_owned())?;
         match response.status().as_u16() {
             201 => {}
-            204 => return Ok(false),
+            204 => return Ok(None),
             status => return Err(self.refused(status)),
         }
         let headers = response.headers().clone();
@@ -190,10 +247,8 @@ impl Inbox {
             .with_config()
             .limit(limit as u64)
             .read_to_vec();
-        match body {
-            Ok(body) if !events || event_body_fits(&body) => {
-                self.hold(&lock, FIRST_RETRY, || deliver(hub, &headers, &body))?;
-            }
+        let body = match body {
+            Ok(body) if !events || event_body_fits(&body) => Some(body),
             // It can never be accepted, and left in place it would block the ones behind it.
             Ok(_) | Err(ureq::Error::BodyExceedsLimit(_)) => {
                 // Dropping loses data, so say whose message it was and how large it can be.
@@ -204,17 +259,33 @@ impl Inbox {
                     events,
                     "a queued message is too large and is dropped"
                 );
+                None
             }
             Err(_) => return Err("a queued message cannot be read".to_owned()),
+        };
+        Ok(Some(Taken {
+            lock,
+            headers,
+            body,
+        }))
+    }
+
+    /// Gives a message to the Hub, held for as long as the Hub cannot keep it, and removes it.
+    fn keep(&self, hub: &Hub, taken: &Taken) -> Result<(), String> {
+        if let Some(body) = &taken.body {
+            self.hold(&taken.lock, FIRST_RETRY, || {
+                deliver(hub, &taken.headers, body)
+            })?;
         }
+        let bearer = self.token()?;
         let removed = self
             .agent
-            .delete(&lock)
-            .header("Authorization", &format!("Bearer {token}"))
+            .delete(&taken.lock)
+            .header("Authorization", &format!("Bearer {bearer}"))
             .call()
             .map_err(|_| "the queue cannot be reached".to_owned())?;
         match removed.status().as_u16() {
-            200 => Ok(true),
+            200 => Ok(()),
             status => Err(self.refused(status)),
         }
     }

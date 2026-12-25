@@ -838,7 +838,7 @@ async fn run(args: ServeArgs) -> Result<(), String> {
     if let Some(inbox) = inbox {
         start_dead_letter_purge(&inbox);
         inbox
-            .start(Arc::clone(&hub))
+            .start(&hub)
             .map_err(|error| format!("the queue cannot be read: {error}"))?;
     }
 
