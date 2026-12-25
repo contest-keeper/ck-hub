@@ -271,6 +271,7 @@ impl Hub {
                 .zip(floor)
                 .map(|(before, floor)| before.min(floor))
             else {
+                pace();
                 continue;
             };
             let removed =
