@@ -10,7 +10,7 @@ use std::time::Duration as StdDuration;
 use serde_json::{Value, json};
 use time::Duration;
 
-use crate::contests::{ContestMode, ContestModeError};
+use crate::contests::ContestModeError;
 use crate::delegation::identity_token;
 use crate::hub::Hub;
 
@@ -56,14 +56,10 @@ fn milli(text: &str) -> Option<u32> {
 
 /// The size the Hub should have, or `None` to keep the one it has. Only a clear answer from the
 /// contest times changes anything: an error or an unknown time is never a reason to resize.
-pub(crate) fn wanted(
-    mode: &Result<ContestMode, ContestModeError>,
-    up: Size,
-    down: Size,
-) -> Option<Size> {
+pub(crate) fn wanted(mode: &Result<bool, ContestModeError>, up: Size, down: Size) -> Option<Size> {
     match mode {
-        Ok(mode) if mode.up => Some(up),
-        Ok(_) => Some(down),
+        Ok(true) => Some(up),
+        Ok(false) => Some(down),
         Err(_) => None,
     }
 }
@@ -190,18 +186,11 @@ mod tests {
     fn down() -> Size {
         Size::parse("0.25", "0.5Gi", 0).expect("size")
     }
-    fn mode(up: bool) -> ContestMode {
-        ContestMode {
-            up,
-            until: None,
-            next_start: None,
-        }
-    }
 
     #[test]
     fn a_clear_answer_picks_a_size() {
-        assert_eq!(wanted(&Ok(mode(true)), up(), down()), Some(up()));
-        assert_eq!(wanted(&Ok(mode(false)), up(), down()), Some(down()));
+        assert_eq!(wanted(&Ok(true), up(), down()), Some(up()));
+        assert_eq!(wanted(&Ok(false), up(), down()), Some(down()));
     }
 
     #[test]

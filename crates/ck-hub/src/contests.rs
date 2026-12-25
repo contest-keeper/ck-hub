@@ -127,17 +127,6 @@ pub(crate) fn window_near(
     })
 }
 
-/// Whether the Hub should run bigger: some contest window, widened by `lead` before and `grace`
-/// after, holds `now`.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ContestMode {
-    pub up: bool,
-    /// When the run of overlapping widened windows around `now` ends. `None` when not up.
-    pub until: Option<OffsetDateTime>,
-    /// The earliest contest start after `now`.
-    pub next_start: Option<OffsetDateTime>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContestModeError {
     /// No known window says up and some contest has a round whose window is not known.
@@ -145,48 +134,20 @@ pub enum ContestModeError {
     Store,
 }
 
-/// Merges the widened windows that overlap or touch, so back-to-back contests give one `until`.
+/// Whether the Hub should run bigger: some contest window, widened by `lead` before and `grace`
+/// after, holds `now`.
 pub(crate) fn contest_mode_of(
     windows: &[RoundWindow],
     now: OffsetDateTime,
     lead: Duration,
     grace: Duration,
-) -> ContestMode {
-    let mut spans: Vec<(OffsetDateTime, OffsetDateTime)> = windows
-        .iter()
-        // Saturating: a judge's far-future date must not panic the scaler's endpoint.
-        .map(|w| {
-            (
-                w.start.checked_sub(lead).unwrap_or(w.start),
-                w.end.checked_add(grace).unwrap_or(w.end),
-            )
-        })
-        .collect();
-    spans.sort();
-    let mut until = None;
-    let mut run: Option<(OffsetDateTime, OffsetDateTime)> = None;
-    for (start, end) in spans {
-        match &mut run {
-            Some((_, run_end)) if start <= *run_end => *run_end = (*run_end).max(end),
-            _ => {
-                if let Some((from, to)) = run.replace((start, end))
-                    && (from..to).contains(&now)
-                {
-                    until = Some(to);
-                }
-            }
-        }
-    }
-    if let Some((from, to)) = run
-        && (from..to).contains(&now)
-    {
-        until = Some(to);
-    }
-    ContestMode {
-        up: until.is_some(),
-        until,
-        next_start: windows.iter().map(|w| w.start).filter(|s| *s > now).min(),
-    }
+) -> bool {
+    windows.iter().any(|w| {
+        // Saturating: a judge's far-future date must not panic the scaler.
+        let from = w.start.checked_sub(lead).unwrap_or(w.start);
+        let to = w.end.checked_add(grace).unwrap_or(w.end);
+        (from..to).contains(&now)
+    })
 }
 
 impl Hub {
@@ -286,10 +247,9 @@ impl Hub {
 
     /// Every contest of every organization, with its effective window(s) when known from cached
     /// judge data, profile window, or typed times on the contest.
-    fn contest_windows(&self) -> Result<(Vec<RoundWindow>, bool, Vec<Contest>), StoreError> {
+    fn contest_windows(&self) -> Result<(Vec<RoundWindow>, bool), StoreError> {
         let mut windows = Vec::new();
         let mut unknown = false;
-        let mut with_rounds = Vec::new();
         for organization in self.store.organizations()? {
             for contest in self.store.contests(&organization.id)? {
                 let profile = profile_window(&*self.store, &organization.id, &contest)?;
@@ -317,28 +277,23 @@ impl Hub {
                     }
                     unknown |= typed.is_none() && missing_round;
                 }
-                with_rounds.push(contest);
             }
         }
-        Ok((windows, unknown, with_rounds))
+        Ok((windows, unknown))
     }
 
     /// For the scaler: from cached windows only, so it never waits on a judge. A known window that says
     /// up wins; otherwise one unknown window means the scaler must keep the size it has.
-    pub fn contest_mode(
-        &self,
-        lead: Duration,
-        grace: Duration,
-    ) -> Result<ContestMode, ContestModeError> {
-        let (windows, unknown, _) = self.contest_windows().map_err(|e| {
+    pub fn contest_mode(&self, lead: Duration, grace: Duration) -> Result<bool, ContestModeError> {
+        let (windows, unknown) = self.contest_windows().map_err(|e| {
             tracing::error!("{e}");
             ContestModeError::Store
         })?;
-        let mode = contest_mode_of(&windows, (self.clock)(), lead, grace);
-        if !mode.up && unknown {
+        let up = contest_mode_of(&windows, (self.clock)(), lead, grace);
+        if !up && unknown {
             return Err(ContestModeError::Unknown);
         }
-        Ok(mode)
+        Ok(up)
     }
 
     /// For the contest-size job, which starts with an empty cache: asks the judges about the rounds of
@@ -367,13 +322,6 @@ impl Hub {
         }
         self.warm_rounds(&open);
         Ok(())
-    }
-
-    /// Fills the cache `contest_mode` reads. Slow when a judge is: run it after answering.
-    pub fn warm_all_rounds(&self) {
-        if let Ok((_, _, contests)) = self.contest_windows() {
-            self.warm_rounds(&contests);
-        }
     }
 
     pub fn contests(&self, organization: &str) -> Result<Vec<Contest>, StoreError> {
@@ -485,7 +433,7 @@ mod tests {
         }
     }
 
-    fn mode(windows: &[RoundWindow], now: i64) -> ContestMode {
+    fn mode(windows: &[RoundWindow], now: i64) -> bool {
         contest_mode_of(
             windows,
             at(now),
@@ -497,40 +445,20 @@ mod tests {
     #[test]
     fn up_from_lead_before_start_until_grace_after_end() {
         let w = [window(100, 160)];
-        assert!(!mode(&w, 69).up);
-        assert!(mode(&w, 70).up);
-        assert_eq!(mode(&w, 130).until, Some(at(175)));
-        assert!(mode(&w, 174).up);
-        assert!(!mode(&w, 175).up);
-        assert_eq!(mode(&w, 69).next_start, Some(at(100)));
-        assert_eq!(mode(&w, 175).next_start, None);
+        assert!(!mode(&w, 69));
+        assert!(mode(&w, 70));
+        assert!(mode(&w, 174));
+        assert!(!mode(&w, 175));
+        assert!(!mode(&[], 0));
     }
 
     #[test]
-    fn overlapping_and_touching_windows_merge() {
-        let w = [
-            window(300, 360),
-            window(100, 160),
-            window(150, 200),
-            window(230, 250),
-        ];
-        // C (starts 200 with lead) meets B (ends 215 with grace): one run 70 to 265.
-        assert_eq!(mode(&w, 120).until, Some(at(265)));
-        // 300's lead starts at 270, after that run: a separate run.
-        assert_eq!(mode(&w, 280).until, Some(at(375)));
-        assert!(!mode(&w, 268).up);
-    }
-
-    #[test]
-    fn no_windows_is_down() {
-        assert_eq!(
-            mode(&[], 0),
-            ContestMode {
-                up: false,
-                until: None,
-                next_start: None
-            }
-        );
+    fn stays_up_between_touching_windows_only() {
+        // 160 + 15 of grace touches 205 - 30 of lead; 300 - 30 leaves a gap after 220 + 15.
+        let w = [window(300, 360), window(100, 160), window(205, 220)];
+        assert!(mode(&w, 174) && mode(&w, 175));
+        assert!(!mode(&w, 235) && !mode(&w, 269));
+        assert!(mode(&w, 270));
     }
 
     #[test]

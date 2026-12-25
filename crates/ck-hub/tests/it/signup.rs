@@ -73,7 +73,7 @@ fn registering_sends_a_link_and_the_account_cannot_log_in_until_it_is_used() {
     let mail = s.mailer.last_to(NEW).expect("a mail");
     assert!(mail.body.contains("https://hub.example/#verify="));
     s.hub
-        .verify_email(&s.link_token(NEW, "#verify="))
+        .verify_email(&s.link_token(NEW, "#verify="), PASSWORD)
         .expect("verified");
     assert_eq!(s.hub.login(NEW, PASSWORD).err(), Some(LoginError::Pending));
 }
@@ -101,7 +101,7 @@ fn a_confirmed_account_nobody_approved_is_removed_after_thirty_days() {
     let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     s.hub
-        .verify_email(&s.link_token(NEW, "#verify="))
+        .verify_email(&s.link_token(NEW, "#verify="), PASSWORD)
         .expect("verified");
     s.advance(Duration::days(29));
     s.hub.purge_expired().expect("purged");
@@ -129,7 +129,7 @@ fn a_waiting_account_that_was_given_a_membership_is_not_removed() {
         .expect("organization");
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     s.hub
-        .verify_email(&s.link_token(NEW, "#verify="))
+        .verify_email(&s.link_token(NEW, "#verify="), PASSWORD)
         .expect("verified");
     s.hub
         .add_member("club", NEW, ck_hub::Role::Viewer)
@@ -154,15 +154,21 @@ fn a_verification_link_works_once_and_not_after_a_day() {
     let Some(s) = setup() else { return };
     s.hub.register_account(NEW, PASSWORD).expect("registered");
     let token = s.link_token(NEW, "#verify=");
-    s.hub.verify_email(&token).expect("first use");
-    assert_eq!(s.hub.verify_email(&token), Err(TokenError::Invalid));
+    s.hub.verify_email(&token, PASSWORD).expect("first use");
+    assert_eq!(
+        s.hub.verify_email(&token, PASSWORD),
+        Err(TokenError::Invalid)
+    );
 
     s.hub
         .register_account("late@example.org", PASSWORD)
         .expect("registered");
     let late = s.link_token("late@example.org", "#verify=");
     s.advance(Duration::hours(VERIFY_LIFETIME_HOURS) + Duration::seconds(1));
-    assert_eq!(s.hub.verify_email(&late), Err(TokenError::Invalid));
+    assert_eq!(
+        s.hub.verify_email(&late, PASSWORD),
+        Err(TokenError::Invalid)
+    );
 }
 
 #[test]
@@ -211,22 +217,30 @@ fn registering_a_known_address_looks_the_same_and_never_changes_the_account() {
 }
 
 #[test]
-fn registering_again_before_confirming_sends_a_fresh_link_and_keeps_the_first_password() {
+fn a_password_a_stranger_signed_up_with_never_opens_the_account() {
     let Some(s) = setup() else { return };
-    s.hub.register_account(NEW, PASSWORD).expect("first");
+    // The stranger signs up with someone else's address first, the owner of the address after.
+    let strangers = "a password of a stranger";
+    s.hub.register_account(NEW, strangers).expect("first");
     let first = s.link_token(NEW, "#verify=");
-    s.hub
-        .register_account(NEW, "a different password")
-        .expect("second");
+    s.hub.register_account(NEW, PASSWORD).expect("second");
     let second = s.link_token(NEW, "#verify=");
     assert_ne!(first, second);
     assert_eq!(
-        s.hub.verify_email(&first),
+        s.hub.verify_email(&first, PASSWORD),
         Err(TokenError::Invalid),
         "the older link is replaced"
     );
-    s.hub.verify_email(&second).expect("verified");
-    // Pending, not BadCredentials: the first password still matches.
+    assert_eq!(
+        s.hub.verify_email(&second, "short"),
+        Err(TokenError::PasswordTooShort),
+        "a mistyped password leaves the link usable"
+    );
+    s.hub.verify_email(&second, PASSWORD).expect("verified");
+    assert_eq!(
+        s.hub.login(NEW, strangers).err(),
+        Some(LoginError::BadCredentials)
+    );
     assert_eq!(s.hub.login(NEW, PASSWORD).err(), Some(LoginError::Pending));
 }
 
@@ -371,14 +385,14 @@ mod http {
         let (status, _, _) = post(
             &app,
             "/api/v1/verify-email",
-            serde_json::json!({ "token": token }),
+            serde_json::json!({ "token": token, "password": PASSWORD }),
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _, _) = post(
             &app,
             "/api/v1/verify-email",
-            serde_json::json!({ "token": token }),
+            serde_json::json!({ "token": token, "password": PASSWORD }),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
