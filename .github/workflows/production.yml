@@ -67,6 +67,8 @@ jobs:
     uses: contest-keeper/ck-infra/.github/workflows/deploy.yml@a3ebcc17c5b88dfa0464045be0327c540f7654de # main
     secrets:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
+      codeforces_key: ${{ secrets.CK_CODEFORCES_KEY }}
+      codeforces_secret: ${{ secrets.CK_CODEFORCES_SECRET }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       config_signing_key: ${{ secrets.CK_CONFIG_SIGNING_KEY_PRODUCTION }}
     with:
