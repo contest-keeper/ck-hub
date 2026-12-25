@@ -17,8 +17,10 @@ use crate::totp::TotpError;
 
 /// A session ends this long after the login, used or not.
 pub const SESSION_LIFETIME_HOURS: i64 = 12;
-/// Wrong passwords tried for one email before it is locked for [`NAME_LOCKOUT_SECONDS`].
-pub const MAX_FAILED_LOGINS: u32 = 5;
+/// Wrong passwords tried for one email, from every address together, before it is locked for
+/// [`NAME_LOCKOUT_SECONDS`]. Well above what one address may try (`source::MAX_LOGIN_FAILURES`), so
+/// one person who knows an organizer's email cannot keep them from logging in during a contest.
+pub const MAX_FAILED_LOGINS: u32 = 50;
 pub const NAME_LOCKOUT_SECONDS: i64 = 300;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;

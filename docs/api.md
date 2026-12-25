@@ -6,7 +6,7 @@ the main routes only; `crates/ck-hub/src/routes/` has them all.
 
 | Route | What it does |
 |---|---|
-| `POST /api/v1/login` | A person logs in with `{"email", "password"}`. The answer sets the `ck_session` cookie (`HttpOnly; Secure; SameSite=Strict`, 12 hours). `401` for a wrong email or password, with the same answer for both, and `429` after 5 wrong passwords for one email (locked for 5 minutes) or 60 in a minute for all emails. |
+| `POST /api/v1/login` | A person logs in with `{"email", "password"}`. The answer sets the `ck_session` cookie (`HttpOnly; Secure; SameSite=Strict`, 12 hours). `401` for a wrong email or password, with the same answer for both, and `429` after 10 wrong passwords from one address, or 50 for one email from all addresses together (either way for 5 minutes). |
 | `POST /api/v1/register` | Makes an account from `{"email", "password"}` and mails a link to confirm the address. `202` with the same answer whether or not the address already has an account (an existing one is told by mail instead), `400` for a bad email or a password under 12 characters, `503` when the Hub cannot send mail. Logging in before the link is used answers `403`. |
 | `POST /api/v1/verify-email` | Confirms an address with `{"token"}` from the link. `204`, or `400` for a link that was used, ended (24 hours) or never existed. |
 | `POST /api/v1/password-reset` | Mails a reset link to `{"email"}` when it has an account. Always `202`, so it does not tell who has one. |
