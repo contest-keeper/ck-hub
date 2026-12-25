@@ -2,7 +2,7 @@
 
 use time::{Duration, OffsetDateTime};
 
-use crate::accounts::{MIN_PASSWORD_LENGTH, hash, login_key, token_hash, unavailable, valid_email};
+use crate::accounts::{MIN_PASSWORD_LENGTH, hash, token_hash, unavailable, valid_email};
 use crate::hub::Hub;
 use crate::letters::{self, Letter};
 use crate::store::{NewUser, StoreError, TokenPurpose, User};
@@ -92,24 +92,23 @@ impl Hub {
         }
     }
 
-    /// Confirms the account the link was made for.
+    /// Confirms the account the link was made for and sets its password.
+    ///
+    /// Guard: anyone can sign up with someone else's address, so the password typed then proves
+    /// nothing. Only the one given with the mailed link counts, or a stranger's would open the account.
     ///
     /// # Errors
-    /// For a link that is not valid, or a store that failed.
-    pub fn verify_email(&self, token: &str) -> Result<(), TokenError> {
+    /// For a password that is too short, a link that is not valid, or a store that failed.
+    pub fn verify_email(&self, token: &str, password: &str) -> Result<(), TokenError> {
         let now = (self.clock)();
-        let failed = |error: StoreError| {
-            store_failed(&error);
-            TokenError::Unavailable
-        };
-        let user_id = self
-            .store
-            .take_email_token(&token_hash(token), TokenPurpose::Verify, now)
-            .map_err(failed)?
-            .ok_or(TokenError::Invalid)?;
+        let user_id =
+            self.take_token_and_set_password(token, password, TokenPurpose::Verify, now)?;
         self.store
             .mark_email_verified(&user_id, now)
-            .map_err(failed)
+            .map_err(|error| {
+                store_failed(&error);
+                TokenError::Unavailable
+            })
     }
 
     /// Mails a reset link if the address has an account. Says nothing either way.
@@ -136,27 +135,13 @@ impl Hub {
     /// # Errors
     /// For a password that is too short, a link that is not valid, or a store that failed.
     pub fn reset_password(&self, token: &str, password: &str) -> Result<(), TokenError> {
-        // Checked first, so a mistyped short password does not use the link up.
-        if password.chars().count() < MIN_PASSWORD_LENGTH {
-            return Err(TokenError::PasswordTooShort);
-        }
         let now = (self.clock)();
         let failed = |error: StoreError| {
             store_failed(&error);
             TokenError::Unavailable
         };
-        let user_id = self
-            .store
-            .take_email_token(&token_hash(token), TokenPurpose::Reset, now)
-            .map_err(failed)?
-            .ok_or(TokenError::Invalid)?;
-        let password_hash = hash(self.accounts.cost, password).map_err(|error| {
-            tracing::error!("cannot hash a password: {error}");
-            TokenError::Unavailable
-        })?;
-        self.store
-            .set_password_hash(&user_id, &password_hash)
-            .map_err(failed)?;
+        let user_id =
+            self.take_token_and_set_password(token, password, TokenPurpose::Reset, now)?;
         // Sessions end first; the notice goes out even when that fails, and is not counted against
         // the mail limit, so a reset someone else made does not go unnoticed.
         let ended = self.store.delete_sessions_of(&user_id);
@@ -170,9 +155,40 @@ impl Hub {
             .mark_email_verified(&user_id, now)
             .map_err(failed)?;
         if let Some(user) = self.store.user(&user_id).map_err(failed)? {
-            self.accounts.limiter.clear(&login_key(&user.email));
+            self.accounts.clear_failed_logins(&user.email);
         }
         Ok(())
+    }
+
+    /// Uses up a mailed link and sets the password given with it. Returns the account's id.
+    fn take_token_and_set_password(
+        &self,
+        token: &str,
+        password: &str,
+        purpose: TokenPurpose,
+        now: OffsetDateTime,
+    ) -> Result<String, TokenError> {
+        // Checked first, so a mistyped short password does not use the link up.
+        if password.chars().count() < MIN_PASSWORD_LENGTH {
+            return Err(TokenError::PasswordTooShort);
+        }
+        let failed = |error: StoreError| {
+            store_failed(&error);
+            TokenError::Unavailable
+        };
+        let user_id = self
+            .store
+            .take_email_token(&token_hash(token), purpose, now)
+            .map_err(failed)?
+            .ok_or(TokenError::Invalid)?;
+        let password_hash = hash(self.accounts.cost, password).map_err(|error| {
+            tracing::error!("cannot hash a password: {error}");
+            TokenError::Unavailable
+        })?;
+        self.store
+            .set_password_hash(&user_id, &password_hash)
+            .map_err(failed)?;
+        Ok(user_id)
     }
 
     /// For someone who tried to sign up with an address that already has an account.
