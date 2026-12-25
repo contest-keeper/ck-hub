@@ -1353,6 +1353,20 @@ fn recordings_contract(store: &dyn Store) {
     let names: Vec<&str> = listed.iter().map(|r| r.file.as_str()).collect();
     assert_eq!(names, ["second.mkv", "first.mkv"], "newest first");
 
+    assert_eq!(
+        store
+            .recording_of_file(&one.id, &stick, "second.mkv")
+            .expect("read")
+            .map(|r| r.id),
+        Some(format!("{id}second"))
+    );
+    let totals = |org: &str| store.upload_totals(org, &stick).expect("read");
+    assert_eq!(
+        totals(&one.id),
+        (2, listed.iter().map(|r| r.size).sum::<u64>())
+    );
+    assert_eq!(totals(&two.id), (0, 0), "another organization sees nothing");
+
     // Chunks go in order, and only once each.
     assert!(
         !store

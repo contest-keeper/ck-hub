@@ -1,8 +1,8 @@
 //! What a stick sent while the Hub was away, taken in later from the queue.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
-use std::sync::Arc;
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::cosmos_fixture::TestCosmos;
 use ck_hub::{Hub, Inbox, Registry, Rejection, Store};
@@ -232,6 +232,36 @@ fn reports_a_stick_dropped_are_said_once_with_how_many() {
     );
 }
 
+/// Reads a request. Returns its first line and the stream to answer on.
+fn request(stream: TcpStream) -> (String, TcpStream) {
+    let mut reader = BufReader::new(stream);
+    let mut first = String::new();
+    reader.read_line(&mut first).expect("request line");
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("header");
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().expect("length");
+        }
+    }
+    reader.read_exact(&mut vec![0; length]).expect("body");
+    (first.trim().to_owned(), reader.into_inner())
+}
+
+fn answer(mut stream: TcpStream, head: &str, body: &[u8]) {
+    write!(
+        stream,
+        "HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .expect("head");
+    stream.write_all(body).expect("body");
+}
+
 /// A queue and an identity endpoint that answer the given requests in turn. Returns the first line
 /// of each request it got.
 fn serve(
@@ -242,30 +272,9 @@ fn serve(
         let mut seen = Vec::new();
         for (head, body) in answers {
             let (stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream);
-            let mut first = String::new();
-            reader.read_line(&mut first).expect("request line");
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("header");
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().expect("length");
-                }
-            }
-            reader.read_exact(&mut vec![0; length]).expect("body");
-            let mut stream = reader.into_inner();
-            write!(
-                stream,
-                "HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            )
-            .expect("head");
-            stream.write_all(&body).expect("body");
-            seen.push(first.trim().to_owned());
+            let (first, stream) = request(stream);
+            answer(stream, &head, &body);
+            seen.push(first);
         }
         seen
     })
@@ -331,6 +340,83 @@ fn a_wide_devices_report_is_kept_before_removal_from_the_queue() {
     assert_eq!(kept[0].event.payload, event["payload"]);
     assert_eq!(kept[0].received_at, at(SENT));
     assert_eq!(store.events(&org, &stick).expect("all events").len(), 1);
+}
+
+/// The queue is slow to remove the first message of stick-a: it waits until the one of stick-b is
+/// gone. A Hub that keeps one message at a time would wait for ever.
+#[test]
+fn a_slow_stick_does_not_hold_up_the_others_and_its_own_messages_stay_in_order() {
+    let Some((_dir, hub, _store)) = hub() else {
+        return;
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let mut waiting = Vec::new();
+    for (name, stick, seq) in [
+        ("a1", "stick-a", 1),
+        ("a2", "stick-a", 2),
+        ("b1", "stick-b", 1),
+    ] {
+        let body = heartbeat(seq);
+        let head = format!(
+            "201 Created\r\nLocation: {base}/hub/messages/{name}/lock\r\nck-path: \"/api/v1/heartbeat\"\r\n\
+             ck-received-at: \"{SENT}\"\r\nx-ck-stick: \"{stick}\"\r\nx-ck-signature: \"{}\"\r\n",
+            signature(&body)
+        );
+        waiting.push((head, body));
+    }
+    let waiting = Mutex::new(waiting.into_iter());
+    let removed = Arc::new((Mutex::new(Vec::<String>::new()), Condvar::new()));
+    let limit = std::time::Duration::from_secs(20);
+    let queue = {
+        let removed = Arc::clone(&removed);
+        Arc::new(move |stream: TcpStream| {
+            let (first, stream) = request(stream);
+            if first.starts_with("POST /hub/messages/head") {
+                let next = waiting.lock().expect("waiting").next();
+                let Some((head, body)) = next else {
+                    std::thread::sleep(limit);
+                    return;
+                };
+                answer(stream, &head, &body);
+            } else if first.starts_with("DELETE ") {
+                let name = first.split('/').nth(3).expect("name").to_owned();
+                let (names, changed) = &*removed;
+                let mut names = names.lock().expect("removed");
+                if name == "a1" {
+                    names = changed
+                        .wait_while(names, |names| !names.contains(&"b1".to_owned()))
+                        .expect("removed");
+                }
+                names.push(name);
+                changed.notify_all();
+                answer(stream, "200 OK\r\n", b"");
+            } else {
+                answer(stream, "200 OK\r\n", br#"{"access_token":"t"}"#);
+            }
+        })
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let queue = Arc::clone(&queue);
+            std::thread::spawn(move || queue(stream.expect("accept")));
+        }
+    });
+    let inbox = Inbox::new(
+        &format!("{base}/hub"),
+        format!("{base}/token"),
+        "header".to_owned(),
+        None,
+    );
+    Arc::new(inbox).start(&hub).expect("start");
+
+    let (names, changed) = &*removed;
+    let (names, _) = changed
+        .wait_timeout_while(names.lock().expect("removed"), limit, |names| {
+            names.len() < 3
+        })
+        .expect("removed");
+    assert_eq!(*names, ["b1", "a1", "a2"]);
 }
 
 #[test]

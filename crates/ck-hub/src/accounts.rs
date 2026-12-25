@@ -17,8 +17,11 @@ use crate::totp::TotpError;
 
 /// A session ends this long after the login, used or not.
 pub const SESSION_LIFETIME_HOURS: i64 = 12;
-/// Wrong passwords tried for one email before it is locked for [`NAME_LOCKOUT_SECONDS`].
+/// Wrong passwords one source may try for one email before that source is locked out of it for
+/// [`NAME_LOCKOUT_SECONDS`]. Per source, so a stranger cannot lock an organizer out of a contest.
 pub const MAX_FAILED_LOGINS: u32 = 5;
+/// Wrong passwords for one email from all sources together, against guessing from many addresses.
+pub const MAX_FAILED_LOGINS_ALL_SOURCES: u32 = 100;
 pub const NAME_LOCKOUT_SECONDS: i64 = 300;
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 pub const MAX_EMAIL_LENGTH: usize = 254;
@@ -155,6 +158,13 @@ impl Accounts {
         }
     }
 
+    /// Forgets the failed logins of an account, from every source.
+    pub(crate) fn clear_failed_logins(&self, email: &str) {
+        let all = login_key(email);
+        self.limiter.clear(&all);
+        self.limiter.clear_starting(&format!("{all}\n"));
+    }
+
     /// Whether one more mail may go to `email`. Counts the mail when it may.
     pub(crate) fn mail_allowed(&self, email: &str, now: OffsetDateTime) -> bool {
         self.take_mail(email, now, MAX_MAILS_PER_DAY)
@@ -188,7 +198,8 @@ impl Accounts {
     }
 }
 
-/// The counter of failed logins of one email. Prefixed so that no text typed as an email can name
+/// The counter of failed logins of one email from all sources; the counter of one source adds a
+/// line break and the source, which no account's email can hold. Prefixed so that no text typed as an email can name
 /// another counter, such as the daily mail count or the limit of a source.
 pub(crate) fn login_key(email: &str) -> String {
     format!("login:{}", email.to_lowercase())
@@ -249,15 +260,35 @@ impl Hub {
         password: &str,
         code: Option<&str>,
     ) -> Result<(String, Account), LoginError> {
+        self.login_from("", email, password, code)
+    }
+
+    /// [`login_with_code`](Self::login_with_code) from the network address `source`.
+    pub(crate) fn login_from(
+        &self,
+        source: &str,
+        email: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<(String, Account), LoginError> {
         let now = (self.clock)();
         // No account has a longer email, so such a text is not remembered by name: it must not
         // make the Hub keep keys of arbitrary size that a stranger sends.
-        let key = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| email.to_lowercase());
+        let keys = (email.chars().count() <= MAX_EMAIL_LENGTH).then(|| {
+            let all = login_key(email);
+            [
+                (format!("{all}\n{source}"), MAX_FAILED_LOGINS),
+                (all, MAX_FAILED_LOGINS_ALL_SOURCES),
+            ]
+        });
         let accounts = &self.accounts;
-        let limiter = self.rate_limiter("login", MAX_FAILED_LOGINS, NAME_LOCKOUT_SECONDS);
         // A locked email is refused before any hashing is done; each email has its own bounded
-        // counter so guesses on other names cannot lock out unrelated accounts.
-        if key.as_deref().is_some_and(|key| limiter.blocked(key, now)) {
+        // counters so guesses on other names cannot lock out unrelated accounts.
+        if keys.iter().flatten().any(|(key, max)| {
+            accounts
+                .limiter
+                .blocked(key, now, *max, NAME_LOCKOUT_SECONDS)
+        }) {
             return Err(LoginError::TooManyAttempts);
         }
 
@@ -272,13 +303,14 @@ impl Hub {
             .verify_password(password.as_bytes(), hash)
             .is_ok();
         let Some(user) = user.filter(|_| matches) else {
-            if let Some(key) = &key {
-                limiter.count(key, now);
+            for (key, _) in keys.iter().flatten() {
+                accounts.limiter.count(key, now, NAME_LOCKOUT_SECONDS);
             }
             return Err(LoginError::BadCredentials);
         };
-        if let Some(key) = &key {
-            limiter.clear(key);
+        // Only this source's failures: the right password must not hand the others new guesses.
+        if let Some([(key, _), _]) = &keys {
+            accounts.limiter.clear(key);
         }
         if user.email_verified_at.is_none() {
             return Err(LoginError::NotVerified);
@@ -841,14 +873,14 @@ mod tests {
         for name in ["a", "b", "c"] {
             assert!(hub.login(name, "whatever").is_err());
         }
-        assert_eq!(remembered(&hub), 3);
+        assert_eq!(remembered(&hub), 6, "one count for the source, one for all");
 
         // Once their lockout time has passed, old failures are forgotten at the next one.
         *now.locked() += Duration::seconds(NAME_LOCKOUT_SECONDS);
         assert!(hub.login("d", "whatever").is_err());
         assert_eq!(
             remembered(&hub),
-            1,
+            2,
             "expired names are swept, leaving only the new name"
         );
     }
@@ -879,6 +911,38 @@ mod tests {
                 .is_ok(),
             "guessing many other names must not lock out an unrelated account"
         );
+    }
+
+    #[test]
+    fn one_source_guessing_does_not_lock_the_others_out_of_an_account() {
+        let now = Arc::new(Mutex::new(OffsetDateTime::now_utc()));
+        let Some(hub) = hub(Arc::clone(&now)) else {
+            return;
+        };
+        let (email, password) = ("ana@example.org", "correct horse battery");
+        hub.create_user(email, password).expect("ana");
+        for _ in 0..MAX_FAILED_LOGINS {
+            let _ = hub.login_from("203.0.113.9", email, "wrong", None);
+        }
+        assert_eq!(
+            hub.login_from("203.0.113.9", email, password, None).err(),
+            Some(LoginError::TooManyAttempts)
+        );
+        assert!(
+            hub.login_from("198.51.100.7", email, password, None)
+                .is_ok()
+        );
+
+        // Guessing from many addresses is still stopped, a success in between does not help it.
+        for i in 0..MAX_FAILED_LOGINS_ALL_SOURCES {
+            let _ = hub.login_from(&format!("bot-{i}"), email, "wrong", None);
+        }
+        assert_eq!(
+            hub.login_from("198.51.100.7", email, password, None).err(),
+            Some(LoginError::TooManyAttempts)
+        );
+        hub.accounts.clear_failed_logins(email);
+        assert!(hub.login_from("203.0.113.9", email, password, None).is_ok());
     }
 
     fn fill_counters(hub: &Hub, at: OffsetDateTime) {

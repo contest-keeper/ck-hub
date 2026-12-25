@@ -1425,6 +1425,17 @@ pub trait Store: Send + Sync {
         limit: u32,
     ) -> Result<Vec<Recording>, StoreError>;
 
+    /// The recording of a stick with this file name.
+    fn recording_of_file(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        file: &str,
+    ) -> Result<Option<Recording>, StoreError>;
+
+    /// How many uploads of a stick are unfinished, and the bytes of all its recordings together.
+    fn upload_totals(&self, organization: &str, stick: &StickId) -> Result<(u64, u64), StoreError>;
+
     /// The newest logs and pictures of a stick, newest first: videos do not use up the limit.
     fn evidence_recordings_of(
         &self,

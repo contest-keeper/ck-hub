@@ -100,7 +100,7 @@ fn content(letter: &Letter, hub: &str) -> Content {
             part: part(
                 "Confirm your email address",
                 vec![
-                    "Open this link to confirm the email address of your Keeper Hub account."
+                    "Open this link to confirm the email address of your Keeper Hub account and choose its password."
                         .into(),
                     format!(
                         "The link works once, for {VERIFY_LIFETIME_HOURS} hours. An account that \

@@ -151,6 +151,54 @@ impl CosmosStore {
         .collect()
     }
 
+    pub(super) fn x_recording_of_file(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        file: &str,
+    ) -> Result<Option<Recording>, StoreError> {
+        self.query_docs::<RecordingDoc>(
+            organization,
+            "SELECT * FROM c WHERE c.pk = @pk AND c.kind = 'recording' AND c.stick = @stick \
+             AND c.file = @file",
+            &[
+                ("@pk", organization.into()),
+                ("@stick", stick.as_str().into()),
+                ("@file", file.into()),
+            ],
+        )?
+        .into_iter()
+        .next()
+        .map(from_doc)
+        .transpose()
+    }
+
+    /// Counted by the database: a stick has thousands of recordings, and every upload asks.
+    pub(super) fn x_upload_totals(
+        &self,
+        organization: &str,
+        stick: &StickId,
+    ) -> Result<(u64, u64), StoreError> {
+        let one = |what: &str, extra: &str| {
+            self.query_docs::<u64>(
+                organization,
+                &format!(
+                    "SELECT VALUE {what} FROM c WHERE c.pk = @pk AND c.kind = 'recording' \
+                     AND c.stick = @stick{extra}"
+                ),
+                &[
+                    ("@pk", organization.into()),
+                    ("@stick", stick.as_str().into()),
+                ],
+            )
+            .map(|found| found.first().copied().unwrap_or(0))
+        };
+        Ok((
+            one("COUNT(1)", " AND IS_NULL(c.completed_us)")?,
+            one("SUM(c.size)", "")?,
+        ))
+    }
+
     pub(super) fn x_evidence_recordings_of(
         &self,
         organization: &str,

@@ -657,7 +657,6 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "rpassword",
- "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -671,7 +670,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "webpki-roots",
  "zip",
  "zstd",
 ]
