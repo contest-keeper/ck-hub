@@ -502,7 +502,10 @@ fn a_signed_up_account_waits_for_approval_unless_it_was_invited() {
         s.hub.register_account(email, PASSWORD).expect("registered");
         let mail = s.mailer.last_to(email).expect("a mail");
         s.hub
-            .verify_email(&token_after(&mail.body, "#verify=").expect("a token"))
+            .verify_email(
+                &token_after(&mail.body, "#verify=").expect("a token"),
+                PASSWORD,
+            )
             .expect("verified");
     }
 
