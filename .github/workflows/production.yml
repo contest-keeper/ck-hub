@@ -69,6 +69,8 @@ jobs:
       registry_token: ${{ secrets.GHCR_PULL_TOKEN }}
       cloudflare_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       config_signing_key: ${{ secrets.CK_CONFIG_SIGNING_KEY_PRODUCTION }}
+      codeforces_key: ${{ secrets.CK_CODEFORCES_KEY }}
+      codeforces_secret: ${{ secrets.CK_CODEFORCES_SECRET }}
       hub_origin_cert_pem: ${{ secrets.HUB_ORIGIN_CERT_PEM }}
       hub_origin_key_pem: ${{ secrets.HUB_ORIGIN_KEY_PEM }}
     with:
