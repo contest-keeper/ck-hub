@@ -249,13 +249,16 @@ impl Hub {
         let contests = self.store.contests(organization)?;
         // Slow when a judge is, which is fine on this thread: it fills the ends the check below needs.
         self.warm_rounds(&contests);
-        let floor = self.stick_floor(settings, &contests, cutoff);
-        if floor.is_none() {
+        if self.stick_floor(settings, &contests, cutoff).is_none() {
             tracing::warn!(
                 "retention keeps the stick data of an organization: a kept contest has no known start"
             );
         }
         for stick in self.stick_entries(organization)? {
+            // Read again for each stick: a run takes minutes, and a hold set meanwhile must keep the evidence.
+            let settings = &self.store.retention(organization)?;
+            let cutoff = now - Duration::days(i64::from(settings.days));
+            let floor = self.stick_floor(settings, &contests, cutoff);
             let left = RUN_LIMIT.saturating_sub(sum(counts));
             let Some(before) = self
                 .keep_back(settings, &contests, cutoff, &stick.contest)
