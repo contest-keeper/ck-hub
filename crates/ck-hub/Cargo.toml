@@ -38,7 +38,6 @@ azure_data_cosmos = "=1.1.0-beta.2"
 azure_identity = "1"
 futures = "0.3"
 rpassword = "7.5.5"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha1 = "0.11.0"
@@ -48,7 +47,6 @@ tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "fs", "ne
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-webpki-roots = "1.0.12"
 zip = { version = "9.9.0", default-features = false }
 tokio-stream = "0.1.19"
 zstd = { version = "0.13.3", default-features = false }
