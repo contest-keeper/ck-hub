@@ -3813,7 +3813,10 @@ async fn typed_contest_times_are_ignored_and_old_ones_stay_read_only_after_the_j
     assert!(private.get("configured_starts_at").is_none());
 
     // The judge round's window wins over the old typed one.
-    setup.hub.warm_all_rounds();
+    setup
+        .hub
+        .warm_unfinished_rounds(Duration::weeks(100))
+        .expect("warm");
     let (list, _) = fetch_list().await;
     let public = find(&list, "Public");
     assert_eq!(
@@ -3826,12 +3829,12 @@ async fn typed_contest_times_are_ignored_and_old_ones_stay_read_only_after_the_j
     // contest_mode follows the old typed window of Private while the judge's decides for Public.
     let initial_now = *setup.now.lock().expect("clock");
     *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-14 09:30 UTC);
-    let mode = setup
+    let up = setup
         .hub
         .contest_mode(Duration::minutes(30), Duration::minutes(15))
         .expect("old typed times keep contest_mode known");
     *setup.now.lock().expect("clock") = initial_now;
-    assert!(mode.up);
+    assert!(up);
 }
 
 /// The contest-size job starts with an empty cache. When the judge runs the contest past the typed
@@ -3879,14 +3882,10 @@ async fn contest_mode_follows_a_judge_that_ends_after_the_typed_times() {
     *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-12 11:30 UTC);
     job.warm_unfinished_rounds(Duration::minutes(15))
         .expect("warm");
-    let mode = job
-        .contest_mode(Duration::minutes(30), Duration::minutes(15))
-        .expect("mode");
-    assert!(mode.up, "the judge's round still runs at 11:30");
-    assert_eq!(
-        mode.until,
-        Some(time::macros::datetime!(2026-11-12 12:15 UTC))
-    );
+    let up = || job.contest_mode(Duration::minutes(30), Duration::minutes(15));
+    assert_eq!(up(), Ok(true), "the judge's round still runs at 11:30");
+    *setup.now.lock().expect("clock") = time::macros::datetime!(2026-11-12 12:15 UTC);
+    assert_eq!(up(), Ok(false), "the grace after the judge's end is over");
 }
 
 /// The page files are kept for a year and sent gzipped on request; the page and the API are never
