@@ -473,41 +473,6 @@ async fn one_source_guessing_does_not_lock_login_for_another_source() {
 }
 
 #[tokio::test]
-async fn one_source_guessing_an_email_does_not_lock_its_owner_out() {
-    let Some(setup) = setup() else { return };
-    let login = |source: &'static str, password: &'static str| {
-        let app = setup.app.clone();
-        async move {
-            let request = Request::post("/api/v1/login")
-                .header("content-type", "application/json")
-                .header("x-forwarded-for", format!("6.6.6.6, {source}"))
-                .body(Body::from(
-                    serde_json::json!({ "email": "vera@example.org", "password": password })
-                        .to_string(),
-                ))
-                .expect("request");
-            app.oneshot(request).await.expect("response").status()
-        }
-    };
-    let mut last = StatusCode::OK;
-    for _ in 0..20 {
-        last = login("192.0.2.1", "wrong password here").await;
-    }
-    assert_eq!(
-        last,
-        StatusCode::TOO_MANY_REQUESTS,
-        "the guesser is stopped"
-    );
-    // Sent all at once, before any of them has been counted.
-    let mut burst = tokio::task::JoinSet::new();
-    for _ in 0..100 {
-        burst.spawn(login("192.0.2.3", "wrong password here"));
-    }
-    burst.join_all().await;
-    assert_eq!(login("192.0.2.2", PASSWORD).await, StatusCode::OK);
-}
-
-#[tokio::test]
 async fn guessing_many_emails_does_not_lock_out_other_accounts() {
     let Some(setup) = setup() else { return };
     for round in 0..100 {

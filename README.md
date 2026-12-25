@@ -117,7 +117,7 @@ The proxy also serves a public status page at `/status`.
 |---|---|
 | Nobody can sign in | Without a Cosmos DB address there are no accounts ([docs/accounts.md](docs/accounts.md)). |
 | Sign-up or password reset answers `503` | Mail is not set up (`--mail`, [docs/configuration.md](docs/configuration.md)). |
-| Login answers `429` | Too many wrong passwords; wait 5 minutes. |
+| Login answers `429` | Too many wrong passwords from this network address; wait 5 minutes. |
 | A stick's reports are refused (`401`) | The Hub does not know the stick, or its secret differs. Register it. |
 | Keeper Forge cannot get settings signed | The Hub has no `CK_CONFIG_SIGNING_KEY`. |
 

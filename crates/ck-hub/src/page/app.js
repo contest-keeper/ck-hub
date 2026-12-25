@@ -4179,7 +4179,7 @@ async function saveWall(asked, key, lock, change) {
     else if (result.ok) Object.assign(editor, { list: siteLines(sent), error: null });
     // A reset also drops the added sites, so the other text box of this target would save from a stale baseline: it reloads.
     if (result.ok && change.reset) for (const other of [lock, "added:" + lock]) if (other !== key) editors.delete(other);
-    else editor.error = (result.data && result.data.error) || t("firewall.save_refused", { status: result.status });
+    if (!result.ok) editor.error = (result.data && result.data.error) || t("firewall.save_refused", { status: result.status });
   } catch (error) {
     editor.error = t("firewall.save_unreachable");
   }
@@ -7842,9 +7842,10 @@ const MODES = {
   register: { title: "signup.title", intro: "signup.intro", email: true, pass: "login.password", help: "signup.password_help", autocomplete: "new-password", button: "signup.button", path: "/api/v1/register", done: "signup.done" },
   forgot: { title: "login.forgot_title", intro: "login.forgot_intro", email: true, pass: null, button: "login.forgot_button", path: "/api/v1/password-reset", done: "login.forgot_done" },
   reset: { title: "login.reset_title", intro: "login.reset_intro", email: false, pass: "login.new_password", help: "signup.password_help", autocomplete: "new-password", button: "login.reset_button", path: "/api/v1/password-reset/confirm", done: "login.reset_done" },
+  verify: { title: "login.confirm_title", intro: "login.confirm_intro", email: false, pass: "login.password", help: "signup.password_help", autocomplete: "new-password", button: "login.confirm_button", path: "/api/v1/verify-email", done: "login.email_confirmed" },
 };
 let mode = "login";
-let resetToken = null;
+let linkToken = null;
 
 function say(text, good) {
   const message = document.getElementById("login-error");
@@ -7903,7 +7904,7 @@ document.getElementById("login").addEventListener("submit", async (event) => {
   if (m.email && !/^[^@\s]+@[^@\s]+$/.test(email)) { say(t("login.email_invalid"), false); document.getElementById("user").focus(); return; }
   if (m.pass !== null && !password) { say(t("login.password_missing"), false); document.getElementById("pass").focus(); return; }
   const body = mode === "forgot" ? { email }
-    : mode === "reset" ? { token: resetToken, password }
+    : mode === "reset" || mode === "verify" ? { token: linkToken, password }
     : { email, password, code: document.getElementById("code").value.trim() || undefined };
   const submit = document.getElementById("login-submit");
   submit.disabled = true;
@@ -7921,7 +7922,7 @@ document.getElementById("login").addEventListener("submit", async (event) => {
   if (mode === "login" && response.ok) { document.getElementById("code-row").hidden = true; document.getElementById("code").value = ""; await refresh(); return; }
   if (response.ok) {
     const done = m.done;
-    if (mode === "reset") { resetToken = null; setMode("login"); }
+    if (mode === "reset" || mode === "verify") { linkToken = null; setMode("login"); }
     say(t(done), true);
     return;
   }
@@ -8003,19 +8004,11 @@ async function openedFromMail() {
     say(t("invite.log_in_first"), true);
     return;
   }
-  if (kind === "reset") {
-    // The form only shows to someone who is logged out, so end this browser's session first.
-    shownPasswords.clear();
-    try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
-    resetToken = token;
-    setMode("reset");
-    return;
-  }
-  try {
-    const response = await fetch("/api/v1/verify-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
-    if (response.ok) say(t("login.email_confirmed"), true);
-    else say(t("login.link_invalid"), false);
-  } catch (error) { say(t("errors.unreachable_retry"), false); }
+  // The form only shows to someone who is logged out, so end this browser's session first.
+  shownPasswords.clear();
+  try { await fetch("/api/v1/logout", { method: "POST" }); } catch (error) { /* refresh shows it */ }
+  linkToken = token;
+  setMode(kind);
 }
 
 function resetRouteState(guardLogin) {
