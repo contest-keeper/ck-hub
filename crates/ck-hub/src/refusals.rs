@@ -100,9 +100,8 @@ impl Hub {
             return;
         };
         let organization = match self.stick_secret(&id) {
-            // Signed by the stick, but outside its credential's window or for another contest: a
-            // stick left on after its contest sends these all the time, and none is lost or forged.
-            Ok(Some((_, token, _)))
+            // Signed with the stick's own key, so refused for another reason: it is not forged.
+            Ok(Some((_, token)))
                 if matches!(rejection, Rejection::Unauthorized)
                     && !token.expose().is_empty()
                     && signature
@@ -110,7 +109,7 @@ impl Hub {
             {
                 return;
             }
-            Ok(Some((organization, _, _))) => organization,
+            Ok(Some((organization, _))) => organization,
             Ok(None) => return,
             Err(error) => {
                 tracing::warn!("a refusal was not counted: {error}");
@@ -169,7 +168,7 @@ impl Hub {
             // A count made just before its stick was archived or deleted is dropped, not written
             // back: only a stick that would still be counted is written.
             let written = match self.stick_secret(&id) {
-                Ok(Some((owner, _, _))) if owner == organization => {
+                Ok(Some((owner, _))) if owner == organization => {
                     self.store.add_refusals(&organization, &id, hour, counts)
                 }
                 Ok(_) => {

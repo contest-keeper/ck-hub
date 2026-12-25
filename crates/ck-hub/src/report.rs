@@ -595,19 +595,7 @@ impl Hub {
             .or_else(|| {
                 crate::contests::window_near(rounds.iter().filter_map(|(_, view)| view.round), now)
             })
-            .or_else(|| contest.window())
-            .or_else(|| {
-                crate::contests::window_near(
-                    sticks.iter().filter_map(|stick| {
-                        let scope = stick.credential_scope.as_ref()?;
-                        Some(RoundWindow {
-                            start: scope.valid_from,
-                            end: scope.valid_until,
-                        })
-                    }),
-                    now,
-                )
-            });
+            .or_else(|| contest.window());
         let offline = if window.is_some() {
             // A silence that began before the window can still overlap it.
             self.store

@@ -198,7 +198,6 @@ fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
         sessions: ck_hub::StickSessions::default(),
         stick_id: a_id.clone(),
         token: Token::new(token),
-        credential_scope: None,
         retired_at: None,
         archived_at: None,
         delete_after: None,
@@ -223,7 +222,6 @@ fn sticks_contract(store: &dyn Store, org: &str, a_id: &StickId) {
     let (owner, kept) = store.stick(a_id).expect("read").expect("a stick");
     assert_eq!(owner, org);
     assert_eq!(kept.token, Token::new("first-secret-value-1"));
-    assert_eq!(kept.credential_scope, None);
     assert_eq!(
         (kept.team.as_str(), kept.machine_number),
         ("Alpha", Some(4))
@@ -852,7 +850,6 @@ fn organizations_are_kept_apart(store: &dyn Store) {
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-of-some-length"),
-        credential_scope: None,
         retired_at: None,
         archived_at: None,
         delete_after: None,
@@ -1842,7 +1839,6 @@ fn enrolment_contract(store: &dyn Store) {
         machine_number: Some(4),
         created_at: time(0),
         expires_at: time(ends),
-        credential_scope: None,
         hardware: None,
         stick_id: None,
     };
@@ -1942,42 +1938,6 @@ fn enrolment_contract(store: &dyn Store) {
     assert!(matches!(redeem("d", 30, &stick(21)), Redemption::Done(_)));
 }
 
-fn scoped_enrolment_contract(store: &dyn Store) {
-    use ck_hub::{CredentialScope, NewEnrolmentCode, Redemption};
-
-    let id = unique();
-    let org = store
-        .create_organization(&id, "Scoped contest")
-        .expect("write")
-        .expect("organization");
-    let scope = CredentialScope {
-        contest_id: "2042".to_owned(),
-        valid_from: time(20),
-        valid_until: time(300),
-    };
-    let code = NewEnrolmentCode {
-        code_hash: id.clone(),
-        created_by_user_id: "u-1".to_owned(),
-        team: String::new(),
-        site: String::new(),
-        contest: "Final".to_owned(),
-        machine_number: None,
-        created_at: time(0),
-        expires_at: time(600),
-        credential_scope: Some(scope.clone()),
-        hardware: None,
-        stick_id: None,
-    };
-    assert!(store.add_enrolment_code(&org.id, code).expect("mint"));
-    let stick = StickId::parse(&id).expect("stick ID");
-    let outcome = store
-        .redeem_enrolment_code(&id, time(1), &stick, &Token::new("fixture-secret-token"))
-        .expect("redeem");
-    assert!(matches!(outcome, Redemption::Done(_)));
-    let (_, registered) = store.stick(&stick).expect("read").expect("registered");
-    assert_eq!(registered.credential_scope, Some(scope));
-}
-
 fn preregistered_enrolment_contract(store: &dyn Store) {
     use ck_hub::{NewEnrolmentCode, Redemption};
 
@@ -1997,7 +1957,6 @@ fn preregistered_enrolment_contract(store: &dyn Store) {
         machine_number: Some(8),
         created_at: time(0),
         expires_at: time(600),
-        credential_scope: None,
         hardware: None,
         stick_id,
     };
@@ -2079,7 +2038,6 @@ fn preregistered_deletion_contract(store: &dyn Store) {
         machine_number: Some(8),
         created_at: time(0),
         expires_at: time(600),
-        credential_scope: None,
         hardware: None,
         stick_id,
     };
@@ -2165,18 +2123,13 @@ fn preregistered_deletion_contract(store: &dyn Store) {
 }
 
 fn recoverable_enrolment_contract(store: &dyn Store) {
-    use ck_hub::{CredentialScope, NewEnrolmentCode, Redemption};
+    use ck_hub::{NewEnrolmentCode, Redemption};
 
     let code = unique();
     let org = store
         .create_organization(&code, "Recoverable contest")
         .expect("write")
         .expect("new organization");
-    let credential_scope = CredentialScope {
-        contest_id: "2042".to_owned(),
-        valid_from: time(60),
-        valid_until: time(90_000),
-    };
     store
         .add_enrolment_code(
             &org.id,
@@ -2189,7 +2142,6 @@ fn recoverable_enrolment_contract(store: &dyn Store) {
                 machine_number: Some(4),
                 created_at: time(0),
                 expires_at: time(86_400),
-                credential_scope: Some(credential_scope.clone()),
                 hardware: None,
                 stick_id: None,
             },
@@ -2213,7 +2165,6 @@ fn recoverable_enrolment_contract(store: &dyn Store) {
     });
     let registered = store.sticks(&org.id).expect("registered");
     assert_eq!(registered.len(), 1);
-    assert_eq!(registered[0].credential_scope, Some(credential_scope));
     assert_eq!(registered[0].machine_number, Some(4));
 
     // An earlier request can reach the code row after a concurrent retry claims it.
@@ -2309,7 +2260,6 @@ fn hardware_contract(store: &dyn Store) {
         machine_number: Some(1),
         created_at: time(0),
         expires_at: time(1000),
-        credential_scope: None,
         hardware: Some(disk.clone()),
         stick_id: None,
     };
@@ -2770,7 +2720,6 @@ fn expected_config_contract(store: &dyn Store) {
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
-        credential_scope: None,
         retired_at: None,
         archived_at: None,
         delete_after: None,
@@ -2816,7 +2765,6 @@ fn archive_contract(store: &dyn Store, with_commands: bool) {
         sessions: ck_hub::StickSessions::default(),
         stick_id: stick_id.clone(),
         token: Token::new("a-secret-token-of-the-stick"),
-        credential_scope: None,
         retired_at: None,
         archived_at: None,
         delete_after: None,
@@ -3269,7 +3217,6 @@ fn the_cosmos_store_keeps_the_moved_part_of_its_contract() {
     sticks_contract(&store, &org, &a_id);
     retirement_contract(&store, &org, &a_id);
     enrolment_contract(&store);
-    scoped_enrolment_contract(&store);
     preregistered_enrolment_contract(&store);
     recoverable_enrolment_contract(&store);
     hardware_contract(&store);

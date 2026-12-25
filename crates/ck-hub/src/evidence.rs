@@ -125,12 +125,7 @@ impl crate::Hub {
         let assigned = contests
             .iter()
             .find(|contest| contest.name == stick.contest);
-        let credential_window = stick
-            .credential_scope
-            .as_ref()
-            .map(|scope| (scope.valid_from, scope.valid_until));
-        let profile_window = if let Some(contest) = assigned.filter(|_| credential_window.is_none())
-        {
+        let profile_window = if let Some(contest) = assigned {
             match crate::contests::profile_window(&*self.store, organization, contest) {
                 Ok(window) => window,
                 Err(error) => {
@@ -151,12 +146,10 @@ impl crate::Hub {
             let typed = assigned
                 .and_then(crate::store::Contest::window)
                 .filter(|_| follows_round);
-            let window = credential_window.or_else(|| {
-                configured
-                    .or_else(|| self.known_round_of(judge, round_id))
-                    .or(typed)
-                    .map(|w| (w.start, w.end))
-            });
+            let window = configured
+                .or_else(|| self.known_round_of(judge, round_id))
+                .or(typed)
+                .map(|w| (w.start, w.end));
             if let Some((start, end)) = window {
                 let network_changed = self
                     .store

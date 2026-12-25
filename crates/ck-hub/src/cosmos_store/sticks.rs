@@ -18,29 +18,6 @@ use super::{ATTEMPTS, CosmosStore, failed, from_micros, micros};
 use crate::enrol::{CLAIM_RECOVERY, EnrolledStick, NewEnrolmentCode, Redemption};
 use crate::store::{Hardware, Stick, StickHardware, StoreError};
 
-#[derive(Serialize, Deserialize, Clone)]
-struct ScopeDoc {
-    contest_id: String,
-    from_us: i64,
-    until_us: i64,
-}
-
-fn scope_doc(scope: &crate::CredentialScope) -> ScopeDoc {
-    ScopeDoc {
-        contest_id: scope.contest_id.clone(),
-        from_us: micros(scope.valid_from),
-        until_us: micros(scope.valid_until),
-    }
-}
-
-fn scope_from(doc: ScopeDoc) -> Result<crate::CredentialScope, StoreError> {
-    Ok(crate::CredentialScope {
-        contest_id: doc.contest_id,
-        valid_from: from_micros(doc.from_us)?,
-        valid_until: from_micros(doc.until_us)?,
-    })
-}
-
 /// Id `stick:<id>`, in the shared partition.
 #[derive(Serialize, Deserialize)]
 struct StickDoc {
@@ -53,7 +30,6 @@ struct StickDoc {
     token: String,
     #[serde(default)]
     sessions: crate::StickSessions,
-    scope: Option<ScopeDoc>,
     retired_us: Option<i64>,
     archived_us: Option<i64>,
     delete_after_us: Option<i64>,
@@ -85,7 +61,6 @@ fn stick_doc(org: &str, stick: &Stick, retired: Option<OffsetDateTime>) -> Stick
         stick: stick.stick_id.as_str().to_owned(),
         token: stick.token.expose().to_owned(),
         sessions: stick.sessions.clone(),
-        scope: stick.credential_scope.as_ref().map(scope_doc),
         retired_us: retired.map(micros),
         archived_us: None,
         delete_after_us: None,
@@ -104,7 +79,6 @@ fn stick_from(doc: StickDoc) -> Result<Stick, StoreError> {
         stick_id: StickId::parse(&doc.stick).map_err(failed)?,
         token: Token::new(doc.token),
         sessions: doc.sessions,
-        credential_scope: doc.scope.map(scope_from).transpose()?,
         retired_at: at(doc.retired_us)?,
         archived_at: at(doc.archived_us)?,
         delete_after: at(doc.delete_after_us)?,
@@ -121,7 +95,6 @@ fn stick_from(doc: StickDoc) -> Result<Stick, StoreError> {
 fn tombstone(doc: &mut StickDoc, now: OffsetDateTime) {
     doc.token.clear();
     doc.sessions = crate::StickSessions::default();
-    doc.scope = None;
     doc.retired_us.get_or_insert(micros(now));
     doc.archived_us = None;
     doc.delete_after_us = None;
@@ -147,7 +120,6 @@ struct CodeDoc {
     machine_number: Option<u32>,
     created_us: i64,
     expires_us: i64,
-    scope: Option<ScopeDoc>,
     fingerprint: Option<String>,
     serial_hint: Option<String>,
     /// The pre-registered stick this code activates.
@@ -553,7 +525,6 @@ impl CosmosStore {
             machine_number: code.machine_number,
             created_us: micros(code.created_at),
             expires_us: micros(code.expires_at),
-            scope: code.credential_scope.as_ref().map(scope_doc),
             fingerprint: code.hardware.as_ref().map(|h| h.fingerprint.clone()),
             serial_hint: code.hardware.as_ref().map(|h| h.serial_hint.clone()),
             preregistered: code.stick_id.as_ref().map(|s| s.as_str().to_owned()),
@@ -573,7 +544,6 @@ impl CosmosStore {
             sessions: crate::StickSessions::default(),
             stick_id: stick_id.clone(),
             token: Token::new(String::new()),
-            credential_scope: code.credential_scope.clone(),
             retired_at: None,
             archived_at: None,
             delete_after: None,
@@ -719,7 +689,6 @@ impl CosmosStore {
                     sessions: crate::StickSessions::default(),
                     stick_id: stick.clone(),
                     token: token.clone(),
-                    credential_scope: code.scope.clone().map(scope_from).transpose()?,
                     retired_at: None,
                     archived_at: None,
                     delete_after: None,

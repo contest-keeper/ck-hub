@@ -57,8 +57,6 @@ pub(crate) struct Scope {
     pub round: Option<Round>,
     /// The handle the contestant is known by: the bound one, or the first one seen.
     pub person: Option<String>,
-    /// The end of the contest itself, before a stick's credential scope narrowed the window.
-    pub contest_end: time::OffsetDateTime,
 }
 
 impl Scope {
@@ -114,26 +112,12 @@ impl Hub {
             .or_else(|| contest.window())
             .filter(|window| window.start < window.end && window.start <= (self.clock)())
             .ok_or(PreviewError::UnknownWindow)?;
-        let contest_end = window.end;
         let mut selected = None;
         let mut another_sighting = false;
         for stick in self.stick_entries_with_registry(organization, include_registry)? {
             if contest_of(&stick, &contests).is_none_or(|assigned| assigned.name != name)
                 || matches!(selector, Selector::Stick(wanted) if *wanted != stick.stick_id)
             {
-                continue;
-            }
-            let window = stick
-                .credential_scope
-                .as_ref()
-                .map_or(window, |scope| RoundWindow {
-                    start: window.start.max(scope.valid_from),
-                    end: window.end.min(scope.valid_until),
-                });
-            if window.start >= window.end {
-                if matches!(selector, Selector::Stick(_)) {
-                    return Err(PreviewError::UnknownWindow);
-                }
                 continue;
             }
             let id = &stick.stick_id;
@@ -173,13 +157,12 @@ impl Hub {
             let person = bound.iter().chain(&seen).next().map(|b| b.handle.clone());
             selected = Some((
                 stick.stick_id,
-                window,
                 bound.map(|bound| bound.handle),
                 binding,
                 person,
             ));
         }
-        let (stick, window, handle, binding, person) = selected.ok_or(PreviewError::NotFound)?;
+        let (stick, handle, binding, person) = selected.ok_or(PreviewError::NotFound)?;
         if another_sighting {
             return Err(PreviewError::Ambiguous);
         }
@@ -190,7 +173,6 @@ impl Hub {
             binding,
             round,
             person,
-            contest_end,
         })
     }
 

@@ -107,8 +107,6 @@ pub struct Stick {
     pub token: Token,
     #[serde(skip)]
     pub sessions: crate::StickSessions,
-    #[serde(default)]
-    pub credential_scope: Option<crate::CredentialScope>,
     #[serde(skip)]
     pub retired_at: Option<OffsetDateTime>,
     /// Set while the stick is archived: its credential does not work until it is restored.

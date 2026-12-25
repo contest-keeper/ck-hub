@@ -27,18 +27,13 @@ fn at(text: &str) -> OffsetDateTime {
 }
 
 fn setup() -> Option<Setup> {
-    setup_with("")
-}
-
-/// `extra` is added to the stick's registry entry, for example its credential scope.
-fn setup_with(extra: &str) -> Option<Setup> {
     let store = Arc::new(TestCosmos::new()?);
     let dir = TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("registry.json"),
         format!(
             r#"{{"sticks":[{{"stick_id":"stick-a","token":"{TOKEN}","team":"A","site":"Lab",
-               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"{extra}}}]}}"#
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}}]}}"#
         ),
     )
     .expect("registry");
@@ -264,34 +259,4 @@ fn a_count_of_a_stick_gone_before_the_flush_is_not_written() {
             .expect("read"),
         Vec::<RefusalHour>::new()
     );
-}
-
-#[test]
-fn a_stick_left_on_after_its_contest_is_not_counted_as_forged() {
-    // The credential ended at 10:00; the stick keeps sending correctly signed heartbeats.
-    let Some(setup) = setup_with(
-        r#","credential_scope":{"contest_id":"7","valid_from":"2026-11-12T08:00:00Z",
-           "valid_until":"2026-11-12T10:00:00Z"}"#,
-    ) else {
-        return;
-    };
-    let hub = &setup.hub;
-    for seq in 1..=3 {
-        let body = heartbeat(seq);
-        assert_eq!(
-            hub.accept_heartbeat(Some("stick-a"), Some(&sign(&body)), &body),
-            Err(Rejection::Unauthorized)
-        );
-    }
-    let body = heartbeat(4);
-    assert_eq!(
-        hub.replay_heartbeat(Some("stick-a"), Some(&sign(&body)), &body, at(START)),
-        Err(Rejection::Unauthorized)
-    );
-    assert_eq!(refused(&setup), RefusalCounts::default());
-
-    // A wrong signature is still a bad signature, inside the window or not.
-    let wrong = sign(b"something else");
-    let _ = hub.accept_heartbeat(Some("stick-a"), Some(&wrong), &heartbeat(5));
-    assert_eq!(refused(&setup).bad_signature, 1);
 }

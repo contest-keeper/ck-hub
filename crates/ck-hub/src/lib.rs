@@ -22,7 +22,6 @@ mod contests;
 #[path = "../tests/it/cosmos_fixture.rs"]
 mod cosmos_fixture;
 mod cosmos_store;
-mod credentials;
 mod csrf;
 mod delegation;
 mod device_inventory;
@@ -111,7 +110,6 @@ pub use contest::{ContestRow, ContestView, MatchedBy};
 pub use contest_size::{Settings as ContestSizeSettings, Size, run_contest_size};
 pub use contests::{ContestError, WindowSource, resolve_contest_window, validate_contest_times};
 pub use cosmos_store::{CosmosAuth, CosmosStore};
-pub use credentials::CredentialScope;
 pub use delegation::Delegation;
 pub use documentation::{DocFile, DocKind, DocUpload};
 pub use download::{Download, DownloadError, LINK_LIFETIME_MINUTES};

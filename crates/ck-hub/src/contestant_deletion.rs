@@ -28,7 +28,7 @@ impl Hub {
     ) -> Result<Counts, PreviewError> {
         let selected = self.contestant_scope(organization, include_registry, name, selector)?;
         // Late reports (up to a day) would arrive after the deletion, which would then be a lie.
-        if !self.window_is_over(selected.contest_end) {
+        if !self.window_is_over(selected.window.end) {
             return Err(PreviewError::NotOver);
         }
         let docs = self.contestant_docs(

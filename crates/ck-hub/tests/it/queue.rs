@@ -32,14 +32,29 @@ fn hub_at(now: &'static str) -> Option<(TempDir, Arc<Hub>, Arc<TestCosmos>)> {
         dir.path().join("registry.json"),
         format!(
             r#"{{"sticks":[{{"stick_id":"stick-a","token":"{TOKEN}","team":"A","site":"Lab",
-               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00",
-               "credential_scope":{{"contest_id":"7","valid_from":"2026-11-12T08:00:00Z",
-               "valid_until":"2026-11-12T15:00:00Z"}}}}]}}"#
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}}]}}"#
         ),
     )
     .expect("registry");
     let registry = Registry::open(dir.path().join("registry.json")).expect("open");
     let hub = Hub::new(registry, store.clone(), None, Box::new(move || at(now)));
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
+    store
+        .put_contest(
+            &org,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: Vec::new(),
+                notice_language: None,
+                starts_at: Some(at("2026-11-12T08:00:00Z")),
+                ends_at: Some(at("2026-11-12T15:00:00Z")),
+            },
+        )
+        .expect("contest");
     Some((dir, Arc::new(hub), store))
 }
 
@@ -118,18 +133,10 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
         return;
     };
     let stick = StickId::parse("stick-a").expect("id");
-    let org = {
-        // The same body sent live is refused.
-        let body = event(1);
-        assert_eq!(
-            hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body),
-            Err(Rejection::Unauthorized)
-        );
-        store
-            .ensure_organization("default", "Default")
-            .expect("organization")
-            .id
-    };
+    let org = store
+        .ensure_organization("default", "Default")
+        .expect("organization")
+        .id;
 
     // Far more than one minute's worth, with the first one arriving last.
     let bodies = chain(200);
@@ -165,27 +172,6 @@ fn queued_messages_are_kept_as_of_when_they_were_received() {
     // The queue is trusted for the time only: the stick's signature still counts.
     assert_eq!(
         hub.replay_event(Some("stick-a"), Some("00"), &event(201), at(SENT)),
-        Err(Rejection::Unauthorized)
-    );
-}
-
-#[test]
-fn an_expired_credential_cannot_accept_events_by_backdating_sent_at() {
-    let Some((_dir, hub, _store)) = hub_at("2026-11-12T15:00:00Z") else {
-        return;
-    };
-    let send = |event: &Event| {
-        let body = serde_json::to_vec(event).expect("json");
-        hub.accept_event(Some("stick-a"), Some(&signature(&body)), &body)
-    };
-    let held = event_after(1, FIRST_PREV_HASH);
-    let mut after = event_after(2, FIRST_PREV_HASH);
-    after.sent_at = "2026-11-12T15:00:00Z".parse().expect("time");
-    assert_eq!(send(&after), Err(Rejection::Unauthorized));
-    assert_eq!(send(&held), Err(Rejection::Unauthorized));
-    let body = heartbeat(1);
-    assert_eq!(
-        hub.accept_heartbeat(Some("stick-a"), Some(&signature(&body)), &body),
         Err(Rejection::Unauthorized)
     );
 }

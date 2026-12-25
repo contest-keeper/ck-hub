@@ -351,13 +351,11 @@ impl Hub {
             ));
         }
         let id = StickId::parse(stick).map_err(|_| CommandError::NotFound)?;
-        let Some((owner, token, scope)) = self.stick_secret(&id)? else {
+        let Some((owner, token)) = self.stick_secret(&id)? else {
             return Err(CommandError::NotFound);
         };
         let now = (self.clock)();
-        if owner != organization
-            || scope.is_some_and(|scope| !scope.accepts_at(now, Duration::ZERO))
-        {
+        if owner != organization {
             return Err(CommandError::NotFound);
         }
         if matches!(

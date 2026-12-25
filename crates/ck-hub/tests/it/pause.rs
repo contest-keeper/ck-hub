@@ -33,9 +33,7 @@ fn setup() -> Option<Setup> {
     let stick = |id: &str| {
         format!(
             r#"{{"stick_id":"{id}","token":"token-of-{id}","team":"A","site":"Lab",
-               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00",
-               "credential_scope":{{"contest_id":"7","valid_from":"2026-11-12T10:00:00Z",
-               "valid_until":"2026-11-12T15:00:00Z"}}}}"#
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}}"#
         )
     };
     std::fs::write(
@@ -66,6 +64,19 @@ fn setup() -> Option<Setup> {
         .ensure_organization("default", "Default")
         .expect("organization")
         .id;
+    store
+        .put_contest(
+            &org,
+            &ck_hub::Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: Vec::new(),
+                notice_language: None,
+                starts_at: Some(at("2026-11-12T10:00:00Z")),
+                ends_at: Some(at("2026-11-12T15:00:00Z")),
+            },
+        )
+        .expect("contest");
     hub.create_user("owner@example.org", PASSWORD)
         .expect("user");
     hub.create_organization("other", "Other", "owner@example.org")

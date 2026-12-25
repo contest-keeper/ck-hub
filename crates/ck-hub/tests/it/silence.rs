@@ -38,9 +38,7 @@ fn setup_at(started: OffsetDateTime) -> Option<Setup> {
         dir.path().join("registry.json"),
         format!(
             r#"{{"sticks":[{{"stick_id":"stick-a","token":"{TOKEN}","team":"A","site":"Lab",
-               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00",
-               "credential_scope":{{"contest_id":"7","valid_from":"2026-11-12T10:00:00Z",
-               "valid_until":"2026-11-12T15:00:00Z"}}}}]}}"#
+               "contest":"Spring","image":"x.img","created_at":"2026-11-10T15:22:00"}}]}}"#
         ),
     )
     .expect("registry");
@@ -50,6 +48,19 @@ fn setup_at(started: OffsetDateTime) -> Option<Setup> {
         .ensure_organization("default", "Default")
         .expect("organization")
         .id;
+    store
+        .put_contest(
+            &org,
+            &Contest {
+                name: "Spring".to_owned(),
+                default_profile_id: None,
+                rounds: Vec::new(),
+                notice_language: None,
+                starts_at: Some(at("2026-11-12T10:00:00Z")),
+                ends_at: Some(at("2026-11-12T15:00:00Z")),
+            },
+        )
+        .expect("contest");
     Some(Setup {
         dir,
         hub,
@@ -401,7 +412,7 @@ fn the_contest_view_says_when_the_judge_was_not_read_for_five_minutes() {
     clippy::too_many_lines,
     reason = "one seeded contest checked step by step"
 )]
-fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
+fn roster_uses_the_round_of_the_sticks_contest_and_keeps_its_first_binding() {
     let Some(setup) = setup_at(at(START)) else {
         return;
     };
@@ -412,13 +423,12 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
         .put_contest(
             &setup.org,
             &Contest {
-                // The registry has an unrelated old label; its scope still picks this round.
-                name: "New contest name".to_owned(),
+                name: "Spring".to_owned(),
                 default_profile_id: None,
                 rounds: vec![round],
                 notice_language: None,
-                starts_at: None,
-                ends_at: None,
+                starts_at: Some(at("2026-11-12T10:00:00Z")),
+                ends_at: Some(at("2026-11-12T15:00:00Z")),
             },
         )
         .expect("contest");
@@ -496,7 +506,7 @@ fn roster_uses_the_credentials_round_and_keeps_its_first_binding() {
     );
     let binding = setup
         .store
-        .bound_handle(&setup.org, &stick, "New contest name", round, None)
+        .bound_handle(&setup.org, &stick, "Spring", round, None)
         .expect("read")
         .expect("binding");
     assert_eq!(binding.handle, "Decoy");
