@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -225,6 +225,28 @@ impl Setup {
     }
 
     /// Judge data of the round, made at `at`.
+    fn seed_recording(&self, stick: &StickId, at: OffsetDateTime) {
+        let recording = ck_hub::Recording {
+            id: format!("rec-{stick}"),
+            stick_id: stick.to_string(),
+            file: "screen.mkv".to_owned(),
+            kind: ck_hub::Kind::Video,
+            size: 7,
+            sha256: ck_crypto::sha256_hex(b"fixture"),
+            started_at: Some(at),
+            duration_s: None,
+            next_chunk: 1,
+            created_at: at,
+            completed_at: Some(at),
+            expires_at: None,
+        };
+        assert!(
+            self.store
+                .add_recording(&self.org, &recording)
+                .expect("row")
+        );
+    }
+
     fn seed_judge(&self, round: u64, at: OffsetDateTime) {
         let row = JudgeSubmission {
             submission_id: Some(1),
@@ -504,6 +526,75 @@ fn a_held_contest_is_skipped_until_the_hold_is_lifted() {
     s.hub.set_retention(&s.org, 90, Vec::new()).expect("lift");
     assert!(s.hub.run_retention().expect("run") > 0);
     assert_eq!(s.left(&stick, ROUND), [0; 5]);
+}
+
+#[test]
+fn a_hold_set_while_the_run_is_under_way_keeps_the_sticks_it_has_not_reached() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(cutoff() - Duration::days(1)))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let at = cutoff() + PAST;
+    let sticks = ["stick-a", "stick-b"].map(|id| {
+        let stick = s.add_stick(id, "Spring");
+        s.seed(&stick, at);
+        s.seed_recording(&stick, at);
+        stick
+    });
+    // The first stick's recording goes, and at that moment the owner holds the contest.
+    let (hub, org) = (Arc::clone(&s.hub), s.org.clone());
+    *blobs.on_delete.lock().expect("hook") = Some(Box::new(move || {
+        hub.set_retention(&org, 90, vec!["Spring".to_owned()])
+            .expect("hold");
+    }));
+    s.hub.run_retention().expect("run");
+    let kept: Vec<_> = sticks
+        .iter()
+        .map(|stick| {
+            let recordings = s.store.recordings_of(&s.org, stick, 10).expect("rows");
+            (s.left(stick, ROUND)[0], recordings.len())
+        })
+        .collect();
+    assert_eq!(
+        kept.iter().filter(|left| **left == (1, 1)).count(),
+        1,
+        "{kept:?}"
+    );
+    assert_eq!(
+        kept.iter().filter(|left| **left == (0, 0)).count(),
+        1,
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_shorter_period_set_while_the_run_is_under_way_waits_for_the_next_run() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(cutoff() - Duration::days(1)))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let sticks = ["stick-a", "stick-b"].map(|id| {
+        let stick = s.add_stick(id, "Spring");
+        s.seed(&stick, cutoff() + INSIDE);
+        s.seed_recording(&stick, cutoff() + PAST);
+        stick
+    });
+    // The first stick's recording goes, and at that moment the owner shortens the period.
+    let (hub, org) = (Arc::clone(&s.hub), s.org.clone());
+    *blobs.on_delete.lock().expect("hook") = Some(Box::new(move || {
+        hub.set_retention(&org, 30, Vec::new()).expect("shorter");
+    }));
+    let events = || sticks.each_ref().map(|stick| s.left(stick, ROUND)[0]);
+    s.hub.run_retention().expect("run");
+    assert_eq!(events(), [1, 1]);
+    s.hub.run_retention().expect("next run");
+    assert_eq!(events(), [0, 0]);
 }
 
 #[test]
@@ -1032,6 +1123,8 @@ struct DisputeBlobs {
     /// How many of the next deletes fail.
     fail_deletes: AtomicU32,
     fail_blocks: AtomicBool,
+    /// Runs once, at the next delete.
+    on_delete: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn dispute_blobs() -> Arc<DisputeBlobs> {
@@ -1045,6 +1138,7 @@ fn dispute_blobs() -> Arc<DisputeBlobs> {
         ),
         fail_deletes: AtomicU32::new(0),
         fail_blocks: AtomicBool::new(false),
+        on_delete: Mutex::new(None),
     })
 }
 
@@ -1065,6 +1159,10 @@ impl Blobs for DisputeBlobs {
     }
 
     fn delete(&self, name: &str) -> Result<(), BlobError> {
+        let hook = self.on_delete.lock().expect("hook").take();
+        if let Some(hook) = hook {
+            hook();
+        }
         if self
             .fail_deletes
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {

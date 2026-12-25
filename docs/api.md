@@ -6,9 +6,9 @@ the main routes only; `crates/ck-hub/src/routes/` has them all.
 
 | Route | What it does |
 |---|---|
-| `POST /api/v1/login` | A person logs in with `{"email", "password"}`. The answer sets the `ck_session` cookie (`HttpOnly; Secure; SameSite=Strict`, 12 hours). `401` for a wrong email or password, with the same answer for both, and `429` after 5 wrong passwords for one email (locked for 5 minutes) or 60 in a minute for all emails. |
+| `POST /api/v1/login` | A person logs in with `{"email", "password"}`. The answer sets the `ck_session` cookie (`HttpOnly; Secure; SameSite=Strict`, 12 hours). `401` for a wrong email or password, with the same answer for both, and `429` after 5 wrong passwords for one email from one network address, or 100 from all addresses (locked for 5 minutes), or 60 in a minute for all emails. |
 | `POST /api/v1/register` | Makes an account from `{"email", "password"}` and mails a link to confirm the address. `202` with the same answer whether or not the address already has an account (an existing one is told by mail instead), `400` for a bad email or a password under 12 characters, `503` when the Hub cannot send mail. Logging in before the link is used answers `403`. |
-| `POST /api/v1/verify-email` | Confirms an address with `{"token"}` from the link. `204`, or `400` for a link that was used, ended (24 hours) or never existed. |
+| `POST /api/v1/verify-email` | Confirms an address with `{"token", "password"}`: the token from the link and the password the account gets. The one typed at sign-up does not count, because a stranger may have typed it. `204`, or `400` for a password that is not allowed or a link that was used, ended (24 hours) or never existed. |
 | `POST /api/v1/password-reset` | Mails a reset link to `{"email"}` when it has an account. Always `202`, so it does not tell who has one. |
 | `POST /api/v1/password-reset/confirm` | Sets a new password with `{"token", "password"}`. `204`, or `400` for a bad link (1 hour, once) or a short password, which leaves the link usable. It ends every session of the account and confirms the address. |
 | `POST /api/v1/logout` | Ends the session on the server and clears the cookie. |
