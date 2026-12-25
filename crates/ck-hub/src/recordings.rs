@@ -810,7 +810,6 @@ impl Hub {
                 queued: false,
             },
             (self.clock)(),
-            Duration::hours(24),
         )
         .map(|proof| (proof.organization, proof.id))
         .map_err(|error| match error {

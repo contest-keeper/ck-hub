@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use time::{Duration, OffsetDateTime};
 
-use crate::CredentialScope;
 use crate::hub::{Hub, Rejection};
 use crate::key_vault::{KeyVault, KeyWrapping, WrappedKey};
 use crate::lock::Locked;
@@ -354,7 +353,6 @@ pub(crate) struct Verified {
     pub(crate) organization: String,
     pub(crate) id: StickId,
     pub(crate) contest: String,
-    pub(crate) scope: Option<CredentialScope>,
     pub(crate) key: Option<BootKey>,
     pub(crate) weak: Option<&'static str>,
     pub(crate) online_keyed: bool,
@@ -438,11 +436,7 @@ impl Hub {
                 body,
                 sig,
             )
-        }) || stick
-            .credential_scope
-            .as_ref()
-            .is_some_and(|scope| !scope.accepts_at(now, Duration::ZERO))
-        {
+        }) {
             return Err(Rejection::Unauthorized);
         }
         self.rate_limiter("stick-session", SESSION_ATTEMPTS, 60)
@@ -679,7 +673,6 @@ impl Hub {
         &self,
         message: SignedMessage<'_>,
         received_at: OffsetDateTime,
-        grace: Duration,
     ) -> Result<Verified, Rejection> {
         let (Some(stick_id), Some(signature)) = (message.stick, message.signature) else {
             return Err(Rejection::BadRequest("a header is missing"));
@@ -695,13 +688,6 @@ impl Hub {
         let (organization, stick) = self
             .credential_record(&id)?
             .ok_or(Rejection::Unauthorized)?;
-        if stick
-            .credential_scope
-            .as_ref()
-            .is_some_and(|scope| !scope.accepts_at(received_at, grace))
-        {
-            return Err(Rejection::Unauthorized);
-        }
         let state = &stick.sessions;
         let key = match (
             message.session.secret.as_deref(),
@@ -717,7 +703,6 @@ impl Hub {
                 ) {
                     return Err(Rejection::Unauthorized);
                 }
-                check_contest(stick.credential_scope.as_ref(), message.body)?;
                 // A verified token may never authenticate a message sent after its first rotation.
                 if let Some(rotation) = state
                     .secrets
@@ -755,7 +740,6 @@ impl Hub {
             organization,
             id,
             contest: stick.contest,
-            scope: stick.credential_scope,
             key,
             weak,
             online_keyed: message.session.key.as_deref() == Some(KEY_ONLINE),
@@ -811,7 +795,6 @@ impl Hub {
                 let key = ck_crypto::boot_key(&secret, &nonce, &stick.stick_id, boot)
                     .ok_or(Rejection::Unavailable)?;
                 if verifies(&key) {
-                    check_contest(stick.credential_scope.as_ref(), message.body)?;
                     // A queued message may come from an older boot of the same stick after a
                     // recovered boot went live, so only live messages count as a second holder.
                     // shortcut: a clone sending only through the queue is not flagged; add a time
@@ -838,7 +821,6 @@ impl Hub {
                 .map(|(boot, _)| boot_key(boot))
                 .find(verifies)
                 .ok_or(Rejection::Unauthorized)?;
-            check_contest(stick.credential_scope.as_ref(), message.body)?;
             return Ok(key);
         };
         if !ck_protocol::event::is_valid_boot_id(boot) {
@@ -848,7 +830,6 @@ impl Hub {
         if !verifies(&key) {
             return Err(Rejection::Unauthorized);
         }
-        check_contest(stick.credential_scope.as_ref(), message.body)?;
         if !bound_to(boot) {
             // A valid historical credential can authenticate only boots bound before rotation.
             if state.boots.contains_key(boot)
@@ -868,19 +849,6 @@ impl Hub {
         }
         Ok(key)
     }
-}
-
-fn check_contest(scope: Option<&CredentialScope>, body: &[u8]) -> Result<(), Rejection> {
-    if let Some(scope) = scope
-        && body.trim_ascii_start().starts_with(b"{")
-    {
-        let claim: crate::hub::ContestAssertion = serde_json::from_slice(body)
-            .map_err(|_| Rejection::BadRequest("the contest identity cannot be read"))?;
-        if !scope.agrees_with(claim.contest_id.as_ref()) {
-            return Err(Rejection::Unauthorized);
-        }
-    }
-    Ok(())
 }
 
 /// Weak authentication is independent of queue and chain integrity and stays with the event.
@@ -1083,7 +1051,6 @@ mod tests {
                     queued: false,
                 },
                 now,
-                Duration::ZERO,
             );
             assert_eq!(result.is_ok(), accepted);
         }

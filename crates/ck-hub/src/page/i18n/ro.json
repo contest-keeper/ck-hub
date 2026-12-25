@@ -1431,8 +1431,6 @@
   "server.enrol_machine_number_too_large": "Numărul calculatorului este prea mare.",
   "server.enrol_rate_limited": "Au fost primite prea multe cereri într-un minut. Vă rugăm să așteptați și să încercați din nou.",
   "server.enrol_request_unreadable": "Cererea nu a putut fi citită.",
-  "server.enrol_scope_contest_id": "domeniul credențialului are nevoie de un ID de concurs de 1 până la 200 de octeți de text simplu",
-  "server.enrol_scope_window": "domeniul credențialului are nevoie de un interval de valabilitate crescător, în UTC",
   "server.enrol_settings_base64": "Setările trebuie să fie codificate în base64.",
   "server.enrol_stick_id_in_use": "Acest ID de stick este deja folosit.",
   "server.enrol_stick_id_invalid": "ID-ul stick-ului nu este valid.",

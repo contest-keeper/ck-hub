@@ -25,8 +25,6 @@ pub(super) struct MintBody {
     #[serde(default)]
     lifetime_minutes: Option<i64>,
     #[serde(default)]
-    credential_scope: Option<crate::CredentialScope>,
-    #[serde(default)]
     hardware: Option<crate::Hardware>,
 }
 
@@ -273,7 +271,6 @@ pub(super) async fn mint(hub: Arc<Hub>, access: Access, body: Bytes) -> Response
                 contest: spec.contest,
                 machine_number: spec.machine_number,
                 lifetime_minutes: spec.lifetime_minutes,
-                credential_scope: spec.credential_scope,
                 hardware: spec.hardware,
             },
         )?;

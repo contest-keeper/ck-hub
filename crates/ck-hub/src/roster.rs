@@ -66,24 +66,8 @@ impl StickRoster {
     }
 }
 
-/// A profile's numeric scope names the judge round; the Hub contest name distinguishes venues
-/// using the same round. An unrelated label must not override a credential's contest.
 pub(crate) fn contest_of<'a>(stick: &Stick, contests: &'a [Contest]) -> Option<&'a Contest> {
-    let Some(scope) = &stick.credential_scope else {
-        return contests.iter().find(|c| c.name == stick.contest);
-    };
-    let Ok(id) = scope.contest_id.parse::<u64>() else {
-        return contests.iter().find(|c| c.name == scope.contest_id);
-    };
-    let matching = |c: &&Contest| c.rounds.iter().any(|r| r.round_id == id);
-    let mut candidates = contests.iter().filter(matching);
-    candidates
-        .clone()
-        .find(|c| c.name == stick.contest)
-        .or_else(|| {
-            let only = candidates.next()?;
-            candidates.next().is_none().then_some(only)
-        })
+    contests.iter().find(|c| c.name == stick.contest)
 }
 
 fn stick_flags(
@@ -195,7 +179,6 @@ impl Hub {
             let Some(contest) = contest_of(stick, contests) else {
                 continue;
             };
-            let scope = stick.credential_scope.as_ref();
             let configured = if let Some(window) = profiles.get(&contest.name) {
                 *window
             } else {
@@ -205,22 +188,9 @@ impl Hub {
             };
             let mut stored = None;
             for &round in &contest.rounds {
-                if scope.is_some_and(|s| {
-                    s.contest_id
-                        .parse::<u64>()
-                        .is_ok_and(|id| id != round.round_id)
-                }) {
-                    continue;
-                }
                 let window = configured
                     .or_else(|| self.known_round_of(round.judge, round.round_id))
-                    .or_else(|| contest.window())
-                    .or_else(|| {
-                        scope.map(|scope| RoundWindow {
-                            start: scope.valid_from,
-                            end: scope.valid_until,
-                        })
-                    });
+                    .or_else(|| contest.window());
                 let Some(window) = window.filter(|w| w.start <= now) else {
                     continue;
                 };

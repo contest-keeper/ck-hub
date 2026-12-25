@@ -1362,8 +1362,6 @@
   "server.enrol_machine_number_too_large": "The machine number is too large.",
   "server.enrol_rate_limited": "Too many requests were received within one minute. Please wait and try again.",
   "server.enrol_request_unreadable": "The request could not be read.",
-  "server.enrol_scope_contest_id": "the credential scope needs a contest ID of 1 to 200 bytes of plain text",
-  "server.enrol_scope_window": "the credential scope needs an increasing validity window in UTC",
   "server.enrol_settings_base64": "The settings must be encoded in base64.",
   "server.enrol_stick_id_in_use": "This stick ID is already in use.",
   "server.enrol_stick_id_invalid": "The stick ID is not valid.",

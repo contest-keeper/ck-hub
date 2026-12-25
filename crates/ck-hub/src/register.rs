@@ -6,7 +6,6 @@ use crate::lock::Locked;
 use ck_protocol::{StickId, Token};
 use serde::Deserialize;
 
-use crate::credentials::CredentialScope;
 use crate::hub::Hub;
 use crate::store::{Stick, Store};
 
@@ -20,8 +19,6 @@ const MAX_TEXT_LENGTH: usize = 200;
 pub struct NewStick {
     pub stick_id: StickId,
     pub token: String,
-    #[serde(default)]
-    pub credential_scope: Option<CredentialScope>,
     #[serde(default)]
     pub team: String,
     #[serde(default)]
@@ -59,11 +56,6 @@ pub(crate) fn valid_token(token: &str) -> bool {
 
 fn check(stick: &NewStick) -> Result<(), String> {
     let id = stick.stick_id.as_str();
-    if let Some(scope) = &stick.credential_scope {
-        scope
-            .validate()
-            .map_err(|error| format!("stick {id}: {error}"))?;
-    }
     if !valid_token(&stick.token) {
         return Err(format!(
             "stick {id}: the secret must be {MIN_TOKEN_LENGTH} to {MAX_TOKEN_LENGTH} characters without spaces"
@@ -87,14 +79,14 @@ fn check(stick: &NewStick) -> Result<(), String> {
     Ok(())
 }
 
-type KnownKey = (String, Token, Option<CredentialScope>);
+type KnownKey = (String, Token);
 
 fn known_key((owner, stick): (String, Stick)) -> KnownKey {
-    (owner, stick.token, stick.credential_scope)
+    (owner, stick.token)
 }
 
 /// Registers the sticks in the organization after validating the whole batch.
-/// A known ID keeps its original secret and scope.
+/// A known ID keeps its original secret.
 pub fn register_sticks(
     store: &dyn Store,
     organization: &str,
@@ -125,7 +117,6 @@ pub fn register_sticks(
                 sessions: crate::StickSessions::default(),
                 stick_id: new.stick_id.clone(),
                 token: token.clone(),
-                credential_scope: new.credential_scope.clone(),
                 retired_at: None,
                 archived_at: None,
                 delete_after: None,
@@ -145,12 +136,7 @@ pub fn register_sticks(
                 .map_err(unavailable)?
                 .map(known_key)
         };
-        // A legacy retry may omit the scope. The stored assignment is never extended or replaced.
-        if known.is_some_and(|(owner, known, scope)| {
-            owner == organization
-                && known == token
-                && (new.credential_scope.is_none() || scope == new.credential_scope)
-        }) {
+        if known.is_some_and(|(owner, known)| owner == organization && known == token) {
             result.already_known += 1;
         } else {
             result.conflicts.push(new.stick_id.to_string());
@@ -175,13 +161,9 @@ impl Hub {
             self.store.as_ref(),
             organization,
             &|id| {
-                registry.find(id).map(|stick| {
-                    (
-                        file_organization.clone(),
-                        stick.token.clone(),
-                        stick.credential_scope.clone(),
-                    )
-                })
+                registry
+                    .find(id)
+                    .map(|stick| (file_organization.clone(), stick.token.clone()))
             },
             sticks,
         )

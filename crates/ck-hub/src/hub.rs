@@ -13,7 +13,7 @@ use ck_protocol::{
     Event, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, SignedCommand, StickId,
     StickMessage, TeamName, Token,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
 
@@ -23,7 +23,6 @@ use crate::boot_report;
 use crate::codeforces::{CodeforcesError, Judge};
 use crate::commands::{Features, HISTORY_DAYS};
 use crate::contest::{self, ContestView};
-use crate::credentials::CredentialScope;
 use crate::download::Download;
 use crate::enrol::KEEP_DAYS;
 use crate::evidence::Evidence;
@@ -54,11 +53,6 @@ use crate::view_cache::ViewCache;
 
 /// A stick that has sent nothing for longer than this is shown as offline.
 pub const ONLINE_WINDOW_SECONDS: i64 = 60;
-
-#[derive(Deserialize)]
-pub(crate) struct ContestAssertion {
-    pub(crate) contest_id: Option<serde_json::Value>,
-}
 
 /// A stick sends a heartbeat every few seconds and a few events; this leaves room for a burst and
 /// stops a stick with a leaked secret from filling the database.
@@ -847,8 +841,8 @@ impl Hub {
         }
         Ok(self
             .stick_secret(id)?
-            .filter(|(owner, token, _)| owner == organization && !token.expose().is_empty())
-            .map(|(_, token, _)| crate::commands::sign_for_delivery(&token, command)))
+            .filter(|(owner, token)| owner == organization && !token.expose().is_empty())
+            .map(|(_, token)| crate::commands::sign_for_delivery(&token, command)))
     }
 
     /// Takes in a heartbeat that waited in the queue because the Hub could not be reached. It counts
@@ -936,7 +930,6 @@ impl Hub {
                 queued: queued_at.is_some(),
             },
             received_at,
-            Duration::ZERO,
         )?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
@@ -1052,10 +1045,7 @@ impl Hub {
 
     /// The organization a stick belongs to and its credential. A stored retirement always blocks
     /// an older copy in the trusted file. The file's sticks belong to the default organization.
-    pub(crate) fn stick_secret(
-        &self,
-        id: &StickId,
-    ) -> Result<Option<(String, Token, Option<CredentialScope>)>, StoreError> {
+    pub(crate) fn stick_secret(&self, id: &StickId) -> Result<Option<(String, Token)>, StoreError> {
         let Some((organization, stick)) = self.credential_record(id)? else {
             return Ok(None);
         };
@@ -1066,7 +1056,7 @@ impl Hub {
         } else {
             stick.token
         };
-        Ok(Some((organization, token, stick.credential_scope)))
+        Ok(Some((organization, token)))
     }
 
     pub(crate) fn credential_record(
@@ -1377,11 +1367,9 @@ impl Hub {
     ) -> Result<u64, Rejection> {
         let received_at = queued_at.unwrap_or_else(|| (self.clock)());
         let event = serde_json::from_slice::<Event>(body);
-        // Guard: expired credentials must not be revived by trusting stick-supplied event.sent_at.
         let Verified {
             organization,
             id,
-            scope,
             weak,
             online_keyed,
             ..
@@ -1397,7 +1385,6 @@ impl Hub {
                 queued: queued_at.is_some(),
             },
             received_at,
-            Duration::ZERO,
         )?;
         if queued_at.is_none() {
             self.rate_limit(&id)?;
@@ -1410,9 +1397,6 @@ impl Hub {
         // signed event only proves who sent it, not that it is well formed.
         if !payload_is_valid(&event) {
             return Err(Rejection::BadRequest("the event is not valid"));
-        }
-        if scope.is_some_and(|scope| !scope.agrees_with(event.payload.get("contest_id"))) {
-            return Err(Rejection::Unauthorized);
         }
         storable(body, event.seq)?;
 
@@ -4652,7 +4636,6 @@ mod tests {
                             stick_id: id.clone(),
                             token: Token::new(format!("token-of-stick-{n:03}-padded-out-long")),
                             sessions: crate::StickSessions::default(),
-                            credential_scope: None,
                             retired_at: None,
                             archived_at: None,
                             delete_after: None,
@@ -5355,7 +5338,6 @@ mod tests {
                         stick_id: id.clone(),
                         token: Token::new(format!("token-of-stick-{n:03}-padded-out-long")),
                         sessions: crate::StickSessions::default(),
-                        credential_scope: None,
                         retired_at: None,
                         archived_at: None,
                         delete_after: None,

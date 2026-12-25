@@ -444,7 +444,7 @@ impl Hub {
         {
             return Ok(());
         }
-        let Some((_, token, _)) = self.stick_secret(stick)? else {
+        let Some((_, token)) = self.stick_secret(stick)? else {
             return Ok(());
         };
         let issued_at = now.replace_nanosecond(0).unwrap_or(now);

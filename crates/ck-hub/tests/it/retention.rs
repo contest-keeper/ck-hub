@@ -159,7 +159,6 @@ impl Setup {
                         sessions: ck_hub::StickSessions::default(),
                         stick_id: stick_id.clone(),
                         token: Token::new(format!("secret-of-{id}-0123456789")),
-                        credential_scope: None,
                         retired_at: None,
                         archived_at: None,
                         delete_after: None,

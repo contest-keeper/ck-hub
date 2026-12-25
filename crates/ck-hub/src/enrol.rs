@@ -11,7 +11,6 @@ use serde::Serialize;
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::Account;
-use crate::credentials::CredentialScope;
 use crate::hub::Hub;
 use crate::register::valid_token;
 use crate::store::StoreError;
@@ -52,7 +51,6 @@ pub struct NewEnrolmentCode {
     pub machine_number: Option<u32>,
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
-    pub credential_scope: Option<CredentialScope>,
     /// The disk the stick is written to, when Forge says so.
     pub hardware: Option<crate::store::Hardware>,
     /// The stick id Forge already chose, when the stick should appear as not activated right away.
@@ -107,7 +105,6 @@ pub struct EnrolmentSpec {
     pub contest: String,
     pub machine_number: Option<u32>,
     pub lifetime_minutes: Option<i64>,
-    pub credential_scope: Option<CredentialScope>,
     pub hardware: Option<crate::store::Hardware>,
 }
 
@@ -256,11 +253,6 @@ impl Hub {
         creator: &Account,
         spec: EnrolmentSpec,
     ) -> Result<MintedCode, EnrolError> {
-        if let Some(scope) = &spec.credential_scope {
-            scope
-                .validate()
-                .map_err(|error| EnrolError::BadRequest(error.to_owned()))?;
-        }
         if ![&spec.team, &spec.site, &spec.contest]
             .iter()
             .all(|text| plain_text(text))
@@ -314,7 +306,6 @@ impl Hub {
                 machine_number: spec.machine_number,
                 created_at: now,
                 expires_at,
-                credential_scope: spec.credential_scope,
                 hardware: spec.hardware,
                 stick_id: spec.stick_id,
             },
