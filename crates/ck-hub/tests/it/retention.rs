@@ -225,6 +225,28 @@ impl Setup {
     }
 
     /// Judge data of the round, made at `at`.
+    fn seed_recording(&self, stick: &StickId, at: OffsetDateTime) {
+        let recording = ck_hub::Recording {
+            id: format!("rec-{stick}"),
+            stick_id: stick.to_string(),
+            file: "screen.mkv".to_owned(),
+            kind: ck_hub::Kind::Video,
+            size: 7,
+            sha256: ck_crypto::sha256_hex(b"fixture"),
+            started_at: Some(at),
+            duration_s: None,
+            next_chunk: 1,
+            created_at: at,
+            completed_at: Some(at),
+            expires_at: None,
+        };
+        assert!(
+            self.store
+                .add_recording(&self.org, &recording)
+                .expect("row")
+        );
+    }
+
     fn seed_judge(&self, round: u64, at: OffsetDateTime) {
         let row = JudgeSubmission {
             submission_id: Some(1),
@@ -519,21 +541,7 @@ fn a_hold_set_while_the_run_is_under_way_keeps_the_sticks_it_has_not_reached() {
     let sticks = ["stick-a", "stick-b"].map(|id| {
         let stick = s.add_stick(id, "Spring");
         s.seed(&stick, at);
-        let recording = ck_hub::Recording {
-            id: format!("rec-{id}"),
-            stick_id: stick.to_string(),
-            file: "screen.mkv".to_owned(),
-            kind: ck_hub::Kind::Video,
-            size: 7,
-            sha256: ck_crypto::sha256_hex(b"fixture"),
-            started_at: Some(at),
-            duration_s: None,
-            next_chunk: 1,
-            created_at: at,
-            completed_at: Some(at),
-            expires_at: None,
-        };
-        assert!(s.store.add_recording(&s.org, &recording).expect("row"));
+        s.seed_recording(&stick, at);
         stick
     });
     // The first stick's recording goes, and at that moment the owner holds the contest.
@@ -560,6 +568,33 @@ fn a_hold_set_while_the_run_is_under_way_keeps_the_sticks_it_has_not_reached() {
         1,
         "{kept:?}"
     );
+}
+
+#[test]
+fn a_shorter_period_set_while_the_run_is_under_way_waits_for_the_next_run() {
+    let blobs = dispute_blobs();
+    let Some(s) = setup_configured(Some(Arc::new(Ends(cutoff() - Duration::days(1)))), |hub| {
+        hub.with_recordings(blobs.clone(), 90)
+    }) else {
+        return;
+    };
+    s.contest("Spring", Some(ROUND));
+    let sticks = ["stick-a", "stick-b"].map(|id| {
+        let stick = s.add_stick(id, "Spring");
+        s.seed(&stick, cutoff() + INSIDE);
+        s.seed_recording(&stick, cutoff() + PAST);
+        stick
+    });
+    // The first stick's recording goes, and at that moment the owner shortens the period.
+    let (hub, org) = (Arc::clone(&s.hub), s.org.clone());
+    *blobs.on_delete.lock().expect("hook") = Some(Box::new(move || {
+        hub.set_retention(&org, 30, Vec::new()).expect("shorter");
+    }));
+    let events = || sticks.each_ref().map(|stick| s.left(stick, ROUND)[0]);
+    s.hub.run_retention().expect("run");
+    assert_eq!(events(), [1, 1]);
+    s.hub.run_retention().expect("next run");
+    assert_eq!(events(), [0, 0]);
 }
 
 #[test]

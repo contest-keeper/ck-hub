@@ -41,6 +41,10 @@ pub(super) async fn login(
     let Ok(_permit) = HASHING.acquire().await else {
         return unavailable();
     };
+    // Again now that it is this request's turn: a burst sent at once passes the first check together.
+    if hub.source_blocked("login", &source, MAX_LOGIN_FAILURES, LOGIN_WINDOW_SECONDS) {
+        return login_refused();
+    }
     // Hashing a password is slow on purpose, so it runs off the request threads.
     let counted = Arc::clone(&hub);
     let result = tokio::task::spawn_blocking(move || {

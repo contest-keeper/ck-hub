@@ -498,6 +498,12 @@ async fn one_source_guessing_an_email_does_not_lock_its_owner_out() {
         StatusCode::TOO_MANY_REQUESTS,
         "the guesser is stopped"
     );
+    // Sent all at once, before any of them has been counted.
+    let mut burst = tokio::task::JoinSet::new();
+    for _ in 0..100 {
+        burst.spawn(login("192.0.2.3", "wrong password here"));
+    }
+    burst.join_all().await;
     assert_eq!(login("192.0.2.2", PASSWORD).await, StatusCode::OK);
 }
 

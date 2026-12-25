@@ -249,22 +249,27 @@ impl Hub {
         let contests = self.store.contests(organization)?;
         // Slow when a judge is, which is fine on this thread: it fills the ends the check below needs.
         self.warm_rounds(&contests);
-        if self.stick_floor(settings, &contests, cutoff).is_none() {
-            tracing::warn!(
-                "retention keeps the stick data of an organization: a kept contest has no known start"
-            );
-        }
+        let mut warned = false;
         for stick in self.stick_entries(organization)? {
-            // Read again for each stick: a run takes minutes, and a hold set meanwhile must keep the evidence.
-            let settings = &self.store.retention(organization)?;
-            let cutoff = now - Duration::days(i64::from(settings.days));
-            let floor = self.stick_floor(settings, &contests, cutoff);
             let left = RUN_LIMIT.saturating_sub(sum(counts));
+            if left == 0 {
+                break;
+            }
+            // Read again for each stick: a run takes minutes, and a hold set meanwhile must keep the evidence.
+            // A shorter period waits for the next run, as its owner is told.
+            let settings = &self.store.retention(organization)?;
+            let cutoff = cutoff.min(now - Duration::days(i64::from(settings.days)));
+            let floor = self.stick_floor(settings, &contests, cutoff);
+            if floor.is_none() && !warned {
+                warned = true;
+                tracing::warn!(
+                    "retention keeps the stick data of an organization: a kept contest has no known start"
+                );
+            }
             let Some(before) = self
                 .keep_back(settings, &contests, cutoff, &stick.contest)
                 .zip(floor)
                 .map(|(before, floor)| before.min(floor))
-                .filter(|_| left > 0)
             else {
                 continue;
             };
@@ -291,7 +296,7 @@ impl Hub {
         }
         for (judge, round_id) in self.store.judge_rounds(organization)? {
             let settings = &self.store.retention(organization)?;
-            let cutoff = now - Duration::days(i64::from(settings.days));
+            let cutoff = cutoff.min(now - Duration::days(i64::from(settings.days)));
             let left = RUN_LIMIT.saturating_sub(sum(counts));
             // Every Hub contest that lists this round must allow the deletion: one hold or unknown
             // end keeps it. A round no contest lists is aged alone.
