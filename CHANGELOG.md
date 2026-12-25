@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.14.0](https://github.com/contest-keeper/ck-hub/compare/v0.13.0...v0.14.0) (2026-12-25)
+
+
+### Features
+
+* contest-window submissions, quieter firewall alerts, VJudge pages outside the contest ([#475](https://github.com/contest-keeper/ck-hub/issues/475)) ([ddd655d](https://github.com/contest-keeper/ck-hub/commit/ddd655d77a9b937ff4c9f35d0e778d202ee4a784))
+* show every attention detail on the overview and list them all on their own page ([#476](https://github.com/contest-keeper/ck-hub/issues/476)) ([35aed9e](https://github.com/contest-keeper/ck-hub/commit/35aed9e6af3b56f4dba32327a3f7583cd9351064))
+
+
+### Bug Fixes
+
+* keep a first start and partial protection out of a stick's warnings ([#473](https://github.com/contest-keeper/ck-hub/issues/473)) ([2464939](https://github.com/contest-keeper/ck-hub/commit/2464939d6eece95fb4909bf73459fdb562690be1))
+* keep contests that are held during a retention run ([#477](https://github.com/contest-keeper/ck-hub/issues/477)) ([bb17c4b](https://github.com/contest-keeper/ck-hub/commit/bb17c4b028f501479627ff7f9c871cf2bc091be0))
+* keep uploads and the report queue fast with many sticks ([#483](https://github.com/contest-keeper/ck-hub/issues/483)) ([cbc858f](https://github.com/contest-keeper/ck-hub/commit/cbc858f726b4fa20450caafa90dd33024f87903b))
+* set the account password from the mailed link and limit logins per address ([#482](https://github.com/contest-keeper/ck-hub/issues/482)) ([026eb78](https://github.com/contest-keeper/ck-hub/commit/026eb78a9f89790888efb9640f1bdb9e84c62aaa))
+* show why the hub refused a firewall save ([#478](https://github.com/contest-keeper/ck-hub/issues/478)) ([5542a22](https://github.com/contest-keeper/ck-hub/commit/5542a226696e00d8370b8c21220585ddde7b65c3))
+
 ## [0.13.0](https://github.com/contest-keeper/ck-hub/compare/v0.12.0...v0.13.0) (2026-12-20)
 
 
