@@ -962,13 +962,13 @@ impl Hub {
         {
             return Err(RecordingError::BadRequest("the duration is not valid"));
         }
-        let existing = self.store.recordings_of(&organization, &stick, 10_000)?;
         let mut target_file = request.file.clone();
-        let mut freed_open = 0usize;
-        let mut freed_bytes = 0u64;
-        if let Some(same) = existing.iter().find(|r| r.file == request.file) {
+        if let Some(same) = self
+            .store
+            .recording_of_file(&organization, &stick, &request.file)?
+        {
             if same.size == request.size && same.sha256 == request.sha256 {
-                return Ok(UploadStatus::of(same));
+                return Ok(UploadStatus::of(&same));
             }
             // Guard: only evidence logs may be replaced with a strictly longer snapshot of the same boot.
             if kind != Kind::Log || same.kind != Kind::Log || request.size <= same.size {
@@ -980,9 +980,12 @@ impl Hub {
             if same.is_complete() {
                 // Stage beside the completed log so the accepted copy stays intact until verification passes.
                 let staged = staged_log_name(&request.file);
-                if let Some(pending) = existing.iter().find(|r| r.file == staged) {
+                if let Some(pending) =
+                    self.store
+                        .recording_of_file(&organization, &stick, &staged)?
+                {
                     if pending.size == request.size && pending.sha256 == request.sha256 {
-                        return Ok(UploadStatus::of(pending));
+                        return Ok(UploadStatus::of(&pending));
                     }
                     if request.size <= pending.size {
                         return Err(RecordingError::Conflict {
@@ -990,36 +993,15 @@ impl Hub {
                             next_chunk: pending.next_chunk,
                         });
                     }
-                    self.discard_recording(&organization, pending);
-                    if !pending.is_complete() {
-                        freed_open += 1;
-                    }
-                    freed_bytes = freed_bytes.saturating_add(pending.size);
+                    self.discard_recording(&organization, &pending);
                 }
                 target_file = staged;
             } else {
                 // An unfinished shorter log upload is superseded by the newer snapshot.
-                self.discard_recording(&organization, same);
-                freed_open += 1;
-                freed_bytes = freed_bytes.saturating_add(same.size);
+                self.discard_recording(&organization, &same);
             }
         }
-        let open = existing
-            .iter()
-            .filter(|r| !r.is_complete())
-            .count()
-            .saturating_sub(freed_open);
-        if open >= MAX_OPEN_PER_STICK {
-            return Err(RecordingError::TooMany);
-        }
-        let kept: u64 = existing
-            .iter()
-            .map(|r| r.size)
-            .sum::<u64>()
-            .saturating_sub(freed_bytes);
-        if kept + request.size > MAX_STICK_BYTES {
-            return Err(RecordingError::TooBig);
-        }
+        self.check_upload_room(&organization, &stick, request.size)?;
         let recording = Recording {
             id: new_recording_id(),
             stick_id: stick.to_string(),
@@ -1039,11 +1021,28 @@ impl Hub {
         }
         // Two starts of the same file raced; the other one won and is the upload.
         self.store
-            .recordings_of(&organization, &stick, 10_000)?
-            .iter()
-            .find(|r| r.file == target_file)
+            .recording_of_file(&organization, &stick, &target_file)?
+            .as_ref()
             .map(UploadStatus::of)
             .ok_or(RecordingError::Unavailable)
+    }
+
+    /// Refuses a new upload of `size` bytes when the stick has too many unfinished ones or would keep
+    /// too much. Asked after a superseded upload is discarded, so that one no longer counts.
+    fn check_upload_room(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        size: u64,
+    ) -> Result<(), RecordingError> {
+        let (open, kept) = self.store.upload_totals(organization, stick)?;
+        if open >= MAX_OPEN_PER_STICK as u64 {
+            return Err(RecordingError::TooMany);
+        }
+        if kept + size > MAX_STICK_BYTES {
+            return Err(RecordingError::TooBig);
+        }
+        Ok(())
     }
 
     /// How far an upload got, so the stick can resume.
@@ -1334,9 +1333,7 @@ impl Hub {
                 && ck_crypto::sha256_hex(&new_bytes) == recording.sha256;
             let old = self
                 .store
-                .recordings_of(&organization, &stick, 10_000)?
-                .into_iter()
-                .find(|r| r.file == target);
+                .recording_of_file(&organization, &stick, target)?;
             let verified = match old {
                 Some(ref old) if hash_ok => {
                     self.verify_log_replacement(&organization, old, &new_bytes)
@@ -1490,17 +1487,14 @@ impl Hub {
         size: u64,
         bytes: &[u8],
     ) -> Result<EvidenceRecord, RecordingError> {
-        let existing = self.store.recordings_of(organization, id, 10_000)?;
         let mut target_file = file.to_owned();
         let mut old_to_replace = None;
-        let mut freed_open = 0usize;
-        let mut freed_bytes = 0u64;
-        if let Some(same) = existing.iter().find(|r| r.file == file) {
+        if let Some(same) = self.store.recording_of_file(organization, id, file)? {
             if same.size == size && same.sha256 == sha256 && same.kind == kind {
                 return Ok(if same.is_complete() {
-                    EvidenceRecord::Done(UploadStatus::of(same))
+                    EvidenceRecord::Done(UploadStatus::of(&same))
                 } else {
-                    EvidenceRecord::Open(same.clone())
+                    EvidenceRecord::Open(same)
                 });
             }
             if kind != Kind::Log || same.kind != Kind::Log || size <= same.size {
@@ -1511,48 +1505,24 @@ impl Hub {
             }
             if same.is_complete() {
                 // Verify before creating a staging row so invalid uploads leave nothing behind.
-                self.verify_log_replacement(organization, same, bytes)?;
+                self.verify_log_replacement(organization, &same, bytes)?;
                 let staged = staged_log_name(file);
-                if let Some(pending) = existing.iter().find(|r| r.file == staged) {
+                if let Some(pending) = self.store.recording_of_file(organization, id, &staged)? {
                     if pending.size == size && pending.sha256 == sha256 && !pending.is_complete() {
                         return Ok(EvidenceRecord::Replace {
-                            staged: pending.clone(),
-                            old: same.clone(),
+                            staged: pending,
+                            old: same,
                         });
                     }
-                    self.discard_recording(organization, pending);
-                    if !pending.is_complete() {
-                        freed_open += 1;
-                    }
-                    freed_bytes = freed_bytes.saturating_add(pending.size);
+                    self.discard_recording(organization, &pending);
                 }
                 target_file = staged;
-                old_to_replace = Some(same.clone());
+                old_to_replace = Some(same);
             } else {
-                self.discard_recording(organization, same);
-                freed_open += 1;
-                freed_bytes = freed_bytes.saturating_add(same.size);
+                self.discard_recording(organization, &same);
             }
         }
-        if existing
-            .iter()
-            .filter(|r| !r.is_complete())
-            .count()
-            .saturating_sub(freed_open)
-            >= MAX_OPEN_PER_STICK
-        {
-            return Err(RecordingError::TooMany);
-        }
-        if existing
-            .iter()
-            .map(|r| r.size)
-            .sum::<u64>()
-            .saturating_sub(freed_bytes)
-            + size
-            > MAX_STICK_BYTES
-        {
-            return Err(RecordingError::TooBig);
-        }
+        self.check_upload_room(organization, id, size)?;
         let recording = Recording {
             id: new_recording_id(),
             stick_id: id.to_string(),
@@ -1676,9 +1646,7 @@ impl Hub {
         let file = screenshot_file(command_id);
         let Some(recording) = self
             .store
-            .recordings_of(organization, &stick, u32::MAX)?
-            .into_iter()
-            .find(|r| r.file == file)
+            .recording_of_file(organization, &stick, &file)?
             .filter(|r| {
                 r.is_complete() && r.kind == Kind::Snapshot && r.size <= MAX_SNAPSHOT_BYTES
             })

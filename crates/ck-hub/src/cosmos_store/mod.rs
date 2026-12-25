@@ -1896,6 +1896,19 @@ impl Store for CosmosStore {
         self.x_recordings_of(organization, stick, limit)
     }
 
+    fn recording_of_file(
+        &self,
+        organization: &str,
+        stick: &StickId,
+        file: &str,
+    ) -> Result<Option<Recording>, StoreError> {
+        self.x_recording_of_file(organization, stick, file)
+    }
+
+    fn upload_totals(&self, organization: &str, stick: &StickId) -> Result<(u64, u64), StoreError> {
+        self.x_upload_totals(organization, stick)
+    }
+
     fn evidence_recordings_of(
         &self,
         organization: &str,
