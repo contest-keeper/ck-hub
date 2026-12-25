@@ -97,6 +97,13 @@ impl Limiter {
         self.counts.locked().remove(key);
     }
 
+    /// Forgets every key that starts with `prefix`.
+    pub(crate) fn clear_starting(&self, prefix: &str) {
+        self.counts
+            .locked()
+            .retain(|key, _| !key.starts_with(prefix));
+    }
+
     fn is_per_key(key: &str) -> bool {
         key.contains(':') && !GLOBAL_KEYS.contains(&key)
     }

@@ -43,8 +43,9 @@ pub(super) async fn login(
     };
     // Hashing a password is slow on purpose, so it runs off the request threads.
     let counted = Arc::clone(&hub);
+    let from = source.clone();
     let result = tokio::task::spawn_blocking(move || {
-        hub.login_with_code(&body.email, &body.password, body.code.as_deref())
+        hub.login_from(&from.0, &body.email, &body.password, body.code.as_deref())
     })
     .await;
     if matches!(result, Ok(Err(LoginError::BadCredentials))) {
@@ -114,8 +115,9 @@ pub(super) struct TokenBody {
     pub(super) token: String,
 }
 
+/// What the form behind a mailed confirmation or reset link sends.
 #[derive(Deserialize)]
-pub(super) struct ResetBody {
+pub(super) struct PasswordLinkBody {
     token: String,
     password: String,
 }
@@ -190,11 +192,23 @@ pub(super) async fn sign_up(
 
 pub(super) async fn verify_email(
     State(hub): State<Arc<Hub>>,
-    Json(body): Json<TokenBody>,
+    Json(body): Json<PasswordLinkBody>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || hub.verify_email(&body.token)).await {
+    let Ok(_permit) = HASHING.acquire().await else {
+        return unavailable();
+    };
+    password_link_answer(
+        &tokio::task::spawn_blocking(move || hub.verify_email(&body.token, &body.password)).await,
+    )
+}
+
+fn password_link_answer(
+    result: &Result<Result<(), TokenError>, tokio::task::JoinError>,
+) -> Response {
+    match result {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(TokenError::Invalid | TokenError::PasswordTooShort)) => bad_link(),
+        Ok(Err(TokenError::Invalid)) => bad_link(),
+        Ok(Err(TokenError::PasswordTooShort)) => short_password(),
         Ok(Err(TokenError::Unavailable)) | Err(_) => unavailable(),
     }
 }
@@ -216,19 +230,14 @@ pub(super) async fn password_reset(
 
 pub(super) async fn password_reset_confirm(
     State(hub): State<Arc<Hub>>,
-    Json(body): Json<ResetBody>,
+    Json(body): Json<PasswordLinkBody>,
 ) -> Response {
     let Ok(_permit) = HASHING.acquire().await else {
         return unavailable();
     };
-    let result =
-        tokio::task::spawn_blocking(move || hub.reset_password(&body.token, &body.password)).await;
-    match result {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(TokenError::Invalid)) => bad_link(),
-        Ok(Err(TokenError::PasswordTooShort)) => short_password(),
-        Ok(Err(TokenError::Unavailable)) | Err(_) => unavailable(),
-    }
+    password_link_answer(
+        &tokio::task::spawn_blocking(move || hub.reset_password(&body.token, &body.password)).await,
+    )
 }
 
 pub(super) async fn logout(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
