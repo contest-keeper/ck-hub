@@ -897,10 +897,6 @@ function siteBadge(site) {
   return badge;
 }
 
-function plural(n, one, many) {
-  return n + " " + (n === 1 ? one : many);
-}
-
 function netTile(value, label, bad) {
   const tile = el("div", "tile" + (bad ? " bad" : ""));
   tile.appendChild(el("b", "", value));
